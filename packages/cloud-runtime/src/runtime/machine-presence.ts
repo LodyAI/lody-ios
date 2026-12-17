@@ -217,6 +217,89 @@ export function presenceURL(grant: EphemeralGrant, workspace: string) {
   return metaEphemeralURL('presence', grant, workspace);
 }
 
+function projectPresenceSnapshot(
+  states: Record<string, unknown>,
+  now: number,
+): {
+  onlineMachineIds: string[];
+  resources: Record<string, MachineResources>;
+  sessionEntries: Map<string, { status: LiveSessionStatus; expiresAt: number }>;
+  sessionStatuses: Map<string, LiveSessionStatus>;
+} {
+  const onlineIds = new Set<string>();
+  const latestResources = new Map<
+    string,
+    { resources: MachineResources; updatedAt: number }
+  >();
+  const latestSessions = new Map<
+    string,
+    { status: LiveSessionStatus; updatedAt: number }
+  >();
+  for (const value of Object.values(states)) {
+    if (!value || typeof value !== 'object') continue;
+    const state = value as Record<string, unknown>;
+    if (
+      typeof state.updatedAt !== 'number' ||
+      !Number.isFinite(state.updatedAt) ||
+      now - state.updatedAt >= machinePresenceTTL
+    )
+      continue;
+    if (state.kind === 'machine') {
+      if (
+        typeof state.machineId !== 'string' ||
+        !state.machineId ||
+        typeof state.instanceId !== 'string' ||
+        !state.instanceId
+      )
+        continue;
+      onlineIds.add(state.machineId);
+      const parsedResources = parseMachineResources(state.r);
+      if (parsedResources) {
+        const prev = latestResources.get(state.machineId);
+        if (!prev || state.updatedAt > prev.updatedAt) {
+          latestResources.set(state.machineId, {
+            resources: parsedResources,
+            updatedAt: state.updatedAt,
+          });
+        }
+      }
+    } else if (state.kind === 'session') {
+      if (typeof state.sessionId !== 'string' || !state.sessionId) continue;
+      const status = parseLiveSessionStatus(state.status);
+      if (!status) continue;
+      const prev = latestSessions.get(state.sessionId);
+      if (!prev || state.updatedAt >= prev.updatedAt) {
+        latestSessions.set(state.sessionId, {
+          status,
+          updatedAt: state.updatedAt,
+        });
+      }
+    }
+  }
+  const resources: Record<string, MachineResources> = {};
+  for (const id of [...latestResources.keys()].sort()) {
+    resources[id] = latestResources.get(id)!.resources;
+  }
+  const sessionEntries = new Map<
+    string,
+    { status: LiveSessionStatus; expiresAt: number }
+  >();
+  const sessionStatuses = new Map<string, LiveSessionStatus>();
+  for (const [sessionId, entry] of latestSessions) {
+    sessionEntries.set(sessionId, {
+      status: entry.status,
+      expiresAt: entry.updatedAt + machinePresenceTTL,
+    });
+    sessionStatuses.set(sessionId, entry.status);
+  }
+  return {
+    onlineMachineIds: [...onlineIds].sort(),
+    resources,
+    sessionEntries,
+    sessionStatuses,
+  };
+}
+
 export function watchMachinePresence(
   workspace: string,
   getGrant: () => Promise<EphemeralGrant>,
@@ -283,22 +366,18 @@ export function watchMachinePresence(
     onSnapshot: (allStates, now) => {
       const wasLive = live;
       live = true;
-      const nextEntries = activeLiveSessionEntries(allStates, now);
-      cachedLiveEntries = nextEntries;
+      const { onlineMachineIds, resources, sessionEntries, sessionStatuses } =
+        projectPresenceSnapshot(allStates, now);
+      cachedLiveEntries = sessionEntries;
       if (!wasLive) onSessionReader?.(readSessionStatus);
-      const nextStatuses = new Map<string, LiveSessionStatus>();
-      for (const [sessionId, entry] of nextEntries) {
-        nextStatuses.set(sessionId, entry.status);
-      }
-      const resources = machineResources(allStates, now);
       emit({
         state: 'live',
-        onlineMachineIds: onlineMachines(allStates, now),
+        onlineMachineIds,
         ...(Object.keys(resources).length > 0
           ? { machineResources: resources }
           : {}),
       });
-      emitSessionStatuses(nextStatuses, readLiveSessionStatus);
+      emitSessionStatuses(sessionStatuses, readLiveSessionStatus);
     },
   });
 }

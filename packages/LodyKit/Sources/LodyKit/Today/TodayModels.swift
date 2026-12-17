@@ -399,10 +399,13 @@ final class TodaySessionSnapshot {
   let mineIndex: [String: StatusViewRow]
   let revision: Int?
   let workspaceId: String
+  let readOnly: Bool
+  let pendingSessionIds: [String]
 
   init(state: SessionListState) {
     self.revision = state.catalogRevision
     self.workspaceId = state.workspaceId
+    self.pendingSessionIds = state.pendingSessionIds
     var byId: [String: SessionItem] = [:]
     byId.reserveCapacity(state.catalog.sessions.count)
     for session in state.catalog.sessions where byId[session.id] == nil {
@@ -410,6 +413,7 @@ final class TodaySessionSnapshot {
     }
     self.sessionsById = byId
     let readOnly = StatusViewActions.readOnly(state)
+    self.readOnly = readOnly
     self.teamIndex = state.catalog.statusView?.layout(team: true, readOnly: readOnly).index ?? [:]
     self.mineIndex = state.catalog.statusView?.layout(team: false, readOnly: readOnly).index ?? [:]
   }

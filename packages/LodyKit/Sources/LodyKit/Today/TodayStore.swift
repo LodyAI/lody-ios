@@ -805,17 +805,45 @@ final class TodayStore {
         self.reconcileWorkspaceAccess()
       }
     })
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeDidSwitchBackendLive, object: nil, queue: .main) { [weak self] note in
+      let switchedWorkspaceId = note.userInfo?["workspaceId"] as? String
+      MainActor.assumeIsolated {
+        guard let self, switchedWorkspaceId == nil || switchedWorkspaceId == self.workspaceId else { return }
+        self.reopenOpenPagesForLiveBackend()
+      }
+    })
     for name in source.changes {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           guard let self else { return }
-          self.sessionSnapshot = TodaySessionSnapshot(source: self.source)
+          let state = self.source.state
+          let readOnly = StatusViewActions.readOnly(state)
+          let unchanged = state.catalogRevision != nil
+            && state.catalogRevision == self.sessionSnapshot.revision
+            && state.workspaceId == self.sessionSnapshot.workspaceId
+            && readOnly == self.sessionSnapshot.readOnly
+            && state.pendingSessionIds == self.sessionSnapshot.pendingSessionIds
+          guard !unchanged else { return }
+          self.sessionSnapshot = TodaySessionSnapshot(state: state)
           self.sessionSnapshotVersion += 1
           self.setDates([], for: \.failed)
           self.onChange?(.sessions)
         }
       })
     }
+  }
+
+  private func reopenOpenPagesForLiveBackend() {
+    guard isPlaintext else { return }
+    let datesToReopen = streamDates.filter { slots[$0]?.open == true || slots[$0]?.load != nil }
+    guard !datesToReopen.isEmpty else { return }
+    for date in datesToReopen {
+      slots[date]?.load?.cancel()
+      slots[date]?.load = nil
+      slots[date]?.open = false
+      slots[date]?.failed = false
+    }
+    enqueueLoads(datesToReopen, prioritize: true)
   }
 
   private func reconcileWorkspaceAccess() {

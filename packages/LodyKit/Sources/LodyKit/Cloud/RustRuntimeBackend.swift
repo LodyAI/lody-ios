@@ -25,6 +25,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   let rustRepoURL: URL
 
   private let kekCustody: KeychainKekCustody
+  private let legacyKeychain: E2EEKeychain
   let modePins: WorkspaceModePins
   private let clientFactory: ClientFactory
   private let authTokenProvider: @Sendable (String) throws -> String?
@@ -35,6 +36,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private var activation: Task<Void, Never>?
   private var keyExport: Task<Void, Never>?
   private var exportedEpoch: Int?
+  private var keyExportToken: UInt64 = 0
+  nonisolated(unsafe) private var roleObserver: NSObjectProtocol?
   private var requestedWipes = Set<String>()
   private let replaceKeys: (String, String, [(epoch: UInt32, key: Data)]) throws -> Void
   private let removeKeys: (String) -> Void
@@ -142,6 +145,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   init(
     rustRepoURL: URL = StorageProtection.rustRepoDirectory(),
     kekCustody: KeychainKekCustody = .shared,
+    legacyKeychain: E2EEKeychain = .shared,
     modePins: WorkspaceModePins = .shared,
     clientFactory: @escaping ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
@@ -153,6 +157,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     MobileLodyClientFactory.enforceRustLinkedIfRequired()
     self.rustRepoURL = rustRepoURL
     self.kekCustody = kekCustody
+    self.legacyKeychain = legacyKeychain
     self.modePins = modePins
     self.clientFactory = clientFactory
     self.authTokenProvider = authTokenProvider
@@ -160,6 +165,10 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.removeKeys = removeKeys
     self.onStatePublish = onStatePublish
     self.onRuntimeEvent = onRuntimeEvent
+  }
+
+  isolated deinit {
+    if let roleObserver { NotificationCenter.default.removeObserver(roleObserver) }
   }
 
   var activeClient: (any MobileLodyClientProtocol)? { client }
@@ -194,8 +203,15 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       stop(owner: nil)
       return
     }
+    let accountId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !accountId.isEmpty else {
+      publish(.failed, reason: "missing_account_id")
+      return
+    }
+    let accountRepoURL = StorageProtection.rustRepoDirectory(accountId: userId, root: rustRepoURL)
     do {
       try StorageProtection.ensureProtectedDirectory(at: rustRepoURL)
+      try StorageProtection.ensureProtectedDirectory(at: accountRepoURL)
     } catch {
       recordBackendError(operation: "rust_storage", error: error)
       publish(.failed, reason: "rust_storage_unavailable")
@@ -209,7 +225,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     let config = MobileClientConfig(
       // UniFFI maps empty to ServerId::official_cloud() ("lody-cloud"). Preserve existing custody and pins.
       serverId: "",
-      baseDataDir: rustRepoURL.path,
+      baseDataDir: accountRepoURL.path,
       // A persisted mode can cause start() to attach immediately. Activate only after pinning.
       initialWorkspaceId: nil,
       readOnlyOffline: false,
@@ -254,6 +270,19 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         passkeyBridge: passkey,
         eventListener: listener
       )
+      try nextClient.setWorkspaceReadOnly(
+        WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace) == true
+      )
+      installRoleObserverIfNeeded()
+      let hasLegacyCustody = (try? legacyKeychain.readSlot(
+        accountId: userId, workspaceId: workspace, slot: "device.sealed.v2"
+      )) != nil
+      let rustCustodyStatus = try? kekCustody.status(
+        accountId: userId, namespace: workspace, keyId: "e2ee-dek-v1"
+      )
+      if (mode == .e2ee || genesis != nil), hasLegacyCustody, rustCustodyStatus == .missing {
+        try nextClient.markLegacyTsE2eeWorkspace(workspaceId: workspace)
+      }
       if let genesis {
         try nextClient.executeWorkspaceCommand("pin_security_mode", workspaceId: workspace, payload: [
           "mode": "encrypted", "genesis_hash": genesis,
@@ -366,29 +395,62 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   private func cancelKeyExport() {
+    keyExportToken &+= 1
     keyExport?.cancel()
     keyExport = nil
     exportedEpoch = nil
   }
 
+  private func installRoleObserverIfNeeded() {
+    guard roleObserver == nil else { return }
+    roleObserver = NotificationCenter.default.addObserver(
+      forName: .lodyWorkspaceRoleDidChange,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.syncWorkspaceReadOnly()
+      }
+    }
+  }
+
+  private func syncWorkspaceReadOnly() {
+    guard let client, let workspace, !userId.isEmpty else { return }
+    let readOnly = WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace) == true
+    do {
+      try client.setWorkspaceReadOnly(readOnly)
+    } catch {
+      recordBackendError(operation: "set_workspace_read_only", error: error)
+    }
+  }
+
   private func exportKeys(_ id: String, epoch: Int?) {
     guard id == workspace, state.ledger != nil, let client, let genesis = modePins.genesisHash(id) else { return }
-    if keyExport != nil && (epoch == nil || epoch == exportedEpoch) { return }
+    if keyExport != nil && (epoch == nil || exportedEpoch == nil || epoch == exportedEpoch) { return }
     cancelKeyExport()
     exportedEpoch = epoch
+    keyExportToken &+= 1
+    let token = keyExportToken
     let scope = generation, account = userId
     keyExport = Task { [weak self] in
-      guard let self, !Task.isCancelled else { return }
+      guard let self else { return }
+      defer {
+        if self.generation == scope && self.keyExportToken == token {
+          self.keyExport = nil
+          self.exportedEpoch = nil
+        }
+      }
+      guard !Task.isCancelled else { return }
       do {
         let keys = try await self.runClientBlocking {
           try client.exportNotificationKeys(workspaceId: id, count: 3)
         }
-        guard !Task.isCancelled, self.generation == scope, self.client === client,
-              self.userId == account, self.workspace == id, self.state.ledger != nil else { return }
+        guard !Task.isCancelled, self.generation == scope, self.keyExportToken == token,
+              self.client === client, self.userId == account, self.workspace == id,
+              self.state.ledger != nil else { return }
         try self.replaceKeys(id, genesis, keys)
       } catch {
-        guard !Task.isCancelled, self.generation == scope else { return }
-        self.cancelKeyExport()
+        guard !Task.isCancelled, self.generation == scope, self.keyExportToken == token else { return }
         self.recordBackendError(operation: "export_notification_keys", error: error)
       }
     }
@@ -715,9 +777,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         // The facade also emits Ready(nil) before any mode pin and on resume.
         guard client?.isActive() == true, state.attached, let ledger = state.ledger,
               active == workspace || (active == nil && state.ready) else { return }
-        let firstReady = !state.ready
         publish(.active(ledger), reason: "rust_ready")
-        if firstReady { dispatchRuntimeCall(RuntimeContract.Calls.RequestCatalog.self, .init()) }
+        dispatchRuntimeCall(RuntimeContract.Calls.RequestCatalog.self, .init())
       case .suspended:
         // A queued acknowledgement can arrive after synchronous resume().
         guard case .suspended = client?.status() else { return }

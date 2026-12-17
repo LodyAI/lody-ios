@@ -7,10 +7,24 @@ const object = (value: unknown): Record<string, unknown> =>
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
 export type WorkspaceMcpFallback = {
-  flock: { scan(): Iterable<{ key: unknown[]; value?: unknown }> };
+  flock: {
+    scan(options?: {
+      prefix?: (string | number)[];
+      includeRaw?: boolean;
+    }): Iterable<{ key: unknown[]; value?: unknown }>;
+  };
   missing?: boolean;
   synced?: boolean;
 };
+
+function scanMcpRows(
+  flock: WorkspaceMcpFallback['flock'],
+): { key: unknown[]; value?: unknown }[] {
+  return [
+    ...flock.scan({ prefix: ['mcpServer'], includeRaw: false }),
+    ...flock.scan({ prefix: ['projectMcpDefault'], includeRaw: false }),
+  ];
+}
 
 export type McpCatalogServer = {
   id: string;
@@ -110,7 +124,7 @@ function normalizeServerIdList(value: unknown): string[] | undefined {
 export function mcpCatalogFromRows(
   rows: Iterable<{ key: unknown[]; value?: unknown }>,
 ): { servers: ParsedMcpServer[]; projectDefaults: Record<string, string[]> } {
-  const servers: ParsedMcpServer[] = [];
+  const serversById = new Map<string, ParsedMcpServer>();
   const projectDefaults: Record<string, string[]> = {};
   for (const row of rows) {
     if (row.key.length !== 2) continue;
@@ -134,7 +148,7 @@ export function mcpCatalogFromRows(
       }
       const description = text(value.description).trim();
       const connectionSummary = describeMcpConnection(connection, transport);
-      servers.push({
+      serversById.set(keyId, {
         id: keyId,
         name,
         transport,
@@ -153,6 +167,7 @@ export function mcpCatalogFromRows(
       if (ids !== undefined) projectDefaults[projectKey] = ids;
     }
   }
+  const servers = [...serversById.values()];
   servers.sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
@@ -183,14 +198,14 @@ export async function readMcpCatalog(
   checkScope();
   const synced = options?.workspaceReplica?.();
   if (synced?.synced && !synced.missing) {
-    return publicSnapshot(mcpCatalogFromRows(synced.flock.scan()));
+    return publicSnapshot(mcpCatalogFromRows(scanMcpRows(synced.flock)));
   }
   const stream = `${workspaceId}:wf:workspace`;
   try {
     const replica = await openSettings(stream, grant, signal, { cached: true });
     if (synced?.missing) options?.onStreamDiscovered?.();
     checkScope();
-    return publicSnapshot(mcpCatalogFromRows(replica.flock.scan()));
+    return publicSnapshot(mcpCatalogFromRows(scanMcpRows(replica.flock)));
   } catch (error) {
     if (error instanceof Error && error.message === 'not_found') {
       return { servers: [], projectDefaults: {}, synced: true };
@@ -216,7 +231,7 @@ export async function sessionMcpSelection(
   const live = fallback?.();
   if (live?.synced) {
     if (live.missing) return [];
-    rows = live.flock.scan();
+    rows = scanMcpRows(live.flock);
   } else {
     try {
       const { flock } = await openSettings(
@@ -225,7 +240,7 @@ export async function sessionMcpSelection(
         signal,
         { cached: true },
       );
-      rows = flock.scan();
+      rows = scanMcpRows(flock);
     } catch (error) {
       if (error instanceof Error && error.message === 'not_found') return [];
       if (error instanceof Error && error.message === 'workspace_changed')
@@ -235,7 +250,7 @@ export async function sessionMcpSelection(
       const synced = fallback?.();
       if (!synced) throw new Error('mcp_catalog_unavailable');
       if (synced.missing) return [];
-      rows = synced.flock.scan();
+      rows = scanMcpRows(synced.flock);
     }
   }
   const { servers, projectDefaults } = mcpCatalogFromRows(rows);

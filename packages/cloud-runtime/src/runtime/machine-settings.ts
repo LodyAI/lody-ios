@@ -70,7 +70,10 @@ function machineResources(
   const projects: MachineSettingsProject[] = [];
   const agents: MachineSettingsAgent[] = [];
   if (!machineFlock) return { projects, agents };
-  for (const row of machineFlock.scan()) {
+  for (const row of [
+    ...machineFlock.scan({ prefix: ['localProject'], includeRaw: false }),
+    ...machineFlock.scan({ prefix: ['agentConfig'], includeRaw: false }),
+  ]) {
     if (row.key.length !== 2 || row.value === undefined) continue;
     const keyKind = row.key[0];
     const entryId = text(row.key[1]);
@@ -108,11 +111,22 @@ export function listMachinesFromMeta(
 ): MachineSettingsItem[] {
   const active = new Set<string>();
   const metadata = new Map<string, Record<string, unknown>>();
-  for (const row of metaFlock.scan({ includeRaw: false })) {
+  for (const row of metaFlock.scan({
+    start: { kind: 'inclusive', key: ['e', 'machine-'] },
+    end: { kind: 'exclusive', key: ['e', 'machine.'] },
+    includeRaw: false,
+  })) {
     const id = text(row.key[1]);
-    if (!id.startsWith('machine-')) continue;
-    if (row.key[0] === 'e' && row.value === true) active.add(id);
-    if (row.key[0] !== 'm') continue;
+    if (row.key[0] === 'e' && row.value === true && id.startsWith('machine-'))
+      active.add(id);
+  }
+  for (const row of metaFlock.scan({
+    start: { kind: 'inclusive', key: ['m', 'machine-'] },
+    end: { kind: 'exclusive', key: ['m', 'machine.'] },
+    includeRaw: false,
+  })) {
+    const id = text(row.key[1]);
+    if (row.key[0] !== 'm' || !id.startsWith('machine-')) continue;
     const fields =
       metadata.get(id) ?? (Object.create(null) as Record<string, unknown>);
     if (row.key.length === 2) Object.assign(fields, object(row.value));

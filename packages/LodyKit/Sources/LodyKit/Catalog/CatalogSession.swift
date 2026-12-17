@@ -61,6 +61,7 @@ final class CatalogSession {
   private var watch: Watch?
   private var snapshot = CatalogSnapshot()
   private var raw: @Sendable () -> String = { "null" }
+  private var sessionRaw: (@Sendable (String) -> String?)?
   private var latestUserMessages: [String: String] = [:]
 
   func attach(_ runtime: DataRuntime) {
@@ -264,7 +265,8 @@ final class CatalogSession {
       watch.received = true
       watch.syncedAt = update.syncedAt
       watch.machines = catalog.machineIds.count
-      setCatalog(update.saved, sessions: catalog.latestUserMessages)
+      let rawById = update.sessionRawById
+      setCatalog(update.saved, sessions: catalog.latestUserMessages, sessionRaw: { rawById[$0] })
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
         revision: snapshot.catalogRevision, catalog: catalog
@@ -333,11 +335,16 @@ final class CatalogSession {
   }
 
   private func setCatalog(_ value: String, sessions: [String: String]) {
-    setCatalog({ value }, sessions: sessions)
+    setCatalog({ value }, sessions: sessions, sessionRaw: nil)
   }
 
-  private func setCatalog(_ value: @escaping @Sendable () -> String, sessions: [String: String]) {
+  private func setCatalog(
+    _ value: @escaping @Sendable () -> String,
+    sessions: [String: String],
+    sessionRaw: (@Sendable (String) -> String?)? = nil
+  ) {
     raw = value
+    self.sessionRaw = sessionRaw
     latestUserMessages = sessions
     snapshot.catalogRevision += 1
   }
@@ -350,7 +357,7 @@ final class CatalogSession {
     let outbox = OutboxSession.shared
     let allowPending = OutboxSession.allowsSend(snapshot.workspaceId)
     snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: latestUserMessages) : []
-    guard Self.published.set(snapshot.json, catalog: raw) else { return }
+    guard Self.published.set(snapshot.json, catalog: raw, sessionRaw: sessionRaw) else { return }
     NotificationCenter.default.post(name: .lodyCatalogDidChange, object: nil)
     outbox.catalogChanged(snapshot, latestUserMessages: latestUserMessages)
   }

@@ -342,7 +342,10 @@ extension LodyChatView {
       now: now,
       turnStartedAt: turnStartedAt
     )
-    deferredRows = deferredRows.filter { id, _ in transcript.entries.contains { $0.id == id } }
+    if !deferredRows.isEmpty {
+      let validEntryIDs = Set(transcript.entries.map(\.id))
+      deferredRows = deferredRows.filter { validEntryIDs.contains($0.key) }
+    }
     if !deferredRows.isEmpty {
       let byEntry = Dictionary(grouping: projected, by: \.entryID)
       var deferredInserted = Set<String>()
@@ -361,6 +364,15 @@ extension LodyChatView {
 
     }
     projected = ChatOperationGrouping.rows(projected, roots: operationRoots, opened: operationOpened)
+    projected = ChatSettledPresentation.visible(
+      projected,
+      currentSessionID: operationCurrentID,
+      expanded: expandedSettledCards,
+      titles: operationTitles,
+      agentTypes: operationAgentTypes,
+      cliTypes: operationCLITypes,
+      roleBadges: operationRoleBadges
+    )
     for index in projected.indices where projected[index].kind == "proposed_plan" {
       if let state = planDecisionState, state.entryId == projected[index].entryID, state.itemId == projected[index].itemID {
         projected[index].planDecision = state

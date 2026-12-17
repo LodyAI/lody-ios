@@ -198,6 +198,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private(set) var phase = "stopped"
   private var reason = ""
   private var lastPresenceLiveness: (state: RuntimeContract.MachinePresenceState, online: [String])?
+  private var lastPresenceEvent: RuntimeContract.MachinePresence?
   private var restartLimitReached: Bool { phase == "failed" && reason == "restart_limit" }
   private var lastStartReason = ""
   private var acknowledgements = 0
@@ -207,6 +208,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private let observers = NotificationObservers()
   private let hasCustomBackend: Bool
   private let rustClientFactory: RustRuntimeBackend.ClientFactory
+  private let backendKindResolver: @MainActor () -> DataRuntimeBackendKind
+  private let isBackgroundedProvider: @MainActor () -> Bool
+  private var pendingEngineSwitchReopen = false
   let modePins: WorkspaceModePins
   static func resolvedDefaultBackendKind(
     environment: [String: String] = ProcessInfo.processInfo.environment
@@ -250,6 +254,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     backend: (any DataRuntimeBackend)? = nil,
     preferredBackend: DataRuntimeBackendKind? = nil,
     rustClientFactory: RustRuntimeBackend.ClientFactory? = nil,
+    backendKindResolver: (@MainActor () -> DataRuntimeBackendKind)? = nil,
+    isBackgroundedProvider: (@MainActor () -> Bool)? = nil,
     modePins: WorkspaceModePins = .shared,
     backgroundTaskManager: (any BackgroundTaskManaging)? = nil,
     sendDrainTimeoutNanoseconds: UInt64 = RuntimeLifecycleCoordinator.defaultSendDrainTimeoutNanoseconds,
@@ -260,15 +266,18 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
     self.rustClientFactory = rustClientFactory ?? { try MobileLodyClientFactory.makeClient(config: $0) }
+    self.backendKindResolver = backendKindResolver ?? { Self.resolvedDefaultBackendKind() }
+    self.isBackgroundedProvider = isBackgroundedProvider ?? { UIApplication.shared.applicationState == .background }
     MobileLodyClientFactory.enforceRustLinkedIfRequired()
     super.init()
     if let backend {
       self.activeBackend = backend
     } else {
-      let resolvedKind = preferredBackend ?? Self.resolvedDefaultBackendKind()
-      let available = MobileLodyClientFactory.isRustLinked || rustClientFactory != nil
+      let resolvedKind = preferredBackend ?? self.backendKindResolver()
+      let available = MobileLodyClientFactory.isRustLinked || rustClientFactory != nil || backendKindResolver != nil
       self.activeBackend = makeBackend(for: available ? resolvedKind : .webview)
     }
+    DiagnosticsStore.shared.setBackendKind(self.activeBackend.kind.rawValue)
     self.lifecycleCoordinator = RuntimeLifecycleCoordinator(
       backgroundTaskManager: backgroundTaskManager ?? UIApplicationBackgroundTaskManager.shared,
       sendDrainTimeoutNanoseconds: sendDrainTimeoutNanoseconds,
@@ -344,7 +353,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
             self.contractReady = false
           } else if state == "live" {
             self.health.acknowledged(at: self.now)
-            let needsRestore = !self.contractReady &&
+            let reReady = self.contractReady && reason == "rust_ready"
+            if reReady { self.resetCatalogDecoder() }
+            let needsRestore = (!self.contractReady || reReady) &&
               (!self.retainedSessions.isEmpty || self.sessionId != nil || !self.reservedSessions.isEmpty)
             self.contractReady = true
             if needsRestore { self.restoreSessions() }
@@ -432,27 +443,33 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   func applyBackendPreference() {
     guard !hasCustomBackend, !backgrounded, let workspace, SessionBackgroundTasks.shared.debugCount == 0,
-          backendKind != Self.resolvedDefaultBackendKind() else { return }
+          backendKind != backendKindResolver() else { return }
     start(workspace: workspace, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
     if !hasCustomBackend {
-      let targetKind = Self.resolvedDefaultBackendKind()
+      let targetKind = backendKindResolver()
       if activeBackend.kind != targetKind {
         // Retire the engine, keeping the current session and subscriptions for restoreSessions.
         lifecycleCoordinator.resetForStop()
         flushPendingSessionWrites()
         clearE2EECredentialCaches()
+        E2EESessionStore.shared.clearAll()
+        pendingEngineSwitchReopen = true
         cancelUploads()
         disarmTimer()
         activeBackend.stop(owner: nil)
         activeBackend = makeBackend(for: targetKind)
+        DiagnosticsStore.shared.setBackendKind(activeBackend.kind.rawValue)
       }
     }
     onRuntimeStart?()
     guard modePins.allowsRuntime(workspace) else { stop(); return }
-    if self.workspace != workspace || self.userId != userId { resetSessionState() }
+    if self.workspace != workspace || self.userId != userId {
+      pendingEngineSwitchReopen = false
+      resetSessionState()
+    }
     if activeBackend.kind == .webview { disposeView() }
     else { resetCatalogDecoder(); generation += 1 }
     self.userId = userId
@@ -466,11 +483,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     E2EESessionStore.shared.workspaceRefresher = { [weak self] wsId in
       await self?.refreshE2EEWorkspace(wsId)
     }
-    backgrounded = UIApplication.shared.applicationState == .background
+    backgrounded = isBackgroundedProvider()
+    if activeBackend.kind != .webview && !backgrounded {
+      billing.warm(workspace: workspace, user: userId)
+    }
+    activeBackend.start(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash)
     if activeBackend.kind != .webview {
       lifecycleCoordinator.bindScope(owner: owner, generation: generation, isBackground: backgrounded)
     }
-    activeBackend.start(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash)
   }
 
   fileprivate func startWebView(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
@@ -489,6 +509,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func stop(owner: String? = nil) {
     let matchesOwner = owner == nil || self.owner == owner
     guard matchesOwner else { return }
+    pendingEngineSwitchReopen = false
     lifecycleCoordinator.resetForStop(owner: owner, generation: generation)
     resetSessionState()
     activeBackend.stop(owner: owner)
@@ -624,6 +645,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.phase = state; self.reason = reason
     emitStatus()
     onCatalogUpdate?(owner, state, update)
+    if state == "live", pendingEngineSwitchReopen {
+      pendingEngineSwitchReopen = false
+      let userInfo: [AnyHashable: Any]? = workspace.map { ["workspaceId": $0] }
+      NotificationCenter.default.post(
+        name: .lodyDataRuntimeDidSwitchBackendLive,
+        object: self,
+        userInfo: userInfo
+      )
+    }
   }
   private func emitStatus(_ extra: [String: Any] = [:]) {
     let event = (status() as [String: Any]).merging(extra, uniquingKeysWith: { _, new in new })
@@ -635,6 +665,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func publishPresenceUnknown() {
     lastPresenceLiveness = nil
+    lastPresenceEvent = nil
     PromptSuggestionsStore.shared.clearLatest()
     emitStatus()
     onMachinePresence?(owner, nil)
@@ -1185,8 +1216,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           if let update { self.onCatalogUpdate?(self.owner, self.phase, update) }
           return
         }
-        if self.phase != "live" || update != nil { self.publish("live", reason: "synced", update: update) }
-        self.emitStatus(["creationOptionsChanged": true])
+        if self.phase != "live" || update != nil {
+          self.publish("live", reason: "synced", update: update)
+          self.emitStatus(["creationOptionsChanged": true])
+        }
       }
     }
   }
@@ -1219,6 +1252,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       NotificationCenter.default.post(name: .lodyShareProgress, object: value)
     case .machinePresence(let value):
       guard !backgrounded, value.onlineMachineIds.reduce(0, { $0 + $1.utf8.count }) <= 1024 * 1024 else { return }
+      if lastPresenceEvent == value { return }
+      lastPresenceEvent = value
       let nextLiveness = (state: value.state, online: value.onlineMachineIds)
       let livenessChanged = lastPresenceLiveness?.state != nextLiveness.state || lastPresenceLiveness?.online != nextLiveness.online
       lastPresenceLiveness = nextLiveness
@@ -1299,6 +1334,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
 extension Notification.Name {
   static let lodyE2EEStateChanged = Notification.Name("LodyE2EEStateChanged")
+  static let lodyDataRuntimeDidSwitchBackendLive = Notification.Name("LodyDataRuntimeDidSwitchBackendLive")
 }
 
 @MainActor

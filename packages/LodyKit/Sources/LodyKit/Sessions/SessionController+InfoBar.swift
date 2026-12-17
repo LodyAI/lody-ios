@@ -29,8 +29,7 @@ extension SessionController {
     infoBar = bar
     var result: [String: Any] = [:]
     var items = resourceItems
-    let relations = SessionRelations.tree(sessions: state.catalog.sessions, current: sessionId)
-    if relations.hasRelations {
+    if SessionRelations.hasRelations(sessions: state.catalog.sessions, current: sessionId) {
       items.append(["id": "relations", "symbol": "bubble.left.and.bubble.right", "tap": true,
         "accessibilityLabel": String(localized: "session.relations.title", bundle: .lody)])
     }

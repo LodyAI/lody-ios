@@ -701,4 +701,88 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(cache.value(for: "c"), 3)
     XCTAssertEqual(cache.value(for: "d"), 4)
   }
+
+  func testLocalStoreSingleQueryCatalogReadAndSearchInbox() throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws = "ws-catalog-range-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+    let key = "catalog:user-1:\(ws)"
+
+    let rows = CatalogRows(
+      metadata: [CatalogRow(json: #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"}}"#)],
+      projects: [
+        CatalogRow(json: #"{"id":"p1","name":"Alpha","rootPath":"/tmp/alpha"}"#),
+        CatalogRow(json: #"{"id":"p2","name":"Beta","rootPath":"/tmp/beta"}"#),
+      ],
+      sessions: [
+        CatalogRow(json: #"{"id":"s1","title":"Fix sync","projectId":"p1","createdAt":"2026-04-01T12:00:00.000Z"}"#),
+        CatalogRow(json: #"{"id":"s2","title":"Other","projectId":"p2","branchName":"feat/alpha","createdAt":"2026-04-02T12:00:00Z"}"#),
+      ],
+      syncedAt: 1_700_000_000_000,
+      nowMs: nil
+    )
+    try store.writeCatalog(key, rows, generation: store.generation)
+    let restored = try XCTUnwrap(store.read(key))
+    let catalog = try XCTUnwrap(SessionCatalog.decode(saved: Data(restored.utf8)))
+    XCTAssertEqual(catalog.projects.map(\.id), ["p1", "p2"])
+    XCTAssertEqual(catalog.sessions.map(\.id), ["s1", "s2"])
+
+    // Verify cached createdAtMs matches and preserves Equatable parity with constructed SessionItem.
+    let decodedS1 = try XCTUnwrap(catalog.session("s1"))
+    XCTAssertTrue(decodedS1.activityAt.isFinite)
+    let constructedS1 = SessionItem(id: "s1", title: "Fix sync", projectId: "p1", createdAt: "2026-04-01T12:00:00.000Z")
+    XCTAssertEqual(decodedS1, constructedS1)
+    XCTAssertEqual(decodedS1.activityAt, constructedS1.activityAt)
+
+    // Verify searchInbox resolves projects via O(1) dictionary lookup.
+    let search = try store.searchInbox(userID: "user-1", workspaceID: ws, query: "Alpha")
+    let matchedProjects = search["projectIds"] as? [String] ?? []
+    let matchedSessions = (search["sessions"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+    XCTAssertEqual(matchedProjects, ["p1"])
+    XCTAssertEqual(Set(matchedSessions), ["s1", "s2"])
+  }
+
+  func testSessionRelationsHasRelationsMatchesTree() {
+    let standalone = SessionItem(id: "solo", title: "Solo")
+    let root = SessionItem(id: "root", title: "Root")
+    let tab = SessionItem(id: "tab", title: "Tab", parentSessionId: "root")
+    let opened = SessionItem(id: "opened", title: "Opened", openedBySessionId: "root")
+    let sessions = [standalone, root, tab, opened]
+
+    for current in sessions {
+      let tree = SessionRelations.tree(sessions: sessions, current: current.id)
+      XCTAssertEqual(
+        SessionRelations.hasRelations(sessions: sessions, current: current.id),
+        tree.hasRelations,
+        "hasRelations mismatch for \(current.id)"
+      )
+    }
+    XCTAssertFalse(SessionRelations.hasRelations(sessions: sessions, current: standalone.id))
+    XCTAssertTrue(SessionRelations.hasRelations(sessions: sessions, current: root.id))
+    XCTAssertTrue(SessionRelations.hasRelations(sessions: sessions, current: opened.id))
+  }
+
+  func testCatalogPublishedLookupRawSessionIsO1() {
+    final class Counter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var count = 0
+      func increment() { lock.withLock { count += 1 } }
+      var value: Int { lock.withLock { count } }
+    }
+    let published = CatalogPublished()
+    let rawInvocations = Counter()
+    _ = published.set(
+      "{}",
+      catalog: {
+        rawInvocations.increment()
+        return #"{"catalog":{"sessions":[]}}"#
+      },
+      sessionRaw: { id in id == "s1" ? #"{"id":"s1","title":"Fast"}"# : nil }
+    )
+    XCTAssertEqual(published.lookupRawSession("s1"), .some(#"{"id":"s1","title":"Fast"}"#))
+    XCTAssertEqual(published.lookupRawSession("missing"), .some(nil))
+    XCTAssertEqual(rawInvocations.value, 0)
+  }
 }

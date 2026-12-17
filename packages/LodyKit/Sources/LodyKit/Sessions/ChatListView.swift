@@ -68,6 +68,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     var labels: [String: Header] = [:]
     var sectionIds: [String] = []
     var sectionIdSet: Set<String> = []
+    var sectionIndexById: [String: Int] = [:]
     var itemIds: [Item] = []
 
     mutating func collapseSection(_ id: String) -> [Item] {
@@ -581,6 +582,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       labels: nextLabels,
       sectionIds: nextSectionIds,
       sectionIdSet: Set(nextSectionIds),
+      sectionIndexById: Dictionary(nextSectionIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first }),
       itemIds: nextItemIds
     )
     if !structureUnchanged {
@@ -836,6 +838,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
     let sectionIds = projection.sectionIds
     let liveSections = projection.sectionIdSet
+    let sectionIndexById = projection.sectionIndexById
     // Slot in collection content coordinates: [slotTop, slotBottom] = [top - slotHeight, top].
     let slotTop = top - slotHeight
     let slotBottom = top
@@ -884,12 +887,12 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         pushOffset = slotBottom - incomingAfterPassed.frame.minY
       }
     } else if let incoming = firstBelowSlotBottom {
-      if let incomingIndex = sectionIds.firstIndex(of: incoming.sectionId), incomingIndex > 0 {
+      if let incomingIndex = sectionIndexById[incoming.sectionId], incomingIndex > 0 {
         activeId = sectionIds[incomingIndex - 1]
       }
       pushOffset = slotBottom - incoming.frame.minY
     } else if let nextHeader = firstAnyHeader {
-      if let nextIndex = sectionIds.firstIndex(of: nextHeader.sectionId), nextIndex > 0 {
+      if let nextIndex = sectionIndexById[nextHeader.sectionId], nextIndex > 0 {
         activeId = sectionIds[nextIndex - 1]
       }
     } else if let topCellPath = firstVisibleIndexPath(below: slotBottom), topCellPath.section < sectionIds.count {

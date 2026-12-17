@@ -191,7 +191,7 @@ final class KeychainKekCustody: @unchecked Sendable {
   }
 
   func currentInstallationId() -> String? {
-    lock.withLock { readExistingInstallationId() }
+    lock.withLock { try? readExistingInstallationId() }
   }
 
   // MARK: - Private
@@ -203,7 +203,7 @@ final class KeychainKekCustody: @unchecked Sendable {
           return .missing
         }
         guard item.kekData.count == Self.kekByteCount,
-              let fileInstallationId = readExistingInstallationId(),
+              let fileInstallationId = try readExistingInstallationId(),
               item.installationId == fileInstallationId else {
           cachedKeys.removeValue(forKey: account)
           return .installationMismatch
@@ -220,7 +220,7 @@ final class KeychainKekCustody: @unchecked Sendable {
       let item = try backend.read(service: service, account: account)
       let installationId: String
       do {
-        let data = try Data(contentsOf: installationIdURL)
+        let data = try readInstallationIdData()
         guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               Self.isValidInstallationId(text) else { throw CustodyError.installationMismatch }
         if let item {
@@ -328,7 +328,7 @@ final class KeychainKekCustody: @unchecked Sendable {
 
   private func resolveStoredKey(forAccountKey account: String) throws -> SymmetricKey? {
     if let cached = cachedKeys[account],
-       let fileInstallationId = readExistingInstallationId(),
+       let fileInstallationId = try readExistingInstallationId(),
        cached.installationId == fileInstallationId {
       return cached.key
     }
@@ -337,7 +337,7 @@ final class KeychainKekCustody: @unchecked Sendable {
       return nil
     }
     guard item.kekData.count == Self.kekByteCount,
-          let fileInstallationId = readExistingInstallationId(),
+          let fileInstallationId = try readExistingInstallationId(),
           item.installationId == fileInstallationId else {
       cachedKeys.removeValue(forKey: account)
       throw CustodyError.installationMismatch
@@ -347,15 +347,54 @@ final class KeychainKekCustody: @unchecked Sendable {
     return key
   }
 
-  private func readExistingInstallationId() -> String? {
-    guard FileManager.default.fileExists(atPath: installationIdURL.path),
-          let data = try? Data(contentsOf: installationIdURL),
-          let text = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-          Self.isValidInstallationId(text) else {
+  private static func isBeforeFirstUnlockFileError(_ error: Error) -> Bool {
+    if let cocoa = error as? CocoaError {
+      if cocoa.code == .fileReadNoPermission {
+        return true
+      }
+      if let underlying = cocoa.userInfo[NSUnderlyingErrorKey] as? Error,
+         isBeforeFirstUnlockFileError(underlying) {
+        return true
+      }
+    }
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoPermission.rawValue {
+      return true
+    }
+    if nsError.domain == NSPOSIXErrorDomain && (nsError.code == EPERM || nsError.code == EACCES) {
+      return true
+    }
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+      return isBeforeFirstUnlockFileError(underlying)
+    }
+    return false
+  }
+
+  private func readInstallationIdData() throws -> Data {
+    do {
+      return try Data(contentsOf: installationIdURL)
+    } catch {
+      if Self.isBeforeFirstUnlockFileError(error) {
+        throw CustodyError.lockedBeforeFirstUnlock
+      }
+      throw error
+    }
+  }
+
+  private func readExistingInstallationId() throws -> String? {
+    do {
+      let data = try readInstallationIdData()
+      guard let text = String(data: data, encoding: .utf8)?
+              .trimmingCharacters(in: .whitespacesAndNewlines),
+            Self.isValidInstallationId(text) else {
+        return nil
+      }
+      return text
+    } catch CustodyError.lockedBeforeFirstUnlock {
+      throw CustodyError.lockedBeforeFirstUnlock
+    } catch {
       return nil
     }
-    return text
   }
 
   private func createInstallationId() throws -> String {

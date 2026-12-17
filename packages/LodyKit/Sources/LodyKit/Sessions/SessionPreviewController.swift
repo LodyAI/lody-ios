@@ -304,7 +304,7 @@ final class SessionPreviewController: SessionController {
 private final class SessionPreviewFixture {
   static let change = Notification.Name("LodySessionPreviewFixture")
   static let thinkingStep = Notification.Name("LodySessionPreviewThinkingStep")
-  static let sessionId = "native-session"
+  nonisolated static let sessionId = "native-session"
   private(set) var log: [String] = []
   var changed: (() -> Void)?
   private let offline: Bool
@@ -390,6 +390,31 @@ private final class SessionPreviewFixture {
       closed.isTabClosed = true
       catalog.sessions.append(closed)
     }
+    if bar == "cards-settled-parent" || bar == "cards-settled-child" {
+      let seeded: [(id: String, title: String, agentType: String, roleId: String?)] = [
+        ("settled-child-1", "Audit PR #2799 security & fault isolation", "claude", nil),
+        ("settled-child-2", "Fix the flaky portal selection test", "codex", nil),
+        ("settled-child-3", "Verify lockfile consistency & add regression tests", "codex", nil),
+        ("settled-child-4", "Check E2EE Roost sync edge cases", "claude", nil),
+        ("settled-child-5", "Audit Storybook dark theme contrast", "claude", "role-reviewer"),
+        ("settled-child-6", "Tighten background WAL checkpoint timeout", "codex", nil),
+        ("settled-child-7", "Deduplicate session stream reconnect timers", "claude", nil),
+        ("settled-child-8", "Clean up expired pairing offers on sign-out", "codex", nil),
+        ("settled-parent-short", "Refactor message stream", "claude", nil),
+        ("settled-parent-long", "Investigate Agent MCP tool return errors and audit conversation history sync, status transitions, and E2EE recovery", "claude", nil),
+      ]
+      for item in seeded {
+        var session = SessionItem(id: item.id)
+        session.title = item.title
+        session.projectId = "preview-mac:local:preview"
+        session.machineId = "preview-mac"
+        session.cliType = "builtin"
+        session.agentType = item.agentType
+        session.agentRoleId = item.roleId
+        session.createdAt = "2026-12-17T09:00:00Z"
+        catalog.sessions.append(session)
+      }
+    }
     if bar.hasPrefix("bar-") { SessionActionBarPreview.configure(&catalog, scenario: bar) }
   }
 
@@ -409,6 +434,27 @@ private final class SessionPreviewFixture {
 
   var queueEnvironment: SessionSendEnvironment {
     var env = SessionSendEnvironment.live
+    if bar == "cards-settled-parent" {
+      let reviewer = RuntimeContract.AgentRoleItem(
+        id: "role-reviewer",
+        ownerUserId: "preview-user",
+        visibility: .workspace,
+        name: "Reviewer",
+        description: "Reviews changes",
+        promptPrefix: "",
+        emoji: "\u{1F50D}",
+        revision: 1,
+        updatedAt: 1_797_480_200_000,
+        targets: []
+      )
+      env.composer = SessionComposerService(
+        options: { _, _ in CreationOptions(sessionId: Self.sessionId, agents: [], capabilities: []) },
+        tier: { _, _ in nil },
+        cachedRoles: { _ in [reviewer] },
+        roles: { _ in [reviewer] }
+      )
+      return env
+    }
     guard bar == "queue" else { return env }
     env.store = { _, _ in nil }
     env.control = { _ in #"{"state":"applied"}"# }
@@ -883,6 +929,141 @@ private final class SessionPreviewFixture {
         ["itemId": "report", "type": "file", "file": ["id": "fixture-report", "fileName": "report.pdf", "mimeType": "application/pdf", "sizeBytes": 240_000]],
         ["itemId": "notes", "type": "file", "file": ["id": "fixture-notes", "fileName": "notes.md", "mimeType": "text/markdown", "sizeBytes": 3_000]],
       ]
+    case "cards-settled-parent":
+      let parentEntries: [[String: Any]] = [
+        [
+          "id": "settled-user", "role": "user", "status": "completed", "finished": true,
+          "timestamp": "2026-12-17T10:00:00Z",
+          "items": [["itemId": "text", "type": "text", "text": "Summarize both child reviews and settle them once verified."]],
+        ],
+        [
+          "id": "settled-assistant", "role": "assistant", "status": "completed", "finished": true,
+          "startedAt": 1_797_480_192_000, "endedAt": 1_797_480_200_000,
+          "items": [
+            ["itemId": "reply", "type": "text", "text": "Both child reviews and fixes are verified and merged. I have marked them as settled."],
+          ],
+        ],
+        [
+          "id": "settled-pair", "role": "system", "status": "completed", "finished": true,
+          "items": [
+            [
+              "itemId": "pair", "type": "system_notice", "name": "session_settled",
+              "meta": [
+                "targets": [
+                  ["sessionId": "settled-child-1", "title": "Fallback title 1", "settledAt": 1_797_480_200_000, "deferred": false],
+                  ["sessionId": "settled-child-2", "title": "Fallback title 2", "settledAt": 1_797_480_200_000, "deferred": false],
+                ],
+              ],
+            ],
+          ],
+        ],
+        [
+          "id": "settled-sep-1", "role": "assistant", "status": "completed", "finished": true,
+          "items": [
+            ["itemId": "note-1", "type": "text", "text": "Queued deferred settle while the lockfile verification turn finishes:"],
+          ],
+        ],
+        [
+          "id": "settled-deferred", "role": "system", "status": "completed", "finished": true,
+          "items": [
+            [
+              "itemId": "single-deferred", "type": "system_notice", "name": "session_settled",
+              "meta": [
+                "targets": [
+                  ["sessionId": "settled-child-3", "title": "Verify lockfile consistency", "settledAt": 1_797_480_210_000, "deferred": true],
+                ],
+              ],
+            ],
+          ],
+        ],
+        [
+          "id": "settled-sep-2", "role": "assistant", "status": "completed", "finished": true,
+          "items": [
+            ["itemId": "note-2", "type": "text", "text": "Batch settle across 8 child sessions (merged consecutive system rows, collapsed to 5):"],
+          ],
+        ],
+        [
+          "id": "settled-batch-1", "role": "system", "status": "completed", "finished": true,
+          "items": [
+            [
+              "itemId": "b1", "type": "system_notice", "name": "session_settled",
+              "meta": [
+                "targets": [
+                  ["sessionId": "settled-child-1", "title": "Audit PR #2799", "settledAt": 1_797_480_220_000, "deferred": false],
+                  ["sessionId": "settled-child-2", "title": "Fix portal test", "settledAt": 1_797_480_220_000, "deferred": false],
+                  ["sessionId": "settled-child-3", "title": "Verify lockfile", "settledAt": 1_797_480_220_000, "deferred": false],
+                  ["sessionId": "settled-child-4", "title": "Check E2EE Roost sync", "settledAt": 1_797_480_220_000, "deferred": false],
+                ],
+              ],
+            ],
+          ],
+        ],
+        [
+          "id": "settled-batch-2", "role": "system", "status": "completed", "finished": true,
+          "items": [
+            [
+              "itemId": "b2", "type": "system_notice", "name": "session_settled",
+              "meta": [
+                "targets": [
+                  ["sessionId": "settled-child-5", "title": "Storybook contrast", "settledAt": 1_797_480_225_000, "deferred": false],
+                  ["sessionId": "settled-child-6", "title": "WAL timeout", "settledAt": 1_797_480_225_000, "deferred": false],
+                  ["sessionId": "settled-child-7", "title": "Reconnect timers", "settledAt": 1_797_480_225_000, "deferred": false],
+                  ["sessionId": "settled-snapshot-only", "title": "Snapshot fallback title for unsynced session", "settledAt": 1_797_480_225_000, "deferred": false],
+                ],
+              ],
+            ],
+          ],
+        ],
+      ]
+      let parentObject: [String: Any] = ["v": 1, "status": "live", "revision": revision, "entries": parentEntries]
+      return String(decoding: try! JSONSerialization.data(withJSONObject: parentObject), as: UTF8.self)
+    case "cards-settled-child":
+      let childEntries: [[String: Any]] = [
+        [
+          "id": "child-reply", "role": "assistant", "status": "completed", "finished": true,
+          "startedAt": 1_797_480_176_000, "endedAt": 1_797_480_200_000,
+          "items": [
+            ["itemId": "reply", "type": "text", "text": "Completed the security and fault isolation audit for PR #2799: fixed 1 leaked subscription handle during teardown and added regression coverage."],
+          ],
+        ],
+        [
+          "id": "child-settled-short", "role": "system", "status": "completed", "finished": true,
+          "items": [
+            [
+              "itemId": "n1", "type": "system_notice", "name": "session_settled",
+              "meta": [
+                "targets": [["sessionId": Self.sessionId, "settledAt": 1_797_480_200_000, "deferred": false]],
+                "sourceSession": ["sessionId": "settled-parent-short", "title": "Fallback parent title"],
+              ],
+            ],
+          ],
+        ],
+        [
+          "id": "child-settled-long", "role": "system", "status": "completed", "finished": true,
+          "items": [
+            [
+              "itemId": "n2", "type": "system_notice", "name": "session_settled",
+              "meta": [
+                "targets": [["sessionId": Self.sessionId, "settledAt": 1_797_480_210_000, "deferred": false]],
+                "sourceSession": ["sessionId": "settled-parent-long", "title": "Very long fallback parent title"],
+              ],
+            ],
+          ],
+        ],
+        [
+          "id": "child-settled-self", "role": "system", "status": "completed", "finished": true,
+          "items": [
+            [
+              "itemId": "n3", "type": "system_notice", "name": "session_settled",
+              "meta": [
+                "targets": [["sessionId": Self.sessionId, "settledAt": 1_797_480_220_000, "deferred": false]],
+              ],
+            ],
+          ],
+        ],
+      ]
+      let childObject: [String: Any] = ["v": 1, "status": "live", "revision": revision, "entries": childEntries]
+      return String(decoding: try! JSONSerialization.data(withJSONObject: childObject), as: UTF8.self)
     default: preconditionFailure("Unknown card review scenario: \(scenario)")
     }
     let object: [String: Any] = ["v": 1, "status": "live", "revision": revision, "entries": [

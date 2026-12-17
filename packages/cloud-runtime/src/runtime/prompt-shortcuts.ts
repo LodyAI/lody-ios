@@ -1,7 +1,8 @@
-import { Flock } from '@loro-dev/flock-wasm/base64';
+import { type Value } from '@loro-dev/flock-wasm/base64';
 import { LoroDoc } from 'loro-crdt/base64';
 import { decompress } from 'fzstd';
 import { clientFor } from './session';
+import { stageFlockAppend } from './flock-stage.ts';
 import { forgetSettings, openSettings } from './settings';
 import { decodeFrames, encodeFrame } from '../frames';
 import {
@@ -12,6 +13,7 @@ import {
   PromptShortcutCatalog,
   parseShortcutIndex,
   projectShortcutIndex,
+  type PromptShortcutFlock,
   type PromptShortcutIndexEntry,
 } from '../protocol/prompt-shortcuts/catalog.ts';
 import { PromptShortcutDocument } from '../protocol/prompt-shortcuts/document.ts';
@@ -494,9 +496,15 @@ export async function promptShortcuts(
     )
       throw new Error('invalid_shortcut');
     try {
-      const trial = new Flock(`lody-shortcut-validate-${crypto.randomUUID()}`);
-      if (wsIndex.flock) trial.importFile(wsIndex.flock.exportFile());
-      new PromptShortcutCatalog(trial).put(entry);
+      const readonlyTrial: PromptShortcutFlock = {
+        get: (key) => wsIndex.flock?.get(key),
+        scan: (options) =>
+          wsIndex.flock?.scan({ ...options, includeRaw: false }) ?? [],
+        set: () => {},
+        delete: () => {},
+        commit: () => {},
+      };
+      new PromptShortcutCatalog(readonlyTrial).put(entry);
     } catch (error) {
       mapShortcutError(error, false);
     }
@@ -553,22 +561,36 @@ export async function promptShortcuts(
       currentRecord.entry.revision !== entry.revision ||
       currentRecord.entry.bodyDocId !== entry.bodyDocId
     ) {
-      const version = flock.version();
+      const stagedWrites: { key: (string | number)[]; value: Value }[] = [];
       try {
-        catalog.put(entry);
+        const dryRun: PromptShortcutFlock = {
+          get: (key) => flock.get(key),
+          scan: (options) => flock.scan({ ...options, includeRaw: false }),
+          set: (key, value) => {
+            stagedWrites.push({ key, value: value as Value });
+          },
+          delete: () => {},
+          commit: () => {},
+        };
+        new PromptShortcutCatalog(dryRun).put(entry);
       } catch (error) {
         mapShortcutError(error, true);
       }
       signal.throwIfAborted();
-      const saved = await client.append({
-        part: {
-          contentType: 'application/octet-stream',
-          body: encodeFrame(
-            new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
-          ),
-        },
-      });
-      if (!saved.ok) throw new Error('shortcut_write_unknown');
+      try {
+        await stageFlockAppend(
+          flock,
+          client,
+          (staged) => {
+            for (const write of stagedWrites) {
+              staged.set(write.key, write.value);
+            }
+          },
+          { peerKey: wsIndexStream },
+        );
+      } catch {
+        throw new Error('shortcut_write_unknown');
+      }
     }
   } finally {
     forgetSettings(wsIndexStream);

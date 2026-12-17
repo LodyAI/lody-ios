@@ -49,6 +49,31 @@ enum SessionRelations {
     return id
   }
 
+  /// O(N) unsorted check matching `tree(sessions:current:).hasRelations` without sorting all workspace sessions.
+  static func hasRelations(sessions: [SessionItem], current: String) -> Bool {
+    var indexed: [String: SessionItem] = [:]
+    indexed.reserveCapacity(sessions.count)
+    for item in sessions where !item.archived && item.childSessionPlacement != "side-panel" {
+      if indexed[item.id] == nil { indexed[item.id] = item }
+    }
+    func root(_ id: String?) -> String? {
+      guard let id, let item = indexed[id] else { return nil }
+      if let parent = item.parentSessionId {
+        guard let owner = indexed[parent], owner.parentSessionId == nil else { return nil }
+        return parent
+      }
+      return id
+    }
+    guard let top = root(current) else { return false }
+    if let parent = root(indexed[top]?.openedBySessionId), parent != top {
+      return true
+    }
+    for item in indexed.values where item.parentSessionId == nil && item.id != top {
+      if root(item.openedBySessionId) == top { return true }
+    }
+    return false
+  }
+
   static func tree(sessions: [SessionItem], current: String) -> Tree {
     let live = sessions.filter { !$0.archived && $0.childSessionPlacement != "side-panel" }
     let indexed = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

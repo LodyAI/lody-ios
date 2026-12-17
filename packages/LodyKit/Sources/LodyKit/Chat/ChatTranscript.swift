@@ -276,6 +276,16 @@ struct ChatItem: Decodable, Equatable {
   }
   struct Plan: Decodable, Equatable { let content: String; let status: String }
   struct NoticeMeta: Decodable, Equatable {
+    struct SettledTarget: Decodable, Equatable {
+      let sessionId: String?
+      var title: String? = nil
+      var settledAt: Double? = nil
+      var deferred: Bool? = nil
+    }
+    struct SettledSource: Decodable, Equatable {
+      let sessionId: String?
+      var title: String? = nil
+    }
     let reason: String?
     let code: String?
     let message: String?
@@ -283,6 +293,9 @@ struct ChatItem: Decodable, Equatable {
     var sourceSessionId: String? = nil
     var sourceTitle: String? = nil
     var truncated: Bool? = nil
+    var targets: [SettledTarget]? = nil
+    var sourceSession: SettledSource? = nil
+    var sourceTurnId: String? = nil
   }
   /// One command of a `worktree_script` with the tail of its output.
   struct ScriptStep: Decodable, Equatable { let command: String; let status: String; let output: String }
@@ -413,6 +426,11 @@ struct ChatRow: Equatable {
   var authorSourceTitle = ""
   /// Trailing in-conversation automation note (Auto delivery or continuation wait).
   var automationNote: ChatAutomationNoteItem? = nil
+  /// Parsed `session_settled` notice payload before parent/child classification and merging.
+  var settledPayload: ChatSettledPayload? = nil
+  var settledPureEntry = false
+  var settledCard: ChatSettledCard? = nil
+  var settledNotice: ChatSettledNotice? = nil
 }
 
 private enum ISO8601Timestamp {
@@ -489,6 +507,25 @@ enum ChatMetaTime {
   }
   private static let cache = LockedBoundedCache<CacheKey, String>(limit: 512)
 
+  private final class LockedRelativeFormatter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatter: RelativeDateTimeFormatter
+
+    init() {
+      let formatter = RelativeDateTimeFormatter()
+      formatter.unitsStyle = .full
+      self.formatter = formatter
+    }
+
+    func string(days: Int) -> String {
+      lock.withLock {
+        formatter.localizedString(from: DateComponents(day: -days))
+      }
+    }
+  }
+
+  private static let relativeFormatter = LockedRelativeFormatter()
+
   static func label(_ endedAt: Double?, now: Double, calendar: Calendar = .current) -> String {
     guard let endedAt, endedAt.isFinite, endedAt > 0, now.isFinite else { return "" }
     guard let endedSecond = Int64(exactly: (endedAt / 1000).rounded(.towardZero)),
@@ -521,9 +558,7 @@ enum ChatMetaTime {
         [.day], from: calendar.startOfDay(for: ended), to: calendar.startOfDay(for: current)
       ).day
       if let days, days >= 1, days < relativeDayLimit {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .full
-        formatted = formatter.localizedString(from: DateComponents(day: -days))
+        formatted = relativeFormatter.string(days: days)
       } else {
         formatted = ended.formatted(date: .abbreviated, time: .omitted)
       }
@@ -895,11 +930,14 @@ struct ChatTranscript {
     var explicitRepliedIDs: Set<String> = []
     var repliedIDs: Set<String> = []
     var userByID: [String: ChatEntry] = [:]
+    userByID.reserveCapacity(entries.count / 2 + 1)
     var precedingUserID: String?
     for item in entries {
       if item.role == "user" {
         precedingUserID = item.id
-        if userByID[item.id] == nil { userByID[item.id] = item }
+        if userByID[item.id] == nil {
+          userByID[item.id] = item
+        }
       } else if item.role == "assistant" {
         if let target = item.userTurnId, !target.isEmpty {
           explicitRepliedIDs.insert(target)
@@ -1132,6 +1170,11 @@ struct ChatTranscript {
       }
       var result: [ChatRow] = []
       var absorbed: Int?
+      let visibleTailIndex = entry.items.indices.last {
+        let item = entry.items[$0]
+        return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
+      }
+      let streamingTextTailID = entry.isRunning ? entry.textTailID : nil
       if entry.role == "assistant", !processOnly, let durationInfo {
         let durationOwnerID = durationInfo.ownerID
         if let duration = ChatWorkDuration.milliseconds(for: entry, now: now, startOverride: durationInfo.startMs) {
@@ -1156,11 +1199,7 @@ struct ChatTranscript {
                     let first = visible.first(where: { entry.items[$0].type != "subagent_task" }),
                     let indices = groups[first], !inlineGroups.contains(first) {
             let process = indices.map { entry.items[$0] }
-            let tail = entry.items.indices.last {
-              let item = entry.items[$0]
-              return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
-            }
-            let live = entry.isRunning && indices.last == tail
+            let live = entry.isRunning && indices.last == visibleTailIndex
             row.detail = ChatProcessSummary.title(items: process, running: live)
             row.actionable = true
             row.processStartID = entry.items[first].itemId
@@ -1174,11 +1213,7 @@ struct ChatTranscript {
           if index == absorbed { continue }
           let process = indices.map { entry.items[$0] }
           let needsPermission = process.contains { $0.permission?.pending == true }
-          let tail = entry.items.indices.last {
-            let item = entry.items[$0]
-            return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
-          }
-          let running = entry.isRunning && indices.last == tail
+          let running = entry.isRunning && indices.last == visibleTailIndex
           // Only a step waiting on the person flags the summary; a failed command needs no special
           // treatment (its own row says it failed).
           let attention = needsPermission
@@ -1217,7 +1252,7 @@ struct ChatTranscript {
         var row = ChatRow(id: entry.id + ":" + item.itemId, entryID: entry.id,
           kind: item.type, text: item.text ?? "", itemID: item.itemId,
           running: entry.isRunning && item.status == "in_progress", attention: attention,
-          streaming: entry.isRunning && item.itemId == entry.textTailID)
+          streaming: streamingTextTailID != nil && item.itemId == streamingTextTailID)
         switch item.type {
         case "system_notice" where item.proposal != nil:
           row.kind = "proposal"
@@ -1250,6 +1285,15 @@ struct ChatTranscript {
           row.symbol = "clock.arrow.circlepath"
           row.text = String(localized: "native.chat.notice.resumeHistory", bundle: .lody)
           if item.meta?.truncated == true { row.text += " " + String(localized: "native.chat.notice.resumeHistoryTruncated", bundle: .lody) }
+          row.actionable = false
+        case "system_notice" where item.name == "session_settled":
+          guard let payload = ChatSettledPayload.parse(item.meta) else { continue }
+          row.kind = "session_settled"
+          row.settledPayload = payload
+          row.settledPureEntry = entry.items.allSatisfy { candidate in
+            candidate.type == "system_notice" && candidate.name == "session_settled"
+          }
+          row.text = ChatSettledPresentation.fallbackSummary(payload)
           row.actionable = false
         case "system_notice":
           // Web renders no other notice (unknown names, `task_proposal`, malformed proposals).
@@ -1352,8 +1396,12 @@ struct ChatTranscript {
 }
 
 extension ChatTranscript {
+  private static let parentHopsRegex = try? NSRegularExpression(pattern: #"(?:\.\./){2,}"#)
+
   static func compactParentHops(_ text: String) -> String {
-    text.replacingOccurrences(of: #"(?:\.\./){2,}"#, with: "…/", options: .regularExpression)
+    guard text.contains("../.."), let regex = parentHopsRegex else { return text }
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "…/")
   }
 
   /// Images of one turn that only tool work separates (an agent uploading several images, one

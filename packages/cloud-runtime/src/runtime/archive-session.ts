@@ -24,7 +24,7 @@ function object(value: unknown): { [key: string]: Value } {
 
 function docFields(flock: Flock, room: string): Record<string, unknown> {
   const fields = object(flock.get(['m', room]));
-  for (const row of flock.scan({ prefix: ['m', room] })) {
+  for (const row of flock.scan({ prefix: ['m', room], includeRaw: false })) {
     if (row.key.length !== 3 || typeof row.key[2] !== 'string') continue;
     if (row.value === undefined) delete fields[row.key[2]];
     else fields[row.key[2]] = row.value;
@@ -37,7 +37,7 @@ function sessionPresent(flock: Flock, room: string) {
   if (flock.get(['e', room]) === true) return true;
   if (flock.get(['m', room]) !== undefined) return true;
   return flock
-    .scan({ prefix: ['m', room] })
+    .scan({ prefix: ['m', room], includeRaw: false })
     .some((row) => row.value !== undefined);
 }
 
@@ -54,13 +54,43 @@ function childTab(fields: Record<string, unknown>) {
 }
 
 function lifecycleSessionIds(flock: Flock, sessionId: string) {
-  const childrenByOwner = new Map<string, string[]>();
-  for (const row of flock.scan({ prefix: ['e'] })) {
+  const activeRooms = new Set<string>();
+  for (const row of flock.scan({
+    start: { kind: 'inclusive', key: ['e', 'session-'] },
+    end: { kind: 'exclusive', key: ['e', 'session.'] },
+    includeRaw: false,
+  })) {
     const room = row.key[1];
-    if (row.value !== true || typeof room !== 'string') continue;
+    if (row.key.length !== 2 || row.value !== true || typeof room !== 'string')
+      continue;
+    if (sessionIdFromRoom(room)) activeRooms.add(room);
+  }
+  const fieldsByRoom = new Map<string, Record<string, unknown>>();
+  for (const row of flock.scan({
+    start: { kind: 'inclusive', key: ['m', 'session-'] },
+    end: { kind: 'exclusive', key: ['m', 'session.'] },
+    includeRaw: false,
+  })) {
+    const room = row.key[1];
+    if (typeof room !== 'string' || !activeRooms.has(room)) continue;
+    let fields = fieldsByRoom.get(room);
+    if (!fields) {
+      fields = Object.create(null) as Record<string, unknown>;
+      fieldsByRoom.set(room, fields);
+    }
+    if (row.key.length === 2) {
+      Object.assign(fields, object(row.value));
+    } else if (row.key.length === 3 && typeof row.key[2] === 'string') {
+      if (row.value === undefined) delete fields[row.key[2]];
+      else fields[row.key[2]] = row.value;
+    }
+  }
+  const childrenByOwner = new Map<string, string[]>();
+  for (const room of activeRooms) {
     const id = sessionIdFromRoom(room);
     if (!id) continue;
-    const fields = docFields(flock, room);
+    const fields = fieldsByRoom.get(room);
+    if (!fields) continue;
     for (const owner of [
       fields.parentSessionId,
       fields.openedBySessionId,
@@ -98,7 +128,19 @@ export async function deleteSession(
   )
     throw new Error('invalid_session');
   const resolveTargets = () => {
-    const sessions = projectRows(meta.flock.scan(), 'meta').sessions;
+    const sessionRows = [
+      ...meta.flock.scan({
+        start: { kind: 'inclusive', key: ['e', 'session-'] },
+        end: { kind: 'exclusive', key: ['e', 'session.'] },
+        includeRaw: false,
+      }),
+      ...meta.flock.scan({
+        start: { kind: 'inclusive', key: ['m', 'session-'] },
+        end: { kind: 'exclusive', key: ['m', 'session.'] },
+        includeRaw: false,
+      }),
+    ];
+    const sessions = projectRows(sessionRows, 'meta').sessions;
     if (!sessions.some((session) => session.id === args.sessionId))
       throw new Error('session_not_found');
     const targets = sessionDeletionTargets(sessions, args.sessionId);
@@ -321,6 +363,7 @@ export async function archiveSession(
       // Best-effort machine notification; the archived flag in meta is already committed.
     }
   }
+  return ids;
 }
 
 /**
@@ -397,4 +440,5 @@ export async function setCollaborationStopped(
       staged.set(['m', `session-${id}`, 'collaborationStopped'], args.stopped);
     }
   });
+  return ids;
 }

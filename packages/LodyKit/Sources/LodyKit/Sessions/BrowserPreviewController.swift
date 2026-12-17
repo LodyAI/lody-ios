@@ -23,7 +23,7 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
     webViewCreated = true
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
-    let view = DataRuntimeDiagnostics.makeWebView(frame: .zero, configuration: config)
+    let view = DataRuntimeDiagnostics.makePreviewWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
     view.uiDelegate = self
     view.allowsBackForwardNavigationGestures = true
