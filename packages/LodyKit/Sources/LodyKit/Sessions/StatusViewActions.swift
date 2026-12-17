@@ -452,11 +452,12 @@ final class StatusViewActions {
   }
 
   /// The rows a Settle or Later on `id` changes, as rendered before it: the row, then (when they
-  /// follow) its active opened sub-conversations, so Undo restores each one's own prior tier.
+  /// follow) its visible sub-conversations in the same partition, so Undo restores each one's own
+  /// prior tier.
   private func snapshot(_ id: String, opened: Bool) -> [StatusViewRow] {
     guard let root = row(id) else { return [] }
     guard opened else { return [root] }
-    return [root] + openedSessions(id).compactMap { row($0.id) }
+    return [root] + root.children
   }
 
   /// Settle and Later confirm with an Undo notice that puts every changed conversation back where it was.
@@ -489,10 +490,18 @@ final class StatusViewActions {
     return catalog.activeOpenedDescendants(of: id).compactMap { catalog.session($0) }
   }
 
+  /// Visible sub-conversations rendered under `id` in the same Status view partition.
+  private func visibleChildSessions(_ id: String) -> [SessionItem] {
+    guard let root = row(id) else { return [] }
+    let catalog = source.state.catalog
+    return root.children.compactMap { catalog.session($0.id) }
+  }
+
   /// Desktop's "apply to opened sub-conversations too?" question, asked only when the conversation
-  /// has active opened sub-conversations. `done` receives whether they follow.
+  /// has matching sub-conversations (visible same-partition children for Settle and Later; active
+  /// opened sub-conversations for Move to Focus). `done` receives whether they follow.
   private func askOpened(_ id: String, action: String, from controller: UIViewController, done: @escaping (Bool) -> Void) {
-    let opened = openedSessions(id)
+    let opened = (action == "settle" || action == "snooze") ? visibleChildSessions(id) : openedSessions(id)
     guard !opened.isEmpty else { return done(false) }
     let working = opened.filter { SessionState($0) == .live }.count
     let key = "home.status.opened." + action
