@@ -78,31 +78,33 @@ enum PullRequestQueue {
   }
 }
 
-/// One open PR page's synced merge-queue flag. The conversation feeds every catalog render in;
-/// `changed` fires only when the flag flips, so the page re-renders its state and toolbar then.
+/// One open PR page's synced lifecycle. The conversation feeds every catalog render in; `changed`
+/// fires only when it changes, so the page re-renders its state and toolbar then.
 @MainActor
 final class PullRequestQueueWatch {
   let repository: String
   let number: Int
-  private(set) var queued = false
+  /// The PR's synced display status (`open`, `queued`, `merged`, `closed`, `draft`); nil when the
+  /// conversation's catalog does not list it.
+  private(set) var status: String?
   var changed: (() -> Void)?
 
   init(repository: String, number: Int, session: SessionItem?) {
     self.repository = repository
     self.number = number
-    queued = Self.queued(repository, number, in: session)
+    status = Self.status(repository, number, in: session)
   }
 
   func update(_ session: SessionItem?) {
-    let next = Self.queued(repository, number, in: session)
-    guard next != queued else { return }
-    queued = next
+    let next = Self.status(repository, number, in: session)
+    guard next != status else { return }
+    status = next
     changed?()
   }
 
-  private static func queued(_ repository: String, _ number: Int, in session: SessionItem?) -> Bool {
+  private static func status(_ repository: String, _ number: Int, in session: SessionItem?) -> String? {
     PullRequestQueue.synced(session).last { $0.number == number && $0.repository.lowercased() == repository.lowercased() }?
-      .displayStatus == "queued"
+      .displayStatus
   }
 }
 

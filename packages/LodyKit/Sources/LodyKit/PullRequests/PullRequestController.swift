@@ -105,19 +105,22 @@ class PullRequestController: UIViewController {
     ]
   }
 
-  /// GitHub's state, or `queued` while the catalog shows the open PR in the merge queue.
+  /// GitHub's state, unless GitHub still reads open while the catalog has moved on.
   private func displayState(_ data: PullRequestSnapshot) -> String {
-    Self.displayState(data.state, queued: queueWatch?.queued == true)
+    Self.displayState(data.state, synced: queueWatch?.status)
   }
 
-  static func displayState(_ state: String, queued: Bool) -> String {
-    state == "open" && queued ? "queued" : state
+  /// GitHub REST cannot see the merge queue and may lag the catalog's lifecycle: while it reads
+  /// `open`, a synced queued, merged, closed or draft state wins. Otherwise GitHub's state stands.
+  static func displayState(_ state: String, synced: String?) -> String {
+    guard state == "open", let synced, synced != "open" else { return state }
+    return synced
   }
 
-  /// Web's PR panel write: Merge while open and not queued (kept while a merge is in flight), else
+  /// Web's PR panel write: Merge while it displays open (kept while a merge is in flight), else
   /// Delete branch once merged while the head branch exists.
-  static func writeAction(_ data: PullRequestSnapshot, queued: Bool, writing: String?) -> String? {
-    if data.mergeable, displayState(data.state, queued: queued) != "queued" || writing == "merge" { return "merge" }
+  static func writeAction(_ data: PullRequestSnapshot, synced: String?, writing: String?) -> String? {
+    if data.mergeable, displayState(data.state, synced: synced) == "open" || writing == "merge" { return "merge" }
     return data.canDeleteBranch || writing == "deleteBranch" ? "deleteBranch" : nil
   }
 
@@ -192,8 +195,8 @@ class PullRequestController: UIViewController {
   private func writeItem() -> UIBarButtonItem? {
     guard let data = store.data else { return nil }
     let enabled = store.valid && store.error == nil && store.writing == nil && !store.loading
-    // A queued PR merges on its own; web hides Merge while it waits.
-    let action = Self.writeAction(data, queued: queueWatch?.queued == true, writing: store.writing)
+    // A queued PR merges on its own, and a merged or closed one is done; web hides Merge then.
+    let action = Self.writeAction(data, synced: queueWatch?.status, writing: store.writing)
     if action == "merge" {
       let merging = store.writing == "merge"
       let item = UIBarButtonItem(title: text(merging ? "merging" : "merge"), primaryAction: UIAction { [weak self] _ in self?.chooseMergeMethod() })
@@ -213,11 +216,11 @@ class PullRequestController: UIViewController {
   }
 
   private func chooseMergeMethod() {
-    guard store.writing == nil, let data = store.data, data.mergeable, displayState(data) != "queued", let item = mergeItem else { return }
+    guard store.writing == nil, let data = store.data, data.mergeable, displayState(data) == "open", let item = mergeItem else { return }
     let sheet = MergeOptionsController(title: "\(store.repository) #\(store.number)", preferred: MergeOptionsController.preferred, item: item) { [weak self] method in
-      // Re-check at the confirmation: queued or no longer open since the sheet opened sends nothing.
+      // Re-check at the confirmation: queued, merged, closed or draft since the sheet opened sends nothing.
       guard let self, let data = store.data, store.writing == nil,
-            Self.writeAction(data, queued: queueWatch?.queued == true, writing: nil) == "merge" else { return }
+            Self.writeAction(data, synced: queueWatch?.status, writing: nil) == "merge" else { return }
       write(String(localized: "bar.merge.done", bundle: .lody)) { store in try await store.merge(method) }
     }
     present(sheet, animated: true)
