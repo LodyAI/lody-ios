@@ -111,7 +111,13 @@ final class ConversationActivities {
         if self.pendingRedraw {
           self.pendingRedraw = false
           for activity in Activity<Attributes>.activities where activity.activityState == .active || activity.activityState == .stale {
-            await activity.update(activity.content)
+            // ActivityKit may drop an update whose content is unchanged, so nudge the stale date.
+            let content = activity.content
+            await activity.update(ActivityContent(
+              state: content.state,
+              staleDate: content.staleDate?.addingTimeInterval(1),
+              relevanceScore: content.relevanceScore
+            ))
           }
         }
         if self.pending && !self.pendingBackgroundFlush {
