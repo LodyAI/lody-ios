@@ -3,10 +3,23 @@ import type { OperationPresentation } from '../runtime/operation-presentation.ts
 import type { AgentMessageAuthorSummary } from '../protocol/message-author.ts';
 import { type SessionUsage } from '../protocol/session-usage.ts';
 import { type TurnMetadata } from '../protocol/turnMetadata.ts';
+export type SessionSettledTargetMeta = {
+  sessionId: string;
+  title?: string;
+  settledAt?: number;
+  deferred?: boolean;
+};
+export type SessionSettledSourceMeta = {
+  sessionId: string;
+  title?: string;
+};
 export type SystemNoticeMeta = {
   reason?: string;
   code?: string;
   message?: string;
+  targets?: SessionSettledTargetMeta[];
+  sourceSession?: SessionSettledSourceMeta;
+  sourceTurnId?: string;
 };
 
 export type ItemSummary =

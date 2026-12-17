@@ -85,6 +85,18 @@ import { billableTurnCount } from './billing';
 import type { RoostHistorySyncState } from './upstream-roost.js';
 import { previewSummary } from './preview';
 
+export type SessionSettledTargetMeta = {
+  sessionId: string;
+  title?: string;
+  settledAt?: number;
+  deferred?: boolean;
+};
+
+export type SessionSettledSourceMeta = {
+  sessionId: string;
+  title?: string;
+};
+
 export type SystemNoticeMeta = {
   reason?: string;
   code?: string;
@@ -96,6 +108,10 @@ export type SystemNoticeMeta = {
   sourceTitle?: string;
   /** `resume_from_external_chat_history`: the imported history was cut to fit. */
   truncated?: boolean;
+  /** `session_settled`: target conversations marked settled, and optional initiating parent. */
+  targets?: SessionSettledTargetMeta[];
+  sourceSession?: SessionSettledSourceMeta;
+  sourceTurnId?: string;
 };
 
 /** Web `WorktreeScriptNoticeView` reads at most this much of a step's output. */
@@ -550,6 +566,62 @@ function summarizeItem(
       if (value !== undefined) meta[key] = value;
     }
     if (raw.meta?.truncated === true) meta.truncated = true;
+    if (
+      name === 'session_settled' &&
+      raw.meta &&
+      typeof raw.meta === 'object'
+    ) {
+      if (Array.isArray(raw.meta.targets)) {
+        const targets: SessionSettledTargetMeta[] = [];
+        for (const entry of raw.meta.targets) {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            continue;
+          }
+          const rawId =
+            typeof entry.sessionId === 'string' ? entry.sessionId.trim() : '';
+          if (!rawId) continue;
+          const target: SessionSettledTargetMeta = { sessionId: rawId };
+          if (typeof entry.title === 'string') {
+            const trimmedTitle = entry.title.trim();
+            if (trimmedTitle) target.title = trimmedTitle;
+          }
+          if (
+            typeof entry.settledAt === 'number' &&
+            Number.isFinite(entry.settledAt)
+          ) {
+            target.settledAt = entry.settledAt;
+          }
+          if (typeof entry.deferred === 'boolean') {
+            target.deferred = entry.deferred;
+          }
+          targets.push(target);
+        }
+        if (targets.length > 0) meta.targets = targets;
+      }
+      const rawSource = raw.meta.sourceSession;
+      if (
+        rawSource &&
+        typeof rawSource === 'object' &&
+        !Array.isArray(rawSource)
+      ) {
+        const sourceId =
+          typeof rawSource.sessionId === 'string'
+            ? rawSource.sessionId.trim()
+            : '';
+        if (sourceId) {
+          const sourceSession: SessionSettledSourceMeta = {
+            sessionId: sourceId,
+          };
+          if (typeof rawSource.title === 'string') {
+            const trimmedTitle = rawSource.title.trim();
+            if (trimmedTitle) sourceSession.title = trimmedTitle;
+          }
+          meta.sourceSession = sourceSession;
+        }
+      }
+      const sourceTurnId = string('sourceTurnId')?.trim();
+      if (sourceTurnId) meta.sourceTurnId = sourceTurnId;
+    }
     const proposal = proposalOf(name, raw.meta);
     return {
       itemId,

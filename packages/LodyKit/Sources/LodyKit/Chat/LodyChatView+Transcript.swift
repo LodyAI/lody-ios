@@ -325,6 +325,15 @@ extension LodyChatView {
 
     }
     projected = ChatOperationGrouping.rows(projected, roots: operationRoots, opened: operationOpened)
+    projected = ChatSettledPresentation.visible(
+      projected,
+      currentSessionID: operationCurrentID,
+      expanded: expandedSettledCards,
+      titles: operationTitles,
+      agentTypes: operationAgentTypes,
+      cliTypes: operationCLITypes,
+      roleBadges: operationRoleBadges
+    )
     for index in projected.indices where projected[index].kind == "proposed_plan" {
       if let state = planDecisionState, state.entryId == projected[index].entryID, state.itemId == projected[index].itemID {
         projected[index].planDecision = state

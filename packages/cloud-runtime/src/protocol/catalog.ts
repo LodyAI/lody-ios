@@ -303,6 +303,7 @@ export function projectRows(
       focusRestoredAt: stamp(value.focusRestoredAt),
       userId: text(value.userId) || undefined,
       agentConfigId: text(value.agentConfigId) || undefined,
+      agentRoleId: text(value.agentRoleId).trim() || undefined,
       projectId,
       createdAt: text(value.createdAt),
       latestUserMsgId: text(value.latestUserMsgId) || undefined,

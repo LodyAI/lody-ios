@@ -239,7 +239,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var operationOpened = Set<String>()
   var operationAgentTypes: [String: String] = [:]
   var operationCLITypes: [String: String] = [:]
+  var operationRoleBadges: [String: ChatSessionRoleBadge] = [:]
   var expandedOperations = Set<String>()
+  var expandedSettledCards = Set<String>()
   var onOperationOpen: (String) -> Void = { _ in }
   var onOperationReply: (ChatOperationCard, String) -> Void = { _, _ in }
   var processEntryID = ""
@@ -406,6 +408,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     if row.kind == "chat_failed" || row.kind == "agent_warning" { return "error" }
     if row.kind == "automation_note" { return "automation-note" }
     if row.kind == "proposal" { return "proposal" }
+    if row.kind == "settledCard" { return "settled-card" }
+    if row.kind == "settledNotice" { return "settled-notice" }
     if row.kind == "file", row.file != nil { return "file-card" }
     if row.kind.hasPrefix("operation") { return "operation" }
     if row.subagent != nil { return "subagent" }
@@ -493,6 +497,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.register(ChatHistoryHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "history")
     collection.register(ChatErrorCell.self, forCellWithReuseIdentifier: "error")
     collection.register(ChatProposalCell.self, forCellWithReuseIdentifier: "proposal")
+    collection.register(ChatSettledCardCell.self, forCellWithReuseIdentifier: "settled-card")
+    collection.register(ChatSettledNoticeCell.self, forCellWithReuseIdentifier: "settled-notice")
     collection.register(ChatAutomationCell.self, forCellWithReuseIdentifier: "automation-note")
     collection.register(ChatFileCardCell.self, forCellWithReuseIdentifier: "file-card")
     collection.register(ChatOperationCell.self, forCellWithReuseIdentifier: "operation")
@@ -528,6 +534,28 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         cell.configure(row)
         cell.onDecision = { [weak self] accept in self?.onProposalDecision(row, accept) }
         cell.onOpenSchedule = { [weak self] id in self?.onProposalOpenSchedule(id) }
+        return cell
+      }
+      if row.kind == "settledCard" {
+        let cell = collection.dequeueReusableCell(withReuseIdentifier: "settled-card", for: index) as! ChatSettledCardCell
+        cell.configure(row)
+        cell.onOpenSession = { [weak self] sessionId in self?.onOperationOpen(sessionId) }
+        cell.onToggle = { [weak self] in
+          guard let self, let card = row.settledCard, card.collapsible else { return }
+          if !self.expandedSettledCards.insert(card.groupKey).inserted {
+            self.expandedSettledCards.remove(card.groupKey)
+          }
+          UISelectionFeedbackGenerator().selectionChanged()
+          self.toggleAnchor = row.id
+          self.followsBottom = false
+          self.applyRows()
+        }
+        return cell
+      }
+      if row.kind == "settledNotice" {
+        let cell = collection.dequeueReusableCell(withReuseIdentifier: "settled-notice", for: index) as! ChatSettledNoticeCell
+        cell.configure(row)
+        cell.onOpenSession = { [weak self] sessionId in self?.onOperationOpen(sessionId) }
         return cell
       }
       if row.kind == "file", row.file != nil {

@@ -186,6 +186,7 @@ final class SessionComposerModel {
   private var online: Set<String> = []
   /// Readable Roles; nil until listed, and then no Role is claimed either way.
   private var roles: [RuntimeContract.AgentRoleItem]?
+  var loadedRoles: [RuntimeContract.AgentRoleItem] { roles ?? [] }
   private var rolesKey = ""
   private var rolesLoaded = false
   private(set) var rolesTask: Task<Void, Never>?
