@@ -122,7 +122,10 @@ final class RuntimeLifecycleCoordinator {
   func bindScope(owner: String, generation: Int, isBackground: Bool = false) {
     resetForStop()
     boundScope = Scope(owner: owner, generation: generation)
-    state = isBackground ? .suspended : .foreground
+    state = .foreground
+    if isBackground {
+      handleDidEnterBackground(owner: owner, generation: generation)
+    }
   }
 
   func syncScope(owner: String, generation: Int) {

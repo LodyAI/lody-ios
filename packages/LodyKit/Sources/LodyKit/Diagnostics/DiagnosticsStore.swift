@@ -39,6 +39,7 @@ final class DiagnosticsStore: @unchecked Sendable {
   private let queue = DispatchQueue(label: "ai.lody.mobile.diagnostics", qos: .utility)
   private var lastPruned: Date?
   private var dropped = 0
+  private var backendKind = "unknown"
   private let activityLock = NSLock()
   private var activity: Activity
 
@@ -120,6 +121,10 @@ final class DiagnosticsStore: @unchecked Sendable {
   // Extension completion and background suspension must not strand queued records.
   func flush() { queue.sync {} }
 
+  func setBackendKind(_ kind: String) {
+    queue.async { self.backendKind = kind }
+  }
+
   func count(since window: TimeInterval) throws -> Int {
     try queue.sync { try withLock { try entries(since: window).count } }
   }
@@ -130,7 +135,7 @@ final class DiagnosticsStore: @unchecked Sendable {
       let info = Bundle.main.infoDictionary ?? [:]
       let appVersion = info["CFBundleShortVersionString"] as? String ?? "unknown"
       let build = info["CFBundleVersion"] as? String ?? "unknown"
-      var data = Data("Lody diagnostics\nApp: \(appVersion) (\(build))\nOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\nExported: \(now().ISO8601Format())\nSince: \(now().addingTimeInterval(-window).ISO8601Format())\nRecords: \(records.count)\nRecords not written in this app process: \(dropped)\nTimestamps: milliseconds since 1970 (UTC)\n\nDescribe what happened and the approximate time when sharing this file.\nEvents are observations, not proof of push delivery. Missing events have an unknown outcome.\n\n".utf8)
+      var data = Data("Lody diagnostics\nApp: \(appVersion) (\(build))\nOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\nBackend: \(backendKind)\nExported: \(now().ISO8601Format())\nSince: \(now().addingTimeInterval(-window).ISO8601Format())\nRecords: \(records.count)\nRecords not written in this app process: \(dropped)\nTimestamps: milliseconds since 1970 (UTC)\n\nDescribe what happened and the approximate time when sharing this file.\nEvents are observations, not proof of push delivery. Missing events have an unknown outcome.\n\n".utf8)
       for entry in records {
         data.append(try Self.encoder().encode(entry))
         data.append(10)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Shared file protection and backup-exclusion helpers for Lody private storage.
@@ -17,6 +18,22 @@ enum StorageProtection {
   static func rustRepoDirectory(fileManager: FileManager = .default) -> URL {
     lodySupportDirectory(fileManager: fileManager)
       .appendingPathComponent("rust-repo", isDirectory: true)
+  }
+
+  static func rustRepoAccountKey(for accountId: String) -> String {
+    let digest = SHA256.hash(data: Data(accountId.utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  static func rustRepoDirectory(
+    accountId: String,
+    root: URL? = nil,
+    fileManager: FileManager = .default
+  ) -> URL {
+    let base = root ?? rustRepoDirectory(fileManager: fileManager)
+    return base
+      .appendingPathComponent("accounts", isDirectory: true)
+      .appendingPathComponent(rustRepoAccountKey(for: accountId), isDirectory: true)
   }
 
   static func ensureProtectedDirectory(

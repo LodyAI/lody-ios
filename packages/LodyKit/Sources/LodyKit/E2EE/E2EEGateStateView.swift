@@ -90,9 +90,14 @@ final class E2EEGateStateView: UIView {
     refreshing: Bool = false
   ) -> LodyEmptyConfiguration {
     var config = LodyEmptyConfiguration()
-    let reason = state.reason?.split(separator: ":").first?.lowercased().replacingOccurrences(of: "_", with: "")
+    let rawReason = state.reason ?? ""
+    let reason = rawReason.split(separator: ":").first?.lowercased().replacingOccurrences(of: "_", with: "")
+    let legacySwitchMessage = "This device needs pairing or Recovery Vault restore after switching engines."
     let incompatible = (state.kind == .error || state.kind == .locked)
-      && (reason == "localdataincompatible" || reason == "e2eelocaldataincompatible")
+      && (reason == "localdataincompatible"
+        || reason == "e2eelocaldataincompatible"
+        || rawReason == legacySwitchMessage
+        || rawReason.lowercased().contains("local_data_incompatible"))
     switch incompatible ? .locked : state.kind {
     case .locked:
       config.image = UIImage(systemName: "lock.fill")

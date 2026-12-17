@@ -164,6 +164,8 @@ protocol MobileLodyClientProtocol: AnyObject, Sendable {
     eventListener: any MobileEventListener
   ) throws
   func setActive(active: Bool) throws
+  func setWorkspaceReadOnly(_ readOnly: Bool) throws
+  func markLegacyTsE2eeWorkspace(workspaceId: String) throws
   func suspend(drainTimeoutMs: UInt64) throws
   func resume() throws
   func trimMemory(maxRooms: UInt32, maxBytes: UInt64) throws -> UInt64
@@ -309,6 +311,14 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
 
   func setActive(active: Bool) throws {
     try mapThrow { try client.setActive(active: active) }
+  }
+
+  func setWorkspaceReadOnly(_ readOnly: Bool) throws {
+    try mapThrow { try client.setWorkspaceReadOnly(readOnly: readOnly) }
+  }
+
+  func markLegacyTsE2eeWorkspace(workspaceId: String) throws {
+    try mapThrow { try client.markLegacyTsE2eeWorkspace(workspaceId: workspaceId) }
   }
 
   func suspend(drainTimeoutMs: UInt64) throws {

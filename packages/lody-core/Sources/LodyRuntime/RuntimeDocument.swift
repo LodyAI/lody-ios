@@ -22,6 +22,12 @@ public enum DataRuntimeDiagnostics {
     logger.notice("WKWebView instantiated count=\(total, privacy: .public)")
     return view
   }
+
+  /// User-content preview WebViews are UI viewers, not a WebView data engine.
+  @MainActor
+  public static func makePreviewWebView(frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
+    WKWebView(frame: frame, configuration: configuration)
+  }
 }
 
 /// Platform owners supply lifecycle, resource location, credentials and messages.

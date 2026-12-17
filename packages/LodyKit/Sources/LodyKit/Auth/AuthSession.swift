@@ -258,6 +258,11 @@ final class AuthSession {
     suspendWorkspaceAccess(accountId: accountId, id: id)
     do { try E2EEKeychain.shared.clearScope(accountId: accountId, workspaceId: id) }
     catch { DiagnosticsStore.shared.record("e2ee", "workspace_custody_remove_failed") }
+    do {
+      try KeychainKekCustody.shared.deleteKek(
+        accountId: accountId, namespace: id, keyId: "e2ee-dek-v1"
+      )
+    } catch { DiagnosticsStore.shared.record("e2ee", "workspace_rust_custody_remove_failed") }
     await commitWorkspaceChange(fence, clearStreamsGrant: true) {
       $0.removeAll { $0.id == id }
     }

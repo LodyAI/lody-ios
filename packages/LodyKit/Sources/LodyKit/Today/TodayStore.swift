@@ -805,6 +805,13 @@ final class TodayStore {
         self.reconcileWorkspaceAccess()
       }
     })
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeDidSwitchBackendLive, object: nil, queue: .main) { [weak self] note in
+      let switchedWorkspaceId = note.userInfo?["workspaceId"] as? String
+      MainActor.assumeIsolated {
+        guard let self, switchedWorkspaceId == nil || switchedWorkspaceId == self.workspaceId else { return }
+        self.reopenOpenPagesForLiveBackend()
+      }
+    })
     for name in source.changes {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
@@ -816,6 +823,19 @@ final class TodayStore {
         }
       })
     }
+  }
+
+  private func reopenOpenPagesForLiveBackend() {
+    guard isPlaintext else { return }
+    let datesToReopen = streamDates.filter { slots[$0]?.open == true || slots[$0]?.load != nil }
+    guard !datesToReopen.isEmpty else { return }
+    for date in datesToReopen {
+      slots[date]?.load?.cancel()
+      slots[date]?.load = nil
+      slots[date]?.open = false
+      slots[date]?.failed = false
+    }
+    enqueueLoads(datesToReopen, prioritize: true)
   }
 
   private func reconcileWorkspaceAccess() {
