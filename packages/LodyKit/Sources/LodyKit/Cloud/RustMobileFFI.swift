@@ -171,6 +171,7 @@ protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func trimMemory(maxRooms: UInt32, maxBytes: UInt64) throws -> UInt64
   func stop() throws
   func e2eeAttachmentToken(workspaceId: String) throws -> String
+  func refreshE2eeAttachmentToken(workspaceId: String, forceRefresh: Bool) throws -> String
   func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)]
   func executeJson(commandJson: String) throws -> String
   func runtimeCall(method: String, paramsJson: String) throws -> String
@@ -343,6 +344,10 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
 
   func e2eeAttachmentToken(workspaceId: String) throws -> String {
     try mapThrow { try client.e2eeAttachmentToken(workspaceId: workspaceId) }
+  }
+
+  func refreshE2eeAttachmentToken(workspaceId: String, forceRefresh: Bool) throws -> String {
+    try mapThrow { try client.refreshE2eeAttachmentToken(workspaceId: workspaceId, forceRefresh: forceRefresh) }
   }
 
   func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {

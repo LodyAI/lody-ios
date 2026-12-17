@@ -513,4 +513,61 @@ final class RustEngineRedGreenTests: XCTestCase {
     browser.teardown()
     XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
   }
+
+  // MARK: - Wave G4: Attachment Token Force Refresh
+
+  func testRefreshE2EEAttachmentTokenForwardsForceRefreshFlag() async throws {
+    let dir = makeTempDirectory()
+    let wsId = UUID().uuidString
+    let hash = String(repeating: "a", count: 64)
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe(wsId, mode: .e2ee, genesis: hash)
+
+    let client = RuntimeClientProbe()
+    let runtime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("local.sqlite")),
+      preferredBackend: .rust,
+      rustClientFactory: { _ in client },
+      modePins: pins
+    )
+    defer {
+      runtime.stop()
+      E2EESessionStore.shared.clearWorkspace(wsId)
+    }
+
+    runtime.start(workspace: wsId, owner: "owner-attach", userId: "user-attach")
+    let listener = try XCTUnwrap(client.eventListener)
+    listener.onClientEvent(event: .init(
+      seq: 2,
+      timestampMs: 0,
+      kind: .e2ee(state: .init(workspaceId: wsId, state: .unlocked, genesisHash: hash, epoch: 1))
+    ))
+    try await waitUntil { E2EESessionStore.shared.isUnlocked(wsId) }
+
+    let initial = await runtime.refreshE2EEAttachmentToken(for: wsId, forceRefresh: false)
+    XCTAssertEqual(initial, "grant-" + wsId)
+    let forced = await runtime.refreshE2EEAttachmentToken(for: wsId, forceRefresh: true)
+    XCTAssertEqual(forced, "grant-" + wsId)
+
+    let calls = client.refreshAttachmentTokenCalls
+    XCTAssertEqual(calls.count, 2)
+    XCTAssertEqual(calls[0].workspaceId, wsId)
+    XCTAssertEqual(calls[0].forceRefresh, false)
+    XCTAssertEqual(calls[1].workspaceId, wsId)
+    XCTAssertEqual(calls[1].forceRefresh, true)
+  }
+
+  func testRunClientBlockingProvidesLargeStackOffCooperativePool() async throws {
+    let dir = makeTempDirectory()
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    let backend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo"),
+      modePins: pins,
+      clientFactory: { _ in RuntimeClientProbe() }
+    )
+    let stackBytes = try await backend.runClientBlocking {
+      Int(pthread_get_stacksize_np(pthread_self()))
+    }
+    XCTAssertGreaterThanOrEqual(stackBytes, 4 * 1024 * 1024)
+  }
 }

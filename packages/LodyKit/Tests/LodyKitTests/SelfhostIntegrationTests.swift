@@ -248,6 +248,10 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
   var verifiedPlaintextWorkspaces: [String] = []
   var readOnlyFlags: [Bool] = []
   var markedLegacyWorkspaces: [String] = []
+  private var attachmentTokenCalls: [(workspaceId: String, forceRefresh: Bool)] = []
+  var refreshAttachmentTokenCalls: [(workspaceId: String, forceRefresh: Bool)] {
+    lock.withLock { attachmentTokenCalls }
+  }
   var exportNotificationKeysHandler: (() throws -> [(epoch: UInt32, key: Data)])?
   var runtimeCalls: [(method: String, params: String)] { lock.withLock { calls } }
   var executedCommands: [String] { lock.withLock { commands } }
@@ -289,6 +293,10 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
     }
   }
   func e2eeAttachmentToken(workspaceId: String) -> String { "grant-" + workspaceId }
+  func refreshE2eeAttachmentToken(workspaceId: String, forceRefresh: Bool) -> String {
+    lock.withLock { attachmentTokenCalls.append((workspaceId, forceRefresh)) }
+    return "grant-" + workspaceId
+  }
   func verifyPlaintextWorkspace(workspaceId: String) { verifiedPlaintextWorkspaces.append(workspaceId) }
   func stop() { started = false }
   func status() -> MobileClientStatus { started ? .starting : .stopped }
