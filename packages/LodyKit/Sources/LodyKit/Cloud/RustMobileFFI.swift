@@ -187,9 +187,13 @@ protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func todayCommand(_ params: RuntimeContract.TodayCommandParams) throws -> RuntimeContract.TodayCommandResult
   func todayExtract(_ params: RuntimeContract.TodayExtractParams) throws -> RuntimeContract.TodayExtractResult
   func todayAppendSession(_ params: RuntimeContract.TodayAppendSessionParams) throws -> RuntimeContract.TodayAppendSessionResult
+  func todayResolveImage(_ params: RuntimeContract.TodayResolveImageParams) throws -> RuntimeContract.TodayResolveImageResult
 }
 
 extension MobileLodyClientProtocol {
+  func todayResolveImage(_ params: RuntimeContract.TodayResolveImageParams) throws -> RuntimeContract.TodayResolveImageResult {
+    throw MobileClientError.failed(code: "unavailable", message: "Today image resolution is unavailable")
+  }
   func executeWorkspaceCommand(
     _ action: String, workspaceId: String, payload: [String: String] = [:]
   ) throws {
@@ -458,6 +462,18 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
     }
   }
 
+  func todayResolveImage(_ params: RuntimeContract.TodayResolveImageParams) throws -> RuntimeContract.TodayResolveImageResult {
+    try mapThrow {
+      let path = try client.todayResolveImage(
+        workspaceId: params.workspaceId,
+        userId: params.userId,
+        date: params.date,
+        nodeId: params.nodeId
+      )
+      return RuntimeContract.TodayResolveImageResult(path: path)
+    }
+  }
+
   private func mapThrow<T>(_ body: () throws -> T) throws -> T {
     do {
       return try body()
@@ -634,6 +650,64 @@ private extension LodyMobileUniffi.MobileTodayMention {
   }
 }
 
+private extension LodyMobileUniffi.MobileTodayNodeKind {
+  func toContract() -> RuntimeContract.TodayNodeKind {
+    switch self {
+    case .text: return .text
+    case .code: return .code
+    case .table: return .table
+    }
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayImageTransport {
+  func toContract() -> RuntimeContract.TodayImageTransport {
+    switch self {
+    case .cloud: return .cloud
+    case .local: return .local
+    }
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayTableAlign {
+  func toContract() -> RuntimeContract.TodayTableAlign {
+    switch self {
+    case .left: return .left
+    case .center: return .center
+    case .right: return .right
+    }
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayTable {
+  func toContract() -> RuntimeContract.TodayTable {
+    .init(
+      header: header,
+      align: align.map { $0?.toContract() },
+      rows: rows
+    )
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayImage {
+  func toContract() -> RuntimeContract.TodayImage {
+    .init(
+      assetId: assetId,
+      transport: transport.toContract(),
+      machineId: machineId,
+      mime: mime,
+      bytes: Int(clamping: bytes),
+      width: Int(clamping: width),
+      height: Int(clamping: height),
+      displayWidth: displayWidth,
+      displayHeight: displayHeight,
+      alt: alt,
+      encrypted: encrypted,
+      thumbhash: thumbhash
+    )
+  }
+}
+
 private extension LodyMobileUniffi.MobileTodayRow {
   func toContract() -> RuntimeContract.TodayRow {
     let mappedTodo: RuntimeContract.TodayTodoState?
@@ -651,7 +725,11 @@ private extension LodyMobileUniffi.MobileTodayRow {
       collapsed: collapsed,
       hasChildren: hasChildren,
       descendantCount: Int(descendantCount),
-      todo: mappedTodo
+      todo: mappedTodo,
+      kind: kind.toContract(),
+      lang: lang,
+      table: table?.toContract(),
+      image: image?.toContract()
     )
   }
 }

@@ -8,6 +8,97 @@ enum TodayTodo: String, Codable, Equatable, Hashable, Sendable {
   case done
 }
 
+enum TodayNodeKind: String, Codable, Equatable, Hashable, Sendable {
+  case text
+  case code
+  case table
+}
+
+enum TodayImageTransport: String, Codable, Equatable, Hashable, Sendable {
+  case cloud
+  case local
+}
+
+struct TodayImageRef: Codable, Equatable, Hashable, Sendable {
+  let assetId: String
+  let transport: TodayImageTransport
+  let machineId: String?
+  let mime: String
+  let bytes: Int
+  let width: Int
+  let height: Int
+  let displayWidth: Double?
+  let displayHeight: Double?
+  let alt: String?
+  let encrypted: Bool
+  let thumbhash: String?
+
+  init(
+    assetId: String,
+    transport: TodayImageTransport,
+    machineId: String? = nil,
+    mime: String,
+    bytes: Int,
+    width: Int,
+    height: Int,
+    displayWidth: Double? = nil,
+    displayHeight: Double? = nil,
+    alt: String? = nil,
+    encrypted: Bool = false,
+    thumbhash: String? = nil
+  ) {
+    self.assetId = assetId
+    self.transport = transport
+    self.machineId = machineId
+    self.mime = mime
+    self.bytes = bytes
+    self.width = max(1, width)
+    self.height = max(1, height)
+    self.displayWidth = displayWidth
+    self.displayHeight = displayHeight
+    self.alt = alt
+    self.encrypted = encrypted
+    self.thumbhash = thumbhash
+  }
+
+  init(_ wire: RuntimeContract.TodayImage) {
+    self.assetId = wire.assetId
+    self.transport = TodayImageTransport(rawValue: wire.transport.rawValue) ?? .cloud
+    self.machineId = wire.machineId
+    self.mime = wire.mime
+    self.bytes = wire.bytes
+    self.width = max(1, wire.width)
+    self.height = max(1, wire.height)
+    self.displayWidth = wire.displayWidth
+    self.displayHeight = wire.displayHeight
+    self.alt = wire.alt
+    self.encrypted = wire.encrypted
+    self.thumbhash = wire.thumbhash
+  }
+}
+
+struct TodayThumbHashBitmap: Equatable, Hashable, Sendable {
+  let width: Int
+  let height: Int
+  let rgba: Data
+}
+
+struct TodayImageDisplayBox: Equatable, Hashable, Sendable {
+  let width: Int
+  let height: Int
+  let fullHeight: Int
+  let cropped: Bool
+}
+
+struct TodayNodeLinkPayload: Equatable, Hashable, Sendable {
+  let lodyUrl: String
+  let webUrl: String?
+  let plainText: String
+  let markdown: String
+  let html: String
+  let label: String
+}
+
 enum TodaySyncStatus: String, Codable, Equatable, Hashable, Sendable {
   case idle
   case syncing
@@ -31,9 +122,22 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
   let hasChildren: Bool
   let descendantCount: Int
   let todo: TodayTodo?
+  let kind: TodayNodeKind
+  let lang: String?
+  let table: TodayTableData?
+  let image: TodayImageRef?
 
   var isEmptyLeaf: Bool {
-    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasChildren && todo == nil
+    kind == .text
+      && image == nil
+      && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !hasChildren
+      && todo == nil
+  }
+
+  /// Effective todo state: contract §1 specifies `todo` is ignored on code nodes.
+  var effectiveTodo: TodayTodo? {
+    kind == .code ? nil : todo
   }
 
   init(
@@ -45,7 +149,11 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
     collapsed: Bool,
     hasChildren: Bool,
     descendantCount: Int,
-    todo: TodayTodo?
+    todo: TodayTodo?,
+    kind: TodayNodeKind = .text,
+    lang: String? = nil,
+    table: TodayTableData? = nil,
+    image: TodayImageRef? = nil
   ) {
     self.id = id
     self.parentId = parentId
@@ -56,6 +164,10 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
     self.hasChildren = hasChildren
     self.descendantCount = descendantCount
     self.todo = todo
+    self.kind = kind
+    self.lang = lang
+    self.table = table
+    self.image = image
   }
 
   init(_ wire: RuntimeContract.TodayRow) {
@@ -68,6 +180,10 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
     self.hasChildren = wire.hasChildren
     self.descendantCount = wire.descendantCount
     self.todo = wire.todo.flatMap { TodayTodo(rawValue: $0.rawValue) }
+    self.kind = wire.kind.flatMap { TodayNodeKind(rawValue: $0.rawValue) } ?? .text
+    self.lang = wire.lang
+    self.table = wire.table.map(TodayTableData.init)
+    self.image = wire.image.map(TodayImageRef.init)
   }
 }
 
@@ -483,6 +599,9 @@ struct TodayService {
   var writeLocalSnapshot: @MainActor (_ snapshotBase64: String, _ accountUserId: String, _ workspaceId: String, _ ownerUserId: String, _ date: String, _ generation: Int) -> Void
   var listLocalDates: @MainActor (_ accountUserId: String, _ workspaceId: String, _ ownerUserId: String) async -> [String]
   var workspaceMode: @MainActor (_ workspaceId: String) -> WorkspaceContentMode
+  var resolveImage: @MainActor (_ workspaceId: String, _ userId: String, _ date: String, _ nodeId: String) async throws -> String = { _, _, _, _ in
+    throw DataRuntime.failure("unavailable", "Today image resolution is unavailable")
+  }
 
   static var live: TodayService { NativeHomeFixture.active ? TodayHomeFixture.shared.service : cloud }
 
@@ -556,6 +675,10 @@ struct TodayService {
     },
     workspaceMode: { workspaceId in
       WorkspaceModePins.shared.mode(workspaceId)
+    },
+    resolveImage: { workspaceId, userId, date, nodeId in
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
+      return try await runtime.todayResolveImage(userId: userId, date: date, nodeId: nodeId)
     }
   )
 }

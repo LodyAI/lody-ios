@@ -496,21 +496,21 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     tabsHost.show(next)
   }
 
-  /// Switches to the Today tab (or pinned/detail column on regular width) and optionally jumps to a member/date.
-  func openToday(ownerUserId: String? = nil, anchorDate: String? = nil) {
+  /// Switches to the Today tab (or pinned/detail column on regular width) and optionally jumps to a member/date/focus target.
+  func openToday(ownerUserId: String? = nil, anchorDate: String? = nil, focus: String? = nil) {
     if !compactTabsInstalled, todayPinned, !folded, detailHost.canFitPinnedColumn || panelOpen {
       if panelOpen { closePanel() }
       attachPinnedToday()
       syncPinnedToday(animated: true)
       detailHost.popTodayToRoot(animated: true)
-      today?.open(ownerUserId: ownerUserId, anchorDate: anchorDate)
+      today?.open(ownerUserId: ownerUserId, anchorDate: anchorDate, focus: focus)
       syncTodayPinState()
       updateBookSidebar()
       return
     }
     selectTab(.today)
     _ = tabPage(.today)
-    today?.open(ownerUserId: ownerUserId, anchorDate: anchorDate)
+    today?.open(ownerUserId: ownerUserId, anchorDate: anchorDate, focus: focus)
   }
 
   /// Pins or unpins Today beside the sidebar on regular-width iPad layouts, matching Web's

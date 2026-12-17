@@ -2,7 +2,7 @@ import Foundation
 
 public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
   case session(workspace: String?, session: String)
-  case today(workspace: String, userId: String, date: String)
+  case today(workspace: String, userId: String, date: String, focus: String? = nil)
   case share
   case page(String, [String: String])
   case e2eeInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?)
@@ -13,8 +13,8 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     switch self {
     case .session(let workspace, let session):
       return "AppLink.session(workspace: \(workspace ?? "nil"), session: \(session))"
-    case .today(let workspace, let userId, let date):
-      return "AppLink.today(workspace: \(workspace), userId: \(userId), date: \(date))"
+    case .today(let workspace, let userId, let date, let focus):
+      return "AppLink.today(workspace: \(workspace), userId: \(userId), date: \(date), focus: \(focus ?? "nil"))"
     case .share:
       return "AppLink.share"
     case .page(let id, _):
@@ -111,13 +111,15 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
       return .session(workspace: workspace, session: session)
     }
     if segments.count == 2, segments[0] == "share", UUID(uuidString: String(segments[1])) != nil { return .share }
-    let query = URLComponents(string: withoutFragment)?.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
-    if segments.count == 3, segments[0] == "today",
-       let userId = canonicalEncodedSegment(String(segments[1])),
-       let date = validTodayDate(String(segments[2])),
-       let rawWorkspace = query["workspace"], let workspace = segment(rawWorkspace) {
-      return .today(workspace: workspace, userId: userId, date: date)
+    if segments.count == 3, segments[0] == "today" {
+      guard rawFragment == nil else { return nil }
+      return parseCanonicalTodayLink(
+        withoutFragment,
+        encodedUser: String(segments[1]),
+        rawDate: String(segments[2])
+      )
     }
+    let query = URLComponents(string: withoutFragment)?.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
     if segments.count == 1, ["activity", "diagnostics", "debug"].contains(String(segments[0])) {
       return .page(String(segments[0]), query)
     }
@@ -241,11 +243,13 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     return stripped.count >= 8
   }
 
-  /// Parses `https://lody.ai/join/<token>#e2ee=...&s=...` and `https://lody.ai/<workspaceSlug>/sessions/<sessionId>`.
+  /// Parses `https://lody.ai/join/<token>#e2ee=...&s=...`, `https://lody.ai/<workspaceSlug>/sessions/<sessionId>`,
+  /// and `https://[*.]lody.ai/<workspaceSlug>/today?member=<user>&date=<YYYY-MM-DD>&workspace=<id>[&focus=<focus>]`.
   private static func parseWebURL(_ withoutFragment: String, rawFragment: String?) -> AppLink? {
     guard let components = URLComponents(string: withoutFragment),
           components.scheme?.lowercased() == "https",
-          components.host?.lowercased() == "lody.ai",
+          let host = components.host?.lowercased(),
+          isTrustedTodayWebHost(host),
           components.user == nil,
           components.password == nil,
           components.port == nil else { return nil }
@@ -257,6 +261,14 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
       trimmed.removeLast()
     }
     let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+    if segments.count == 2, segments[1] == "today" {
+      guard rawFragment == nil,
+            segment(String(segments[0])) != nil else { return nil }
+      return parseTodayWebQuery(components.queryItems)
+    }
+
+    guard host == "lody.ai" else { return nil }
+
     if segments.count == 2, segments[0].lowercased() == "join" {
       let token = String(segments[1])
       guard safeIdentifier(token) else { return nil }
@@ -321,6 +333,105 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
       }
     }
     return .session(workspace: workspaceId, session: tabSessionId ?? rawSession)
+  }
+
+  private static func isTrustedTodayWebHost(_ host: String) -> Bool {
+    if host == "lody.ai" { return true }
+    guard host.hasSuffix(".lody.ai") else { return false }
+    let prefix = host.dropLast(".lody.ai".count)
+    guard !prefix.isEmpty else { return false }
+    return prefix.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+      !label.isEmpty && label.allSatisfy { ch in
+        ch.isASCII && ((ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch == "-")
+      }
+    }
+  }
+
+  private static func parseTodayWebQuery(_ items: [URLQueryItem]?) -> AppLink? {
+    guard let items else { return nil }
+    var seen: Set<String> = []
+    var member: String?
+    var date: String?
+    var workspace: String?
+    var focus: String?
+    for item in items {
+      guard seen.insert(item.name).inserted, let value = item.value else { return nil }
+      switch item.name {
+      case "member":
+        guard !value.isEmpty else { return nil }
+        member = value
+      case "date":
+        guard let valid = validTodayDate(value) else { return nil }
+        date = valid
+      case "workspace":
+        guard safeIdentifier(value) else { return nil }
+        workspace = value
+      case "focus":
+        guard let valid = validTodayFocus(value) else { return nil }
+        focus = valid
+      default:
+        return nil
+      }
+    }
+    guard let workspace, let member, let date else { return nil }
+    return .today(workspace: workspace, userId: member, date: date, focus: focus)
+  }
+
+  /// Parses canonical `lody://today/<enc userId>/<YYYY-MM-DD>?workspace=<id>[&focus=<enc focus>]`.
+  private static func parseCanonicalTodayLink(
+    _ withoutFragment: String,
+    encodedUser: String,
+    rawDate: String
+  ) -> AppLink? {
+    guard let components = URLComponents(string: withoutFragment),
+          components.scheme?.lowercased() == "lody",
+          components.host?.lowercased() == "today",
+          components.user == nil,
+          components.password == nil,
+          components.port == nil,
+          components.fragment == nil,
+          let userId = canonicalEncodedSegment(encodedUser),
+          let date = validTodayDate(rawDate),
+          let rawQuery = components.percentEncodedQuery,
+          !rawQuery.isEmpty else { return nil }
+
+    var workspace: String?
+    var focus: String?
+    var seen: Set<String> = []
+    for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: false) {
+      let rawPair = String(pair)
+      guard let eq = rawPair.firstIndex(of: "=") else { return nil }
+      let key = String(rawPair[..<eq])
+      let rawValue = String(rawPair[rawPair.index(after: eq)...])
+      guard seen.insert(key).inserted else { return nil }
+      switch key {
+      case "workspace":
+        guard safeIdentifier(rawValue) else { return nil }
+        workspace = rawValue
+      case "focus":
+        guard let decoded = rawValue.removingPercentEncoding,
+              encodeURIComponent(decoded) == rawValue,
+              let valid = validTodayFocus(decoded) else { return nil }
+        focus = valid
+      default:
+        return nil
+      }
+    }
+    guard let workspace else { return nil }
+    return .today(workspace: workspace, userId: userId, date: date, focus: focus)
+  }
+
+  /// Validates a Today focus target: `"day"` or a Loro TreeID (`<counter>@<peer>`).
+  public static func validTodayFocus(_ raw: String) -> String? {
+    if raw == "day" { return raw }
+    guard let at = raw.firstIndex(of: "@") else { return nil }
+    let counter = raw[..<at]
+    let peer = raw[raw.index(after: at)...]
+    guard !counter.isEmpty, !peer.isEmpty,
+          !peer.contains("@"),
+          counter.allSatisfy({ $0.isASCII && $0.isNumber }),
+          peer.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+    return raw
   }
 
   public static func validTodayDate(_ raw: String) -> String? {

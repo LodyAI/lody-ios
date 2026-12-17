@@ -61,7 +61,7 @@ final class TodayTabController: UIViewController {
 
   private var activeScope: (userId: String, workspaceId: String)?
   private var stream: TodayStreamController?
-  private var pendingTarget: (ownerUserId: String?, anchorDate: String?)?
+  private var pendingTarget: (ownerUserId: String?, anchorDate: String?, focus: String?)?
   private var observers: [NSObjectProtocol] = []
   private var scrollObserver: NSObjectProtocol?
 
@@ -110,9 +110,9 @@ final class TodayTabController: UIViewController {
     }
   }
 
-  /// Navigates Today to a specific member and/or date (used by `lody://today` deep links and add-to-Today).
-  func open(ownerUserId: String? = nil, anchorDate: String? = nil) {
-    pendingTarget = (ownerUserId, anchorDate)
+  /// Navigates Today to a specific member, date, and optional focus target (`"day"` or TreeID).
+  func open(ownerUserId: String? = nil, anchorDate: String? = nil, focus: String? = nil) {
+    pendingTarget = (ownerUserId, anchorDate, focus)
     if isViewLoaded {
       reconcile()
     }
@@ -156,7 +156,10 @@ final class TodayTabController: UIViewController {
       source: source,
       service: service
     )
-    let child = TodayStreamController(store: store)
+    let child = TodayStreamController(
+      store: store,
+      initialFocus: target?.focus.map { (date: anchor, focus: $0) }
+    )
     child.pinState = pinState
     activeScope = (state.userId, state.workspaceId)
     stream = child
@@ -191,6 +194,10 @@ final class TodayTabController: UIViewController {
     }
     if let date = target.anchorDate, date != stream.store.anchorDate {
       stream.store.jumpToDate(date)
+    }
+    if let focus = target.focus {
+      let targetDate = target.anchorDate ?? stream.store.anchorDate
+      stream.openFocusTarget(date: targetDate, focus: focus)
     }
   }
 

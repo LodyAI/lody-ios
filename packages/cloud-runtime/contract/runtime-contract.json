@@ -498,6 +498,11 @@
       "result": "TodayPageSnapshotPayload",
       "timeoutMs": 30000
     },
+    "todayResolveImage": {
+      "params": "TodayResolveImageParams",
+      "result": "TodayResolveImageResult",
+      "timeoutMs": 30000
+    },
     "turnDiff": {
       "params": "TurnDiffParams",
       "result": "DiffResult",
@@ -8260,6 +8265,45 @@
       },
       "required": ["workspaceId", "userId", "date", "rootId"]
     },
+    "TodayImage": {
+      "type": "object",
+      "properties": {
+        "assetId": { "type": "string", "minLength": 1 },
+        "transport": { "$ref": "TodayImageTransport" },
+        "machineId": { "type": "string" },
+        "mime": { "type": "string", "minLength": 1 },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "width": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "height": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "displayWidth": { "type": "number", "exclusiveMinimum": 0 },
+        "displayHeight": { "type": "number", "exclusiveMinimum": 0 },
+        "alt": { "type": "string" },
+        "encrypted": { "type": "boolean" },
+        "thumbhash": { "type": "string" }
+      },
+      "required": [
+        "assetId",
+        "transport",
+        "mime",
+        "bytes",
+        "width",
+        "height",
+        "encrypted"
+      ]
+    },
+    "TodayImageTransport": { "type": "string", "enum": ["cloud", "local"] },
     "TodayListDatesParams": {
       "type": "object",
       "properties": {
@@ -8293,6 +8337,7 @@
       },
       "required": ["start", "kind", "id"]
     },
+    "TodayNodeKind": { "type": "string", "enum": ["text", "code", "table"] },
     "TodayOpenPageParams": {
       "type": "object",
       "properties": {
@@ -8338,6 +8383,21 @@
       "type": "string",
       "enum": ["page-start", "page-end", "after", "text"]
     },
+    "TodayResolveImageParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "nodeId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["workspaceId", "userId", "date", "nodeId"]
+    },
+    "TodayResolveImageResult": {
+      "type": "object",
+      "properties": { "path": { "type": "string", "minLength": 1 } },
+      "required": ["path"]
+    },
     "TodayRow": {
       "type": "object",
       "properties": {
@@ -8357,7 +8417,11 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
-        "todo": { "$ref": "TodayTodoState" }
+        "todo": { "$ref": "TodayTodoState" },
+        "kind": { "$ref": "TodayNodeKind" },
+        "lang": { "type": "string" },
+        "table": { "$ref": "TodayTable" },
+        "image": { "$ref": "TodayImage" }
       },
       "required": [
         "id",
@@ -8412,6 +8476,27 @@
     "TodaySyncState": {
       "type": "string",
       "enum": ["idle", "syncing", "live", "offline"]
+    },
+    "TodayTable": {
+      "type": "object",
+      "properties": {
+        "header": { "type": "array", "items": { "type": "string" } },
+        "align": {
+          "type": "array",
+          "items": {
+            "anyOf": [{ "$ref": "TodayTableAlign" }, { "type": "null" }]
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "required": ["header", "align", "rows"]
+    },
+    "TodayTableAlign": {
+      "type": "string",
+      "enum": ["left", "center", "right"]
     },
     "TodayTodoState": { "type": "string", "enum": ["todo", "done"] },
     "TurnDiffParams": {
