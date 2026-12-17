@@ -388,6 +388,8 @@ final class ChatQuoteViewerController: UIViewController {
 /// Keep transient quote-jump highlights independent of full search and Markdown highlighting.
 @MainActor enum ChatQuoteHighlightLayer {
   static let name = "lody-quote-highlight"
+  /// Weak registry of active highlight layers. `count` is a conservative upper bound (zeroed weak
+  /// slots are pruned on a miss in `clear(from:)`), guaranteeing the empty fast-path is sound.
   private static var activeLayers = NSHashTable<CALayer>.weakObjects()
 
   static func register(_ layer: CALayer) {

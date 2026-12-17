@@ -1013,35 +1013,46 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var onDraftChange: ((String) -> Void)?
   var onHeightChange: ((CGFloat) -> Void)?
   private var lastReportedHeight: CGFloat?
-  private struct CollapsedMarkRenderKey: Equatable {
+  private struct AgentMarkKey: Hashable {
     let asset: String
+    let sideTenths: Int
     let style: UIUserInterfaceStyle
     let contrast: UIAccessibilityContrast
-    let enabled: Bool
-    let movingMark: Bool
-    let label: String?
   }
-  private struct ComposerOptionsRenderKey: Equatable {
-    let options: ChatComposerOptions
-    let cardStyle: Bool
-    let enabled: Bool
-    let hasRunConfig: Bool
-    let movingMark: Bool
-    let style: UIUserInterfaceStyle
-    let contrast: UIAccessibilityContrast
-    let contentSize: UIContentSizeCategory
-    let width: Int
-  }
+  /// Render-key memos for composer buttons. Invariant: every input that affects button content,
+  /// truncation/role-face width, or accessibility labels MUST be part of the corresponding key.
+  private struct ComposerMemoState {
+    struct CollapsedMarkKey: Equatable {
+      let asset: String
+      let style: UIUserInterfaceStyle
+      let contrast: UIAccessibilityContrast
+      let enabled: Bool
+      let label: String?
+    }
+    struct OptionsKey: Equatable {
+      let options: ChatComposerOptions
+      let cardStyle: Bool
+      let enabled: Bool
+      let hasRunConfig: Bool
+      let style: UIUserInterfaceStyle
+      let contrast: UIAccessibilityContrast
+      let contentSize: UIContentSizeCategory
+      let inputWidth: Int
+      let usageWidth: Int
+      let warningWidth: Int
+    }
 #if !LODY_SHARE_EXTENSION
-  private struct UsageRenderKey: Equatable {
-    let usage: ChatSessionUsage?
-    let style: UIUserInterfaceStyle
-    let contrast: UIAccessibilityContrast
-  }
-  private var lastUsageKey: UsageRenderKey?
+    struct UsageKey: Equatable {
+      let usage: ChatSessionUsage?
+      let style: UIUserInterfaceStyle
+      let contrast: UIAccessibilityContrast
+    }
+    var usage = RenderMemo<UsageKey>()
 #endif
-  private var lastCollapsedMarkKey: CollapsedMarkRenderKey?
-  private var lastComposerOptionsKey: ComposerOptionsRenderKey?
+    var collapsedMark = RenderMemo<CollapsedMarkKey>()
+    var options = RenderMemo<OptionsKey>()
+  }
+  private var memo = ComposerMemoState()
   var displayError: String? { didSet { updateComposer() } }
   private var measuredWidth: CGFloat = 0
   /// Web's mobile composer card instead of the glass pill / keyboard sheet: always shows its
@@ -2386,7 +2397,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 #if !LODY_SHARE_EXTENSION
     renderUsage()
 #endif
-    renderCollapsedMark()
+    updateComposerOptions()
     let showsMark = showsCollapsedMark(expanded: expanded)
     var trailingInset: CGFloat = 46 + usageWidth.constant + warningWidth.constant
     if showsMark { trailingInset += collapsedMarkWidth }
@@ -2461,7 +2472,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       }
     }
     if !expanded { input.contentOffset = .zero }
-    updateComposerOptions()
     inlineTotalHeight = chrome + inlineHeight
     let totalHeight = chrome + inputHeight.constant
     if lastReportedHeight != totalHeight {
@@ -2524,16 +2534,20 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     !expanded && composerOptions.agentAsset != nil
   }
 
-  private static var agentMarkCache: [String: UIImage] = [:]
+  private static var agentMarkCache = BoundedCache<AgentMarkKey, UIImage>(limit: 64)
 
   private static func cachedAgentMark(asset: String, side: CGFloat, traits: UITraitCollection) -> UIImage? {
-    let key = "\(asset)|\(Int((side * 10).rounded()))|\(traits.userInterfaceStyle.rawValue)|\(traits.accessibilityContrast.rawValue)"
+    let key = AgentMarkKey(
+      asset: asset,
+      sideTenths: Int((side * 10).rounded()),
+      style: traits.userInterfaceStyle,
+      contrast: traits.accessibilityContrast
+    )
     if let cached = agentMarkCache[key] { return cached }
     guard let mark = UIImage(named: asset, in: .main, compatibleWith: traits) else { return nil }
     let rendered = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
       mark.withTintColor(.label.resolvedColor(with: traits)).draw(in: CGRect(x: 0, y: 0, width: side, height: side))
     }.withRenderingMode(.alwaysOriginal)
-    if agentMarkCache.count >= 64 { agentMarkCache.removeAll(keepingCapacity: true) }
     agentMarkCache[key] = rendered
     return rendered
   }
@@ -2541,29 +2555,31 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   /// The collapsed face of the run-config chip: the agent mark alone, tinted like text.
   private func renderCollapsedMark() {
     guard let asset = composerOptions.agentAsset else {
-      lastCollapsedMarkKey = nil
+      memo.collapsedMark.reset()
       return
     }
-    let key = CollapsedMarkRenderKey(
+    let key = ComposerMemoState.CollapsedMarkKey(
       asset: asset,
       style: traitCollection.userInterfaceStyle,
       contrast: traitCollection.accessibilityContrast,
       enabled: modelButton.isEnabled,
-      movingMark: movingAgentMark != nil,
       label: modelButton.accessibilityLabel
     )
-    guard lastCollapsedMarkKey != key else { return }
-    guard let mark = Self.cachedAgentMark(asset: asset, side: 20, traits: traitCollection) else { return }
-    lastCollapsedMarkKey = key
-    var configuration = UIButton.Configuration.plain()
-    configuration.image = mark
-    // The 44 pt target keeps its width but leans its padding leading, so the mark sits close
-    // to the context ring and Send.
-    configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 6)
-    collapsedMark.configuration = configuration
+    if memo.collapsedMark.shouldUpdate(key) {
+      guard let mark = Self.cachedAgentMark(asset: asset, side: 20, traits: traitCollection) else {
+        memo.collapsedMark.reset()
+        return
+      }
+      var configuration = UIButton.Configuration.plain()
+      configuration.image = mark
+      // The 44 pt target keeps its width but leans its padding leading, so the mark sits close
+      // to the context ring and Send.
+      configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 6)
+      collapsedMark.configuration = configuration
+      collapsedMark.isEnabled = modelButton.isEnabled
+      collapsedMark.accessibilityLabel = modelButton.accessibilityLabel
+    }
     collapsedMark.imageView?.alpha = movingAgentMark == nil ? 1 : 0
-    collapsedMark.isEnabled = modelButton.isEnabled
-    collapsedMark.accessibilityLabel = modelButton.accessibilityLabel
   }
 
   @objc private func openFromCollapsedMark() {
@@ -2589,103 +2605,99 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     permissionButton.isEnabled = enabled
     modelButton.isHidden = !composerExpanded || (composerOptions.models.isEmpty && !hasRunConfig)
     modelButton.isEnabled = enabled
-    let optionsKey = ComposerOptionsRenderKey(
+    let optionsKey = ComposerMemoState.OptionsKey(
       options: composerOptions,
       cardStyle: cardStyle,
       enabled: enabled,
       hasRunConfig: hasRunConfig,
-      movingMark: movingAgentMark != nil,
       style: traitCollection.userInterfaceStyle,
       contrast: traitCollection.accessibilityContrast,
       contentSize: traitCollection.preferredContentSizeCategory,
-      width: Int(bounds.width.rounded())
+      inputWidth: Int(input.bounds.width.rounded()),
+      usageWidth: Int(usageWidth.constant.rounded()),
+      warningWidth: Int(warningWidth.constant.rounded())
     )
-    if lastComposerOptionsKey == optionsKey {
-      optionsPopover?.render(composerOptions)
-      if !modelButton.isEnabled { optionsPopover?.dismiss(animated: true) }
-      renderCollapsedMark()
-      return
-    }
-    lastComposerOptionsKey = optionsKey
-    if !cardStyle && !permissions.isEmpty {
-      permissionButton.accessibilityValue = permissions.first { $0.id == composerOptions.permissionId }?.title
-        ?? String(localized: "create.runConfig.notSet", bundle: .lody)
-      permissionButton.menu = UIMenu(title: String(localized: "model.tab.permission", bundle: .lody), children: permissions.map { option in
-        UIAction(title: option.title, subtitle: option.description, state: option.id == composerOptions.permissionId ? .on : .off) { [weak self] _ in
-          guard let self, self.permissionButton.isEnabled,
-            self.composerOptions.permissions?.contains(where: { $0.id == option.id }) == true else { return }
-          self.composerOptions.permissionId = option.id
-          self.updateComposerOptions()
-          // Emit only the changed field so inherited model/effort are never overwritten or cleared.
-          self.onComposerOptionChange?(["permissionId": option.id])
+    if memo.options.shouldUpdate(optionsKey) {
+      if !cardStyle && !permissions.isEmpty {
+        permissionButton.accessibilityValue = permissions.first { $0.id == composerOptions.permissionId }?.title
+          ?? String(localized: "create.runConfig.notSet", bundle: .lody)
+        permissionButton.menu = UIMenu(title: String(localized: "model.tab.permission", bundle: .lody), children: permissions.map { option in
+          UIAction(title: option.title, subtitle: option.description, state: option.id == composerOptions.permissionId ? .on : .off) { [weak self] _ in
+            guard let self, self.permissionButton.isEnabled,
+              self.composerOptions.permissions?.contains(where: { $0.id == option.id }) == true else { return }
+            self.composerOptions.permissionId = option.id
+            self.updateComposerOptions()
+            // Emit only the changed field so inherited model/effort are never overwritten or cleared.
+            self.onComposerOptionChange?(["permissionId": option.id])
+          }
+        })
+      } else if permissionButton.menu != nil {
+        permissionButton.menu = nil
+      }
+      // Web's run-config chip: assistant mark, model · effort, and a fast bolt, in one line.
+      let font = LodyTextStyle.subhead.uiFont
+      let dot = NSAttributedString(string: "  ·  ", attributes: [.foregroundColor: UIColor.tertiaryLabel])
+      let title = NSMutableAttributedString(string: composerOptions.modelTitle, attributes: [.foregroundColor: UIColor.label])
+      if let effortLabel = composerOptions.chipEffortTitle {
+        title.append(dot)
+        title.append(NSAttributedString(string: effortLabel, attributes: [.foregroundColor: UIColor.label]))
+      }
+      var summary = title.string
+      if cardStyle, let mode = composerOptions.permissions?.first(where: { $0.id == composerOptions.permissionId }) {
+        summary += " · " + mode.title
+        let icon: LodyIcon?
+        var tint = LodyUIColor.textSecondary
+        switch mode.id {
+        case "agent", "default": icon = .permissionDefault
+        case "read-only": icon = .eye
+        case "acceptEdits": icon = .edit
+        case "plan": icon = .permissionPlan
+        case "agent-full-access", "danger-full-access", "dontAsk", "bypassPermissions", "yolo", "always-approve":
+          icon = .permissionWarning
+          tint = LodyUIColor.warningDefault
+        case "auto", "agent-auto-review":
+          icon = nil
+          title.append(dot)
+          title.append(NSAttributedString(string: "Auto", attributes: [.foregroundColor: tint]))
+        default: icon = nil
         }
-      })
-    } else if permissionButton.menu != nil {
-      permissionButton.menu = nil
-    }
-    // Web's run-config chip: assistant mark, model · effort, and a fast bolt, in one line.
-    let font = LodyTextStyle.subhead.uiFont
-    let dot = NSAttributedString(string: "  ·  ", attributes: [.foregroundColor: UIColor.tertiaryLabel])
-    let title = NSMutableAttributedString(string: composerOptions.modelTitle, attributes: [.foregroundColor: UIColor.label])
-    if let effortLabel = composerOptions.chipEffortTitle {
-      title.append(dot)
-      title.append(NSAttributedString(string: effortLabel, attributes: [.foregroundColor: UIColor.label]))
-    }
-    var summary = title.string
-    if cardStyle, let mode = composerOptions.permissions?.first(where: { $0.id == composerOptions.permissionId }) {
-      summary += " · " + mode.title
-      let icon: LodyIcon?
-      var tint = LodyUIColor.textSecondary
-      switch mode.id {
-      case "agent", "default": icon = .permissionDefault
-      case "read-only": icon = .eye
-      case "acceptEdits": icon = .edit
-      case "plan": icon = .permissionPlan
-      case "agent-full-access", "danger-full-access", "dontAsk", "bypassPermissions", "yolo", "always-approve":
-        icon = .permissionWarning
-        tint = LodyUIColor.warningDefault
-      case "auto", "agent-auto-review":
-        icon = nil
-        title.append(dot)
-        title.append(NSAttributedString(string: "Auto", attributes: [.foregroundColor: tint]))
-      default: icon = nil
+        if let icon {
+          let mark = NSTextAttachment()
+          mark.image = icon.uiImage?.withTintColor(tint, renderingMode: .alwaysOriginal)
+          mark.bounds = CGRect(x: 0, y: font.descender, width: font.lineHeight, height: font.lineHeight)
+          title.append(dot)
+          title.append(NSAttributedString(attachment: mark))
+        }
       }
-      if let icon {
-        let mark = NSTextAttachment()
-        mark.image = icon.uiImage?.withTintColor(tint, renderingMode: .alwaysOriginal)
-        mark.bounds = CGRect(x: 0, y: font.descender, width: font.lineHeight, height: font.lineHeight)
+      if composerOptions.fast == true {
+        let symbol = NSTextAttachment()
+        symbol.image = UIImage(systemName: "bolt", withConfiguration: UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .medium))?
+          .withTintColor(.lodyAccent, renderingMode: .alwaysOriginal)
         title.append(dot)
-        title.append(NSAttributedString(attachment: mark))
+        title.append(NSAttributedString(attachment: symbol))
       }
-    }
-    if composerOptions.fast == true {
-      let symbol = NSTextAttachment()
-      symbol.image = UIImage(systemName: "bolt", withConfiguration: UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .medium))?
-        .withTintColor(.lodyAccent, renderingMode: .alwaysOriginal)
-      title.append(dot)
-      title.append(NSAttributedString(attachment: symbol))
-    }
-    var agentImage: UIImage?
-    if let emoji = composerOptions.roleEmoji, !emoji.isEmpty {
-      // An Agent Role leads with its emoji instead of the assistant's mark (web's Role face).
+      var agentImage: UIImage?
+      if let emoji = composerOptions.roleEmoji, !emoji.isEmpty {
+        // An Agent Role leads with its emoji instead of the assistant's mark (web's Role face).
+        title.addAttribute(.font, value: font, range: NSRange(location: 0, length: title.length))
+        title.setAttributedString(roleFace(emoji: emoji, name: composerOptions.roleName ?? "", rest: title, font: font))
+        summary = [composerOptions.roleName ?? "", summary].filter { !$0.isEmpty }.joined(separator: " · ")
+      } else if let asset = composerOptions.agentAsset {
+        agentImage = Self.cachedAgentMark(asset: asset, side: font.lineHeight, traits: traitCollection)
+      }
       title.addAttribute(.font, value: font, range: NSRange(location: 0, length: title.length))
-      title.setAttributedString(roleFace(emoji: emoji, name: composerOptions.roleName ?? "", rest: title, font: font))
-      summary = [composerOptions.roleName ?? "", summary].filter { !$0.isEmpty }.joined(separator: " · ")
-    } else if let asset = composerOptions.agentAsset {
-      agentImage = Self.cachedAgentMark(asset: asset, side: font.lineHeight, traits: traitCollection)
+      var configuration = UIButton.Configuration.plain()
+      configuration.attributedTitle = AttributedString(title)
+      configuration.image = agentImage
+      configuration.imagePadding = 8
+      configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+      configuration.baseForegroundColor = .label
+      configuration.titleLineBreakMode = .byTruncatingTail
+      modelButton.configuration = configuration
+      modelButton.accessibilityLabel = String.localizedStringWithFormat(String(localized: "native.chat.composer.modelButton", bundle: .lody), String(describing: summary))
+      modelButton.accessibilityValue = composerOptions.fast == true ? String(localized: "native.chat.composer.fast", bundle: .lody) + ": " + String(localized: "native.chat.composer.fastOn", bundle: .lody) : nil
     }
-    title.addAttribute(.font, value: font, range: NSRange(location: 0, length: title.length))
-    var configuration = UIButton.Configuration.plain()
-    configuration.attributedTitle = AttributedString(title)
-    configuration.image = agentImage
-    configuration.imagePadding = 8
-    configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
-    configuration.baseForegroundColor = .label
-    configuration.titleLineBreakMode = .byTruncatingTail
-    modelButton.configuration = configuration
     modelButton.imageView?.alpha = movingAgentMark == nil ? 1 : 0
-    modelButton.accessibilityLabel = String.localizedStringWithFormat(String(localized: "native.chat.composer.modelButton", bundle: .lody), String(describing: summary))
-    modelButton.accessibilityValue = composerOptions.fast == true ? String(localized: "native.chat.composer.fast", bundle: .lody) + ": " + String(localized: "native.chat.composer.fastOn", bundle: .lody) : nil
     optionsPopover?.render(composerOptions)
     if !modelButton.isEnabled { optionsPopover?.dismiss(animated: true) }
     renderCollapsedMark()
@@ -2715,13 +2727,12 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private func renderUsage() {
     let usage = state.usage
     if let panel = usagePanel, panel.usage != usage { panel.dismiss(animated: false) }
-    let key = UsageRenderKey(
+    let key = ComposerMemoState.UsageKey(
       usage: usage,
       style: traitCollection.userInterfaceStyle,
       contrast: traitCollection.accessibilityContrast
     )
-    guard lastUsageKey != key else { return }
-    lastUsageKey = key
+    guard memo.usage.shouldUpdate(key) else { return }
     let visible = usage?.visible == true
     usageButton.isHidden = !visible
     usageWidth.constant = 0

@@ -140,21 +140,6 @@ enum MarkdownInlineMedia {
     view is InlineMediaImageView || view is InlineMediaVideoView
   }
 
-  static func resize(_ label: TextLabelView, width: CGFloat) {
-    guard width > 0, label.preferredMaxLayoutWidth != width else { return }
-    var hasMedia = false
-    let text = label.attributedText
-    text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { value, _, _ in
-      if let attachment = value as? TextLabel.Attachment,
-         attachment.view is InlineMediaImageView || attachment.view is InlineMediaVideoView {
-        hasMedia = true
-      }
-    }
-    guard hasMedia else { return }
-    label.preferredMaxLayoutWidth = width
-    label.reloadTextLayout()
-  }
-
   static func actions(
     in blocks: [MarkdownBlockNode],
     onOpenFile: @escaping (String) -> Void
@@ -172,11 +157,15 @@ enum MarkdownInlineMedia {
     return result
   }
 
-  fileprivate static func availableWidth(for attachment: TextLabel.Attachment, in label: TextLabelView?, fallback: CGFloat) -> CGFloat {
+}
+
+@MainActor
+extension TextLabel.Attachment {
+  func availableWidth(in label: TextLabelView?, fallback: CGFloat) -> CGFloat {
     var indent: CGFloat = 0
     if let text = label?.attributedText {
       text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-        guard let candidate = value as? TextLabel.Attachment, candidate === attachment,
+        guard let candidate = value as? TextLabel.Attachment, candidate === self,
               let style = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle else { return }
         indent = max(style.headIndent, style.firstLineHeadIndent) + max(0, -style.tailIndent)
       }
@@ -230,7 +219,7 @@ private final class InlineImageAttachment: TextLabel.Attachment {
 
   override var size: CGSize {
     get {
-      let available = MarkdownInlineMedia.availableWidth(for: self, in: label, fallback: 300)
+      let available = availableWidth(in: label, fallback: 300)
       let maxWidth = min(available, 360)
       guard let naturalSize, naturalSize.width > 0, naturalSize.height > 0 else {
         return CGSize(width: min(maxWidth, 300), height: 180)
@@ -530,7 +519,7 @@ private final class InlineVideoAttachment: TextLabel.Attachment {
 
   override var size: CGSize {
     get {
-      let available = MarkdownInlineMedia.availableWidth(for: self, in: label, fallback: 300)
+      let available = availableWidth(in: label, fallback: 300)
       let width = min(available, 320)
       return CGSize(width: ceil(width), height: 176)
     }

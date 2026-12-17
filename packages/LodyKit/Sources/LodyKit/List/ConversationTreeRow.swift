@@ -11,8 +11,17 @@ final class ConversationTreeRow: UIView {
   let statusLabel = UILabel()
   let agentView = UIImageView()
   let glyph = LodyStatusGlyphView(kind: .none)
+  private struct RailSignature: Equatable {
+    let boundsHeight: CGFloat
+    let depth: Int
+    let continues: Bool
+    let ancestorRails: [Int]
+    let mid: CGFloat
+  }
+
   private let branch = CAShapeLayer()
   private var working: LodyWorkingGridView?
+  private var lastRailSignature: RailSignature?
   var depth = 0
   var continues = false
   var ancestorRails: [Int] = []
@@ -38,9 +47,20 @@ final class ConversationTreeRow: UIView {
     detailLabel.textColor = LodyUIColor.textSecondary
     statusLabel.textColor = LodyUIColor.textTertiary
     for label in [titleLabel, detailLabel, statusLabel] { label.numberOfLines = 1 }
-    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast, .preferredContentSizeCategory]) { (view: ConversationTreeRow, _) in view.setNeedsLayout() }
+    applyAppearance()
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast, .preferredContentSizeCategory]) { (view: ConversationTreeRow, _) in
+      view.applyAppearance()
+      view.setNeedsLayout()
+    }
   }
   required init?(coder: NSCoder) { fatalError() }
+
+  private func applyAppearance() {
+    titleLabel.font = LodyDesign.font(.callout, size: 16, compatibleWith: traitCollection)
+    detailLabel.font = LodyDesign.font(.footnote, size: 12, compatibleWith: traitCollection)
+    statusLabel.font = detailLabel.font
+    branch.strokeColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
+  }
 
   func setAgent(cliType: String?, agentType: String?) {
     switch LodyAgentIcon.mark(cliType: cliType, agentType: agentType) {
@@ -58,9 +78,6 @@ final class ConversationTreeRow: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    titleLabel.font = LodyDesign.font(.callout, size: 16, compatibleWith: traitCollection)
-    detailLabel.font = LodyDesign.font(.footnote, size: 12, compatibleWith: traitCollection)
-    statusLabel.font = detailLabel.font
     let step: CGFloat = 24
     let indent = CGFloat(depth) * step + padding
     selectionBackground.isHidden = !isCurrent
@@ -78,17 +95,20 @@ final class ConversationTreeRow: UIView {
     glyph.frame = CGRect(x: trailing - glyphWidth, y: mid - 8, width: glyphWidth, height: 16)
     glyph.isHidden = glyph.kind == .live
     if glyph.kind == .live {
-      if working == nil {
-        let grid = LodyWorkingGridView(frame: .zero)
+      let grid: LodyWorkingGridView
+      if let existing = working {
+        grid = existing
+      } else {
+        grid = LodyWorkingGridView(frame: .zero)
         grid.update(color: LodyUIColor.accentDefault)
         grid.isUserInteractionEnabled = false
         addSubview(grid)
         working = grid
       }
-      working?.frame = glyph.frame
+      grid.isHidden = false
+      grid.frame = glyph.frame
     } else {
-      working?.removeFromSuperview()
-      working = nil
+      working?.isHidden = true
     }
     let statusWidth = min(bounds.width * 0.27, ceil(statusLabel.sizeThatFits(bounds.size).width))
     statusLabel.frame = CGRect(x: glyph.frame.minX - (glyphWidth > 0 ? LodySpacing.xs : 0) - statusWidth, y: top, width: statusWidth, height: titleHeight)
@@ -96,19 +116,22 @@ final class ConversationTreeRow: UIView {
     agentView.isHidden = !showsAgent
     agentView.frame = CGRect(x: indent, y: mid - 8, width: 16, height: 16)
     detailLabel.frame = CGRect(x: textX, y: top + titleHeight + LodySpacing.xs, width: max(0, trailing - textX), height: hasDetail ? ceil(detailLabel.font.lineHeight) : 0)
-    let path = UIBezierPath()
-    for level in ancestorRails {
-      let x = CGFloat(level) * step + 6
-      path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: bounds.height))
+    let railSig = RailSignature(boundsHeight: bounds.height, depth: depth, continues: continues, ancestorRails: ancestorRails, mid: mid)
+    if lastRailSignature != railSig {
+      lastRailSignature = railSig
+      let path = UIBezierPath()
+      for level in ancestorRails {
+        let x = CGFloat(level) * step + 6
+        path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: bounds.height))
+      }
+      if depth > 0 {
+        let x = indent - padding - step + 6
+        let fork = max(0, mid - LodySpacing.md)
+        path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: fork))
+        path.addCurve(to: CGPoint(x: indent - padding - LodySpacing.xs, y: mid), controlPoint1: CGPoint(x: x, y: mid - LodyRadius.sm), controlPoint2: CGPoint(x: x + LodySpacing.xs, y: mid))
+        if continues { path.move(to: CGPoint(x: x, y: fork)); path.addLine(to: CGPoint(x: x, y: bounds.height)) }
+      }
+      branch.path = path.cgPath
     }
-    if depth > 0 {
-      let x = indent - padding - step + 6
-      let fork = max(0, mid - LodySpacing.md)
-      path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: fork))
-      path.addCurve(to: CGPoint(x: indent - padding - LodySpacing.xs, y: mid), controlPoint1: CGPoint(x: x, y: mid - LodyRadius.sm), controlPoint2: CGPoint(x: x + LodySpacing.xs, y: mid))
-      if continues { path.move(to: CGPoint(x: x, y: fork)); path.addLine(to: CGPoint(x: x, y: bounds.height)) }
-    }
-    branch.path = path.cgPath
-    branch.strokeColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
   }
 }

@@ -97,11 +97,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
     if icon.frame != nextIconFrame {
       icon.frame = nextIconFrame
     }
-    if markdown.trackedScrollView == nil {
-      var view: UIView? = superview
-      while let current = view, !(current is UIScrollView) { view = current.superview }
-      markdown.trackedScrollView = view as? UIScrollView
-    }
+    markdown.bindTrackedScrollViewIfNeeded(from: superview)
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -155,15 +151,34 @@ final class ChatTableSelectionDelegate: TextSelectionGroupDelegate {
   }
 }
 
+@MainActor
+private protocol ChatSelectableMarkdownCell: UICollectionViewCell {
+  var row: ChatRow? { get }
+  var selectionLabels: [TextLabelView] { get }
+  var codeSelectionLabels: [TextLabelView] { get }
+  var tableSelectionGroups: [TextSelectionGroup] { get }
+  var bridgesAdjacentMarkdownSelection: Bool { get }
+  func clearSelection()
+  func setMarkdownDisplayActive(_ active: Bool)
+}
+
+extension ChatMarkdownCell: ChatSelectableMarkdownCell {
+  var bridgesAdjacentMarkdownSelection: Bool { true }
+  func setMarkdownDisplayActive(_ active: Bool) { setDisplayActive(active) }
+}
+
+extension ChatPlanCell: ChatSelectableMarkdownCell {
+  var bridgesAdjacentMarkdownSelection: Bool { false }
+  func setMarkdownDisplayActive(_ active: Bool) {}
+}
+
 // Only adjacent rendered Markdown rows share a group. Do not silently copy past
 // user bubbles, tools, or unloaded history. Table cells keep their own group
 // (for Copy as Markdown and horizontal drag-scroll), proxied here to add Quote.
 extension LodyChatView: TextSelectionGroupDelegate {
   func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-    if let markdownCell = cell as? ChatMarkdownCell {
-      markdownCell.setDisplayActive(true)
-      markdownSelectionsDirty = true
-    } else if cell is ChatPlanCell {
+    if let selectable = cell as? any ChatSelectableMarkdownCell {
+      selectable.setMarkdownDisplayActive(true)
       markdownSelectionsDirty = true
     } else if let chatCell = cell as? ChatCell {
       if let id = dataSource.itemIdentifier(for: indexPath), let row = rows[id], row.kind == "duration", chatCell.row?.text != row.text {
@@ -175,12 +190,9 @@ extension LodyChatView: TextSelectionGroupDelegate {
 
   func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     if !collectionView.visibleCells.contains(where: { $0 === cell }) {
-      if let markdownCell = cell as? ChatMarkdownCell {
-        markdownCell.clearSelection()
-        markdownCell.setDisplayActive(false)
-        markdownSelectionsDirty = true
-      } else if let planCell = cell as? ChatPlanCell {
-        planCell.clearSelection()
+      if let selectable = cell as? any ChatSelectableMarkdownCell {
+        selectable.clearSelection()
+        selectable.setMarkdownDisplayActive(false)
         markdownSelectionsDirty = true
       } else {
         (cell as? ChatCell)?.setDisplayActive(false)
@@ -197,28 +209,24 @@ extension LodyChatView: TextSelectionGroupDelegate {
     var key = ""
     for index in collection.indexPathsForVisibleItems.sorted() {
       let cell = collection.cellForItem(at: index)
-      if let cell = cell as? ChatMarkdownCell, let row = cell.row {
-        if previous?.section != index.section || previous?.item != index.item - 1 {
-          key = row.id
+      if let selectable = cell as? any ChatSelectableMarkdownCell, let row = selectable.row {
+        if selectable.bridgesAdjacentMarkdownSelection {
+          if previous?.section != index.section || previous?.item != index.item - 1 {
+            key = row.id
+          }
+          runs[key, default: []].append(contentsOf: selectable.selectionLabels)
+          previous = index
+        } else {
+          // Keep plan cards scoped to their own selection group rather than bridging adjacent rows.
+          previous = nil
+          if !selectable.selectionLabels.isEmpty {
+            runs["plan:\(row.id)"] = selectable.selectionLabels
+          }
         }
-        runs[key, default: []].append(contentsOf: cell.selectionLabels)
-        for label in cell.codeSelectionLabels {
+        for label in selectable.codeSelectionLabels {
           runs["code:\(ObjectIdentifier(label))"] = [label]
         }
-        for group in cell.tableSelectionGroups {
-          visibleTables[ObjectIdentifier(group)] = group
-        }
-        previous = index
-      } else if let cell = cell as? ChatPlanCell, let row = cell.row {
-        // Keep plan cards scoped to their own selection group rather than bridging adjacent rows.
-        previous = nil
-        if !cell.selectionLabels.isEmpty {
-          runs["plan:\(row.id)"] = cell.selectionLabels
-        }
-        for label in cell.codeSelectionLabels {
-          runs["code:\(ObjectIdentifier(label))"] = [label]
-        }
-        for group in cell.tableSelectionGroups {
+        for group in selectable.tableSelectionGroups {
           visibleTables[ObjectIdentifier(group)] = group
         }
       } else {

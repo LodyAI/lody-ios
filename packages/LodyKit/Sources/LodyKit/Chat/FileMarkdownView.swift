@@ -26,63 +26,23 @@ final class FileMarkdownView: MarkdownTextView {
   private var lastLaidOutSize: CGSize = .zero
 
   override func setContentImmediately(_ content: MarkdownContent, theme: MarkdownTheme) {
+    setContentImmediately(content, theme: theme, features: nil)
+  }
+
+  func setContentImmediately(_ content: MarkdownContent, theme: MarkdownTheme, features: MarkdownBlockFeatures?) {
     contentGeneration &+= 1
     super.setContentImmediately(content, theme: theme)
-    rebuildViewMetadataCache(for: content.blocks)
+    rebuildViewMetadataCache(for: features ?? MarkdownBlockFeatures.scan(content.blocks))
   }
 
   func markContentLayoutDirty() {
     contentGeneration &+= 1
   }
 
-  private static func scanBlockKinds(_ nodes: [MarkdownBlockNode]) -> (hasTable: Bool, hasCode: Bool, hasSpecialText: Bool) {
-    var hasTable = false
-    var hasCode = false
-    var hasSpecialText = false
-    func scanInlines(_ inlines: [MarkdownInlineNode]) {
-      for inline in inlines {
-        switch inline {
-        case .text(let value):
-          if value.contains("\u{F0000}") { hasSpecialText = true }
-        case .emphasis(let c), .strong(let c), .strikethrough(let c), .link(_, let c), .image(_, let c):
-          scanInlines(c)
-        default:
-          break
-        }
-        if hasSpecialText { return }
-      }
-    }
-    func walk(_ list: [MarkdownBlockNode]) {
-      for node in list {
-        switch node {
-        case .table:
-          hasTable = true
-        case .codeBlock:
-          hasCode = true
-        case .paragraph(let content), .heading(_, let content):
-          if !hasSpecialText { scanInlines(content) }
-        case .blockquote(let children):
-          walk(children)
-        case .bulletedList(_, let items):
-          for item in items { walk(item.children) }
-        case .numberedList(_, _, let items):
-          for item in items { walk(item.children) }
-        case .taskList(_, let items):
-          for item in items { walk(item.children) }
-        case .thematicBreak:
-          break
-        }
-      }
-    }
-    walk(nodes)
-    return (hasTable, hasCode, hasSpecialText)
-  }
-
-  private func rebuildViewMetadataCache(for blocks: [MarkdownBlockNode]) {
-    let kinds = Self.scanBlockKinds(blocks)
+  private func rebuildViewMetadataCache(for features: MarkdownBlockFeatures) {
     hasMermaidAttachment = false
     hasInlineMediaAttachment = false
-    if kinds.hasSpecialText {
+    if features.contains(.specialMarker) {
       let text = textLabelView.attributedText
       if text.length > 0 {
         text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { value, _, stop in
@@ -98,14 +58,14 @@ final class FileMarkdownView: MarkdownTextView {
         }
       }
     }
-    if kinds.hasTable {
+    if features.contains(.table) {
       cachedTables = ChatTableViewport.tables(in: self)
       cachedTableSelectionGroups = ChatTableViewport.selectionGroups(for: cachedTables)
     } else {
       cachedTables = []
       cachedTableSelectionGroups = []
     }
-    cachedCodeLabels = kinds.hasCode ? ChatTableViewport.codeLabels(in: self) : []
+    cachedCodeLabels = features.contains(.codeBlock) ? ChatTableViewport.codeLabels(in: self) : []
     tablesConfiguredWindow = nil
     configureTablesIfNeeded()
   }
@@ -480,6 +440,15 @@ final class FileMarkdownView: MarkdownTextView {
     return nil
   }
 
+  private func resizeResizableAttachments(width: CGFloat) {
+    guard hasMermaidAttachment || hasInlineMediaAttachment,
+          width > 0,
+          textLabelView.preferredMaxLayoutWidth != width else { return }
+    textLabelView.preferredMaxLayoutWidth = width
+    // A new wrapping width alone does not refresh CoreText's run-delegate metrics.
+    textLabelView.reloadTextLayout()
+  }
+
   override func layoutSubviews() {
     if lastLaidOutGeneration == contentGeneration && lastLaidOutSize == bounds.size && bounds.width > 0 {
       configureTablesIfNeeded()
@@ -487,12 +456,7 @@ final class FileMarkdownView: MarkdownTextView {
     }
     lastLaidOutGeneration = contentGeneration
     lastLaidOutSize = bounds.size
-    if hasMermaidAttachment {
-      MarkdownMermaid.resize(textLabelView, width: bounds.width)
-    }
-    if hasInlineMediaAttachment {
-      MarkdownInlineMedia.resize(textLabelView, width: bounds.width)
-    }
+    resizeResizableAttachments(width: bounds.width)
     super.layoutSubviews()
     configureTablesIfNeeded()
     if LodyUIVerify.enabled {
@@ -502,12 +466,7 @@ final class FileMarkdownView: MarkdownTextView {
   }
 
   override func boundingSize(for width: CGFloat) -> CGSize {
-    if hasMermaidAttachment {
-      MarkdownMermaid.resize(textLabelView, width: width)
-    }
-    if hasInlineMediaAttachment {
-      MarkdownInlineMedia.resize(textLabelView, width: width)
-    }
+    resizeResizableAttachments(width: width)
     return super.boundingSize(for: width)
   }
 
@@ -639,10 +598,6 @@ final class FileMarkdownView: MarkdownTextView {
 
 @MainActor
 enum ChatTableViewport {
-  static func apply(to root: UIView) {
-    for table in tables(in: root) { configure(table) }
-  }
-
   static func markdown(from view: UIView) -> FileMarkdownView? {
     var current: UIView? = view
     while let node = current {
@@ -698,10 +653,6 @@ enum ChatTableViewport {
       if seen.insert(ObjectIdentifier(group)).inserted { groups.append(group) }
     }
     return groups
-  }
-
-  static func selectionGroups(in root: UIView) -> [TextSelectionGroup] {
-    selectionGroups(for: tables(in: root))
   }
 
   static func scroll(in table: UIView) -> UIScrollView? {
@@ -952,7 +903,7 @@ private final class FileLinkButton: UIButton {
 
 @MainActor
 enum MaterialFileIcon {
-  private static var cache: [String: UIImage] = [:]
+  private static var cache = BoundedCache<String, UIImage>(limit: 128)
 
   static func image(for path: String) -> UIImage? {
     let iconName = ChatFileLink.iconName(for: path)
@@ -961,7 +912,6 @@ enum MaterialFileIcon {
     guard let image = UIImage(named: name, in: Bundle.main, compatibleWith: nil)?.withRenderingMode(.alwaysOriginal) else {
       return nil
     }
-    if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
     cache[iconName] = image
     return image
   }

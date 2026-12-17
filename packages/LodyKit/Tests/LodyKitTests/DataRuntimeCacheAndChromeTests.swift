@@ -463,6 +463,56 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(topFade.frame.maxY, expectedSearchMaxY, accuracy: 0.5)
   }
 
+  func testChatListViewLayoutSignatureDetectsHeightChangesAndKeepsInPlaceReconfigureSafe() {
+    var base = LodyListRow()
+    base.id = "s1"
+    base.title = "Refactor cache"
+    base.place = "Lody"
+    base.branch = "main"
+    base.value = "1m"
+    base.status = "idle"
+
+    let details: ChatRowDetails = [.project, .pullRequest]
+    let sigBase = ChatListSessionCell.LayoutSignature(row: base, details: details, expanded: nil)
+
+    // In-place age/status refresh keeps identical layout geometry.
+    var updatedStatus = base
+    updatedStatus.value = "2m"
+    updatedStatus.status = "running"
+    XCTAssertEqual(
+      sigBase,
+      ChatListSessionCell.LayoutSignature(row: updatedStatus, details: details, expanded: nil)
+    )
+
+    // Adding a wrapped snippet, changing nested/lastChild, toggling folded family, or changing details changes LayoutSignature.
+    var withSnippet = base
+    withSnippet.subtitle = "Matched search line"
+    withSnippet.wrapSubtitle = true
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: withSnippet, details: details, expanded: nil))
+
+    var childLast = base
+    childLast.parentId = "p1"
+    childLast.lastChild = true
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: childLast, details: details, expanded: nil))
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: base, details: details, expanded: false))
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: base, details: [], expanded: nil))
+
+    // Verify ChatListView stays in lockstep across setSections updates with in-place and structural changes.
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let list = ChatListView(frame: window.bounds)
+    window.addSubview(list)
+    window.makeKeyAndVisible()
+    list.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [base])])
+    list.layoutIfNeeded()
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 0), 1)
+    // In-place update (same geometry): item count remains 1.
+    list.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [updatedStatus])])
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 0), 1)
+    // Geometry change (wrapped snippet added): falls back to snapshot apply cleanly.
+    list.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [withSnippet])])
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 0), 1)
+  }
+
   func testIdenticalSessionPayloadSkipsDuplicateDispatch() async throws {
     let (store, dir) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: dir) }

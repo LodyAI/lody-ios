@@ -31,9 +31,13 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   var onSelect: ((String) -> Void)?
   var onOpen: ((String) -> Void)?
 
-  private var lastFadeBounds: CGRect = .zero
-  private var lastFadeLeading: Bool?
-  private var lastFadeTrailing: Bool?
+  private struct FadeState: Equatable {
+    let bounds: CGRect
+    let leading: Bool
+    let trailing: Bool
+  }
+
+  private var lastFadeState: FadeState?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -115,12 +119,9 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
     let nextTrailing = scroll.contentOffset.x + scroll.bounds.width < scroll.contentSize.width - 0.5
     fadesLeading = nextLeading
     fadesTrailing = nextTrailing
-    if lastFadeBounds == bounds && lastFadeLeading == nextLeading && lastFadeTrailing == nextTrailing {
-      return
-    }
-    lastFadeBounds = bounds
-    lastFadeLeading = nextLeading
-    lastFadeTrailing = nextTrailing
+    let nextState = FadeState(bounds: bounds, leading: nextLeading, trailing: nextTrailing)
+    guard lastFadeState != nextState else { return }
+    lastFadeState = nextState
     CATransaction.begin(); CATransaction.setDisableActions(true)
     if !nextLeading && !nextTrailing {
       if layer.mask != nil { layer.mask = nil }

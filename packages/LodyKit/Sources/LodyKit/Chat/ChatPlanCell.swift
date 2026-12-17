@@ -9,7 +9,13 @@ final class ChatPlanCell: UICollectionViewCell {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let copy = UIButton(type: .system)
   private let viewport = UIView()
-  private let previewFade = CAGradientLayer()
+  private let previewFade = LodyEdgeFade(
+    edge: .bottom,
+    color: .secondarySystemGroupedBackground,
+    opacity: 1,
+    fadeHeight: 24,
+    curve: .linear
+  )
   private let toggle = UIButton(type: .system)
   private let review = UIButton(type: .system)
   private let execute = UIButton(type: .system)
@@ -45,11 +51,8 @@ final class ChatPlanCell: UICollectionViewCell {
     title.font = .preferredFont(forTextStyle: .subheadline)
     title.textColor = .secondaryLabel
     viewport.clipsToBounds = true
-    previewFade.startPoint = CGPoint(x: 0.5, y: 0)
-    previewFade.endPoint = CGPoint(x: 0.5, y: 1)
     previewFade.isHidden = true
-    viewport.layer.addSublayer(previewFade)
-    updatePreviewFadeColors()
+    viewport.addSubview(previewFade)
     viewport.isAccessibilityElement = true
     viewport.accessibilityTraits = .staticText
     copy.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
@@ -92,16 +95,7 @@ final class ChatPlanCell: UICollectionViewCell {
     decisionMessage.numberOfLines = 0
     lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (self: ChatPlanCell, _) in
       self.card.layer.borderColor = UIColor.separator.cgColor
-      self.updatePreviewFadeColors()
     }
-  }
-
-  private func updatePreviewFadeColors() {
-    let base = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traitCollection)
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    previewFade.colors = [base.withAlphaComponent(0).cgColor, base.cgColor]
-    CATransaction.commit()
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -171,17 +165,15 @@ final class ChatPlanCell: UICollectionViewCell {
     viewport.frame = CGRect(x: 16, y: 44, width: width - 32, height: visibleBody)
     markdown.frame = CGRect(x: 0, y: 0, width: width - 32, height: body)
     let showFade = !expanded && body > Self.previewHeight
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
     previewFade.isHidden = !showFade
     if showFade {
       let fadeHeight: CGFloat = min(24, visibleBody)
-      previewFade.frame = CGRect(x: 0, y: max(0, visibleBody - fadeHeight), width: viewport.bounds.width, height: fadeHeight)
-      if viewport.layer.sublayers?.last !== previewFade {
-        viewport.layer.addSublayer(previewFade)
+      let nextFrame = CGRect(x: 0, y: max(0, visibleBody - fadeHeight), width: viewport.bounds.width, height: fadeHeight)
+      if previewFade.frame != nextFrame { previewFade.frame = nextFrame }
+      if viewport.subviews.last !== previewFade {
+        viewport.bringSubviewToFront(previewFade)
       }
     }
-    CATransaction.commit()
     var y = 44 + visibleBody
     let hasDecision = row?.planDecision != nil
     toggle.isHidden = body <= Self.previewHeight || (hasDecision && expanded)
@@ -207,9 +199,6 @@ final class ChatPlanCell: UICollectionViewCell {
     if !execute.isHidden { elements.append(contentsOf: [discuss, execute]) }
     if !decisionMessage.isHidden { elements.append(decisionMessage) }
     card.accessibilityElements = elements
-    var ancestor: UIView? = superview
-    while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-    markdown.trackedScrollView = ancestor as? UIScrollView
-    ChatTableViewport.apply(to: markdown)
+    markdown.bindTrackedScrollViewIfNeeded(from: superview)
   }
 }

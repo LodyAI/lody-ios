@@ -22,15 +22,38 @@ final class InboxProjectIndex: UIView {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     return { work.cancel() }
   }
+  private struct ScrubState {
+    let originY: CGFloat
+    let originIndex: Int
+    var selectedIndex: Int?
+  }
+
+  private struct RailGeometry: Equatable {
+    let boundsSize: CGSize
+    let insets: UIEdgeInsets
+    let contentHeightBucket: Int
+
+    init(boundsSize: CGSize, insets: UIEdgeInsets, contentHeight: CGFloat) {
+      self.boundsSize = boundsSize
+      self.insets = insets
+      self.contentHeightBucket = Int((contentHeight * 2).rounded())
+    }
+  }
+
+  private enum SelectionCache: Equatable {
+    case uninitialized
+    case none
+    case index(Int)
+  }
+
   private(set) var items: [Item] = []
   private var positions: [String: Int] = [:]
   private(set) var rail = CGRect.zero
-  private(set) var touching = false
+  var touching: Bool { scrubState != nil }
   private var scrolling = false
   private var usable = false
   private var current: String?
-  private var scrubbed: Int?
-  private var scrubOrigin: (y: CGFloat, index: Int)?
+  private var scrubState: ScrubState?
   private var generation = 0
   private var cancelDismiss: (() -> Void)?
   private let surface = UIView()
@@ -88,18 +111,15 @@ final class InboxProjectIndex: UIView {
     init() {
       super.init(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
       let glyph = CGRect(x: 12, y: 12, width: 24, height: 24)
-      label.tag = 1
       label.frame = glyph
       label.textAlignment = .center
       label.font = .preferredFont(forTextStyle: .caption1)
       label.textColor = .secondaryLabel
-      photo.tag = 2
       photo.frame = glyph
       photo.contentMode = .scaleAspectFit
       photo.tintColor = .secondaryLabel
       photo.clipsToBounds = true
       photo.layer.cornerRadius = 4
-      dot.tag = 3
       dot.frame = CGRect(x: glyph.maxX - 3, y: glyph.minY, width: 6, height: 6)
       dot.layer.cornerRadius = 3
       for view in [label, photo, dot] { addSubview(view) }
@@ -153,10 +173,8 @@ final class InboxProjectIndex: UIView {
     refresh(current: current)
   }
 
-  private var lastRailBounds: CGSize = .zero
-  private var lastRailInsets: UIEdgeInsets = .zero
-  private var lastRailContentHeight: CGFloat = -1
-  private var lastSelectedPosition: Int? = -2
+  private var lastRailGeometry: RailGeometry?
+  private var lastSelection: SelectionCache = .uninitialized
 
   func refresh(current: String?) {
     let previousCurrent = self.current
@@ -164,18 +182,14 @@ final class InboxProjectIndex: UIView {
     guard let scroll else { return }
     let inset = scroll.adjustedContentInset
     let contentHeight = scroll.contentSize.height
-    let geometryChanged = needsBinding
-      || lastRailBounds != bounds.size
-      || lastRailInsets != inset
-      || abs(lastRailContentHeight - contentHeight) > 0.5
+    let nextGeometry = RailGeometry(boundsSize: bounds.size, insets: inset, contentHeight: contentHeight)
+    let geometryChanged = needsBinding || lastRailGeometry != nextGeometry
     if !geometryChanged && !usable {
       // Fast path: index is hidden/unusable and neither items nor scroll geometry changed.
       return
     }
     if geometryChanged {
-      lastRailBounds = bounds.size
-      lastRailInsets = inset
-      lastRailContentHeight = contentHeight
+      lastRailGeometry = nextGeometry
       let available = bounds.height - inset.top - inset.bottom - 24
       let pitch: CGFloat = 48
       let padding: CGFloat = 12
@@ -210,14 +224,15 @@ final class InboxProjectIndex: UIView {
           let position = Int((Double(slot) * Double(items.count - 1) / Double(count - 1)).rounded())
           cell.bind(items[position], at: position)
         }
-        lastSelectedPosition = -2
+        lastSelection = .uninitialized
       }
     } else if previousCurrent == self.current {
       return
     }
     let selected = self.current.flatMap { positions[$0] }
-    if selected != lastSelectedPosition {
-      lastSelectedPosition = selected
+    let nextSelection: SelectionCache = selected.map { .index($0) } ?? .none
+    if nextSelection != lastSelection {
+      lastSelection = nextSelection
       if let selected, let cell = cells.first(where: { $0.position == selected }) {
         selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
         selection.layer.cornerRadius = 20
@@ -245,50 +260,47 @@ final class InboxProjectIndex: UIView {
   func begin(at y: CGFloat) {
     guard presented, !isHidden, usable else { return }
     invalidateDismiss()
-    touching = true
     scroll?.setContentOffset(scroll?.contentOffset ?? .zero, animated: false)
     scrolling = false
     feedback.prepare()
     let localY = y - rail.minY
     guard let cell = cells.min(by: { abs($0.frame.midY - localY) < abs($1.frame.midY - localY) }) else { return }
     let index = cell.position
-    scrubOrigin = (y, index)
+    scrubState = ScrubState(originY: y, originIndex: index, selectedIndex: nil)
     select(index)
   }
 
   func scrub(at y: CGFloat) {
-    guard touching, let origin = scrubOrigin, !items.isEmpty else { return }
+    guard let origin = scrubState, !items.isEmpty else { return }
     // Keep the tapped landmark anchored. Crossing into scrub mode must not switch
     // to an unrelated absolute proportional index after a one-point finger drift.
-    let delta = y - origin.y
+    let delta = y - origin.originY
     let allowance: CGFloat = 8
-    guard abs(delta) > allowance else { select(origin.index); return }
+    guard abs(delta) > allowance else { select(origin.originIndex); return }
     let distance: CGFloat
     let destinations: Int
     if delta < 0 {
-      distance = max(1, origin.y - allowance - rail.minY)
-      destinations = -origin.index
+      distance = max(1, origin.originY - allowance - rail.minY)
+      destinations = -origin.originIndex
     } else {
-      distance = max(1, rail.maxY - origin.y - allowance)
-      destinations = items.count - 1 - origin.index
+      distance = max(1, rail.maxY - origin.originY - allowance)
+      destinations = items.count - 1 - origin.originIndex
     }
     let progress = min(1, (abs(delta) - allowance) / distance)
-    select(origin.index + Int((CGFloat(destinations) * progress).rounded()))
+    select(origin.originIndex + Int((CGFloat(destinations) * progress).rounded()))
   }
 
   private func select(_ index: Int) {
-    guard index != scrubbed else { return }
-    if scrubbed != nil { feedback.selectionChanged() }
-    scrubbed = index
+    guard index != scrubState?.selectedIndex else { return }
+    if scrubState?.selectedIndex != nil { feedback.selectionChanged() }
+    scrubState?.selectedIndex = index
     current = items[index].id
     refresh(current: current)
     jump?(items[index].id)
   }
 
   func endTouch() {
-    touching = false
-    scrubbed = nil
-    scrubOrigin = nil
+    scrubState = nil
     if !scrolling && !isHidden { linger() }
   }
 
@@ -317,10 +329,8 @@ final class InboxProjectIndex: UIView {
   }
   func cancel() {
     invalidateDismiss()
-    touching = false
+    scrubState = nil
     scrolling = false
-    scrubbed = nil
-    scrubOrigin = nil
     present(false, animated: false)
   }
 

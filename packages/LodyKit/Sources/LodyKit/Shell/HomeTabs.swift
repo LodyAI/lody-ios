@@ -87,10 +87,7 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
       if view.subviews.last !== floatingCreate {
         view.bringSubviewToFront(floatingCreate)
       }
-      if !floatingCreate.bounds.isEmpty {
-        let radius = floatingCreate.bounds.height / 2
-        floatingCreate.layer.shadowPath = UIBezierPath(roundedRect: floatingCreate.bounds, cornerRadius: radius).cgPath
-      }
+      floatingCreate.updateCapsuleShadowPathIfNeeded()
     }
   }
 

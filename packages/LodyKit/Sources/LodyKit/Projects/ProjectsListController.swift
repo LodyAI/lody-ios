@@ -1,5 +1,4 @@
 import LodyDesignSystem
-import SwiftUI
 import UIKit
 
 /// iPhone Projects tab: every project as a card, newest activity first, under the Chats header
@@ -210,109 +209,16 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
   }
 }
 
-/// One project card (Android `ProjectCardView`): a 40 pt logo centred on both lines (the GitHub
-/// owner's avatar, else the name's initial). Line 1: the name and when it last moved. Line 2: the
-/// computer (local) or GitHub, and the most pressing state of its open chats (nothing when none).
-struct ProjectCardView: View {
-  let card: ProjectCard
-  let now: Double
-
-  var body: some View {
-    // The logo is centred on both lines; the text column carries the name and the state.
-    HStack(spacing: LodySpacing.md) {
-      mark
-      VStack(alignment: .leading, spacing: LodySpacing.xxs) {
-        HStack(spacing: LodySpacing.sm) {
-          Text(card.title)
-            .lodyTextStyle(.headline)
-            .foregroundStyle(LodyColor.textPrimary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          if let updated = card.updatedAt {
-            Text(LodyRelativeTime.compact(updated, now: now))
-              .lodyTextStyle(.footnote)
-              .foregroundStyle(LodyColor.textTertiary)
-          }
-        }
-        HStack(spacing: LodySpacing.sm) {
-          Text(card.machine ?? (card.github ? "GitHub" : ""))
-            .lodyTextStyle(.footnote)
-            .foregroundStyle(LodyColor.textSecondary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          status
-        }
-      }
-    }
-    .padding(.horizontal, LodySpacing.lg)
-    .padding(.vertical, LodySpacing.md)
-    .background(LodyColor.bgSunken, in: RoundedRectangle(cornerRadius: LodyRadius.xl, style: .continuous))
-    .contentShape(RoundedRectangle(cornerRadius: LodyRadius.xl, style: .continuous))
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isButton)
-  }
-
-  /// GitHub: the repository owner's avatar. Otherwise the project name's first letter.
-  @ViewBuilder private var mark: some View {
-    if card.github {
-      RepositoryIcon(repository: card.title, size: LodySize.avatarLg, opacity: 0.8)
-    } else {
-      monogram
-    }
-  }
-
-  private var monogram: some View {
-    let name = card.github ? (card.title.split(separator: "/").last.map(String.init) ?? card.title) : card.title
-    return Text(name.first.map { String($0).uppercased() } ?? "")
-      .lodyTextStyle(.headline)
-      .foregroundStyle(LodyColor.textSecondary)
-      .frame(width: LodySize.avatarLg, height: LodySize.avatarLg)
-      .background(LodyColor.fillSecondary, in: Circle())
-      .accessibilityHidden(true)
-  }
-
-  @ViewBuilder private var status: some View {
-    let (summary, count) = card.summary
-    HStack(spacing: LodySpacing.xs) {
-      switch summary {
-      case .running: LodyWorkingGrid(size: 12, color: LodyColor.accentDefault)
-      case .attention:
-        Image(systemName: "hand.raised.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(LodyColor.warningDefault)
-      case .finished: Circle().fill(LodyColor.accentDefault).frame(width: 7, height: 7)
-      case .pullRequests:
-        Image(systemName: "arrow.triangle.pull").font(.system(size: 11, weight: .medium)).foregroundStyle(LodyColor.iconSecondary)
-      case .open, .empty: EmptyView()
-      }
-      Text(Self.text(summary, count))
-        .lodyTextStyle(.subhead)
-        .foregroundStyle(Self.color(summary))
-        .lineLimit(1)
-    }
-  }
-
-  private static func text(_ summary: ProjectCard.Summary, _ count: Int) -> String {
-    let keys: [ProjectCard.Summary: String] = [
-      .attention: "home.projects.attention", .running: "home.projects.running", .finished: "home.projects.finished",
-      .pullRequests: "home.projects.pullRequests", .open: "home.projects.open",
-    ]
-    guard let key = keys[summary] else { return "" }
-    return String.localizedStringWithFormat(String(localized: String.LocalizationValue(key), bundle: .lody), count)
-  }
-
-  private static func color(_ summary: ProjectCard.Summary) -> Color {
-    switch summary {
-    case .attention: LodyColor.warningDefault
-    case .running, .finished: LodyColor.accentFg
-    case .pullRequests, .open: LodyColor.textSecondary
-    case .empty: LodyColor.textTertiary
-    }
-  }
-}
-
 /// Pure UIKit reused cell for `ProjectsListController` (zero SwiftUI `UIHostingConfiguration` per card).
 @MainActor
 final class ProjectCardCell: UICollectionViewCell {
+  private static let statusTemplates: [ProjectCard.Summary: String] = [
+    .attention: String(localized: "home.projects.attention", bundle: .lody),
+    .running: String(localized: "home.projects.running", bundle: .lody),
+    .finished: String(localized: "home.projects.finished", bundle: .lody),
+    .pullRequests: String(localized: "home.projects.pullRequests", bundle: .lody),
+    .open: String(localized: "home.projects.open", bundle: .lody),
+  ]
   private static let attentionSymbol = UIImage(
     systemName: "hand.raised.fill",
     withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
@@ -365,7 +271,7 @@ final class ProjectCardCell: UICollectionViewCell {
     avatarView.layer.cornerRadius = LodySize.avatarLg / 5
     avatarView.layer.cornerCurve = .continuous
     avatarView.clipsToBounds = true
-    avatarView.alpha = 0.8
+    // RepositoryImages.image already bakes the muted 0.8 alpha into the bitmap.
     avatarView.isHidden = true
     cardView.addSubview(avatarView)
 
@@ -526,8 +432,8 @@ final class ProjectCardCell: UICollectionViewCell {
     verticalFittingPriority: UILayoutPriority
   ) -> CGSize {
     let width = targetSize.width > 0 ? targetSize.width : max(bounds.width, 320)
-    let line1 = ceil(LodyTextStyle.headline.uiFont.lineHeight)
-    let line2 = ceil(max(LodyTextStyle.footnote.uiFont.lineHeight, LodyTextStyle.subhead.uiFont.lineHeight))
+    let line1 = ceil(titleLabel.font.lineHeight)
+    let line2 = ceil(max(sourceLabel.font.lineHeight, statusLabel.font.lineHeight))
     let textStack = line1 + LodySpacing.xxs + line2
     let contentHeight = max(LodySize.avatarLg, textStack)
     return CGSize(width: width, height: ceil(contentHeight + LodySpacing.md * 2))
@@ -603,16 +509,8 @@ final class ProjectCardCell: UICollectionViewCell {
   }
 
   private static func statusString(_ summary: ProjectCard.Summary, _ count: Int) -> String {
-    let key: String
-    switch summary {
-    case .attention: key = "home.projects.attention"
-    case .running: key = "home.projects.running"
-    case .finished: key = "home.projects.finished"
-    case .pullRequests: key = "home.projects.pullRequests"
-    case .open: key = "home.projects.open"
-    case .empty: return ""
-    }
-    return String.localizedStringWithFormat(String(localized: String.LocalizationValue(key), bundle: .lody), count)
+    guard let format = statusTemplates[summary] else { return "" }
+    return String.localizedStringWithFormat(format, count)
   }
 
   private static func statusUIColor(_ summary: ProjectCard.Summary) -> UIColor {

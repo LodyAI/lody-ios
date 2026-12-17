@@ -190,12 +190,14 @@ extension LodyChatView {
   }
 
   func text(for row: ChatRow) -> NSAttributedString {
-    if let cached = attributedTextCache[row.id],
-       cached.rowText == row.text,
-       cached.kind == row.kind,
-       cached.running == row.running,
-       cached.references == row.references {
-      return cached.attributed
+    let key = RowMeasurementCache.AttributedKey(
+      rowText: row.text,
+      kind: row.kind,
+      references: row.references,
+      running: row.running
+    )
+    if let cached = rowCache.attributed(for: row.id, key: key) {
+      return cached
     }
     let scale = UIFont.dynamicScale(compatibleWith: traitCollection)
     let paragraph = NSMutableParagraphStyle()
@@ -216,13 +218,7 @@ extension LodyChatView {
     let result = row.kind == "user"
       ? ChatUserMentions.decorate(base, references: row.references, repository: mentionRepository, traits: traitCollection)
       : base
-    attributedTextCache[row.id] = CachedAttributedText(
-      rowText: row.text,
-      kind: row.kind,
-      references: row.references,
-      running: row.running,
-      attributed: result
-    )
+    rowCache.storeAttributed(result, for: row.id, key: key)
     return result
   }
 
@@ -502,10 +498,8 @@ extension LodyChatView {
       }
     }
     let previous = rows
-    let previousSectionIDs = committedSectionIDs
-    let previousItemIDs = committedItemIDs
-    let previousSectionByItemID = committedSectionByItemID
-    let previousCachedHeights = cachedRowHeights
+    let previousItemIDs = committedState.itemIDs
+    let previousSectionByItemID = committedState.sectionByItemID
     let sameExactItemOrder = pendingSend == nil
       && !previousItemIDs.isEmpty
       && projected.count == previousItemIDs.count
@@ -617,34 +611,14 @@ extension LodyChatView {
     } else {
       store.nonAnimatedRows = Set(projected.filter { catchingUpEntries.contains($0.entryID) }.map(\.id))
     }
-    var changedRows: [ChatRow] = []
-    var changedRowIDs = Set<String>()
-    var anyKindChanged = false
-    if sameExactItemOrder {
-      for row in projected {
-        if let old = previous[row.id], old == row { continue }
-        rowVersionCounter += 1
-        rowVersions[row.id] = rowVersionCounter
-        changedRows.append(row)
-        changedRowIDs.insert(row.id)
-        if previous[row.id]?.kind != row.kind { anyKindChanged = true }
-      }
-    } else {
-      var nextRowVersions: [String: Int] = [:]
-      nextRowVersions.reserveCapacity(projected.count)
-      for row in projected {
-        if let old = previous[row.id], old == row, let existingVersion = rowVersions[row.id] {
-          nextRowVersions[row.id] = existingVersion
-        } else {
-          rowVersionCounter += 1
-          nextRowVersions[row.id] = rowVersionCounter
-          changedRows.append(row)
-          if previous[row.id] != nil { changedRowIDs.insert(row.id) }
-        }
-      }
-      rowVersions = nextRowVersions
-      anyKindChanged = true
-    }
+    let (changedRows, changedRowIDs) = committedState.reconcileVersions(
+      projected: projected,
+      previous: previous,
+      sameExactItemOrder: sameExactItemOrder
+    )
+    let previousChangedHeights = sameExactItemOrder
+      ? rowCache.snapshotHeights(for: changedRows.map(\.id))
+      : [:]
     prepareRowHeights(changedRows, retainedIDs: finalRetainedIDs, previous: previous, animate: !folding && delivered == nil)
     for (id, height) in deliveryExits where rowHeights[id] == nil {
       rowHeights[id] = (height, 0, transcriptItemWidth)
@@ -657,16 +631,6 @@ extension LodyChatView {
       rows = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     }
     hasStreamingRows = liveEntryID != nil || projected.contains(where: \.streaming)
-    if !sameExactItemOrder || anyKindChanged {
-      var nextPreviousKinds: [String: String] = [:]
-      nextPreviousKinds.reserveCapacity(projected.count)
-      var prevRowKind: String?
-      for row in projected {
-        if let prevRowKind { nextPreviousKinds[row.id] = prevRowKind }
-        prevRowKind = row.kind
-      }
-      previousKindByRowID = nextPreviousKinds
-    }
     if !sameExactItemOrder || liveEntryID != previousLive {
       var finishedAssistantIDs = Set<String>()
       for entry in transcript.entries where entry.role == "assistant" && entry.finished && entry.holdOpen != true {
@@ -686,29 +650,16 @@ extension LodyChatView {
       settlingDelivery = false
     }
     if let finalRetainedIDs {
-      measurements = measurements.filter { finalRetainedIDs.contains($0.key) }
-      attributedTextCache = attributedTextCache.filter { finalRetainedIDs.contains($0.key) }
-      cachedRowHeights = cachedRowHeights.filter { finalRetainedIDs.contains($0.key) }
+      rowCache.retain(finalRetainedIDs)
       store.retain(finalRetainedIDs)
     }
-    let nextSectionIDs: [String]
-    let nextSectionItems: [[String]]
-    let nextItemIDs: [String]
-    let nextSectionByItemID: [String: String]
-    if sameExactItemOrder {
-      nextSectionIDs = previousSectionIDs
-      nextSectionItems = committedSectionItems
-      nextItemIDs = previousItemIDs
-      nextSectionByItemID = previousSectionByItemID
-    } else {
+    if !sameExactItemOrder {
       let grouped = Dictionary(grouping: projected, by: \.entryID)
       var seenEntryIDs = Set<String>()
       var entryIDs = projected.map(\.entryID).filter { seenEntryIDs.insert($0).inserted }
       if let pendingSend, !entryIDs.contains(pendingSend.id) { entryIDs.append(pendingSend.id) }
-      var builtSectionIDs: [String] = []
-      builtSectionIDs.reserveCapacity(entryIDs.count)
-      var builtSectionItems: [[String]] = []
-      builtSectionItems.reserveCapacity(entryIDs.count)
+      var builtSections: [CommittedTranscriptState.Section] = []
+      builtSections.reserveCapacity(entryIDs.count)
       var builtItemIDs: [String] = []
       builtItemIDs.reserveCapacity(projected.count)
       var builtSectionByItemID: [String: String] = [:]
@@ -720,40 +671,30 @@ extension LodyChatView {
           // replaces its contents without moving the timer across section insets.
           if duration > 0 {
             let beforeIDs = entryRows[..<duration].map(\.id)
-            builtSectionIDs.append(id)
-            builtSectionItems.append(beforeIDs)
+            builtSections.append(.init(id: id, items: beforeIDs))
             builtItemIDs.append(contentsOf: beforeIDs)
             for itemID in beforeIDs { builtSectionByItemID[itemID] = id }
           }
           let replySection = entryRows[duration].id
           let afterIDs = entryRows[duration...].map(\.id)
-          builtSectionIDs.append(replySection)
-          builtSectionItems.append(afterIDs)
+          builtSections.append(.init(id: replySection, items: afterIDs))
           builtItemIDs.append(contentsOf: afterIDs)
           for itemID in afterIDs { builtSectionByItemID[itemID] = replySection }
         } else {
           let allIDs = entryRows.map(\.id)
-          builtSectionIDs.append(id)
-          builtSectionItems.append(allIDs)
+          builtSections.append(.init(id: id, items: allIDs))
           builtItemIDs.append(contentsOf: allIDs)
           for itemID in allIDs { builtSectionByItemID[itemID] = id }
         }
       }
-      nextSectionIDs = builtSectionIDs
-      nextSectionItems = builtSectionItems
-      nextItemIDs = builtItemIDs
-      nextSectionByItemID = builtSectionByItemID
+      committedState.commit(sections: builtSections, itemIDs: builtItemIDs, sectionByItemID: builtSectionByItemID)
     }
-    committedSectionIDs = nextSectionIDs
-    committedSectionItems = nextSectionItems
-    committedItemIDs = nextItemIDs
-    committedSectionByItemID = nextSectionByItemID
     var toReload: [String] = []
     var toReconfigure: [String] = []
     for row in projected where changedRowIDs.contains(row.id) {
       guard let previousSection = previousSectionByItemID[row.id], let old = previous[row.id] else { continue }
       let changedCellKind = Self.cellKind(for: old) != Self.cellKind(for: row)
-      let changedSection = previousSection != nextSectionByItemID[row.id]
+      let changedSection = previousSection != committedState.sectionID(for: row.id)
       if changedCellKind || changedSection {
         toReload.append(row.id)
       } else {
@@ -763,13 +704,17 @@ extension LodyChatView {
     empty.isHidden = displayError != nil || (!tabClosed && !projected.isEmpty)
     let hasTrailingCardBelowStreaming = Self.hasTrailingCardAfterStreamingRow(projected)
     let wasAtBottom = !hasPositionedContent || previousBottomOffset - previousOffset <= 2
-    let updateLayout = { [self] in
-      // Queue/attachment removal changes the composer's intrinsic height and
-      // therefore the scroll inset used to calculate the flight destination.
-      self.layoutIfNeeded()
-      self.collection.collectionViewLayout.invalidateLayout()
-      self.collection.layoutIfNeeded()
-      self.updateBottomInset()
+    let commitViewportLayout = { [self] (layoutChanged: Bool, syncComposer: Bool) in
+      if syncComposer {
+        // Queue/attachment removal changes the composer's intrinsic height and
+        // therefore the scroll inset used to calculate the flight destination.
+        self.layoutIfNeeded()
+      }
+      if layoutChanged {
+        self.collection.collectionViewLayout.invalidateLayout()
+        self.collection.layoutIfNeeded()
+        self.updateBottomInset()
+      }
       if let target = unreadAnchorTarget {
         self.pinTrailingCardToBottom = false
         self.positionUnreadAnchor(entryID: target.entryID, rowID: target.rowID)
@@ -788,7 +733,7 @@ extension LodyChatView {
         self.pinTrailingCardToBottom = pinTrailingCard
         if pinTrailingCard {
           self.collection.setContentOffset(CGPoint(x: 0, y: self.bottomOffset), animated: false)
-        } else {
+        } else if layoutChanged {
           if !folding || !self.followsBottom { self.restoreAnchor(anchor) }
           if !self.followsBottom, let (id, offset) = anchor, let index = self.dataSource.indexPath(for: id), let frame = self.collection.layoutAttributesForItem(at: index)?.frame {
             self.historyAnchorError = max(self.historyAnchorError, abs(frame.minY - self.collection.contentOffset.y - offset))
@@ -797,10 +742,11 @@ extension LodyChatView {
         }
       }
       if !projected.isEmpty { self.hasPositionedContent = true }
-      if !self.rowHeights.isEmpty { self.startMotion() }
+      if layoutChanged && !self.rowHeights.isEmpty { self.startMotion() }
       self.updateBottomButton()
       self.deliverPendingContent()
     }
+    let updateLayout = { commitViewportLayout(true, true) }
     let finish = { [weak self] in
       // UIKit may invoke snapshot completion before its apply call returns.
       DispatchQueue.main.async { [weak self] in
@@ -837,8 +783,7 @@ extension LodyChatView {
     // diffing an NSDiffableDataSourceSnapshot, and skip invalidateLayout when height is unchanged.
     let canFastUpdateMarkdown = hasPositionedContent
       && !folding && !insertingHistory && catchingUpEntries.isEmpty
-      && previousSectionIDs == nextSectionIDs
-      && previousItemIDs == nextItemIDs
+      && sameExactItemOrder
       && toReload.isEmpty
       && !toReconfigure.isEmpty
       && toReconfigure.allSatisfy { id in
@@ -851,7 +796,7 @@ extension LodyChatView {
       for id in toReconfigure {
         guard let row = rows[id] else { continue }
         if row.kind == "duration" {
-          let oldHeight = previousCachedHeights[id]?.height
+          let oldHeight = previousChangedHeights[id]
           let nextHeight = rowHeight(row, width: itemWidth)
           if oldHeight == nil || abs(nextHeight - oldHeight!) > 0.5 {
             anyHeightChanged = true
@@ -866,14 +811,14 @@ extension LodyChatView {
         let textWidth = ChatCell.textWidth(row, width: itemWidth)
         let markdown = store.view(id: id, text: row.text, secondary: secondary, streaming: row.streaming, width: textWidth)
         let nextHeight = rowHeight(row, width: itemWidth)
-        let oldHeight = previousCachedHeights[id]?.height
+        let oldHeight = previousChangedHeights[id]
         if oldHeight == nil || abs(nextHeight - oldHeight!) > 0.5 {
           anyHeightChanged = true
         }
         if let index = dataSource.indexPath(for: id),
            let cell = collection.cellForItem(at: index) as? ChatMarkdownCell {
           cell.onLink = { [weak self] in self?.openMessageLink($0) }
-          cell.configure(row, markdown: markdown, previousKind: previousKindByRowID[id])
+          cell.configure(row, markdown: markdown, previousKind: committedState.previousKind(for: id))
           if shareSelection != nil || hasUsedShareSelection {
             applyShareSelection(to: cell, row: row)
           }
@@ -883,42 +828,15 @@ extension LodyChatView {
           }
         }
       }
-      let pinTrailingCard = self.followsBottom
-        && !folding
-        && self.sendScroll == nil
-        && !self.collection.isDragging
-        && !self.collection.isDecelerating
-        && hasTrailingCardBelowStreaming
-        && wasAtBottom
-      self.pinTrailingCardToBottom = pinTrailingCard
-      if anyHeightChanged {
-        self.collection.collectionViewLayout.invalidateLayout()
-        self.collection.layoutIfNeeded()
-        self.updateBottomInset()
-        if pinTrailingCard {
-          self.collection.setContentOffset(CGPoint(x: 0, y: self.bottomOffset), animated: false)
-        } else {
-          if !self.followsBottom { self.restoreAnchor(anchor) }
-          if self.followsBottom { self.scrollToBottom() }
-        }
-        if !self.rowHeights.isEmpty { self.startMotion() }
-        self.updateBottomButton()
-        self.deliverPendingContent()
-      } else {
-        if pinTrailingCard {
-          self.collection.setContentOffset(CGPoint(x: 0, y: self.bottomOffset), animated: false)
-        }
-        updateBottomButton()
-        deliverPendingContent()
-      }
+      commitViewportLayout(anyHeightChanged, false)
       finish()
       return
     }
     var snapshot = NSDiffableDataSourceSnapshot<String, String>()
-    snapshot.appendSections(nextSectionIDs)
-    for (sectionIndex, sectionID) in nextSectionIDs.enumerated() {
-      let items = nextSectionItems[sectionIndex]
-      if !items.isEmpty { snapshot.appendItems(items, toSection: sectionID) }
+    let sections = committedState.sections
+    snapshot.appendSections(sections.map(\.id))
+    for section in sections where !section.items.isEmpty {
+      snapshot.appendItems(section.items, toSection: section.id)
     }
     if !toReload.isEmpty { snapshot.reloadItems(toReload) }
     if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
@@ -1031,8 +949,7 @@ extension LodyChatView {
       rows[id] = row
       if textChanged {
         updatedAny = true
-        rowVersionCounter += 1
-        rowVersions[id] = rowVersionCounter
+        committedState.bumpVersion(for: id)
         if let indexPath = dataSource?.indexPath(for: id),
            let cell = collection.cellForItem(at: indexPath) as? ChatCell {
           cell.updateDuration(row)

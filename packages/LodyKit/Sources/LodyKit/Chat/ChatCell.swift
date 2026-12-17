@@ -226,11 +226,6 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     get { author.onOpenSourceSession }
     set { author.onOpenSourceSession = newValue }
   }
-  private var editAccessibilityDirty = true
-
-  func updateEditAccessibility() {
-    editAccessibilityDirty = true
-  }
 
   override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
     get {
@@ -346,7 +341,6 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     accessibilityLabel = row.kind == "duration"
       ? [row.text, row.detail].filter { !$0.isEmpty }.joined(separator: ", ")
       : text.string.replacingOccurrences(of: "\u{FFFC}", with: "")
-    updateEditAccessibility()
     accessibilityTraits = row.actionable ? .button : .staticText
     accessibilityHint = hint(for: row)
     let process = row.kind == "summary"
@@ -417,7 +411,6 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     label.onLink = nil
     author.onInspectAuthor = nil
     author.onOpenSourceSession = nil
-    accessibilityCustomActions = nil
   }
 
   private func applyProcess(_ row: ChatRow) {
@@ -724,7 +717,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
       let y: CGFloat
       if row.kind == "delivery" {
         y = 0
-      } else if row.kind == "text" || row.kind == "thought" || row.kind == "duration" {
+      } else if row.kind == "text" || row.kind == "thought" {
         y = ChatRowPadding.content
       } else {
         y = max(ChatRowPadding.content, (bounds.height - height) / 2)

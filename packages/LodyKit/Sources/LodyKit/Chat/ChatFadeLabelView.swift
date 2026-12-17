@@ -8,21 +8,22 @@ final class ChatFadeLayout: TextLabel.Layout {
   var fades: () -> [CKTextFade.RangeFade] = { [] }
   var shines: () -> Bool = { false }
   var displayScale: () -> CGFloat = { 1 }
-  var sourceText = NSAttributedString()
-  private var cachedTextWidth: (size: CGSize, text: NSAttributedString, width: CGFloat)?
+  /// Immutable per attributed string (Litext creates a fresh layout on each text change),
+  /// so caching by `containerSize` avoids an O(N) `NSAttributedString` comparison on every shine tick.
+  private var cachedTextWidth: (size: CGSize, width: CGFloat)?
 
   override func draw(in context: CGContext, visibleRect: CGRect?) {
     super.draw(in: context, visibleRect: visibleRect)
     guard shines() else { return }
     let textWidth: CGFloat
-    if let cached = cachedTextWidth, cached.size == containerSize, cached.text.isEqual(to: sourceText) {
+    if let cached = cachedTextWidth, cached.size == containerSize {
       textWidth = cached.width
     } else {
       let computed = min(
         containerSize.width,
         max(1, sizeThatFits(CGSize(width: containerSize.width, height: .greatestFiniteMagnitude)).width)
       )
-      cachedTextWidth = (containerSize, sourceText, computed)
+      cachedTextWidth = (containerSize, computed)
       textWidth = computed
     }
     let bounds = CGRect(origin: .zero, size: containerSize)
@@ -175,7 +176,6 @@ final class ChatFadeLabelView: TextLabelView {
 
   override func makeTextLayout(_ attributedText: NSAttributedString) -> TextLabel.Layout {
     let layout = ChatFadeLayout(attributedString: attributedText)
-    layout.sourceText = attributedText
     fadeLayout = layout
     layout.fades = { [weak self] in self?.fade.active ?? [] }
     layout.shines = { [weak self] in
@@ -209,6 +209,7 @@ final class ChatFadeLabelView: TextLabelView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    // Register app-lifecycle observers once on first attach; iOS 9+ auto-cleans selector observers on deinit.
     if !observingLifecycle {
       observingLifecycle = true
       let center = NotificationCenter.default

@@ -26,70 +26,34 @@ final class ChatListCollectionView: UICollectionView {
 
 /// A group label. A pin section's ⋯ menu is a UIKit button centred on the label, so its full touch
 /// target does not set the label's height.
-final class ChatSectionHeaderCell: UICollectionViewListCell {
-  private static let clearBackground: UIBackgroundConfiguration = .clear()
-  private static let ellipsisImage: UIImage? = UIImage(
-    systemName: "ellipsis",
-    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-  )
-
+final class ChatSectionHeaderCell: ChatListBaseCell {
   let titleView = ChatSectionTitleView()
-  let menuButton = UIButton(type: .system)
+  let menuButton = ChatSectionMenuButton.make()
   var sectionId = ""
   private var hasText = true
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    automaticallyUpdatesContentConfiguration = false
-    automaticallyUpdatesBackgroundConfiguration = false
     contentView.addSubview(titleView)
-    menuButton.setImage(Self.ellipsisImage, for: .normal)
-    menuButton.tintColor = LodyUIColor.iconSecondary
-    menuButton.showsMenuAsPrimaryAction = true
-    menuButton.accessibilityLabel = String(localized: "home.pins.menu", bundle: .lody)
-    menuButton.isHidden = true
     addSubview(menuButton)
-    backgroundConfiguration = Self.clearBackground
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError() }
-
-  func configureTitle(
-    text: String,
-    repository: String,
-    count: String,
-    hasMenu: Bool,
-    foldsEnabled: Bool,
-    collapsed: Bool,
-    groupId: String,
+  func configure(
+    _ model: ChatSectionHeaderModel,
     animated: Bool = false,
-    onToggle: @escaping () -> Void
+    onToggle: @escaping () -> Void,
+    onAction: @escaping (String) -> Void
   ) {
-    hasText = !text.isEmpty
-    titleView.configure(
-      text: text,
-      repository: repository,
-      count: count,
-      hasMenu: hasMenu,
-      foldsEnabled: foldsEnabled,
-      collapsed: collapsed,
-      groupId: groupId,
-      animated: animated,
-      onToggle: onToggle
+    sectionId = model.id
+    hasText = !model.title.isEmpty
+    ChatSectionMenuButton.configure(
+      menuButton,
+      actions: model.hasMenu ? model.menu : [],
+      groupId: model.id,
+      onAction: onAction
     )
+    titleView.configure(model, animated: animated, onToggle: onToggle)
     setNeedsLayout()
-  }
-
-  func setMenu(_ actions: [LodyListAction], groupId: String, onAction: @escaping (String) -> Void) {
-    menuButton.isHidden = actions.isEmpty
-    menuButton.accessibilityIdentifier = "label-menu:" + groupId
-    menuButton.menu = actions.isEmpty ? nil : UIMenu(children: actions.map { action in
-      UIAction(
-        title: action.title, image: UIImage(systemName: action.symbol),
-        attributes: action.destructive ? .destructive : []
-      ) { _ in onAction(action.id) }
-    })
   }
 
   override func safeAreaInsetsDidChange() {
@@ -98,8 +62,10 @@ final class ChatSectionHeaderCell: UICollectionViewListCell {
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    let width = layoutAttributes.frame.width > 0 ? layoutAttributes.frame.width : max(bounds.width, 320)
-    layoutAttributes.frame.size = CGSize(width: width, height: ChatSectionTitleView.preferredHeight(for: traitCollection, hasText: hasText))
+    layoutAttributes.frame.size = CGSize(
+      width: resolvedFittingWidth(layoutAttributes.frame.width),
+      height: ChatSectionTitleView.preferredHeight(for: traitCollection, hasText: hasText)
+    )
     return layoutAttributes
   }
 
@@ -108,17 +74,18 @@ final class ChatSectionHeaderCell: UICollectionViewListCell {
     withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
     verticalFittingPriority: UILayoutPriority
   ) -> CGSize {
-    let width = targetSize.width > 0 ? targetSize.width : max(bounds.width, 320)
-    return CGSize(width: width, height: ChatSectionTitleView.preferredHeight(for: traitCollection, hasText: hasText))
+    CGSize(
+      width: resolvedFittingWidth(targetSize.width),
+      height: ChatSectionTitleView.preferredHeight(for: traitCollection, hasText: hasText)
+    )
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     titleView.frame = contentView.bounds
-    let size = LodySize.touchTarget
     let safe = safeAreaLayoutGuide.layoutFrame
     let trailingX = safe.width > 0 ? safe.maxX : bounds.maxX
-    menuButton.frame = CGRect(x: trailingX - LodySpacing.xs - size, y: bounds.midY - size / 2, width: size, height: size)
-    bringSubviewToFront(menuButton)
+    menuButton.frame = ChatSectionMenuButton.frame(in: bounds, safeTrailingX: trailingX)
+    if subviews.last !== menuButton { bringSubviewToFront(menuButton) }
   }
 }

@@ -83,14 +83,11 @@ private struct LodyWorkingGridRepresentable: UIViewRepresentable {
 public final class LodyWorkingGridView: UIView {
     private static let animationKey = "lody.workingGrid.pulse"
     private static let sampleCount = 16
-    private static let scaleValues: [NSNumber] = (0...sampleCount).map { index in
-        let height = 0.5 + 0.5 * cos(2 * .pi * Double(index) / Double(sampleCount))
-        return NSNumber(value: 0.3 + 0.6 * height)
+    private static let waveSamples: [Double] = (0...sampleCount).map { index in
+        0.5 + 0.5 * cos(2 * .pi * Double(index) / Double(sampleCount))
     }
-    private static let opacityValues: [NSNumber] = (0...sampleCount).map { index in
-        let height = 0.5 + 0.5 * cos(2 * .pi * Double(index) / Double(sampleCount))
-        return NSNumber(value: 0.25 + 0.75 * height)
-    }
+    private static let scaleValues: [NSNumber] = waveSamples.map { NSNumber(value: 0.3 + 0.6 * $0) }
+    private static let opacityValues: [NSNumber] = waveSamples.map { NSNumber(value: 0.25 + 0.75 * $0) }
     private static let keyTimes: [NSNumber] = (0...sampleCount).map {
         NSNumber(value: Double($0) / Double(sampleCount))
     }

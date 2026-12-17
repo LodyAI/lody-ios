@@ -238,6 +238,19 @@ final class UIAnimationThermalTests: XCTestCase {
     XCTAssertTrue(stream.hasActiveConnection)
   }
 
+  func testChatCellLazilyInstantiatesNumericTextOnlyForSummaryRows() {
+    let cell = ChatCell(frame: CGRect(x: 0, y: 0, width: 360, height: 60))
+    let text = NSAttributedString(string: "Hello")
+    cell.configure(ChatRow(id: "u1:user", entryID: "u1", kind: "user", text: "Hello"), text: text)
+    XCTAssertNil(cell.messageContent.numericTextIfLoaded)
+
+    cell.configure(ChatRow(id: "u1:duration", entryID: "u1", kind: "duration", text: "Worked for 3s"), text: NSAttributedString())
+    XCTAssertNil(cell.messageContent.numericTextIfLoaded)
+
+    cell.configure(ChatRow(id: "a1:process", entryID: "a1", kind: "summary", text: "Read 2 files"), text: text)
+    XCTAssertNotNil(cell.messageContent.numericTextIfLoaded)
+  }
+
   private func waitForApplyToSettle(_ view: LodyChatView) async {
     let deadline = Date().addingTimeInterval(5)
     while (view.applying || view.needsApply) && Date() < deadline {

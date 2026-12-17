@@ -53,7 +53,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var editableMessageID = "" {
     didSet {
       for cell in collection.visibleCells {
-        (cell as? ChatCell)?.updateEditAccessibility()
         (cell as? ChatMessageAttachmentsCell)?.updateEditAccessibility()
       }
     }
@@ -174,37 +173,180 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   private let navigation = ChatNavigationController()
   let findClip = CALayer()
   let collection: UICollectionView
-  struct CachedMeasurement {
-    let width: CGFloat
-    let text: NSAttributedString
-    let height: CGFloat
-    let collapsedLimit: CGFloat
+  /// Atomic mirror of the committed diffable snapshot structure, row versions, and neighbor kinds.
+  /// Invariant: updated in lockstep with `dataSource.apply` via `commit(...)`; `sizeForItemAt`
+  /// only uses the O(1) `itemID(at:)` fast path when `!applying` so animated diffs fall back
+  /// to `dataSource.itemIdentifier(for:)`.
+  struct CommittedTranscriptState {
+    struct Section {
+      let id: String
+      let items: [String]
+    }
+    private(set) var sections: [Section] = []
+    private(set) var itemIDs: [String] = []
+    private(set) var sectionByItemID: [String: String] = [:]
+    private(set) var previousKindByRowID: [String: String] = [:]
+    private var rowVersions: [String: Int] = [:]
+    private var rowVersionCounter = 0
+
+    func itemID(at indexPath: IndexPath) -> String? {
+      guard indexPath.section < sections.count,
+            indexPath.item < sections[indexPath.section].items.count else { return nil }
+      return sections[indexPath.section].items[indexPath.item]
+    }
+
+    func sectionID(for itemID: String) -> String? { sectionByItemID[itemID] }
+    func previousKind(for itemID: String) -> String? { previousKindByRowID[itemID] }
+    func version(for itemID: String) -> Int? { rowVersions[itemID] }
+
+    mutating func bumpVersion(for itemID: String) {
+      rowVersionCounter += 1
+      rowVersions[itemID] = rowVersionCounter
+    }
+
+    mutating func reconcileVersions(
+      projected: [ChatRow],
+      previous: [String: ChatRow],
+      sameExactItemOrder: Bool
+    ) -> (changedRows: [ChatRow], changedRowIDs: Set<String>) {
+      var changedRows: [ChatRow] = []
+      var changedRowIDs = Set<String>()
+      var anyKindChanged = false
+      if sameExactItemOrder {
+        for row in projected {
+          if let old = previous[row.id], old == row { continue }
+          bumpVersion(for: row.id)
+          changedRows.append(row)
+          changedRowIDs.insert(row.id)
+          if previous[row.id]?.kind != row.kind { anyKindChanged = true }
+        }
+      } else {
+        var nextVersions: [String: Int] = [:]
+        nextVersions.reserveCapacity(projected.count)
+        for row in projected {
+          if let old = previous[row.id], old == row, let existing = rowVersions[row.id] {
+            nextVersions[row.id] = existing
+          } else {
+            rowVersionCounter += 1
+            nextVersions[row.id] = rowVersionCounter
+            changedRows.append(row)
+            if previous[row.id] != nil { changedRowIDs.insert(row.id) }
+          }
+        }
+        rowVersions = nextVersions
+        anyKindChanged = true
+      }
+      if !sameExactItemOrder || anyKindChanged {
+        var nextPreviousKinds: [String: String] = [:]
+        nextPreviousKinds.reserveCapacity(projected.count)
+        var prevKind: String?
+        for row in projected {
+          if let prevKind { nextPreviousKinds[row.id] = prevKind }
+          prevKind = row.kind
+        }
+        previousKindByRowID = nextPreviousKinds
+      }
+      return (changedRows, changedRowIDs)
+    }
+
+    mutating func commit(sections: [Section], itemIDs: [String], sectionByItemID: [String: String]) {
+      self.sections = sections
+      self.itemIDs = itemIDs
+      self.sectionByItemID = sectionByItemID
+    }
   }
-  struct CachedAttributedText {
-    let rowText: String
-    let kind: String
-    let references: [ChatTextReference]
-    let running: Bool
-    let attributed: NSAttributedString
+
+  /// Cohesive per-row measurement, attributed-text, and computed-height cache for `LodyChatView`.
+  /// Invariant: invalidate via `clearAll()` on trait/appearance changes, `clearGeometry()` on
+  /// width/share-gutter changes, and `retain(_:)` when snapshot item IDs change.
+  struct RowMeasurementCache {
+    struct TextMeasurement {
+      let width: CGFloat
+      let text: NSAttributedString
+      let height: CGFloat
+      let collapsedLimit: CGFloat
+    }
+    struct AttributedKey: Equatable {
+      let rowText: String
+      let kind: String
+      let references: [ChatTextReference]
+      let running: Bool
+    }
+    struct HeightKey: Equatable {
+      let rowVersion: Int
+      let width: CGFloat
+      let previousKind: String?
+      let expanded: Bool
+    }
+
+    private var measurements: [String: TextMeasurement] = [:]
+    private var attributedText: [String: (key: AttributedKey, attributed: NSAttributedString)] = [:]
+    private var rowHeights: [String: (key: HeightKey, height: CGFloat)] = [:]
+
+    func measurement(for id: String, width: CGFloat, text: NSAttributedString) -> (height: CGFloat, collapsedLimit: CGFloat)? {
+      guard let cached = measurements[id], cached.width == width, cached.text.isEqual(to: text) else { return nil }
+      return (cached.height, cached.collapsedLimit)
+    }
+
+    mutating func storeMeasurement(_ measurement: TextMeasurement, for id: String) {
+      measurements[id] = measurement
+    }
+
+    func attributed(for id: String, key: AttributedKey) -> NSAttributedString? {
+      guard let cached = attributedText[id], cached.key == key else { return nil }
+      return cached.attributed
+    }
+
+    mutating func storeAttributed(_ value: NSAttributedString, for id: String, key: AttributedKey) {
+      attributedText[id] = (key, value)
+    }
+
+    func height(for id: String, key: HeightKey) -> CGFloat? {
+      guard let cached = rowHeights[id], cached.key == key else { return nil }
+      return cached.height
+    }
+
+    mutating func storeHeight(_ height: CGFloat, for id: String, key: HeightKey) {
+      rowHeights[id] = (key, height)
+    }
+
+    mutating func invalidateHeight(for id: String) {
+      rowHeights[id] = nil
+    }
+
+    /// Snapshots only the requested IDs in O(K) instead of copying the entire height dictionary.
+    func snapshotHeights(for ids: [String]) -> [String: CGFloat] {
+      var snapshot: [String: CGFloat] = [:]
+      snapshot.reserveCapacity(ids.count)
+      for id in ids {
+        if let height = rowHeights[id]?.height {
+          snapshot[id] = height
+        }
+      }
+      return snapshot
+    }
+
+    mutating func clearGeometry() {
+      measurements.removeAll()
+      rowHeights.removeAll()
+    }
+
+    mutating func clearAll() {
+      measurements.removeAll()
+      attributedText.removeAll()
+      rowHeights.removeAll()
+    }
+
+    mutating func retain(_ ids: Set<String>) {
+      measurements = measurements.filter { ids.contains($0.key) }
+      attributedText = attributedText.filter { ids.contains($0.key) }
+      rowHeights = rowHeights.filter { ids.contains($0.key) }
+    }
   }
-  struct CachedRowHeight {
-    let rowVersion: Int
-    let width: CGFloat
-    let previousKind: String?
-    let expanded: Bool
-    let height: CGFloat
-  }
+
   let measuringText = CKTextView()
-  var measurements: [String: CachedMeasurement] = [:]
-  var attributedTextCache: [String: CachedAttributedText] = [:]
-  var cachedRowHeights: [String: CachedRowHeight] = [:]
-  var rowVersions: [String: Int] = [:]
-  var rowVersionCounter = 0
-  var committedSectionIDs: [String] = []
-  var committedSectionItems: [[String]] = []
-  var committedItemIDs: [String] = []
-  var committedSectionByItemID: [String: String] = [:]
-  var previousKindByRowID: [String: String] = [:]
+  var rowCache = RowMeasurementCache()
+  var committedState = CommittedTranscriptState()
   var hasStreamingRows = false
   var copyableEntryIDs: Set<String> = []
   var markdownSelectionsDirty = true
@@ -478,7 +620,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     super.init(frame: frame)
     store.onRowLayoutChange = { [weak self] id in
       guard let self else { return }
-      self.cachedRowHeights[id] = nil
+      self.rowCache.invalidateHeight(for: id)
       guard !self.applying else { return }
       self.collection.collectionViewLayout.invalidateLayout()
     }
@@ -1025,9 +1167,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   private func refreshTextRendering() {
     store.apply(traits: traitCollection)
     preparedHistory.removeAll()
-    measurements.removeAll()
-    attributedTextCache.removeAll()
-    cachedRowHeights.removeAll()
+    rowCache.clearAll()
     empty.font = .dynamic(of: 16, compatibleWith: traitCollection)
     guard dataSource != nil else { return }
     guard !applying else { needsTextRefresh = true; return }
@@ -1443,8 +1583,7 @@ extension LodyChatView {
     syncBottomChromeVisibility()
     syncShareSelectionToolbar()
     preparedHistory.removeAll()
-    measurements.removeAll()
-    cachedRowHeights.removeAll()
+    rowCache.clearGeometry()
     rowHeights.removeAll()
     refreshShareSelectionCellsAndLayout()
     return true
@@ -1455,8 +1594,7 @@ extension LodyChatView {
     shareSelection = nil
     syncBottomChromeVisibility()
     preparedHistory.removeAll()
-    measurements.removeAll()
-    cachedRowHeights.removeAll()
+    rowCache.clearGeometry()
     rowHeights.removeAll()
     refreshShareSelectionCellsAndLayout()
   }

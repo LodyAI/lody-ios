@@ -191,15 +191,15 @@ extension LodyChatView {
       if !expandedPlans.insert(row.id).inserted { expandedPlans.remove(row.id) }
       cell.expanded = expandedPlans.contains(row.id)
       rowHeights[row.id] = nil
-      cachedRowHeights[row.id] = nil
+      rowCache.invalidateHeight(for: row.id)
     } else if let cell = cell as? ChatMessageAttachmentsCell {
       if !expandedAttachments.insert(row.entryID).inserted { expandedAttachments.remove(row.entryID) }
       cell.expanded = expandedAttachments.contains(row.entryID)
-      cachedRowHeights[row.id] = nil
+      rowCache.invalidateHeight(for: row.id)
     } else if let cell = cell as? ChatCell {
       if !expandedMessages.insert(row.entryID).inserted { expandedMessages.remove(row.entryID) }
       cell.expanded = expandedMessages.contains(row.entryID)
-      cachedRowHeights[row.id] = nil
+      rowCache.invalidateHeight(for: row.id)
     }
     let offset = collection.contentOffset
     let update = {
@@ -568,14 +568,17 @@ extension LodyChatView {
       return (store.height(id: row.id, text: row.text, secondary: row.kind == "thought", streaming: row.streaming, width: textWidth), 0)
     }
     let text = text(for: row)
-    if let cached = measurements[row.id], cached.width == textWidth, cached.text.isEqual(to: text) {
-      return (cached.height, cached.collapsedLimit)
+    if let cached = rowCache.measurement(for: row.id, width: textWidth, text: text) {
+      return cached
     }
     measuringText.setText(text)
     let height = measuringText.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
     let collapsedLimit = row.kind == "user" ? ChatMessageContent.collapsedHeight(label: measuringText, width: textWidth) : 0
     if height > 0.5 {
-      measurements[row.id] = CachedMeasurement(width: textWidth, text: text, height: height, collapsedLimit: collapsedLimit)
+      rowCache.storeMeasurement(
+        RowMeasurementCache.TextMeasurement(width: textWidth, text: text, height: height, collapsedLimit: collapsedLimit),
+        for: row.id
+      )
     }
     return (height, collapsedLimit)
   }
@@ -604,10 +607,11 @@ extension LodyChatView {
 
   func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let width = transcriptItemWidth
+    // Only use the O(1) mirror outside snapshot application; animated diffs can ask for
+    // pre-update or transitioning index paths that only `dataSource` resolves accurately.
     let fastID: String?
-    if indexPath.section < committedSectionItems.count,
-       indexPath.item < committedSectionItems[indexPath.section].count {
-      fastID = committedSectionItems[indexPath.section][indexPath.item]
+    if !applying, let mirrored = committedState.itemID(at: indexPath) {
+      fastID = mirrored
     } else {
       fastID = dataSource.itemIdentifier(for: indexPath)
     }
@@ -629,26 +633,21 @@ extension LodyChatView {
     case "user": isExpanded = expandedMessages.contains(row.entryID)
     default: isExpanded = false
     }
-    let version = rowVersions[row.id] ?? -1
-    if version >= 0,
-       let cached = cachedRowHeights[row.id],
-       cached.rowVersion == version,
-       cached.width == width,
-       cached.previousKind == resolvedPreviousKind,
-       cached.expanded == isExpanded {
-      return cached.height
-    }
-    let computed = computeRowHeight(row, width: width, previousKind: resolvedPreviousKind, expanded: isExpanded)
-    if version >= 0 {
-      cachedRowHeights[row.id] = CachedRowHeight(
+    if let version = committedState.version(for: row.id) {
+      let key = RowMeasurementCache.HeightKey(
         rowVersion: version,
         width: width,
         previousKind: resolvedPreviousKind,
-        expanded: isExpanded,
-        height: computed
+        expanded: isExpanded
       )
+      if let cached = rowCache.height(for: row.id, key: key) {
+        return cached
+      }
+      let computed = computeRowHeight(row, width: width, previousKind: resolvedPreviousKind, expanded: isExpanded)
+      rowCache.storeHeight(computed, for: row.id, key: key)
+      return computed
     }
-    return computed
+    return computeRowHeight(row, width: width, previousKind: resolvedPreviousKind, expanded: isExpanded)
   }
 
   private func computeRowHeight(_ row: ChatRow, width: CGFloat, previousKind: String?, expanded: Bool) -> CGFloat {
@@ -690,7 +689,7 @@ extension LodyChatView {
   }
 
   func kind(before id: String) -> String? {
-    previousKindByRowID[id]
+    committedState.previousKind(for: id)
   }
 
   func setAttachmentContext(_ json: String) {

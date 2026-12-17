@@ -22,7 +22,7 @@ final class ChatMessageContent: UIView {
   static let collapsedLineCount = 6
 
   static func collapsedHeight(label: CKTextView, width: CGFloat) -> CGFloat {
-    ceil(label.lineAdvances(width: width).prefix(collapsedLineCount).reduce(0, +)) + 20
+    collapsedMetrics(label: label, width: width).limit
   }
 
   static func collapsedMetrics(label: CKTextView, width: CGFloat) -> (limit: CGFloat, expandable: Bool) {

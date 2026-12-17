@@ -29,3 +29,8 @@ Read before changing any native UI: text, colour, canvases, touch targets, group
 - Pages write bar items to the hosting `LodyPageController.navigationItem`. Bottom toolbars appear only while their page is top; item updates wait for the running transition. Remove observers when their owner goes away; UIKit work runs on the main actor.
 
 - `LodyFormController` editors use inline-label `LodyFormRow` rows in hairline-separated `LodyFormGroup` groups on `lodyGround`.
+
+- Scroll performance and thermal invariants:
+  - Never use `CALayer.mask` on scrolling overlays or fade bands (`LodyEdgeFade`, `SessionHeaderTint` removed, `ChatPlanCell` preview fade, `ConversationTabStrip`); paint a direct `CAGradientLayer` overlay instead to avoid offscreen GPU passes at 120Hz.
+  - Keep scrolling list cells (`ChatListView`, `ProjectsListController`) pure UIKit—never embed `UIHostingConfiguration` / `UIHostingController` inside scrolling cells, and lazily instantiate SwiftUI hosts (e.g. `ChatMessageContent.numericText`) only for the specific row kinds that need them.
+  - Interactive scroll links and short transitions use `LodyFrameRate.high` (80–120Hz ProMotion); ambient continuous animations stay thermally capped (`LodyWorkingGrid` 24fps, `ChatFadeLabelView` shine 30fps) and pause when offscreen, hidden, detached, or backgrounded.

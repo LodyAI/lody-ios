@@ -9,9 +9,9 @@ enum ChatListStyleCache {
   private(set) static var bodyFont: UIFont = LodyTextStyle.body.uiFont
   private(set) static var bodyEmphasisFont: UIFont = LodyTextStyle.bodyEmphasis.uiFont
   private(set) static var calloutFont: UIFont = LodyTextStyle.callout.uiFont
-  private(set) static var calloutSemiboldFont: UIFont = LodyTextStyle.callout.uiFont
+  private(set) static var calloutSemiboldFont: UIFont = .systemFont(ofSize: LodyTextStyle.callout.size, weight: .semibold)
   private(set) static var footnoteFont: UIFont = LodyTextStyle.footnote.uiFont
-  private(set) static var footnoteMonoFont: UIFont = LodyTextStyle.footnote.uiFont
+  private(set) static var footnoteMonoFont: UIFont = .monospacedDigitSystemFont(ofSize: LodyTextStyle.footnote.size, weight: .regular)
   private(set) static var groupLabelFont: UIFont = LodyTextStyle.groupLabel.uiFont
   private(set) static var captionFont: UIFont = LodyTextStyle.caption.uiFont
 
@@ -20,55 +20,49 @@ enum ChatListStyleCache {
   private(set) static var footnoteLineHeight: CGFloat = LodyTextStyle.footnote.lineHeight
   private(set) static var groupLabelLineHeight: CGFloat = LodyTextStyle.groupLabel.lineHeight
 
-  private static var footnoteWidthCache: [String: CGFloat] = [:]
-  private static var footnoteMonoWidthCache: [String: CGFloat] = [:]
+  private static var footnoteWidthCache = BoundedCache<String, CGFloat>(limit: 512)
+  private static var footnoteMonoWidthCache = BoundedCache<String, CGFloat>(limit: 512)
 
   static func measureFootnoteWidth(_ text: String, monospacedDigits: Bool) -> CGFloat {
     if monospacedDigits {
-      if let cached = footnoteMonoWidthCache[text] { return cached }
-      let width = ceil((text as NSString).size(withAttributes: [.font: footnoteMonoFont]).width)
-      if footnoteMonoWidthCache.count >= 512 { footnoteMonoWidthCache.removeAll(keepingCapacity: true) }
-      footnoteMonoWidthCache[text] = width
-      return width
-    } else {
-      if let cached = footnoteWidthCache[text] { return cached }
-      let width = ceil((text as NSString).size(withAttributes: [.font: footnoteFont]).width)
-      if footnoteWidthCache.count >= 512 { footnoteWidthCache.removeAll(keepingCapacity: true) }
-      footnoteWidthCache[text] = width
-      return width
+      return footnoteMonoWidthCache.getOrInsert(text) {
+        ceil((text as NSString).size(withAttributes: [.font: footnoteMonoFont]).width)
+      }
+    }
+    return footnoteWidthCache.getOrInsert(text) {
+      ceil((text as NSString).size(withAttributes: [.font: footnoteFont]).width)
     }
   }
+
   static func refreshFontsIfNeeded(for traits: UITraitCollection) {
     let category = traits.preferredContentSizeCategory
     guard cachedCategory != category else { return }
     cachedCategory = category
-    footnoteWidthCache.removeAll(keepingCapacity: true)
-    footnoteMonoWidthCache.removeAll(keepingCapacity: true)
-    let bodyMetrics = UIFontMetrics(forTextStyle: LodyTextStyle.body.dynamicType.uiTextStyle)
-    let calloutMetrics = UIFontMetrics(forTextStyle: LodyTextStyle.callout.dynamicType.uiTextStyle)
-    let footnoteMetrics = UIFontMetrics(forTextStyle: LodyTextStyle.footnote.dynamicType.uiTextStyle)
-    let groupMetrics = UIFontMetrics(forTextStyle: LodyTextStyle.groupLabel.dynamicType.uiTextStyle)
-    let captionMetrics = UIFontMetrics(forTextStyle: LodyTextStyle.caption.dynamicType.uiTextStyle)
+    footnoteWidthCache.removeAll()
+    footnoteMonoWidthCache.removeAll()
+    func scaled(_ style: LodyTextStyle) -> (size: CGFloat, lineHeight: CGFloat) {
+      let metrics = UIFontMetrics(forTextStyle: style.dynamicType.uiTextStyle)
+      return (metrics.scaledValue(for: style.size, compatibleWith: traits), ceil(metrics.scaledValue(for: style.lineHeight, compatibleWith: traits)))
+    }
+    let body = scaled(.body)
+    let callout = scaled(.callout)
+    let footnote = scaled(.footnote)
+    let group = scaled(.groupLabel)
+    let caption = scaled(.caption)
 
-    let bodySize = bodyMetrics.scaledValue(for: LodyTextStyle.body.size, compatibleWith: traits)
-    let calloutSize = calloutMetrics.scaledValue(for: LodyTextStyle.callout.size, compatibleWith: traits)
-    let footnoteSize = footnoteMetrics.scaledValue(for: LodyTextStyle.footnote.size, compatibleWith: traits)
-    let groupSize = groupMetrics.scaledValue(for: LodyTextStyle.groupLabel.size, compatibleWith: traits)
-    let captionSize = captionMetrics.scaledValue(for: LodyTextStyle.caption.size, compatibleWith: traits)
+    bodyFont = .systemFont(ofSize: body.size, weight: .regular)
+    bodyEmphasisFont = .systemFont(ofSize: body.size, weight: .medium)
+    calloutFont = .systemFont(ofSize: callout.size, weight: .regular)
+    calloutSemiboldFont = .systemFont(ofSize: callout.size, weight: .semibold)
+    footnoteFont = .systemFont(ofSize: footnote.size, weight: .regular)
+    footnoteMonoFont = .monospacedDigitSystemFont(ofSize: footnote.size, weight: .regular)
+    groupLabelFont = .systemFont(ofSize: group.size, weight: .medium)
+    captionFont = .systemFont(ofSize: caption.size, weight: .medium)
 
-    bodyFont = .systemFont(ofSize: bodySize, weight: .regular)
-    bodyEmphasisFont = .systemFont(ofSize: bodySize, weight: .medium)
-    calloutFont = .systemFont(ofSize: calloutSize, weight: .regular)
-    calloutSemiboldFont = .systemFont(ofSize: calloutSize, weight: .semibold)
-    footnoteFont = .systemFont(ofSize: footnoteSize, weight: .regular)
-    footnoteMonoFont = .monospacedDigitSystemFont(ofSize: footnoteSize, weight: .regular)
-    groupLabelFont = .systemFont(ofSize: groupSize, weight: .medium)
-    captionFont = .systemFont(ofSize: captionSize, weight: .medium)
-
-    bodyLineHeight = max(ceil(bodyFont.lineHeight), ceil(bodyMetrics.scaledValue(for: LodyTextStyle.body.lineHeight, compatibleWith: traits)))
-    calloutLineHeight = max(ceil(calloutFont.lineHeight), ceil(calloutMetrics.scaledValue(for: LodyTextStyle.callout.lineHeight, compatibleWith: traits)))
-    footnoteLineHeight = max(ceil(footnoteFont.lineHeight), ceil(footnoteMetrics.scaledValue(for: LodyTextStyle.footnote.lineHeight, compatibleWith: traits)))
-    groupLabelLineHeight = max(ceil(groupLabelFont.lineHeight), ceil(groupMetrics.scaledValue(for: LodyTextStyle.groupLabel.lineHeight, compatibleWith: traits)))
+    bodyLineHeight = max(ceil(bodyFont.lineHeight), body.lineHeight)
+    calloutLineHeight = max(ceil(calloutFont.lineHeight), callout.lineHeight)
+    footnoteLineHeight = max(ceil(footnoteFont.lineHeight), footnote.lineHeight)
+    groupLabelLineHeight = max(ceil(groupLabelFont.lineHeight), group.lineHeight)
   }
 
   // Template icons cached once.
@@ -133,15 +127,17 @@ enum ChatListStyleCache {
     return pr
   }
 
-  static func isValidPRStatus(_ status: String) -> Bool {
-    prStatusLabels[status] != nil
+  nonisolated static func isValidPRStatus(_ status: String) -> Bool {
+    switch status {
+    case "open", "draft", "merged", "closed": true
+    default: false
+    }
   }
 }
 
 /// Reusable UIKit owner avatar matching `ChatOwnerAvatar` without SwiftUI `@State`/`.task`.
 @MainActor
 private final class ChatOwnerAvatarUIView: UIView {
-  private static var avatarURLCache: [String: URL] = [:]
   private let imageView = UIImageView()
   private let initialLabel = UILabel()
   private var boundImageString: String?
@@ -180,28 +176,9 @@ private final class ChatOwnerAvatarUIView: UIView {
         return
       }
       boundImageString = imageString
-      let nextURL: URL?
-      if let cachedURL = Self.avatarURLCache[imageString] {
-        nextURL = cachedURL
-      } else if let parsed = LodyListPhoto.url(imageString) {
-        if Self.avatarURLCache.count >= 256 { Self.avatarURLCache.removeAll(keepingCapacity: true) }
-        Self.avatarURLCache[imageString] = parsed
-        nextURL = parsed
-      } else {
-        nextURL = nil
-      }
+      let nextURL = LodyListPhoto.url(imageString)
       boundURL = nextURL
       if let url = nextURL {
-        if let cached = LodyListPhoto.cached(url, shape: .original) {
-          imageView.image = cached
-          if imageView.isHidden { imageView.isHidden = false }
-          if !initialLabel.isHidden { initialLabel.isHidden = true }
-          return
-        }
-        imageView.image = nil
-        imageView.isHidden = true
-        initialLabel.isHidden = false
-        updateInitial(member.name, traits: traits)
         if let immediate = LodyListPhoto.image(for: url, shape: .original, ready: { [weak self] image in
           guard let self, self.boundURL == url else { return }
           self.imageView.image = image
@@ -209,10 +186,10 @@ private final class ChatOwnerAvatarUIView: UIView {
           self.initialLabel.isHidden = true
         }) {
           imageView.image = immediate
-          imageView.isHidden = false
-          initialLabel.isHidden = true
+          if imageView.isHidden { imageView.isHidden = false }
+          if !initialLabel.isHidden { initialLabel.isHidden = true }
+          return
         }
-        return
       }
     } else {
       boundImageString = nil
@@ -393,18 +370,94 @@ private final class ChatListAccessibleSurface: UIView {
   }
 }
 
+/// Shared pure-UIKit base cell eliminating `UICollectionViewListCell`'s automatic content and
+/// background configuration churn on every dequeue and state transition.
+@MainActor
+class ChatListBaseCell: UICollectionViewListCell {
+  private static let clearBackground: UIBackgroundConfiguration = .clear()
+  private var lastAppliedBgColor: UIColor = .clear
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isAccessibilityElement = false
+    automaticallyUpdatesContentConfiguration = false
+    automaticallyUpdatesBackgroundConfiguration = false
+    backgroundConfiguration = Self.clearBackground
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  func applyBackgroundColor(_ targetColor: UIColor) {
+    guard lastAppliedBgColor !== targetColor else { return }
+    lastAppliedBgColor = targetColor
+    if targetColor === UIColor.clear {
+      backgroundConfiguration = Self.clearBackground
+    } else {
+      var background = Self.clearBackground
+      background.backgroundColor = targetColor
+      backgroundConfiguration = background
+    }
+  }
+
+  func resolvedFittingWidth(_ proposed: CGFloat) -> CGFloat {
+    proposed > 0 ? proposed : max(bounds.width, 320)
+  }
+}
+
 /// Pure UIKit conversation list row cell. Reuses subviews in-place with O(1) height calculation,
 /// zero SwiftUI hosting, zero `GeometryReader`, zero live `.saturation()` shaders, and cached PR bitmaps.
 @MainActor
-final class ChatListSessionCell: UICollectionViewListCell {
+final class ChatListSessionCell: ChatListBaseCell {
   static let chevronSize = LodyIconSize.xs
   static let railWidth = LodySpacing.xxs / 2
   static let railX = LodyLayout.listEdgeX + chevronSize / 2
   static let childLevel = LodyLayout.childIndent - LodyLayout.screenPaddingX
   static let childIndent = LodyLayout.listEdgeX + childLevel
 
-  private static let clearBackground: UIBackgroundConfiguration = .clear()
-  private static var repoURLCache: [String: URL] = [:]
+  /// Exact set of inputs that determine a session cell's height. Used by `ChatListView`'s
+  /// O(visible) in-place reconfigure fast path so height-changing updates never clip or overlap.
+  struct LayoutSignature: Equatable {
+    let nested: Bool
+    let lastChild: Bool
+    let showsFamilyToggle: Bool
+    let snippet: String?
+    let hasDetailLine: Bool
+    let hasDetailPR: Bool
+
+    init(row: LodyListRow, details: ChatRowDetails, expanded: Bool?) {
+      let nested = !row.parentId.isEmpty
+      let project = details.contains(.project) ? row.place : ""
+      let branch = details.contains(.branch) ? row.branch : ""
+      let hasPR = details.contains(.pullRequest) && ChatListStyleCache.isValidPRStatus(row.prStatus)
+      let snippet: String? = (row.wrapSubtitle && !row.subtitle.isEmpty) ? row.subtitle : nil
+      let hasDetailLine = snippet == nil && (!project.isEmpty || !branch.isEmpty)
+      self.nested = nested
+      self.lastChild = nested && row.lastChild
+      self.showsFamilyToggle = expanded == false
+      self.snippet = snippet
+      self.hasDetailLine = hasDetailLine
+      self.hasDetailPR = hasPR && hasDetailLine
+    }
+  }
+
+  private struct RowMetrics {
+    let nested: Bool
+    let titleHeight: CGFloat
+    let secondHeight: CGFloat
+    let stackHeight: CGFloat
+    let openerHeight: CGFloat
+    let familyHeight: CGFloat
+    let bottomMargin: CGFloat
+    var totalHeight: CGFloat { openerHeight + familyHeight + bottomMargin }
+  }
+
+  private struct RailSignature: Equatable {
+    let bounds: CGRect
+    let turn: CGFloat
+    let lastChild: Bool
+    let hasCollapse: Bool
+  }
 
   private let surface = ChatListAccessibleSurface()
   private let titleLabel = UILabel()
@@ -422,10 +475,7 @@ final class ChatListSessionCell: UICollectionViewListCell {
   private var detailPRView: UIImageView?
 
   private var railLayer: CAShapeLayer?
-  private var lastRailBounds: CGRect = .null
-  private var lastRailTurn: CGFloat = .nan
-  private var lastRailLastChild = false
-  private var lastRailHasCollapse = false
+  private var lastRailSignature: RailSignature?
   private var collapseGutterButton: UIButton?
   private var collapseChevronView: UIImageView?
 
@@ -448,16 +498,11 @@ final class ChatListSessionCell: UICollectionViewListCell {
   private var onCollapseFamily: (() -> Void)?
   private var currentHighlightColor: UIColor = LodyUIColor.fillPressed
   private var isCurrentSelected = false
-  private var lastAppliedBgColor: UIColor = .clear
   /// Set once per cell by `ChatListView` to avoid per-dequeue closure allocations.
   var onActivateRow: ((String) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    isAccessibilityElement = false
-    automaticallyUpdatesContentConfiguration = false
-    automaticallyUpdatesBackgroundConfiguration = false
-    backgroundConfiguration = Self.clearBackground
 
     surface.isAccessibilityElement = true
     surface.accessibilityTraits = .button
@@ -875,16 +920,7 @@ final class ChatListSessionCell: UICollectionViewListCell {
         return
       }
       boundRepoString = row.repository
-      let url: URL?
-      if let cached = Self.repoURLCache[row.repository] {
-        url = cached
-      } else if let parsed = RepositoryImages.url(row.repository) {
-        if Self.repoURLCache.count >= 256 { Self.repoURLCache.removeAll(keepingCapacity: true) }
-        Self.repoURLCache[row.repository] = parsed
-        url = parsed
-      } else {
-        url = nil
-      }
+      let url = RepositoryImages.url(row.repository)
       boundRepoIconURL = url
       if let url {
         if let mutedImage = RepositoryImages.image(for: url, ready: { [weak self] image in
@@ -935,32 +971,23 @@ final class ChatListSessionCell: UICollectionViewListCell {
     } else {
       targetColor = .clear
     }
-    guard lastAppliedBgColor !== targetColor else { return }
-    lastAppliedBgColor = targetColor
-    if targetColor === UIColor.clear {
-      backgroundConfiguration = Self.clearBackground
-    } else {
-      var background = Self.clearBackground
-      background.backgroundColor = targetColor
-      backgroundConfiguration = background
-    }
+    applyBackgroundColor(targetColor)
   }
 
-  private func computedHeight(for width: CGFloat) -> CGFloat {
+  private func measureRow(for width: CGFloat) -> RowMetrics {
     ChatListStyleCache.refreshFontsIfNeeded(for: traitCollection)
     let nested = !row.parentId.isEmpty
-    let project = details.contains(.project) ? row.place : ""
-    let branch = details.contains(.branch) ? row.branch : ""
-    let hasDetailLine = !project.isEmpty || !branch.isEmpty
-    let snippet: String? = (row.wrapSubtitle && !row.subtitle.isEmpty) ? row.subtitle : nil
+    let leading = nested ? Self.childIndent : LodyLayout.listEdgeX
+    let trailingEdge = width - LodyLayout.listEdgeX
+    let activeSnippet = (snippetLabel?.isHidden == false) ? snippetLabel : nil
+    let hasDetail = !projectLabel.isHidden || branchLabel?.isHidden == false
     let titleH = nested ? ChatListStyleCache.calloutLineHeight : ChatListStyleCache.bodyLineHeight
     let secondH: CGFloat
-    if snippet != nil, let label = snippetLabel {
-      let leading = nested ? Self.childIndent : LodyLayout.listEdgeX
-      let textW = max(1, width - leading - LodyLayout.listEdgeX)
-      let fitted = label.sizeThatFits(CGSize(width: textW, height: ChatListStyleCache.footnoteLineHeight * 2 + 4)).height
+    if let activeSnippet {
+      let textW = max(1, trailingEdge - leading)
+      let fitted = activeSnippet.sizeThatFits(CGSize(width: textW, height: ChatListStyleCache.footnoteLineHeight * 2 + 4)).height
       secondH = min(ceil(fitted), ChatListStyleCache.footnoteLineHeight * 2 + 2)
-    } else if hasDetailLine {
+    } else if hasDetail {
       let hasDetailPR = detailPRView?.isHidden == false
       secondH = max(ChatListStyleCache.footnoteLineHeight, hasDetailPR ? LodyIconSize.sm : 0)
     } else {
@@ -973,13 +1000,22 @@ final class ChatListSessionCell: UICollectionViewListCell {
     let openerH = max(minH, ceil(stackH + vPad * 2))
     let familyH: CGFloat = (expanded == false) ? LodySize.controlMd : 0
     let bottomMargin: CGFloat = (nested && row.lastChild) ? LodySpacing.sm : 0
-    return openerH + familyH + bottomMargin
+    return RowMetrics(
+      nested: nested,
+      titleHeight: titleH,
+      secondHeight: secondH,
+      stackHeight: stackH,
+      openerHeight: openerH,
+      familyHeight: familyH,
+      bottomMargin: bottomMargin
+    )
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    // Delegate to super when archive multiselect accessories inset contentView width.
     guard accessories.isEmpty else { return super.preferredLayoutAttributesFitting(layoutAttributes) }
-    let width = layoutAttributes.frame.width > 0 ? layoutAttributes.frame.width : max(bounds.width, 320)
-    layoutAttributes.frame.size = CGSize(width: width, height: computedHeight(for: width))
+    let width = resolvedFittingWidth(layoutAttributes.frame.width)
+    layoutAttributes.frame.size = CGSize(width: width, height: measureRow(for: width).totalHeight)
     return layoutAttributes
   }
 
@@ -988,13 +1024,13 @@ final class ChatListSessionCell: UICollectionViewListCell {
     withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
     verticalFittingPriority: UILayoutPriority
   ) -> CGSize {
-    let width = targetSize.width > 0 ? targetSize.width : max(bounds.width, 320)
-    return CGSize(width: width, height: computedHeight(for: width))
+    let width = resolvedFittingWidth(targetSize.width)
+    return CGSize(width: width, height: measureRow(for: width).totalHeight)
   }
 
   override func sizeThatFits(_ size: CGSize) -> CGSize {
-    let width = size.width > 0 ? size.width : max(bounds.width, 320)
-    return CGSize(width: width, height: computedHeight(for: width))
+    let width = resolvedFittingWidth(size.width)
+    return CGSize(width: width, height: measureRow(for: width).totalHeight)
   }
 
   override func layoutSubviews() {
@@ -1004,32 +1040,20 @@ final class ChatListSessionCell: UICollectionViewListCell {
     let width = totalBounds.width
     guard width > 0 else { return }
 
-    let nested = !row.parentId.isEmpty
+    let metrics = measureRow(for: width)
+    let nested = metrics.nested
     let leadingX = nested ? Self.childIndent : LodyLayout.listEdgeX
     let trailingEdge = width - LodyLayout.listEdgeX
-    let familyH: CGFloat = (expanded == false) ? LodySize.controlMd : 0
-    let bottomMargin: CGFloat = (nested && row.lastChild) ? LodySpacing.sm : 0
+    let familyH = metrics.familyHeight
+    let bottomMargin = metrics.bottomMargin
     let openerHeight = max(0, totalBounds.height - familyH - bottomMargin)
 
     let activeSnippet = (snippetLabel?.isHidden == false) ? snippetLabel : nil
-    let hasSnippet = activeSnippet != nil
     let hasBranch = branchLabel?.isHidden == false
     let hasDetail = !projectLabel.isHidden || hasBranch
-    let hasSecondLine = hasSnippet || hasDetail
-    let titleH = nested ? ChatListStyleCache.calloutLineHeight : ChatListStyleCache.bodyLineHeight
-    let secondH: CGFloat
-    if let activeSnippet {
-      let textW = max(1, trailingEdge - leadingX)
-      let fitted = activeSnippet.sizeThatFits(CGSize(width: textW, height: ChatListStyleCache.footnoteLineHeight * 2 + 4)).height
-      secondH = min(ceil(fitted), ChatListStyleCache.footnoteLineHeight * 2 + 2)
-    } else if hasDetail {
-      let hasDetailPR = detailPRView?.isHidden == false
-      secondH = max(ChatListStyleCache.footnoteLineHeight, hasDetailPR ? LodyIconSize.sm : 0)
-    } else {
-      secondH = 0
-    }
-    let stackH = titleH + (hasSecondLine ? LodySpacing.xxs + secondH : 0)
-    let stackTop = floor((openerHeight - stackH) / 2)
+    let titleH = metrics.titleHeight
+    let secondH = metrics.secondHeight
+    let stackTop = floor((openerHeight - metrics.stackHeight) / 2)
 
     // Line 1 trailing accessories (laid out right-to-left).
     var rightCursor = trailingEdge
@@ -1149,11 +1173,9 @@ final class ChatListSessionCell: UICollectionViewListCell {
         chevron.bounds = CGRect(x: 0, y: 0, width: Self.chevronSize, height: Self.chevronSize)
         chevron.center = CGPoint(x: Self.railX, y: turn)
       }
-      if lastRailBounds != totalBounds || lastRailTurn != turn || lastRailLastChild != row.lastChild || lastRailHasCollapse != hasCollapseFamily || rail.path == nil {
-        lastRailBounds = totalBounds
-        lastRailTurn = turn
-        lastRailLastChild = row.lastChild
-        lastRailHasCollapse = hasCollapseFamily
+      let railSig = RailSignature(bounds: totalBounds, turn: turn, lastChild: row.lastChild, hasCollapse: hasCollapseFamily)
+      if lastRailSignature != railSig || rail.path == nil {
+        lastRailSignature = railSig
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let path = UIBezierPath()
@@ -1182,7 +1204,7 @@ final class ChatListSessionCell: UICollectionViewListCell {
         CATransaction.commit()
       }
     } else if let rail = railLayer, rail.path != nil {
-      lastRailBounds = .null
+      lastRailSignature = nil
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       rail.path = nil
@@ -1193,7 +1215,7 @@ final class ChatListSessionCell: UICollectionViewListCell {
 
 /// Pure UIKit cell for `.header` / `.link` rows in `ChatListView`.
 @MainActor
-final class ChatListGroupHeaderCell: UICollectionViewListCell {
+final class ChatListGroupHeaderCell: ChatListBaseCell {
   private let iconView = UIImageView()
   private let titleLabel = UILabel()
   private let attentionView = ChatAttentionUIView()
@@ -1205,7 +1227,6 @@ final class ChatListGroupHeaderCell: UICollectionViewListCell {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    isAccessibilityElement = false
 
     iconView.contentMode = .scaleAspectFit
     iconView.tintColor = LodyUIColor.iconPrimary
@@ -1285,14 +1306,11 @@ final class ChatListGroupHeaderCell: UICollectionViewListCell {
 
   override func updateConfiguration(using state: UICellConfigurationState) {
     super.updateConfiguration(using: state)
-    var background = UIBackgroundConfiguration.clear()
-    background.backgroundColor = (state.isHighlighted || state.isSelected) ? pressedColor : .clear
-    backgroundConfiguration = background
+    applyBackgroundColor((state.isHighlighted || state.isSelected) ? pressedColor : .clear)
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    let width = layoutAttributes.frame.width > 0 ? layoutAttributes.frame.width : max(bounds.width, 320)
-    layoutAttributes.frame.size = CGSize(width: width, height: LodySize.listRow)
+    layoutAttributes.frame.size = CGSize(width: resolvedFittingWidth(layoutAttributes.frame.width), height: LodySize.listRow)
     return layoutAttributes
   }
 
@@ -1301,7 +1319,7 @@ final class ChatListGroupHeaderCell: UICollectionViewListCell {
     withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
     verticalFittingPriority: UILayoutPriority
   ) -> CGSize {
-    CGSize(width: targetSize.width > 0 ? targetSize.width : max(bounds.width, 320), height: LodySize.listRow)
+    CGSize(width: resolvedFittingWidth(targetSize.width), height: LodySize.listRow)
   }
 
   override func layoutSubviews() {
@@ -1322,7 +1340,7 @@ final class ChatListGroupHeaderCell: UICollectionViewListCell {
     }
 
     if !badgeLabel.isHidden {
-      let w = ceil(badgeLabel.sizeThatFits(CGSize(width: 80, height: ChatListStyleCache.footnoteLineHeight)).width)
+      let w = ChatListStyleCache.measureFootnoteWidth(badgeLabel.text ?? "", monospacedDigits: true)
       let h = ChatListStyleCache.footnoteLineHeight
       badgeLabel.frame = CGRect(x: rightCursor - w, y: floor(midY - h / 2), width: w, height: h)
       rightCursor = badgeLabel.frame.minX - LodyLayout.listRowGap
@@ -1341,22 +1359,18 @@ final class ChatListGroupHeaderCell: UICollectionViewListCell {
 
 /// Pure UIKit cell for `.more` ("Show all settled...") rows in `ChatListView`.
 @MainActor
-final class ChatListMoreCell: UICollectionViewListCell {
+final class ChatListMoreCell: ChatListBaseCell {
   private let titleLabel = UILabel()
   private var pressedColor: UIColor = LodyUIColor.fillPressed
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    isAccessibilityElement = false
     titleLabel.numberOfLines = 1
     titleLabel.textColor = LodyUIColor.textTertiary
     titleLabel.isAccessibilityElement = true
     titleLabel.accessibilityTraits = .button
     contentView.addSubview(titleLabel)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError() }
 
   func configure(id: String, title: String, pressedColor: UIColor) {
     self.pressedColor = pressedColor
@@ -1369,14 +1383,11 @@ final class ChatListMoreCell: UICollectionViewListCell {
 
   override func updateConfiguration(using state: UICellConfigurationState) {
     super.updateConfiguration(using: state)
-    var background = UIBackgroundConfiguration.clear()
-    background.backgroundColor = (state.isHighlighted || state.isSelected) ? pressedColor : .clear
-    backgroundConfiguration = background
+    applyBackgroundColor((state.isHighlighted || state.isSelected) ? pressedColor : .clear)
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    let width = layoutAttributes.frame.width > 0 ? layoutAttributes.frame.width : max(bounds.width, 320)
-    layoutAttributes.frame.size = CGSize(width: width, height: LodySize.listRow)
+    layoutAttributes.frame.size = CGSize(width: resolvedFittingWidth(layoutAttributes.frame.width), height: LodySize.listRow)
     return layoutAttributes
   }
 
@@ -1385,13 +1396,77 @@ final class ChatListMoreCell: UICollectionViewListCell {
     withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
     verticalFittingPriority: UILayoutPriority
   ) -> CGSize {
-    CGSize(width: targetSize.width > 0 ? targetSize.width : max(bounds.width, 320), height: LodySize.listRow)
+    CGSize(width: resolvedFittingWidth(targetSize.width), height: LodySize.listRow)
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     let x = ChatListSessionCell.childIndent
     titleLabel.frame = CGRect(x: x, y: 0, width: max(0, contentView.bounds.width - x - LodyLayout.listEdgeX), height: contentView.bounds.height)
+  }
+}
+
+/// Shared model rendered identically by inline `ChatSectionHeaderCell` and floating `ChatPinnedHeaderHost`.
+@MainActor
+struct ChatSectionHeaderModel: Equatable {
+  let id: String
+  let title: String
+  let repository: String
+  let count: String
+  let menu: [LodyListAction]
+  let foldsEnabled: Bool
+  let collapsed: Bool
+
+  var hasMenu: Bool { !title.isEmpty && foldsEnabled && !menu.isEmpty }
+
+  var accessibilityValue: String? {
+    guard foldsEnabled else { return nil }
+    let state = collapsed ? ChatListStyleCache.listCollapsed : ChatListStyleCache.listExpanded
+    let shownCount = collapsed ? count : ""
+    return [state, shownCount].filter { !$0.isEmpty }.joined(separator: ", ")
+  }
+}
+
+/// Shared ⋯ menu button factory & configurator for inline and floating section headers.
+@MainActor
+enum ChatSectionMenuButton {
+  private static let ellipsisImage: UIImage? = UIImage(
+    systemName: "ellipsis",
+    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+  )
+  private static let menuAccessibilityLabel = String(localized: "home.pins.menu", bundle: .lody)
+
+  static func make() -> UIButton {
+    let button = UIButton(type: .system)
+    button.setImage(ellipsisImage, for: .normal)
+    button.tintColor = LodyUIColor.iconSecondary
+    button.showsMenuAsPrimaryAction = true
+    button.accessibilityLabel = menuAccessibilityLabel
+    button.isHidden = true
+    return button
+  }
+
+  static func configure(
+    _ button: UIButton,
+    actions: [LodyListAction],
+    groupId: String,
+    visible: Bool = true,
+    onAction: @escaping (String) -> Void
+  ) {
+    button.accessibilityIdentifier = "label-menu:" + groupId
+    button.menu = actions.isEmpty ? nil : UIMenu(children: actions.map { action in
+      UIAction(
+        title: action.title,
+        image: UIImage(systemName: action.symbol),
+        attributes: action.destructive ? .destructive : []
+      ) { _ in onAction(action.id) }
+    })
+    button.isHidden = !visible || actions.isEmpty
+  }
+
+  static func frame(in bounds: CGRect, safeTrailingX: CGFloat) -> CGRect {
+    let size = LodySize.touchTarget
+    return CGRect(x: safeTrailingX - LodySpacing.xs - size, y: bounds.midY - size / 2, width: size, height: size)
   }
 }
 
@@ -1460,23 +1535,17 @@ final class ChatSectionTitleView: UIView {
   }
 
   func configure(
-    text: String,
-    repository: String = "",
-    count: String = "",
-    hasMenu: Bool = false,
-    foldsEnabled: Bool,
-    collapsed: Bool,
-    groupId: String,
+    _ model: ChatSectionHeaderModel,
     animated: Bool = false,
     onToggle: @escaping () -> Void
   ) {
-    self.text = text
-    self.repository = repository
-    self.hasMenu = hasMenu
+    self.text = model.title
+    self.repository = model.repository
+    self.hasMenu = model.hasMenu
     self.onToggle = onToggle
 
     ChatListStyleCache.refreshFontsIfNeeded(for: traitCollection)
-    if text.isEmpty {
+    if model.title.isEmpty {
       tapButton.isHidden = true
       repoIconView.isHidden = true
       titleLabel.isHidden = true
@@ -1489,24 +1558,18 @@ final class ChatSectionTitleView: UIView {
     }
 
     tapButton.isHidden = false
-    tapButton.isUserInteractionEnabled = foldsEnabled
-    tapButton.accessibilityLabel = text
-    tapButton.accessibilityIdentifier = "label:" + groupId
-    if foldsEnabled {
-      let state = collapsed ? ChatListStyleCache.listCollapsed : ChatListStyleCache.listExpanded
-      let shownCount = collapsed ? count : ""
-      tapButton.accessibilityValue = [state, shownCount].filter { !$0.isEmpty }.joined(separator: ", ")
-    } else {
-      tapButton.accessibilityValue = nil
-    }
+    tapButton.isUserInteractionEnabled = model.foldsEnabled
+    tapButton.accessibilityLabel = model.title
+    tapButton.accessibilityIdentifier = "label:" + model.id
+    tapButton.accessibilityValue = model.accessibilityValue
 
     titleLabel.isHidden = false
     titleLabel.font = ChatListStyleCache.groupLabelFont
-    if titleLabel.text != text { titleLabel.text = text }
+    if titleLabel.text != model.title { titleLabel.text = model.title }
 
-    if !repository.isEmpty {
+    if !model.repository.isEmpty {
       repoIconView.isHidden = false
-      let url = RepositoryImages.url(repository)
+      let url = RepositoryImages.url(model.repository)
       if url != boundRepoURL || repoIconView.image == nil {
         boundRepoURL = url
         if let url {
@@ -1531,7 +1594,7 @@ final class ChatSectionTitleView: UIView {
       boundRepoURL = nil
     }
 
-    let nextCollapsed: Bool? = foldsEnabled ? collapsed : nil
+    let nextCollapsed: Bool? = model.foldsEnabled ? model.collapsed : nil
     let targetTransform: CGAffineTransform = (nextCollapsed == false) ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
     chevronView.isHidden = nextCollapsed == nil
     if animated && self.collapsed != nil && self.collapsed != nextCollapsed && window != nil && !UIAccessibility.isReduceMotionEnabled {
@@ -1543,11 +1606,11 @@ final class ChatSectionTitleView: UIView {
     }
     self.collapsed = nextCollapsed
 
-    let showCount = foldsEnabled && collapsed && !count.isEmpty && count != "0"
+    let showCount = model.foldsEnabled && model.collapsed && !model.count.isEmpty && model.count != "0"
     countLabel.isHidden = !showCount
     if showCount {
       countLabel.font = ChatListStyleCache.footnoteMonoFont
-      if countLabel.text != count { countLabel.text = count }
+      if countLabel.text != model.count { countLabel.text = model.count }
     }
     setNeedsLayout()
   }

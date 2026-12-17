@@ -9,10 +9,12 @@ import UIKit
 final class ChatMarkdownBlock {
   let node: MarkdownBlockNode
   let content: MarkdownContent
+  let features: MarkdownBlockFeatures
 
-  init(node: MarkdownBlockNode, content: MarkdownContent) {
+  init(node: MarkdownBlockNode, content: MarkdownContent, features: MarkdownBlockFeatures) {
     self.node = node
     self.content = content
+    self.features = features
   }
 }
 
@@ -94,6 +96,13 @@ final class ChatMarkdownView: UIView {
     }
   }
 
+  func bindTrackedScrollViewIfNeeded(from anchor: UIView?) {
+    guard trackedScrollView == nil else { return }
+    var current = anchor
+    while let view = current, !(view is UIScrollView) { current = view.superview }
+    trackedScrollView = current as? UIScrollView
+  }
+
   // A visible prefix of a long reply does not make its changing block visible.
   var tailFrame: CGRect? { blocks.last?.view.frame }
 
@@ -149,15 +158,13 @@ final class ChatMarkdownView: UIView {
       // UIView animation block, which would grow them from the top-left corner.
       // MarkdownView shares colors.code between inline and fenced code, and its
       // decoration hook only receives plain text. CodeView's theme is internal.
-      func containsCode(_ node: MarkdownBlockNode) -> Bool {
-        if case .codeBlock = node { return true }
-        return node.children.contains(where: containsCode)
-      }
       var blockTheme = theme
-      if !containsCode(source.node), blockTheme.colors.body != .secondaryLabel {
+      if !source.features.contains(.codeBlock), blockTheme.colors.body != .secondaryLabel {
         blockTheme.colors.code = .lodyInlineCode
       }
-      UIView.performWithoutAnimation { block.view.setContentImmediately(source.content, theme: blockTheme) }
+      UIView.performWithoutAnimation {
+        block.view.setContentImmediately(source.content, theme: blockTheme, features: source.features)
+      }
       if blockAnimation {
         block.label.prepare(animate: false, reset: true)
         block.label.finishAnimation()

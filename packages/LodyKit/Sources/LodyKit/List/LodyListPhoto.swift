@@ -15,14 +15,16 @@ enum LodyListPhoto {
     rasterScale: rasterScale
   )
   private static var refreshedURLs = Set<URL>()
+  private static var urlCache = BoundedCache<String, URL>(limit: 256)
 
   static func url(_ value: String) -> URL? {
+    if let cached = urlCache[value] { return cached }
     guard let url = URL(string: value), url.user == nil, url.password == nil else { return nil }
     let scheme = url.scheme?.lowercased()
-    if scheme == "https" { return url }
-    if scheme == "data", value.hasPrefix("data:image/") { return url }
-    if url.isFileURL { return url }
-    return nil
+    let allowed = scheme == "https" || (scheme == "data" && value.hasPrefix("data:image/")) || url.isFileURL
+    guard allowed else { return nil }
+    urlCache[value] = url
+    return url
   }
 
   private nonisolated static func processor(for shape: Shape) -> any ImageProcessor {
@@ -59,18 +61,6 @@ enum LodyListPhoto {
     _ = storeInMemory(thumbnail, for: url)
   }
 
-  static func load(_ url: URL, completion: @escaping (UIImage?) -> Void) {
-    if let image = cached(url, shape: .circle) {
-      completion(image)
-      return
-    }
-    if url.isFileURL || url.scheme?.lowercased() == "data" {
-      completion(storeLocal(url))
-      return
-    }
-    retrieve(url, shape: .circle, completion: completion)
-  }
-
   @discardableResult
   private static func storeLocal(_ url: URL) -> UIImage? {
     guard let data = try? Data(contentsOf: url),
@@ -81,7 +71,7 @@ enum LodyListPhoto {
   }
 
   private static func storeInMemory(_ thumbnail: UIImage, for url: URL) -> UIImage {
-    let circle = circular(thumbnail)
+    let circle = LodyCircleAvatarProcessor.circular(thumbnail, size: size, rasterScale: rasterScale)
     let key = url.cacheKey
     LodyImagePipeline.publicCache.store(
       thumbnail,
@@ -155,24 +145,23 @@ enum LodyListPhoto {
     content.imageProperties.tintColor = placeholder ? .tertiaryLabel : nil
   }
 
-  private static var monogramCache: [String: UIImage] = [:]
+  private static var monogramCache = BoundedCache<String, UIImage>(limit: 128)
 
   static func clearMemoryCache() {
-    monogramCache.removeAll()
+    monogramCache.removeAll(keepingCapacity: false)
+    urlCache.removeAll(keepingCapacity: false)
   }
 
   static func monogram(_ text: String, side: CGFloat) -> UIImage {
     let key = "\(text)#\(Int(round(side * 10)))"
-    if let cached = monogramCache[key] { return cached }
-    let asset = UIImageAsset()
-    for style in [UIUserInterfaceStyle.light, .dark] {
-      let traits = UITraitCollection(userInterfaceStyle: style)
-      asset.register(draw(text, in: CGRect(x: 0, y: 0, width: side, height: side), traits: traits), with: traits)
+    return monogramCache.getOrInsert(key) {
+      let asset = UIImageAsset()
+      for style in [UIUserInterfaceStyle.light, .dark] {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        asset.register(draw(text, in: CGRect(x: 0, y: 0, width: side, height: side), traits: traits), with: traits)
+      }
+      return asset.image(with: .current)
     }
-    let image = asset.image(with: .current)
-    if monogramCache.count >= 128 { monogramCache.removeAll(keepingCapacity: true) }
-    monogramCache[key] = image
-    return image
   }
 
   /// An emoji as an untinted image, sized to sit where a row's symbol would.
@@ -196,10 +185,6 @@ enum LodyListPhoto {
       let size = label.size()
       label.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
     }.withRenderingMode(.alwaysOriginal)
-  }
-
-  nonisolated static func circular(_ image: UIImage) -> UIImage {
-    LodyCircleAvatarProcessor.circular(image, size: size, rasterScale: rasterScale)
   }
 }
 
