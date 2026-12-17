@@ -6332,3 +6332,81 @@ test('subagent_task projects timing, observed model, reasoning effort, usage and
     fixture.close();
   }
 });
+
+test('projectSession projects session_settled system_notice targets, deferred flag, and sourceSession', async () => {
+  const { projectSession } = await loadProject();
+  const doc = new LoroDoc();
+  const history = doc.getList('history');
+
+  const parentNotice = history.pushContainer(new LoroMap());
+  parentNotice.set('id', 'settled-parent');
+  parentNotice.set('role', 'system');
+  const pItems = parentNotice.setContainer('items', new LoroList());
+  const p1 = pItems.pushContainer(new LoroMap());
+  p1.set('type', 'system_notice');
+  p1.set('name', 'session_settled');
+  p1.set('meta', {
+    targets: [
+      {
+        sessionId: 'child-1',
+        title: 'Audit PR 2799 security',
+        settledAt: 1797480200000,
+        deferred: false,
+      },
+      {
+        sessionId: ' child-2 ',
+        title: 'Verify lockfile consistency',
+        settledAt: 1797480205000,
+        deferred: true,
+      },
+      { sessionId: '   ', title: 'Ignored invalid target' },
+    ],
+    sourceTurnId: 'turn-1',
+  });
+
+  const childNotice = history.pushContainer(new LoroMap());
+  childNotice.set('id', 'settled-child');
+  childNotice.set('role', 'system');
+  const cItems = childNotice.setContainer('items', new LoroList());
+  const c1 = cItems.pushContainer(new LoroMap());
+  c1.set('type', 'system_notice');
+  c1.set('name', 'session_settled');
+  c1.set('meta', {
+    targets: [{ sessionId: 'child-1', settledAt: 1797480200000 }],
+    sourceSession: {
+      sessionId: 'parent-1',
+      title: 'Refactor message stream',
+    },
+  });
+
+  const snapshot = projectSession(doc, new Map(), 'live');
+  assert.equal(snapshot.entries.length, 2);
+  const parentItem = snapshot.entries[0].items[0];
+  assert.equal(parentItem.type, 'system_notice');
+  assert.equal(parentItem.name, 'session_settled');
+  assert.deepEqual(parentItem.meta?.targets, [
+    {
+      sessionId: 'child-1',
+      title: 'Audit PR 2799 security',
+      settledAt: 1797480200000,
+      deferred: false,
+    },
+    {
+      sessionId: 'child-2',
+      title: 'Verify lockfile consistency',
+      settledAt: 1797480205000,
+      deferred: true,
+    },
+  ]);
+  assert.equal(parentItem.meta?.sourceTurnId, 'turn-1');
+  assert.equal(parentItem.meta?.sourceSession, undefined);
+
+  const childItem = snapshot.entries[1].items[0];
+  assert.deepEqual(childItem.meta?.targets, [
+    { sessionId: 'child-1', settledAt: 1797480200000 },
+  ]);
+  assert.deepEqual(childItem.meta?.sourceSession, {
+    sessionId: 'parent-1',
+    title: 'Refactor message stream',
+  });
+});

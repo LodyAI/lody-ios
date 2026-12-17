@@ -75,6 +75,8 @@ struct SessionItem: Equatable, Sendable {
   var userId: String?
   /// The agent config (ACP provider) the session runs; picks its model capability.
   var agentConfigId: String?
+  /// Agent Role provenance written on session creation (`SessionMeta.agentRoleId`).
+  var agentRoleId: String?
   var projectId = ""
   var createdAt = ""
   var openedBySessionId: String?
@@ -169,7 +171,7 @@ extension SessionItem: Decodable {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
     case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
-    case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
+    case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId, agentRoleId
     case workspaceDirty, workspaceUnpushed, autoDelivery, projectRun
   }
 
@@ -196,6 +198,7 @@ extension SessionItem: Decodable {
     pinned = value(.pinned) ?? false
     userId = present(value(.userId))
     agentConfigId = present(value(.agentConfigId))
+    agentRoleId = present(value(.agentRoleId))
     projectId = value(.projectId) ?? ""
     createdAt = value(.createdAt) ?? ""
     openedBySessionId = present(value(.openedBySessionId))

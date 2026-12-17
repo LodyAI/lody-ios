@@ -275,6 +275,16 @@ struct ChatItem: Decodable {
   }
   struct Plan: Decodable { let content: String; let status: String }
   struct NoticeMeta: Decodable, Equatable {
+    struct SettledTarget: Decodable, Equatable {
+      let sessionId: String?
+      var title: String? = nil
+      var settledAt: Double? = nil
+      var deferred: Bool? = nil
+    }
+    struct SettledSource: Decodable, Equatable {
+      let sessionId: String?
+      var title: String? = nil
+    }
     let reason: String?
     let code: String?
     let message: String?
@@ -282,6 +292,9 @@ struct ChatItem: Decodable {
     var sourceSessionId: String? = nil
     var sourceTitle: String? = nil
     var truncated: Bool? = nil
+    var targets: [SettledTarget]? = nil
+    var sourceSession: SettledSource? = nil
+    var sourceTurnId: String? = nil
   }
   /// One command of a `worktree_script` with the tail of its output.
   struct ScriptStep: Decodable, Equatable { let command: String; let status: String; let output: String }
@@ -412,6 +425,11 @@ struct ChatRow: Equatable {
   var authorSourceTitle = ""
   /// Trailing in-conversation automation note (Auto delivery or continuation wait).
   var automationNote: ChatAutomationNoteItem? = nil
+  /// Parsed `session_settled` notice payload before parent/child classification and merging.
+  var settledPayload: ChatSettledPayload? = nil
+  var settledPureEntry = false
+  var settledCard: ChatSettledCard? = nil
+  var settledNotice: ChatSettledNotice? = nil
 }
 
 /// Formatting shared by user-turn headers and local sends.
@@ -1047,6 +1065,15 @@ struct ChatTranscript {
           row.symbol = "clock.arrow.circlepath"
           row.text = String(localized: "native.chat.notice.resumeHistory", bundle: .lody)
           if item.meta?.truncated == true { row.text += " " + String(localized: "native.chat.notice.resumeHistoryTruncated", bundle: .lody) }
+          row.actionable = false
+        case "system_notice" where item.name == "session_settled":
+          guard let payload = ChatSettledPayload.parse(item.meta) else { continue }
+          row.kind = "session_settled"
+          row.settledPayload = payload
+          row.settledPureEntry = entry.items.allSatisfy { candidate in
+            candidate.type == "system_notice" && candidate.name == "session_settled"
+          }
+          row.text = ChatSettledPresentation.fallbackSummary(payload)
           row.actionable = false
         case "system_notice":
           // Web renders no other notice (unknown names, `task_proposal`, malformed proposals).

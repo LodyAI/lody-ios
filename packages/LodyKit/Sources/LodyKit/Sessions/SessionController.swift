@@ -141,6 +141,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     let titles: [String: String]
     let agentTypes: [String: String]
     let cliTypes: [String: String]
+    let roleIds: [String: String]
     let roots: [String: String]
     let opened: Set<String>
 
@@ -152,12 +153,17 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       agentTypes.reserveCapacity(count)
       var cliTypes: [String: String] = [:]
       cliTypes.reserveCapacity(count)
+      var roleIds: [String: String] = [:]
+      roleIds.reserveCapacity(count)
       var opened: Set<String> = []
       for session in sessions {
         if indexed[session.id] == nil {
           indexed[session.id] = session
           agentTypes[session.id] = session.agentType
           cliTypes[session.id] = session.cliType
+          if let roleId = session.agentRoleId, !roleId.isEmpty {
+            roleIds[session.id] = roleId
+          }
         }
         if session.parentSessionId == nil && session.openedBySessionId != nil {
           opened.insert(session.id)
@@ -179,11 +185,12 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
           roots[id] = id
         }
       }
-      return OperationMaps(titles: titles, agentTypes: agentTypes, cliTypes: cliTypes, roots: roots, opened: opened)
+      return OperationMaps(titles: titles, agentTypes: agentTypes, cliTypes: cliTypes, roleIds: roleIds, roots: roots, opened: opened)
     }
   }
   private static var sharedOperationMaps: (key: OperationMapsCacheKey, maps: OperationMaps)?
   private var appliedOperationMapsKey: OperationMapsCacheKey?
+  private var operationRoleIds: [String: String] = [:]
 
   init(sessionId: String, findQuery: String = "", choice: ModelChoice? = nil, source: SessionSource = .live,
        feed: SessionFeedService = .live, environment: SessionSendEnvironment = .live, permission: PermissionService = .live,
@@ -506,20 +513,47 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
         if let cacheKey { Self.sharedOperationMaps = (cacheKey, maps) }
       }
       appliedOperationMapsKey = cacheKey
-      if chat.operationCurrentID != sessionId || chat.operationTitles != maps.titles || chat.operationAgentTypes != maps.agentTypes || chat.operationCLITypes != maps.cliTypes || chat.operationRoots != maps.roots || chat.operationOpened != maps.opened {
+      let roleBadges = Self.resolveRoleBadges(roleIds: maps.roleIds, roles: composerModel.loadedRoles)
+      operationRoleIds = maps.roleIds
+      if chat.operationCurrentID != sessionId || chat.operationTitles != maps.titles || chat.operationAgentTypes != maps.agentTypes || chat.operationCLITypes != maps.cliTypes || chat.operationRoleBadges != roleBadges || chat.operationRoots != maps.roots || chat.operationOpened != maps.opened {
         chat.operationCurrentID = sessionId
         chat.operationRoots = maps.roots
         chat.operationOpened = maps.opened
         chat.operationAgentTypes = maps.agentTypes
         chat.operationCLITypes = maps.cliTypes
+        chat.operationRoleBadges = roleBadges
         chat.operationTitles = maps.titles
         chat.applyRows()
       }
     }
+    syncOperationRoleBadges()
     renderMentions(state, session)
     renderFeed(session)
     renderAutomation()
     updateHeaderButtons()
+  }
+
+  private static func resolveRoleBadges(
+    roleIds: [String: String],
+    roles: [RuntimeContract.AgentRoleItem]
+  ) -> [String: ChatSessionRoleBadge] {
+    guard !roleIds.isEmpty, !roles.isEmpty else { return [:] }
+    let byId = Dictionary(roles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var result: [String: ChatSessionRoleBadge] = [:]
+    for (sessionId, roleId) in roleIds {
+      guard let role = byId[roleId] else { continue }
+      let name = role.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !name.isEmpty else { continue }
+      result[sessionId] = ChatSessionRoleBadge(name: name, emoji: role.emoji)
+    }
+    return result
+  }
+
+  func syncOperationRoleBadges() {
+    let badges = Self.resolveRoleBadges(roleIds: operationRoleIds, roles: composerModel.loadedRoles)
+    guard chat.operationRoleBadges != badges else { return }
+    chat.operationRoleBadges = badges
+    chat.applyRows()
   }
 
   private func startFeed(_ state: SessionListState) {
