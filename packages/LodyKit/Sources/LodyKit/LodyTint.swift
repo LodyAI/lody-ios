@@ -1,3 +1,4 @@
+import LodyDesignSystem
 import UIKit
 
 enum LodyAccent {
@@ -22,6 +23,7 @@ func lodyTint(_ value: String) -> UIColor? {
   case "systemBlue": return .systemBlue
   case "green": return .systemGreen
   case "purple": return .systemPurple
+  case "prQueued": return LodyUIColor.prQueued
   case "warning": return .systemOrange
   case "danger": return .systemRed
   case "yellow": return .systemYellow

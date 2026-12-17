@@ -110,6 +110,7 @@ enum ChatListStyleCache {
     "merged": String(localized: "home.pr.merged", bundle: .lody),
     "closed": String(localized: "home.pr.closed", bundle: .lody),
     "draft": String(localized: "home.pr.draft", bundle: .lody),
+    "queued": String(localized: "home.pr.queued", bundle: .lody),
   ]
 
   private static let ciVerdictLabels: [String: String] = [
@@ -129,7 +130,7 @@ enum ChatListStyleCache {
 
   nonisolated static func isValidPRStatus(_ status: String) -> Bool {
     switch status {
-    case "open", "draft", "merged", "closed": true
+    case "open", "draft", "merged", "closed", "queued": true
     default: false
     }
   }

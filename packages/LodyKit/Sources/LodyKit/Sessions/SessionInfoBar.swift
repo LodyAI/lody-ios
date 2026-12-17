@@ -56,6 +56,58 @@ struct SessionPullRequestUpdates {
   }
 }
 
+/// GitHub's merge queue (catalog merge `q`, web `resolveSessionPullRequestDisplayStatus`) where the
+/// PR page and Merge meet GitHub reads. GitHub REST cannot see the queue, so the synced catalog
+/// stays its authority. Android: `PullRequestQueue`.
+enum PullRequestQueue {
+  static func same(_ lhs: SessionPullRequest, _ rhs: SessionPullRequest) -> Bool {
+    lhs.number == rhs.number && lhs.repository.lowercased() == rhs.repository.lowercased()
+  }
+
+  /// The conversation's synced PRs, Project group members included.
+  static func synced(_ session: SessionItem?) -> [SessionPullRequest] {
+    (session?.pullRequests ?? []) + (session?.projectRun?.pullRequests ?? [])
+  }
+
+  /// The PR to merge at the final confirmation: `target` re-resolved from the latest synced PRs.
+  /// Nil when it is now queued or no longer open, so the confirmation sends nothing. A PR the
+  /// catalog does not list keeps the confirmed snapshot.
+  static func mergeTarget(_ target: SessionPullRequest, synced: [SessionPullRequest]) -> SessionPullRequest? {
+    let latest = synced.last { same($0, target) } ?? target
+    return latest.displayStatus == "open" ? latest : nil
+  }
+}
+
+/// One open PR page's synced lifecycle. The conversation feeds every catalog render in; `changed`
+/// fires only when it changes, so the page re-renders its state and toolbar then.
+@MainActor
+final class PullRequestQueueWatch {
+  let repository: String
+  let number: Int
+  /// The PR's synced display status (`open`, `queued`, `merged`, `closed`, `draft`); nil when the
+  /// conversation's catalog does not list it.
+  private(set) var status: String?
+  var changed: (() -> Void)?
+
+  init(repository: String, number: Int, session: SessionItem?) {
+    self.repository = repository
+    self.number = number
+    status = Self.status(repository, number, in: session)
+  }
+
+  func update(_ session: SessionItem?) {
+    let next = Self.status(repository, number, in: session)
+    guard next != status else { return }
+    status = next
+    changed?()
+  }
+
+  private static func status(_ repository: String, _ number: Int, in session: SessionItem?) -> String? {
+    PullRequestQueue.synced(session).last { $0.number == number && $0.repository.lowercased() == repository.lowercased() }?
+      .displayStatus
+  }
+}
+
 /// Reads GitHub's merge state after Ready for review. GitHub computes it in the background
 /// (`unknown` meanwhile), so a few spaced reads replace waiting on the computer's PR poller.
 /// Bounded; a failed read ends it quietly, since the catalog still converges on its own.

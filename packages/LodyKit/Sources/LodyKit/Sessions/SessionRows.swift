@@ -95,7 +95,7 @@ enum SessionRows {
     row.menuActions = menu
     row.preview = "session"
     row.branch = session.branchName ?? ""
-    row.prStatus = session.pullRequests.last?.status ?? ""
+    row.prStatus = session.pullRequests.last?.displayStatus ?? ""
     row.prCI = PullRequestCI(session.pullRequests.last?.ci)?.rawValue ?? ""
     return row
   }

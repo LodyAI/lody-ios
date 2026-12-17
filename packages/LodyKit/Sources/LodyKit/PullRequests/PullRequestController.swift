@@ -8,6 +8,16 @@ class PullRequestController: UIViewController {
   private let page: Page
   var investigate: ((String) async throws -> Void)?
   var external: (() -> Void)?
+  /// The conversation catalog's merge-queue flag for this PR. GitHub's REST read cannot tell, so
+  /// the page follows the catalog and re-renders when it flips; nil outside a conversation.
+  var queueWatch: PullRequestQueueWatch? {
+    didSet {
+      queueWatch?.changed = { [weak self] in
+        guard let self, isViewLoaded else { return }
+        render()
+      }
+    }
+  }
   private weak var mergeItem: UIBarButtonItem?
   private let markdownRegistration = UICollectionView.CellRegistration<LodyMarkdownListCell, LodyMarkdownListCell.Content> { cell, _, content in
     cell.configure(content)
@@ -66,9 +76,11 @@ class PullRequestController: UIViewController {
 
   private func overview(_ data: PullRequestSnapshot) -> [LodyListSection] {
     let conflicts = data.mergeable && data.mergeState == "d" ? String(localized: "bar.conflicts", bundle: .lody) : ""
-    var identity = row("pr-title", data.title, subtitle: [text("state." + data.state), conflicts, data.author].filter { !$0.isEmpty }.joined(separator: " · "))
-    identity.imageAsset = ["merged": "lody-git-merge", "closed": "lody-git-pull-request-closed", "draft": "lody-git-pull-request-draft"][data.state] ?? "lody-git-pull-request"
-    identity.imageTint = ["merged": "purple", "closed": "danger", "draft": "secondary"][data.state] ?? "blue"
+    let state = displayState(data)
+    var identity = row("pr-title", data.title, subtitle: [text("state." + state), conflicts, data.author].filter { !$0.isEmpty }.joined(separator: " · "))
+    identity.imageAsset = ["merged": "lody-git-merge", "closed": "lody-git-pull-request-closed", "draft": "lody-git-pull-request-draft",
+                           "queued": "lody-git-merge-queue"][state] ?? "lody-git-pull-request"
+    identity.imageTint = ["merged": "purple", "closed": "danger", "draft": "secondary", "queued": "prQueued"][state] ?? "blue"
     let summary = data.summary
     let value = summary == "failed" ? String.localizedStringWithFormat(String(localized: "pr.failedCount", bundle: .lody), String(describing: data.checks.filter(\.failed).count)) : text("summary." + summary)
     var checks = row("pr-checks", text("checks"), value: value, action: true)
@@ -91,6 +103,25 @@ class PullRequestController: UIViewController {
       section("activity", comments.isEmpty ? [row("pr-empty-comments", data.commentsError.map(PullRequestStore.errorText) ?? text("noComments"))] : comments,
               header: text("activity"), footer: text(data.commentsTruncated == true ? "moreComments" : "commentsScope")),
     ]
+  }
+
+  /// GitHub's state, unless GitHub still reads open while the catalog has moved on.
+  private func displayState(_ data: PullRequestSnapshot) -> String {
+    Self.displayState(data.state, synced: queueWatch?.status)
+  }
+
+  /// GitHub REST cannot see the merge queue and may lag the catalog's lifecycle: while it reads
+  /// `open`, a synced queued, merged, closed or draft state wins. Otherwise GitHub's state stands.
+  static func displayState(_ state: String, synced: String?) -> String {
+    guard state == "open", let synced, synced != "open" else { return state }
+    return synced
+  }
+
+  /// Web's PR panel write: Merge while it displays open (kept while a merge is in flight), else
+  /// Delete branch once merged while the head branch exists.
+  static func writeAction(_ data: PullRequestSnapshot, synced: String?, writing: String?) -> String? {
+    if data.mergeable, displayState(data.state, synced: synced) == "open" || writing == "merge" { return "merge" }
+    return data.canDeleteBranch || writing == "deleteBranch" ? "deleteBranch" : nil
   }
 
   private func markdownRow(_ id: String, body: String, empty: String, author: String = "") -> LodyListRow {
@@ -164,7 +195,9 @@ class PullRequestController: UIViewController {
   private func writeItem() -> UIBarButtonItem? {
     guard let data = store.data else { return nil }
     let enabled = store.valid && store.error == nil && store.writing == nil && !store.loading
-    if data.mergeable {
+    // A queued PR merges on its own, and a merged or closed one is done; web hides Merge then.
+    let action = Self.writeAction(data, synced: queueWatch?.status, writing: store.writing)
+    if action == "merge" {
       let merging = store.writing == "merge"
       let item = UIBarButtonItem(title: text(merging ? "merging" : "merge"), primaryAction: UIAction { [weak self] _ in self?.chooseMergeMethod() })
       mergeItem = item
@@ -173,7 +206,7 @@ class PullRequestController: UIViewController {
       item.accessibilityIdentifier = "pr-merge"
       return item
     }
-    guard data.canDeleteBranch || store.writing == "deleteBranch" else { return nil }
+    guard action == "deleteBranch" else { return nil }
     let deleting = store.writing == "deleteBranch"
     let item = UIBarButtonItem(title: text(deleting ? "deletingBranch" : "deleteBranch"), primaryAction: UIAction { [weak self] _ in self?.confirmDeleteBranch() })
     item.isEnabled = enabled
@@ -183,9 +216,12 @@ class PullRequestController: UIViewController {
   }
 
   private func chooseMergeMethod() {
-    guard store.writing == nil, store.data?.mergeable == true, let item = mergeItem else { return }
+    guard store.writing == nil, let data = store.data, data.mergeable, displayState(data) == "open", let item = mergeItem else { return }
     let sheet = MergeOptionsController(title: "\(store.repository) #\(store.number)", preferred: MergeOptionsController.preferred, item: item) { [weak self] method in
-      self?.write(String(localized: "bar.merge.done", bundle: .lody)) { store in try await store.merge(method) }
+      // Re-check at the confirmation: queued, merged, closed or draft since the sheet opened sends nothing.
+      guard let self, let data = store.data, store.writing == nil,
+            Self.writeAction(data, synced: queueWatch?.status, writing: nil) == "merge" else { return }
+      write(String(localized: "bar.merge.done", bundle: .lody)) { store in try await store.merge(method) }
     }
     present(sheet, animated: true)
   }

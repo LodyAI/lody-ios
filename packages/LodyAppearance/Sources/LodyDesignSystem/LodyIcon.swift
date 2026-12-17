@@ -63,6 +63,7 @@ public enum LodyIcon: String, CaseIterable, Sendable {
     case pullRequest = "lody.icon.pullRequest"
     case pullRequestClosed = "lody.icon.pullRequestClosed"
     case pullRequestDraft = "lody.icon.pullRequestDraft"
+    case pullRequestQueued = "lody.icon.pullRequestQueued"
     case github = "lody.icon.github"
     case gitlab = "lody.icon.gitlab"
     case hand = "lody.icon.hand"

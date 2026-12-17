@@ -257,3 +257,48 @@ test('linked PRs follow Web: unlinked associations hide, lifecycle registers win
     [1, 7],
   );
 });
+
+test('the merge queue mark reaches the app only for an open PR', async () => {
+  const { projectRows } =
+    await import('../../../../packages/cloud-runtime/src/protocol/catalog.ts');
+  const url = (n) => `https://github.com/acme/api/pull/${n}`;
+  const [session] = projectRows(
+    [
+      { key: ['e', 'session-s1'], value: true },
+      {
+        key: ['m', 'session-s1'],
+        value: {
+          id: 's1',
+          machineId: 'm1',
+          pullRequests: [
+            { url: url(1), status: 'open' },
+            { url: url(2), status: 'open' },
+            { url: url(3), status: 'merged' },
+            { url: url(4), status: 'draft' },
+            { url: url(5), status: 'open' },
+          ],
+          pullRequestState: {
+            [url(1)]: { s: 's', m: 'q' },
+            [url(2)]: { m: 'q' },
+            [url(3)]: { m: 'q' },
+            [url(4)]: { m: 'q' },
+            [url(5)]: { m: 'z' },
+          },
+          // The association still says open; the machine's live read says closed.
+          [`prLifecycle:machine:${url(2)}`]: { s: 'closed', u: 10 },
+        },
+      },
+    ],
+    'meta',
+  ).sessions;
+  assert.deepEqual(
+    session.pullRequests.map((pr) => [pr.number, pr.status, pr.merge]),
+    [
+      [1, 'open', 'q'],
+      [2, 'closed', undefined],
+      [3, 'merged', undefined],
+      [4, 'draft', undefined],
+      [5, 'open', undefined],
+    ],
+  );
+});

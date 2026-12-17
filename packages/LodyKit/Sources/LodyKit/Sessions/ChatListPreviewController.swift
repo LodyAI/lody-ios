@@ -64,7 +64,7 @@ private struct PullRequestIconPreview: View {
     VStack(alignment: .leading, spacing: 28) {
       Text("PR / CI · Web parity").font(.headline)
       Text("None · Pass · Fail · Running · Expected").font(.caption)
-      ForEach(["open", "draft", "merged", "closed"], id: \.self) { status in
+      ForEach(["open", "draft", "merged", "closed", "queued"], id: \.self) { status in
         VStack(alignment: .leading, spacing: 12) {
           Text(status).font(.subheadline)
           HStack(spacing: 36) {

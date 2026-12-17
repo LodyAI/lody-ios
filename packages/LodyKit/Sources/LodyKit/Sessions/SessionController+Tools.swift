@@ -203,6 +203,10 @@ extension SessionController {
     guard openPullRequests.insert(key).inserted else { return }
     let state = source.state
     let page = pullRequestPage(reference, state)
+    let watch = PullRequestQueueWatch(repository: reference.repository, number: reference.number,
+      session: state.catalog.session(sessionId).map { githubUpdates.apply($0) })
+    pullRequestQueueWatches[key] = watch
+    page.queueWatch = watch
     page.investigate = { [weak self] text in
       guard let self, source.state.key == state.key else { throw OutboxError.scopeExpired }
       chat.composer.appendDraft(Self.json(["id": UUID().uuidString, "text": text]))
@@ -210,6 +214,7 @@ extension SessionController {
     // A panel over the conversation (sheet with detents; the inspector on iPad), not a push.
     LodyShell.shared.presentDetail(page, title: "PR #\(reference.number)", from: self) { [weak self] in
       self?.openPullRequests.remove(key)
+      self?.pullRequestQueueWatches.removeValue(forKey: key)
     }
   }
 
