@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -16734,6 +16734,66 @@ extension RuntimeContract {
     }
   }
 
+  public struct TodayImage: Codable, Sendable, Equatable {
+    public var assetId: String
+    public var transport: TodayImageTransport
+    public var machineId: String?
+    public var mime: String
+    public var bytes: Int
+    public var width: Int
+    public var height: Int
+    public var displayWidth: Double?
+    public var displayHeight: Double?
+    public var alt: String?
+    public var encrypted: Bool
+    public init(assetId: String, transport: TodayImageTransport, machineId: String? = nil, mime: String, bytes: Int, width: Int, height: Int, displayWidth: Double? = nil, displayHeight: Double? = nil, alt: String? = nil, encrypted: Bool) {
+      self.assetId = assetId
+      self.transport = transport
+      self.machineId = machineId
+      self.mime = mime
+      self.bytes = bytes
+      self.width = width
+      self.height = height
+      self.displayWidth = displayWidth
+      self.displayHeight = displayHeight
+      self.alt = alt
+      self.encrypted = encrypted
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.assetId = try c.decode(String.self, forKey: Key("assetId"))
+      self.transport = try c.decode(TodayImageTransport.self, forKey: Key("transport"))
+      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.mime = try c.decode(String.self, forKey: Key("mime"))
+      self.bytes = try c.decode(Int.self, forKey: Key("bytes"))
+      self.width = try c.decode(Int.self, forKey: Key("width"))
+      self.height = try c.decode(Int.self, forKey: Key("height"))
+      self.displayWidth = try c.decodeIfPresent(Double.self, forKey: Key("displayWidth"))
+      self.displayHeight = try c.decodeIfPresent(Double.self, forKey: Key("displayHeight"))
+      self.alt = try c.decodeIfPresent(String.self, forKey: Key("alt"))
+      self.encrypted = try c.decode(Bool.self, forKey: Key("encrypted"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.assetId, forKey: Key("assetId"))
+      try c.encode(self.transport, forKey: Key("transport"))
+      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.mime, forKey: Key("mime"))
+      try c.encode(self.bytes, forKey: Key("bytes"))
+      try c.encode(self.width, forKey: Key("width"))
+      try c.encode(self.height, forKey: Key("height"))
+      try c.encodeIfPresent(self.displayWidth, forKey: Key("displayWidth"))
+      try c.encodeIfPresent(self.displayHeight, forKey: Key("displayHeight"))
+      try c.encodeIfPresent(self.alt, forKey: Key("alt"))
+      try c.encode(self.encrypted, forKey: Key("encrypted"))
+    }
+  }
+
+  public enum TodayImageTransport: String, Codable, Sendable, Equatable, CaseIterable {
+    case cloud = "cloud"
+    case local = "local"
+  }
+
   public struct TodayListDatesParams: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var userId: String
@@ -16797,6 +16857,12 @@ extension RuntimeContract {
       try c.encode(self.kind, forKey: Key("kind"))
       try c.encode(self.id, forKey: Key("id"))
     }
+  }
+
+  public enum TodayNodeKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case text = "text"
+    case code = "code"
+    case table = "table"
   }
 
   public struct TodayOpenPageParams: Codable, Sendable, Equatable {
@@ -16888,6 +16954,48 @@ extension RuntimeContract {
     case text = "text"
   }
 
+  public struct TodayResolveImageParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var nodeId: String
+    public init(workspaceId: String, userId: String, date: String, nodeId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.nodeId = nodeId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+    }
+  }
+
+  public struct TodayResolveImageResult: Codable, Sendable, Equatable {
+    public var path: String
+    public init(path: String) {
+      self.path = path
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.path = try c.decode(String.self, forKey: Key("path"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.path, forKey: Key("path"))
+    }
+  }
+
   public struct TodayRow: Codable, Sendable, Equatable {
     public var id: String
     public var parentId: String?
@@ -16898,7 +17006,10 @@ extension RuntimeContract {
     public var hasChildren: Bool
     public var descendantCount: Int
     public var todo: TodayTodoState?
-    public init(id: String, parentId: String?, depth: Int, text: String, mentions: [TodayMention], collapsed: Bool, hasChildren: Bool, descendantCount: Int, todo: TodayTodoState? = nil) {
+    public var kind: TodayNodeKind?
+    public var lang: String?
+    public var image: TodayImage?
+    public init(id: String, parentId: String?, depth: Int, text: String, mentions: [TodayMention], collapsed: Bool, hasChildren: Bool, descendantCount: Int, todo: TodayTodoState? = nil, kind: TodayNodeKind? = nil, lang: String? = nil, image: TodayImage? = nil) {
       self.id = id
       self.parentId = parentId
       self.depth = depth
@@ -16908,6 +17019,9 @@ extension RuntimeContract {
       self.hasChildren = hasChildren
       self.descendantCount = descendantCount
       self.todo = todo
+      self.kind = kind
+      self.lang = lang
+      self.image = image
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -16920,6 +17034,9 @@ extension RuntimeContract {
       self.hasChildren = try c.decode(Bool.self, forKey: Key("hasChildren"))
       self.descendantCount = try c.decode(Int.self, forKey: Key("descendantCount"))
       self.todo = try c.decodeIfPresent(TodayTodoState.self, forKey: Key("todo"))
+      self.kind = try c.decodeIfPresent(TodayNodeKind.self, forKey: Key("kind"))
+      self.lang = try c.decodeIfPresent(String.self, forKey: Key("lang"))
+      self.image = try c.decodeIfPresent(TodayImage.self, forKey: Key("image"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -16932,6 +17049,9 @@ extension RuntimeContract {
       try c.encode(self.hasChildren, forKey: Key("hasChildren"))
       try c.encode(self.descendantCount, forKey: Key("descendantCount"))
       try c.encodeIfPresent(self.todo, forKey: Key("todo"))
+      try c.encodeIfPresent(self.kind, forKey: Key("kind"))
+      try c.encodeIfPresent(self.lang, forKey: Key("lang"))
+      try c.encodeIfPresent(self.image, forKey: Key("image"))
     }
   }
 
@@ -18205,6 +18325,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum TodayResolveImage: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayResolveImageParams
+      public typealias Result = RuntimeContract.TodayResolveImageResult
+      public static let method = "todayResolveImage"
+      public static let timeout: Double = 30
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayResolveImage(let result) = value { return result }
+        return nil
+      }
+    }
     public enum TurnDiff: RuntimeCall {
       public typealias Params = RuntimeContract.TurnDiffParams
       public typealias Result = RuntimeContract.DiffResult
@@ -18396,6 +18526,7 @@ extension RuntimeContract {
     case todayGetSubtree(RuntimeContract.TodaySubtreePayload)
     case todayListDates(RuntimeContract.TodayListDatesResult)
     case todayOpenPage(RuntimeContract.TodayPageSnapshotPayload)
+    case todayResolveImage(RuntimeContract.TodayResolveImageResult)
     case turnDiff(RuntimeContract.DiffResult)
     case unlinkPullRequest(RuntimeContract.Empty)
     case workspaceChanges(RuntimeContract.WorkspaceChanges)
@@ -18587,6 +18718,7 @@ extension RuntimeContract {
         case "todayGetSubtree": message = .result(id: id, .todayGetSubtree(try c.decode(RuntimeContract.TodaySubtreePayload.self, forKey: Key("payload"))))
         case "todayListDates": message = .result(id: id, .todayListDates(try c.decode(RuntimeContract.TodayListDatesResult.self, forKey: Key("payload"))))
         case "todayOpenPage": message = .result(id: id, .todayOpenPage(try c.decode(RuntimeContract.TodayPageSnapshotPayload.self, forKey: Key("payload"))))
+        case "todayResolveImage": message = .result(id: id, .todayResolveImage(try c.decode(RuntimeContract.TodayResolveImageResult.self, forKey: Key("payload"))))
         case "turnDiff": message = .result(id: id, .turnDiff(try c.decode(RuntimeContract.DiffResult.self, forKey: Key("payload"))))
         case "unlinkPullRequest": message = .result(id: id, .unlinkPullRequest(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "workspaceChanges": message = .result(id: id, .workspaceChanges(try c.decode(RuntimeContract.WorkspaceChanges.self, forKey: Key("payload"))))

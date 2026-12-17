@@ -247,6 +247,58 @@ enum TodayRowRenderer {
     return TodayRenderedText(attributed: result, spans: spans)
   }
 
+  /// Resolves a node's plain text with mentions expanded to their display titles for "Copy link" (§2).
+  static func plainLabelText(
+    for row: TodayNodeRow,
+    source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
+    memberName: (String) -> String?
+  ) -> String {
+    if row.mentions.isEmpty, !row.text.contains(mentionScalar) {
+      return row.text
+    }
+    let mentionsByOffset = Dictionary(row.mentions.map { ($0.start, $0) }, uniquingKeysWith: { first, _ in first })
+    var lazySnapshot = sessionSnapshot
+    let now = StatusViewActions.now
+    let nsText = row.text as NSString
+    let length = nsText.length
+    var out = ""
+    var runStart = 0
+    var index = 0
+    while index < length {
+      if nsText.character(at: index) == mentionUTF16 {
+        if index > runStart {
+          out.append(nsText.substring(with: NSRange(location: runStart, length: index - runStart)))
+        }
+        if let mention = mentionsByOffset[index] {
+          switch mention.kind {
+          case "session":
+            if lazySnapshot == nil {
+              lazySnapshot = TodaySessionSnapshot(source: source)
+            }
+            if let resolved = lazySnapshot?.resolve(sessionId: mention.id, now: now) {
+              out.append(resolved.title)
+            }
+          case "member":
+            if let name = memberName(mention.id), !name.isEmpty {
+              out.append("@\(name)")
+            } else {
+              out.append(String(localized: "today.mention.unknownMember", bundle: .lody))
+            }
+          default:
+            break
+          }
+        }
+        runStart = index + 1
+      }
+      index += 1
+    }
+    if length > runStart {
+      out.append(nsText.substring(with: NSRange(location: runStart, length: length - runStart)))
+    }
+    return out
+  }
+
   private static func buildFlowingMention(
     mention: TodayMentionRef?,
     modelOffset: Int,

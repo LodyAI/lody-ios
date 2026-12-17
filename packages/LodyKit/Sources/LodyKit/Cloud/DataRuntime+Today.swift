@@ -99,4 +99,16 @@ extension DataRuntime {
       )
     )
   }
+
+  func todayResolveImage(
+    userId: String,
+    date: String,
+    nodeId: String
+  ) async throws -> String {
+    let workspace = try requireTodayAllowedWorkspace()
+    return try await perform(
+      RuntimeContract.Calls.TodayResolveImage.self,
+      .init(workspaceId: workspace, userId: userId, date: date, nodeId: nodeId)
+    ).path
+  }
 }

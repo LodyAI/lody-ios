@@ -9,7 +9,13 @@ enum TodayPreviewController {
     let today = TodayDateHelper.localToday()
     let yesterday = TodayDateHelper.offset(today, days: -1) ?? "2026-11-28"
     let mode: WorkspaceContentMode = scenario == "e2ee" ? .e2ee : .plaintext
-    let mockEngine = TodayPreviewEngine(today: today, yesterday: yesterday, mode: mode, compactMoveFixture: scenario == "move")
+    let mockEngine = TodayPreviewEngine(
+      today: today,
+      yesterday: yesterday,
+      mode: mode,
+      compactMoveFixture: scenario == "move",
+      richNodesFixture: scenario == "rich"
+    )
     let mockSource = Self.makePreviewSessionSource()
     let store = TodayStore(
       workspaceId: "preview-ws",
@@ -85,12 +91,16 @@ private final class TodayPreviewEngine {
     var mentions: [TodayMentionRef]
     var collapsed: Bool
     var todo: TodayTodo?
+    var kind: TodayNodeKind = .text
+    var lang: String? = nil
+    var image: TodayImageRef? = nil
   }
 
   private let today: String
   private let yesterday: String
   private let mode: WorkspaceContentMode
   private var pages: [String: [Node]] = [:]
+  private var previewImagePaths: [String: String] = [:]
   private var nextId = 100
   private var undoStack: [String: [[Node]]] = [:]
   private var redoStack: [String: [[Node]]] = [:]
@@ -101,6 +111,7 @@ private final class TodayPreviewEngine {
     yesterday: String,
     mode: WorkspaceContentMode,
     compactMoveFixture: Bool,
+    richNodesFixture: Bool = false,
     sessionIds: (working: String, waiting: String, unread: String, settled: String) = (
       working: "sess-working",
       waiting: "sess-waiting",
@@ -111,6 +122,101 @@ private final class TodayPreviewEngine {
     self.today = today
     self.yesterday = yesterday
     self.mode = mode
+    if richNodesFixture {
+      let landscapePath = Self.writeSamplePNG(name: "today-preview-landscape.png", width: 900, height: 420, accent: UIColor.systemIndigo, title: "Architecture Diagram 900×420")
+      let tallPath = Self.writeSamplePNG(name: "today-preview-tall.png", width: 800, height: 2200, accent: UIColor.systemTeal, title: "Long Screenshot 800×2200")
+      previewImagePaths["r-img-1"] = landscapePath
+      previewImagePaths["r-img-2"] = tallPath
+      let longSwiftCode = (1...24).map { idx in
+        if idx == 1 { return "struct TodayRichRenderer {" }
+        if idx == 24 { return "}" }
+        return "  let line\(idx) = \"horizontal scrolling check without wrapping — column \(idx) -> value\""
+      }.joined(separator: "\n")
+      pages[today] = [
+        Node(id: "r-1", parentId: nil, text: "Code block (24 lines, folds at 20)", mentions: [], collapsed: false, todo: nil),
+        Node(id: "r-code", parentId: "r-1", text: longSwiftCode, mentions: [], collapsed: false, todo: nil, kind: .code, lang: "swift"),
+        Node(id: "r-2", parentId: nil, text: "GFM Table (aligned, escaped pipe, horizontal scroll)", mentions: [], collapsed: false, todo: nil),
+        Node(
+          id: "r-table",
+          parentId: "r-2",
+          text: "| Surface | Status | Notes |\n| :--- | :---: | ---: |\n| iOS | Ready | Code \\| Table<br>Images + Links |\n| Android | In Progress | Parallel PR #295 |\n| Web / Desktop | Shipped | Full editor + image upload |",
+          mentions: [],
+          collapsed: false,
+          todo: nil,
+          kind: .table
+        ),
+        Node(
+          id: "r-img-1",
+          parentId: nil,
+          text: "Landscape image below text",
+          mentions: [],
+          collapsed: false,
+          todo: nil,
+          image: TodayImageRef(
+            assetId: "ta_01PREVIEWLANDSCAPE00000001",
+            transport: .cloud,
+            mime: "image/png",
+            bytes: 42_000,
+            width: 900,
+            height: 420,
+            alt: "Architecture Diagram"
+          )
+        ),
+        Node(
+          id: "r-img-2",
+          parentId: nil,
+          text: "Tall screenshot (480pt cap + Expand)",
+          mentions: [],
+          collapsed: false,
+          todo: nil,
+          image: TodayImageRef(
+            assetId: "ta_01PREVIEWTALLSCREEN000002",
+            transport: .cloud,
+            mime: "image/png",
+            bytes: 128_000,
+            width: 800,
+            height: 2200,
+            alt: "Long Screenshot"
+          )
+        ),
+        Node(
+          id: "r-img-local",
+          parentId: nil,
+          text: "Local-only daemon image",
+          mentions: [],
+          collapsed: false,
+          todo: nil,
+          image: TodayImageRef(
+            assetId: "ta_01PREVIEWLOCALONLY0000003",
+            transport: .local,
+            machineId: "Mac Studio",
+            mime: "image/png",
+            bytes: 12_000,
+            width: 600,
+            height: 220
+          )
+        ),
+        Node(
+          id: "r-img-enc",
+          parentId: nil,
+          text: "Encrypted workspace image",
+          mentions: [],
+          collapsed: false,
+          todo: nil,
+          image: TodayImageRef(
+            assetId: "ta_01PREVIEWENCRYPTED0000004",
+            transport: .cloud,
+            mime: "image/png",
+            bytes: 12_000,
+            width: 600,
+            height: 220,
+            encrypted: true
+          )
+        ),
+      ]
+      pages[yesterday] = []
+      return
+    }
     pages[today] = [
       // Todo expanded parent (▾ + ☐)
       Node(id: "n-1", parentId: nil, text: "Ship Today notes on iOS", mentions: [], collapsed: false, todo: .todo),
@@ -170,8 +276,42 @@ private final class TodayPreviewEngine {
       readLocalSnapshot: { _, _, _, _ in nil },
       writeLocalSnapshot: { _, _, _, _, _, _ in },
       listLocalDates: { _, _, _ in [] },
-      workspaceMode: { _ in self.mode }
+      workspaceMode: { _ in self.mode },
+      resolveImage: { _, _, _, nodeId in
+        if let path = self.previewImagePaths[nodeId] {
+          return path
+        }
+        throw DataRuntime.failure("unavailable", "Image unavailable in preview")
+      }
     )
+  }
+
+  private static func writeSamplePNG(name: String, width: Int, height: Int, accent: UIColor, title: String) -> String {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let size = CGSize(width: width, height: height)
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+      accent.withAlphaComponent(0.18).setFill()
+      ctx.fill(CGRect(origin: .zero, size: size))
+      accent.setFill()
+      ctx.fill(CGRect(x: 0, y: 0, width: width, height: 84))
+      let titleAttrs: [NSAttributedString.Key: Any] = [
+        .font: UIFont.systemFont(ofSize: 32, weight: .bold),
+        .foregroundColor: UIColor.white,
+      ]
+      (title as NSString).draw(at: CGPoint(x: 28, y: 22), withAttributes: titleAttrs)
+      let barCount = max(3, height / 180)
+      for idx in 0..<barCount {
+        let y = CGFloat(120 + idx * 160)
+        accent.withAlphaComponent(0.28).setFill()
+        UIBezierPath(roundedRect: CGRect(x: 32, y: y, width: CGFloat(width - 64), height: 96), cornerRadius: 16).fill()
+      }
+    }
+    if let data = image.pngData() {
+      try? data.write(to: url)
+    }
+    return url.path
   }
 
   private func childrenOf(_ parentId: String?, in nodes: [Node]) -> [Node] {
@@ -200,7 +340,10 @@ private final class TodayPreviewEngine {
           collapsed: node.collapsed,
           hasChildren: !kids.isEmpty,
           descendantCount: descendantCount(node.id, in: nodes),
-          todo: node.todo
+          todo: node.todo,
+          kind: node.kind,
+          lang: node.lang,
+          image: node.image
         ))
         if !node.collapsed {
           walk(parentId: node.id, depth: depth + 1)
@@ -243,7 +386,8 @@ private final class TodayPreviewEngine {
     let rootRow = TodayNodeRow(
       id: root.id, parentId: root.parentId, depth: 0, text: root.text, mentions: root.mentions,
       collapsed: root.collapsed, hasChildren: !childrenOf(root.id, in: nodes).isEmpty,
-      descendantCount: descendantCount(root.id, in: nodes), todo: root.todo
+      descendantCount: descendantCount(root.id, in: nodes), todo: root.todo,
+      kind: root.kind, lang: root.lang, image: root.image
     )
     let visible = buildVisible(rootParent: root.id, in: nodes)
     return TodaySubtreeModel(

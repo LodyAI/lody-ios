@@ -207,14 +207,14 @@ final class LodyShell {
     else { open() }
   }
 
-  func openTodayFromExternal(ownerUserId: String, anchorDate: String) {
+  func openTodayFromExternal(ownerUserId: String, anchorDate: String, focus: String? = nil) {
     guard let navigation else { preconditionFailure("Application navigation has not started") }
     let open = {
       if HomeController.current?.isShowingPinnedToday != true {
         HomeController.current?.reset()
       }
       navigation.popToRootViewController(animated: false)
-      HomeController.current?.openToday(ownerUserId: ownerUserId, anchorDate: anchorDate)
+      HomeController.current?.openToday(ownerUserId: ownerUserId, anchorDate: anchorDate, focus: focus)
     }
     if navigation.presentedViewController != nil { navigation.dismiss(animated: true, completion: open) }
     else { open() }

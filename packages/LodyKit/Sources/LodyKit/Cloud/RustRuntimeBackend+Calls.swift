@@ -53,6 +53,9 @@ extension RustRuntimeBackend {
     case let p as RuntimeContract.TodayAppendSessionParams:
       let result = try await runClientCall { try client.todayAppendSession(p) }
       return try castResult(result, as: C.self)
+    case let p as RuntimeContract.TodayResolveImageParams:
+      let result = try await runClientCall { try client.todayResolveImage(p) }
+      return try castResult(result, as: C.self)
     default:
       return nil
     }

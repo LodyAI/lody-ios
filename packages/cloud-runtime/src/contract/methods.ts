@@ -185,6 +185,8 @@ import {
   TodayListDatesResult,
   TodayOpenPageParams,
   TodayPageSnapshotPayload,
+  TodayResolveImageParams,
+  TodayResolveImageResult,
   TodaySubtreePayload,
 } from './today.ts';
 import {
@@ -629,6 +631,11 @@ export const runtimeCalls = {
   todayAppendSession: {
     params: TodayAppendSessionParams,
     result: TodayAppendSessionResult,
+    timeoutMs: 30_000,
+  },
+  todayResolveImage: {
+    params: TodayResolveImageParams,
+    result: TodayResolveImageResult,
     timeoutMs: 30_000,
   },
   e2eeStatus: {

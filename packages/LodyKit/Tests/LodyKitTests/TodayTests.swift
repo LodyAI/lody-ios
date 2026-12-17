@@ -1159,7 +1159,271 @@ final class TodayTests: XCTestCase {
     XCTAssertEqual(cycled.page.visible.first?.todo, .todo)
     let dates = try await runtime.todayListDates(userId: user)
     XCTAssertTrue(dates.dates.contains(date))
+    do {
+      _ = try await runtime.todayResolveImage(userId: user, date: date, nodeId: nodeId)
+      XCTFail("Expected NotFound when resolving image on text node without image")
+    } catch {
+      let info = (error as NSError).userInfo
+      let code = info[DataRuntime.runtimeCodeKey] as? String ?? info[DataRuntime.failureCodeKey] as? String
+      XCTAssertEqual(code, "not_found")
+    }
     runtime.todayCloseAll()
     runtime.stop()
+  }
+
+  func testGfmTableParserHandlesEscapesBreaksAlignmentAndRaggedRows() {
+    let text = "| a | b | c |\n|:---|:---:|---:|\n| x \\| y<br>z | mid |\n| 1 | 2 | 3 | 4 |"
+    let table = TodayGfmTableParser.parse(text)
+    XCTAssertEqual(
+      table,
+      TodayTableData(
+        headers: ["a", "b", "c"],
+        alignments: [.left, .center, .right],
+        rows: [
+          ["x | y\nz", "mid", ""],
+          ["1", "2", "3"],
+        ]
+      )
+    )
+    XCTAssertNil(TodayGfmTableParser.parse("not a table\njust text"))
+    XCTAssertNil(TodayGfmTableParser.parse("| a | b |\n| --- |"))
+
+    let row = TodayNodeRow(
+      id: "t-1", parentId: nil, depth: 0, text: text, mentions: [],
+      collapsed: false, hasChildren: false, descendantCount: 0, todo: nil, kind: .table
+    )
+    XCTAssertEqual(TodayTableDataSource.table(for: row), table)
+    let metrics = TodayTableLayout.compute(table: table!)
+    XCTAssertEqual(metrics.columnWidths.count, 3)
+    XCTAssertTrue(metrics.columnWidths.allSatisfy { $0 >= TodayTableLayout.minCellWidth && $0 <= TodayTableLayout.maxCellWidth })
+  }
+
+  func testTableLayoutClampsWideCellsTo320ptAndWraps() {
+    let wide = String(repeating: "longword ", count: 40)
+    let table = TodayTableData(headers: ["Title"], alignments: [.left], rows: [[wide]])
+    let metrics = TodayTableLayout.compute(table: table)
+    XCTAssertEqual(metrics.columnWidths, [TodayTableLayout.maxCellWidth])
+    XCTAssertGreaterThan(metrics.rowHeights[0], TodayTableLayout.minRowHeight * 2)
+  }
+
+  func testCodeFoldingCutsAt20LinesAndExpandsToAllLines() {
+    let twentyLines = (1...20).map { "line \($0)" }.joined(separator: "\n")
+    let notFoldable = TodayCodeFolding.fold(twentyLines, expanded: false)
+    XCTAssertFalse(notFoldable.isFoldable)
+    XCTAssertFalse(notFoldable.isFolded)
+    XCTAssertEqual(notFoldable.totalLines, 20)
+
+    let twentyFiveLines = (1...25).map { "line \($0)" }.joined(separator: "\n")
+    let collapsed = TodayCodeFolding.fold(twentyFiveLines, expanded: false)
+    XCTAssertTrue(collapsed.isFoldable)
+    XCTAssertTrue(collapsed.isFolded)
+    XCTAssertEqual(collapsed.totalLines, 25)
+    XCTAssertEqual(collapsed.displayedText.split(separator: "\n").count, 20)
+
+    let expanded = TodayCodeFolding.fold(twentyFiveLines, expanded: true)
+    XCTAssertTrue(expanded.isFoldable)
+    XCTAssertFalse(expanded.isFolded)
+    XCTAssertEqual(expanded.displayedText, twentyFiveLines)
+
+    let row = TodayNodeRow(
+      id: "c-1", parentId: nil, depth: 0, text: twentyFiveLines, mentions: [],
+      collapsed: false, hasChildren: false, descendantCount: 0, todo: .todo, kind: .code, lang: "swift"
+    )
+    // Contract §1: todo is ignored on code nodes.
+    XCTAssertNil(row.effectiveTodo)
+    let collapsedHeight = TodayCodeBlockView.measureHeight(text: twentyFiveLines, isExpanded: false, availableWidth: 320)
+    let expandedHeight = TodayCodeBlockView.measureHeight(text: twentyFiveLines, isExpanded: true, availableWidth: 320)
+    XCTAssertGreaterThan(expandedHeight, collapsedHeight)
+  }
+
+  func testImageDisplayBoxMatchesSpecAndUniFFIParity() {
+    let tall = TodayImageRef(
+      assetId: "ta_01TESTIMAGE00000000000001",
+      transport: .cloud,
+      mime: "image/png",
+      bytes: 120_000,
+      width: 800,
+      height: 2000
+    )
+    let collapsed = TodayRichBridge.imageDisplayBox(for: tall, availableWidth: 400, expanded: false)
+    let fallbackCollapsed = TodayRichBridge.fallbackImageDisplayBox(for: tall, availableWidth: 400, expanded: false)
+    XCTAssertEqual(collapsed, TodayImageDisplayBox(width: 400, height: 480, fullHeight: 1000, cropped: true))
+    XCTAssertEqual(collapsed, fallbackCollapsed)
+
+    let expanded = TodayRichBridge.imageDisplayBox(for: tall, availableWidth: 400, expanded: true)
+    let fallbackExpanded = TodayRichBridge.fallbackImageDisplayBox(for: tall, availableWidth: 400, expanded: true)
+    XCTAssertEqual(expanded, TodayImageDisplayBox(width: 400, height: 1000, fullHeight: 1000, cropped: false))
+    XCTAssertEqual(expanded, fallbackExpanded)
+
+    let unlocked = TodayImageRef(
+      assetId: "ta_01TESTIMAGE00000000000002",
+      transport: .cloud,
+      mime: "image/png",
+      bytes: 40_000,
+      width: 1000,
+      height: 500,
+      displayWidth: 600,
+      displayHeight: 400
+    )
+    let resized = TodayRichBridge.imageDisplayBox(for: unlocked, availableWidth: 300, expanded: false)
+    let fallbackResized = TodayRichBridge.fallbackImageDisplayBox(for: unlocked, availableWidth: 300, expanded: false)
+    XCTAssertEqual(resized, TodayImageDisplayBox(width: 300, height: 200, fullHeight: 200, cropped: false))
+    XCTAssertEqual(resized, fallbackResized)
+  }
+
+  func testImageDownsamplerBoundsExtremeScreenshotResolution() throws {
+    let maxPix = TodayImageDecoder.targetMaxPixelSize(
+      intrinsicWidth: 1080,
+      intrinsicHeight: 12_000,
+      displayWidth: 340,
+      displayHeight: 3777,
+      scale: 3
+    )
+    XCTAssertEqual(maxPix, TodayImageDecoder.defaultInlineMaxPixelCap)
+
+    // Create a tall synthetic 200x4800 PNG and verify ImageIO downsamples it to <= 512px on the long edge.
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("today-tall-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let tallImage = UIGraphicsImageRenderer(size: CGSize(width: 200, height: 4800), format: format).image { ctx in
+      UIColor.systemBlue.setFill()
+      ctx.fill(CGRect(x: 0, y: 0, width: 200, height: 4800))
+    }
+    let data = try XCTUnwrap(tallImage.pngData())
+    try data.write(to: url)
+
+    let downsampled = try XCTUnwrap(TodayImageDecoder.downsample(url: url, maxPixelSize: 512))
+    let decodedMaxSide = max(downsampled.cgImage?.width ?? 0, downsampled.cgImage?.height ?? 0)
+    XCTAssertGreaterThan(decodedMaxSide, 0)
+    XCTAssertLessThanOrEqual(decodedMaxSide, 512)
+  }
+
+  func testImagePlaceholderStatesForLocalAndEncryptedAssets() {
+    let localImg = TodayImageRef(
+      assetId: "ta_01LOCAL000000000000000001",
+      transport: .local,
+      machineId: "MacBook Pro",
+      mime: "image/png",
+      bytes: 1000,
+      width: 400,
+      height: 300
+    )
+    XCTAssertEqual(
+      TodayImagePlaceholderState.immediateUnavailable(for: localImg),
+      .unavailableLocal(machineId: "MacBook Pro")
+    )
+
+    let encryptedImg = TodayImageRef(
+      assetId: "ta_01ENCR0000000000000000001",
+      transport: .cloud,
+      mime: "image/png",
+      bytes: 1000,
+      width: 400,
+      height: 300,
+      encrypted: true
+    )
+    XCTAssertEqual(
+      TodayImagePlaceholderState.immediateUnavailable(for: encryptedImg),
+      .unavailableEncrypted
+    )
+
+    let cloudImg = TodayImageRef(
+      assetId: "ta_01CLOUD000000000000000001",
+      transport: .cloud,
+      mime: "image/png",
+      bytes: 1000,
+      width: 400,
+      height: 300
+    )
+    XCTAssertNil(TodayImagePlaceholderState.immediateUnavailable(for: cloudImg))
+    XCTAssertEqual(
+      TodayImagePlaceholderState.fromError(DataRuntime.failure("not_found", "missing"), image: cloudImg),
+      .notFound
+    )
+  }
+
+  func testNodeLinkCopyBuildsCloudAndLocalPayloadsWithMentionLabels() throws {
+    let cloud = try TodayRichBridge.nodeLink(
+      workspaceId: "ws_1",
+      userId: "u1",
+      date: "2026-12-17",
+      nodeId: "3@7",
+      labelText: "  ",
+      webOrigin: TodayRichBridge.webAppOrigin,
+      workspaceSlug: "team"
+    )
+    let fallbackCloud = try TodayRichBridge.fallbackNodeLink(
+      workspaceId: "ws_1",
+      userId: "u1",
+      date: "2026-12-17",
+      nodeId: "3@7",
+      labelText: "  ",
+      webOrigin: TodayRichBridge.webAppOrigin,
+      workspaceSlug: "team"
+    )
+    XCTAssertEqual(cloud, fallbackCloud)
+    XCTAssertEqual(cloud.label, "2026-12-17")
+    XCTAssertEqual(cloud.plainText, "https://lody.ai/team/today?member=u1&date=2026-12-17&workspace=ws_1&focus=3%407")
+    XCTAssertEqual(cloud.lodyUrl, "lody://today/u1/2026-12-17?workspace=ws_1&focus=3%407")
+
+    let local = try TodayRichBridge.nodeLink(
+      workspaceId: "ws_1",
+      userId: "u1",
+      date: "2026-12-17",
+      nodeId: "3@7",
+      labelText: "a <b> & \"c\"",
+      webOrigin: nil,
+      workspaceSlug: nil
+    )
+    let fallbackLocal = try TodayRichBridge.fallbackNodeLink(
+      workspaceId: "ws_1",
+      userId: "u1",
+      date: "2026-12-17",
+      nodeId: "3@7",
+      labelText: "a <b> & \"c\"",
+      webOrigin: nil,
+      workspaceSlug: nil
+    )
+    XCTAssertEqual(local, fallbackLocal)
+    XCTAssertNil(local.webUrl)
+    XCTAssertEqual(local.plainText, local.lodyUrl)
+    XCTAssertTrue(local.html.contains(">a &lt;b&gt; &amp; &quot;c&quot;</a>"))
+
+    let pbItem = TodayRichActions.pasteboardItem(for: cloud)
+    XCTAssertEqual(pbItem["public.plain-text"] as? String, cloud.plainText)
+    XCTAssertEqual(pbItem["public.html"] as? String, cloud.html)
+
+    // Verify mention titles expand cleanly for Copy link labels.
+    let sessionState = SessionListState(
+      userId: "u1",
+      workspaceId: "ws_1",
+      loading: false,
+      connected: true,
+      catalog: SessionCatalog(sessions: [
+        SessionItem(id: "s1", title: "Ship Rich Nodes", status: "idle", archived: false, pinned: false, lastMessageAt: 0, lastReadAt: 0)
+      ])
+    )
+    let source = SessionSource(changes: [], read: { sessionState }, write: { _, _, _ in }, statusCommand: { _, _, _ in 1 })
+    let row = TodayNodeRow(
+      id: "3@7",
+      parentId: nil,
+      depth: 0,
+      text: "Review \u{FFFC} with \u{FFFC}",
+      mentions: [
+        TodayMentionRef(start: 7, kind: "session", id: "s1"),
+        TodayMentionRef(start: 14, kind: "member", id: "m1"),
+      ],
+      collapsed: false,
+      hasChildren: false,
+      descendantCount: 0,
+      todo: nil
+    )
+    let label = TodayRowRenderer.plainLabelText(
+      for: row,
+      source: source,
+      memberName: { $0 == "m1" ? "Alice" : nil }
+    )
+    XCTAssertEqual(label, "Review Ship Rich Nodes with @Alice")
   }
 }

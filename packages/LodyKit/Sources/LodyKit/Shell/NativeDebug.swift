@@ -211,7 +211,7 @@ enum NativeDebug {
       LodyShell.shared.presentNative(content, title: "", style: "fullScreen", headerShown: false)
       return
     }
-    if ["today-preview", "today-move-preview", "today-e2ee-preview"].contains(scenario) {
+    if ["today-preview", "today-rich-preview", "today-move-preview", "today-e2ee-preview"].contains(scenario) {
       LodyShell.shared.pushRootNative(content, title: String(localized: "today.title", bundle: .lody))
       return
     }
@@ -259,6 +259,7 @@ final class NativeDebugController: UIViewController {
       ("model-memory", "Model memory verification", "brain"),
       ("create-parity", "Create parity verification", "square.on.square"),
       ("today-preview", "Today outline notes", "note.text"),
+      ("today-rich-preview", "Today rich nodes", "doc.richtext"),
       ("today-e2ee-preview", "Today encrypted lock", "lock.shield"),
     ]),
     ("chat", String(localized: "debug.native.chat.and.input", bundle: .lody), [

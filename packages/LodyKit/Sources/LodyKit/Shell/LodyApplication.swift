@@ -165,7 +165,7 @@ public final class LodyApplication {
     switch AppLink.parse(url.absoluteString) {
     case .session(let workspace, let session):
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: url)
-    case .e2eeInvite, .e2eePairing:
+    case .today, .e2eeInvite, .e2eePairing:
       open(url)
     default:
       UIApplication.shared.open(url)
@@ -182,8 +182,8 @@ public final class LodyApplication {
     case .session(let workspace, let session):
       let fallback = url.scheme?.lowercased() == "https" ? url : nil
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: fallback)
-    case .today(let workspace, let userId, let date):
-      TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date)
+    case .today(let workspace, let userId, let date, let focus):
+      TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date, focus: focus)
     case .e2eeInvite, .e2eePairing:
       pendingEncryptionLink = EncryptionLink(destination: destination, recipient: AuthSession.shared.snapshot.account?.user.id)
       presentEncryptionLink()
