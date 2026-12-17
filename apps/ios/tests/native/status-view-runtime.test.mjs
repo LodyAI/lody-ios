@@ -189,7 +189,7 @@ async function runtimeFixture({
             { filter: /.*/, namespace: 'workspace-repo-stub' },
             () => ({
               contents:
-                'export class WorkspaceRepoStorageError extends Error {}; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+                'export class WorkspaceRepoStorageError extends Error {}; export const getLoroStreamsShardUrls = () => undefined; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
             }),
           );
           build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>

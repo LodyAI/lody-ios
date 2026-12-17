@@ -147,7 +147,7 @@ test('persistent runtime applies live increments to the existing replica and adv
             { filter: /.*/, namespace: 'workspace-repo-stub' },
             () => ({
               contents:
-                'export class WorkspaceRepoStorageError extends Error {}; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+                'export class WorkspaceRepoStorageError extends Error {}; export const getLoroStreamsShardUrls = () => undefined; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
             }),
           );
           build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>
@@ -555,7 +555,7 @@ async function providerHandlerFixture(t) {
             { filter: /.*/, namespace: 'workspace-repo-stub' },
             () => ({
               contents:
-                'export class WorkspaceRepoStorageError extends Error {}; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+                'export class WorkspaceRepoStorageError extends Error {}; export const getLoroStreamsShardUrls = () => undefined; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
             }),
           );
           build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>
@@ -1123,7 +1123,7 @@ test('catalog sync combines and cancels signals on a WebKit without AbortSignal.
             { filter: /.*/, namespace: 'workspace-repo-stub' },
             () => ({
               contents:
-                'export class WorkspaceRepoStorageError extends Error {}; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+                'export class WorkspaceRepoStorageError extends Error {}; export const getLoroStreamsShardUrls = () => undefined; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
             }),
           );
           build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>
@@ -1580,7 +1580,7 @@ test('runtime filters Today :meta watch to today-* keys and skips redundant 404 
           }));
           b.onLoad({ filter: /.*/, namespace: 'workspace-repo-stub' }, () => ({
             contents:
-              'export class WorkspaceRepoStorageError extends Error {}; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+              'export class WorkspaceRepoStorageError extends Error {}; export const getLoroStreamsShardUrls = () => undefined; export const workspaceRepoErrorCode = () => "unknown"; export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
           }));
           b.onResolve({ filter: /^@loro-dev\/flock-wasm(\/base64)?$/ }, () => ({
             path: import.meta.resolve('@loro-dev/flock-wasm/base64'),
@@ -1872,7 +1872,7 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
           b.onLoad({ filter: /.*/, namespace: 'workspace-repo-stub' }, () => ({
             contents: `
               export class WorkspaceRepoStorageError extends Error {};
-              export const workspaceRepoErrorCode = () => "unknown";
+              export const getLoroStreamsShardUrls = () => undefined; export const workspaceRepoErrorCode = () => "unknown";
               export const isWorkspaceRepoAvailable = () => true;
               export const isStreamNotFoundError = (err) => err?.code === "not_found";
               export const isWorkspaceRepoStorageError = () => false;
@@ -2220,7 +2220,7 @@ test('meta repo reconnect reusing the same Flock projects sessions imported duri
           b.onLoad({ filter: /.*/, namespace: 'workspace-repo-stub' }, () => ({
             contents: `
               export class WorkspaceRepoStorageError extends Error {};
-              export const workspaceRepoErrorCode = () => "unknown";
+              export const getLoroStreamsShardUrls = () => undefined; export const workspaceRepoErrorCode = () => "unknown";
               export const isWorkspaceRepoAvailable = () => true;
               export const isStreamNotFoundError = (err) => err?.code === "not_found";
               export const isWorkspaceRepoStorageError = () => false;
