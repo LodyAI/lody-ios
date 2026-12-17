@@ -475,6 +475,7 @@ final class ChatActionBarView: UIView {
 
   private let host = UIHostingController(rootView: ChatActionBarContent())
   private var rendered: ChatActionBarState?
+  private var cachedFittingHeight: (state: ChatActionBarState?, width: CGFloat, category: UIContentSizeCategory, height: CGFloat)?
   var onAction: ((String) -> Void)?
   private(set) var primaryFrame: CGRect = .zero
 
@@ -505,8 +506,17 @@ final class ChatActionBarView: UIView {
   /// The height the chosen stage needs at this width: one row, or two at very large text.
   func fittingHeight(width: CGFloat) -> CGFloat {
     guard width > 0 else { return Self.rowHeight }
+    let category = traitCollection.preferredContentSizeCategory
+    if let cached = cachedFittingHeight,
+       cached.state == rendered,
+       abs(cached.width - width) < 0.5,
+       cached.category == category {
+      return cached.height
+    }
     let size = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
-    return max(Self.rowHeight, ceil(size.height))
+    let height = max(Self.rowHeight, ceil(size.height))
+    cachedFittingHeight = (rendered, width, category, height)
+    return height
   }
 
   func render(_ state: ChatActionBarState?, visible: Bool, animated: Bool) {

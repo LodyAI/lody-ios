@@ -14,7 +14,7 @@ enum ChatThrowCurve {
   static let boundsSpeed: Float = 2.0
   static let sampleRate = 120.0
   // Without an explicit range Core Animation may pace this short throw below the ProMotion maximum.
-  static let frameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+  static let frameRate = LodyFrameRate.high
 
   struct PositionTrack {
     let points: [CGPoint]

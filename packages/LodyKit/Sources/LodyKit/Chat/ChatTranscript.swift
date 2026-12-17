@@ -62,8 +62,8 @@ struct ChatMessageAuthor: Decodable, Equatable {
   }
 }
 
-struct ChatEntry: Decodable {
-  struct ModelInfo: Decodable {
+struct ChatEntry: Decodable, Equatable {
+  struct ModelInfo: Decodable, Equatable {
     let modelId: String?
     let name: String?
     let thoughtLevel: String?
@@ -190,8 +190,8 @@ struct ChatOperationCard: Decodable, Equatable {
   }
 }
 
-struct ChatOperationPresentation: Decodable {
-  struct Notice: Decodable {
+struct ChatOperationPresentation: Decodable, Equatable {
+  struct Notice: Decodable, Equatable {
     let kind: String
     let detail: String?
     let count: Int?
@@ -223,6 +223,7 @@ struct ChatOperationPresentation: Decodable {
 
   /// Keep large creation groups compact without losing their rows from history.
   static func visible(_ rows: [ChatRow], expanded: Set<String>, titles: [String: String]) -> [ChatRow] {
+    guard rows.contains(where: { $0.kind == "operationHeader" || $0.operation != nil }) else { return rows }
     var grouped: [ChatRow] = []
     var pending: [ChatRow] = []
     var groupForRow: [String: String] = [:]
@@ -261,11 +262,11 @@ struct ChatOperationPresentation: Decodable {
   }
 }
 
-struct ChatItem: Decodable {
+struct ChatItem: Decodable, Equatable {
   var references: [ChatTextReference]? = nil
-  struct Permission: Decodable {
+  struct Permission: Decodable, Equatable {
     /// Lenient: a malformed option must not fail the whole transcript decode.
-    struct Option: Decodable { let optionId: String?; let name: String? }
+    struct Option: Decodable, Equatable { let optionId: String?; let name: String? }
     let requestId: String
     let pending: Bool
     var options: [Option]? = nil
@@ -273,7 +274,7 @@ struct ChatItem: Decodable {
     var chosenOptionId: String? = nil
     var withdrawn: Bool? = nil
   }
-  struct Plan: Decodable { let content: String; let status: String }
+  struct Plan: Decodable, Equatable { let content: String; let status: String }
   struct NoticeMeta: Decodable, Equatable {
     struct SettledTarget: Decodable, Equatable {
       let sessionId: String?
@@ -432,17 +433,51 @@ struct ChatRow: Equatable {
   var settledNotice: ChatSettledNotice? = nil
 }
 
+private enum ISO8601Timestamp {
+  private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+  private static let plain = Date.ISO8601FormatStyle()
+
+  static func parse(_ value: String) -> Date? {
+    (try? fractional.parse(value)) ?? (try? plain.parse(value))
+  }
+}
+
 /// Formatting shared by user-turn headers and local sends.
 enum ChatAuthors {
   /// Turns without a recorded sender: older history, and this device's own sends.
   static let unknownSender = "-"
+  private struct TimeCacheKey: Hashable {
+    let timestamp: String
+    let dayBucket: Int
+    let localeID: String
+    let tzOffset: Int
+  }
+  private static let timeCache = LockedBoundedCache<TimeCacheKey, String>(limit: 512)
 
   static func time(_ timestamp: String?) -> String {
-    guard let timestamp,
-      let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp)) ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
-    else { return "" }
-    if Calendar.current.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
-    return date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())
+    guard let timestamp, !timestamp.isEmpty else { return "" }
+    let now = Date()
+    let calendar = Calendar.current
+    let key = TimeCacheKey(
+      timestamp: timestamp,
+      dayBucket: Int(calendar.startOfDay(for: now).timeIntervalSince1970),
+      localeID: Locale.current.identifier,
+      tzOffset: calendar.timeZone.secondsFromGMT(for: now)
+    )
+    if let cached = timeCache.value(for: key) {
+      return cached
+    }
+    guard let date = ISO8601Timestamp.parse(timestamp) else {
+      return ""
+    }
+    let formatted: String
+    if calendar.isDateInToday(date) {
+      formatted = date.formatted(date: .omitted, time: .shortened)
+    } else {
+      formatted = date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())
+    }
+    timeCache.set(formatted, for: key)
+    return formatted
   }
 
   static func readState(_ status: String, delivered: Bool = false) -> String {
@@ -460,6 +495,17 @@ enum ChatAuthors {
 
 enum ChatMetaTime {
   static let relativeDayLimit = 7
+  /// Sane calendar range (0001-01-01 .. 9999-12-31 UTC) so malformed finite timestamps
+  /// (e.g. `1e23`) never trap on `Int64` conversion or `Calendar.startOfDay`.
+  private static let maxValidEpochSeconds: Int64 = 253_402_300_799
+  private struct CacheKey: Hashable, Sendable {
+    let endedSecond: Int64
+    let currentDayStart: Int64
+    let calendarID: Calendar.Identifier
+    let tzOffset: Int
+    let localeID: String
+  }
+  private static let cache = LockedBoundedCache<CacheKey, String>(limit: 512)
 
   private final class LockedRelativeFormatter: @unchecked Sendable {
     private let lock = NSLock()
@@ -482,29 +528,55 @@ enum ChatMetaTime {
 
   static func label(_ endedAt: Double?, now: Double, calendar: Calendar = .current) -> String {
     guard let endedAt, endedAt.isFinite, endedAt > 0, now.isFinite else { return "" }
-    let ended = Date(timeIntervalSince1970: endedAt / 1000)
-    let current = Date(timeIntervalSince1970: now / 1000)
+    guard let endedSecond = Int64(exactly: (endedAt / 1000).rounded(.towardZero)),
+          let nowSecond = Int64(exactly: (now / 1000).rounded(.towardZero)),
+          endedSecond > 0,
+          endedSecond <= maxValidEpochSeconds,
+          abs(nowSecond) <= maxValidEpochSeconds else {
+      return ""
+    }
+    let ended = Date(timeIntervalSince1970: TimeInterval(endedSecond))
+    let current = Date(timeIntervalSince1970: TimeInterval(nowSecond))
+    let dayStartSeconds = calendar.startOfDay(for: current).timeIntervalSince1970.rounded(.towardZero)
+    guard let currentDayStart = Int64(exactly: dayStartSeconds) else { return "" }
+    let key = CacheKey(
+      endedSecond: endedSecond,
+      currentDayStart: currentDayStart,
+      calendarID: calendar.identifier,
+      tzOffset: calendar.timeZone.secondsFromGMT(for: current),
+      localeID: (calendar.locale ?? Locale.current).identifier
+    )
+    if let cached = cache.value(for: key) {
+      return cached
+    }
+
+    let formatted: String
     if calendar.isDate(ended, inSameDayAs: current) {
-      return ended.formatted(date: .omitted, time: .shortened)
+      formatted = ended.formatted(date: .omitted, time: .shortened)
+    } else {
+      let days = calendar.dateComponents(
+        [.day], from: calendar.startOfDay(for: ended), to: calendar.startOfDay(for: current)
+      ).day
+      if let days, days >= 1, days < relativeDayLimit {
+        formatted = relativeFormatter.string(days: days)
+      } else {
+        formatted = ended.formatted(date: .abbreviated, time: .omitted)
+      }
     }
-    let days = calendar.dateComponents(
-      [.day], from: calendar.startOfDay(for: ended), to: calendar.startOfDay(for: current)
-    ).day
-    guard let days, days >= 1, days < relativeDayLimit else {
-      return ended.formatted(date: .abbreviated, time: .omitted)
-    }
-    return relativeFormatter.string(days: days)
+    cache.set(formatted, for: key)
+    return formatted
   }
 }
 
 enum ChatWorkDuration {
-  private static let fractionalTimestamp = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-  private static let timestamp = Date.ISO8601FormatStyle()
+  private static let hourUnit = String(localized: "native.chat.duration.hour", bundle: .lody)
+  private static let minuteUnit = String(localized: "native.chat.duration.minute", bundle: .lody)
+  private static let secondUnit = String(localized: "native.chat.duration.second", bundle: .lody)
+  private static let workingForFormat = String(localized: "native.chat.transcript.status.workingFor", bundle: .lody)
+  private static let workedForFormat = String(localized: "native.chat.transcript.status.workedFor", bundle: .lody)
 
   static func startMilliseconds(for entry: ChatEntry) -> Double? {
-    let parsedTimestamp = entry.timestamp.flatMap {
-      (try? fractionalTimestamp.parse($0)) ?? (try? timestamp.parse($0))
-    }
+    let parsedTimestamp = entry.timestamp.flatMap(ISO8601Timestamp.parse)
     return parsedTimestamp.map { $0.timeIntervalSince1970 * 1000 } ?? entry.startedAt
   }
 
@@ -553,15 +625,15 @@ enum ChatWorkDuration {
   static func label(_ milliseconds: Int) -> String {
     format(
       milliseconds,
-      hour: String(localized: "native.chat.duration.hour", bundle: .lody),
-      minute: String(localized: "native.chat.duration.minute", bundle: .lody),
-      second: String(localized: "native.chat.duration.second", bundle: .lody)
+      hour: hourUnit,
+      minute: minuteUnit,
+      second: secondUnit
     )
   }
 
   static func title(_ milliseconds: Int, running: Bool) -> String {
-    let key = running ? "native.chat.transcript.status.workingFor" : "native.chat.transcript.status.workedFor"
-    return String.localizedStringWithFormat(String(localized: String.LocalizationValue(key), bundle: .lody), label(milliseconds))
+    let template = running ? workingForFormat : workedForFormat
+    return String.localizedStringWithFormat(template, label(milliseconds))
   }
 }
 
@@ -605,10 +677,48 @@ enum ChatTranscriptPreviewMetrics {
 
 /// Stable identities belong to the protocol, never to the streamed text.
 struct ChatTranscript {
+  /// Pure memo shared across value copies of `ChatTranscript` so repeated `rows()` projections
+  /// skip settled turns. Invariant: every input that can change a finished turn's emitted rows
+  /// MUST be part of `UserKey` or `AssistantKey`; never mutate cached rows in place.
+  private final class FinishedEntryCache: @unchecked Sendable {
+    struct UserKey: Equatable, Sendable {
+      let entry: ChatEntry
+      let replied: Bool
+      let explicitReplied: Bool
+      let dayBucket: Int64
+    }
+    struct UserValue: Sendable {
+      let key: UserKey
+      let rows: [ChatRow]
+    }
+    struct AssistantKey: Equatable, Sendable {
+      let entry: ChatEntry
+      let expandedWork: Bool
+      let scopedExpandedThoughts: Set<String>
+      let durationOwnerID: String
+      let startMs: Double?
+      let dayBucket: Int64
+    }
+    struct AssistantValue: Sendable {
+      let key: AssistantKey
+      let usedDurationOwner: Bool
+      let rows: [ChatRow]
+    }
+    let users = LockedBoundedCache<String, UserValue>(limit: 512)
+    let assistants = LockedBoundedCache<String, AssistantValue>(limit: 512)
+  }
+
   var entries: [ChatEntry] = []
   /// Finished turns whose folded work the reader opened in place, by entry id.
   var expandedWork: Set<String> = []
   var expandedThoughts: Set<String> = []
+  private let finishedCache = FinishedEntryCache()
+
+  init(entries: [ChatEntry] = [], expandedWork: Set<String> = [], expandedThoughts: Set<String> = []) {
+    self.entries = entries
+    self.expandedWork = expandedWork
+    self.expandedThoughts = expandedThoughts
+  }
 
   func liveSubagentItems() -> [ChatItem] {
     entries.flatMap(\.items).filter(\.isLiveSubagent)
@@ -659,7 +769,10 @@ struct ChatTranscript {
         }
       }
     }
-    let groups = Dictionary(grouping: entries.filter { $0.executionId != nil }, by: { $0.executionId! })
+    let hasExecutionGroups = entries.contains { $0.executionId != nil }
+    let groups: [String: [ChatEntry]] = hasExecutionGroups
+      ? Dictionary(grouping: entries.filter { $0.executionId != nil }, by: { $0.executionId! })
+      : [:]
     if processStartID == "__execution__",
        let groupID = entries.first(where: { $0.id == processEntryID })?.executionId,
        let members = groups[groupID] {
@@ -669,7 +782,15 @@ struct ChatTranscript {
       return entryRows(processEntryID: processEntryID, processStartID: processStartID, now: now, turnStartedAt: turnStartedAt,
         flatItems: processStartID == "__subagent__")
     }
-    let ordinary = Dictionary(grouping: entryRows(now: now, turnStartedAt: turnStartedAt), by: \.entryID)
+    let flatOrdinary = entryRows(now: now, turnStartedAt: turnStartedAt)
+    if !hasExecutionGroups && entries.allSatisfy({ $0.holdOpen != true }) {
+      guard flatOrdinary.contains(where: { $0.subagent != nil }) else {
+        return flatOrdinary
+      }
+      let ordinary = Dictionary(grouping: flatOrdinary, by: \.entryID)
+      return entries.flatMap { ChatTranscript.hangSubagents(ordinary[$0.id] ?? []) }
+    }
+    let ordinary = Dictionary(grouping: flatOrdinary, by: \.entryID)
     var emitted = Set<String>()
     var usedDurationOwners = Set<String>()
     func recordDurationOwners(_ rows: [ChatRow]) {
@@ -753,6 +874,50 @@ struct ChatTranscript {
     }
   }
 
+  private func scopedExpandedThoughts(for entryID: String) -> Set<String> {
+    guard !expandedThoughts.isEmpty else { return [] }
+    let base = entryID + ":process"
+    let prefix = base + ":"
+    var scoped: Set<String> = []
+    for id in expandedThoughts where id == base || id.hasPrefix(prefix) {
+      scoped.insert(id)
+    }
+    return scoped
+  }
+
+  private static func resolveDurationOwner(
+    for entry: ChatEntry,
+    at entryIndex: Int,
+    in entries: [ChatEntry],
+    userByID: [String: ChatEntry],
+    turnStartedAt: [String: Double],
+    usedDurationIDs: Set<String>,
+    entryIndexOffset: Int
+  ) -> (ownerID: String, startMs: Double?) {
+    let explicitUserTurnID = entry.userTurnId.flatMap { $0.isEmpty ? nil : $0 }
+    let turn: ChatEntry?
+    if let userTurnID = explicitUserTurnID {
+      // A reply may arrive before its input; never borrow a neighboring turn's clock.
+      turn = userByID[userTurnID]
+    } else if let userIndex = entries[..<entryIndex].lastIndex(where: { $0.role == "user" }),
+              !entries[(userIndex + 1)..<entryIndex].contains(where: { $0.role == "assistant" }) {
+      // Only the first unlinked assistant entry after a user turn inherits that turn's clock;
+      // later autonomous/goal turns measure from their own entry clock and keep a unique row id.
+      turn = entries[userIndex]
+    } else {
+      turn = nil
+    }
+    let candidateTurnID = explicitUserTurnID ?? turn?.id ?? entry.id
+    if !usedDurationIDs.contains(candidateTurnID) {
+      return (candidateTurnID, turnStartedAt[candidateTurnID] ?? turn.flatMap(ChatWorkDuration.startMilliseconds))
+    }
+    // A second assistant entry sharing the same userTurnId keeps a unique row/section id
+    // and measures from its own clock instead of colliding with the first reply.
+    let globalIndex = entryIndex + entryIndexOffset
+    let ownerID = usedDurationIDs.contains(entry.id) ? "\(entry.id):\(globalIndex)" : entry.id
+    return (ownerID, turnStartedAt[entry.id])
+  }
+
   private func entryRows(
     processEntryID: String = "",
     processStartID: String = "",
@@ -764,14 +929,14 @@ struct ChatTranscript {
   ) -> [ChatRow] {
     var explicitRepliedIDs: Set<String> = []
     var repliedIDs: Set<String> = []
-    var userEntriesByID: [String: ChatEntry] = [:]
-    userEntriesByID.reserveCapacity(entries.count / 2 + 1)
+    var userByID: [String: ChatEntry] = [:]
+    userByID.reserveCapacity(entries.count / 2 + 1)
     var precedingUserID: String?
     for item in entries {
       if item.role == "user" {
         precedingUserID = item.id
-        if userEntriesByID[item.id] == nil {
-          userEntriesByID[item.id] = item
+        if userByID[item.id] == nil {
+          userByID[item.id] = item
         }
       } else if item.role == "assistant" {
         if let target = item.userTurnId, !target.isEmpty {
@@ -782,13 +947,71 @@ struct ChatTranscript {
         }
       }
     }
+    let processOnly = !processEntryID.isEmpty
+    let dayBucket: Int64
+    if !processOnly, now.isFinite,
+       let nowSec = Int64(exactly: (now / 1000).rounded(.towardZero)),
+       abs(nowSec) <= 253_402_300_799,
+       let bucket = Int64(exactly: Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(nowSec))).timeIntervalSince1970.rounded(.towardZero)) {
+      dayBucket = bucket
+    } else {
+      dayBucket = 0
+    }
     var usedDurationIDs = reservedDurationOwners
     return entries.enumerated().flatMap { entryIndex, source -> [ChatRow] in
+      if processOnly && source.id != processEntryID { return [] }
+      let isCacheable = !processOnly && source.finished && source.executionId == nil && source.holdOpen != true
+      let userCacheKey: FinishedEntryCache.UserKey?
+      if isCacheable && source.role == "user" {
+        if source.isQueued { return [] }
+        let key = FinishedEntryCache.UserKey(
+          entry: source,
+          replied: repliedIDs.contains(source.id),
+          explicitReplied: explicitRepliedIDs.contains(source.id),
+          dayBucket: dayBucket
+        )
+        if let hit = finishedCache.users.value(for: source.id), hit.key == key {
+          return hit.rows
+        }
+        userCacheKey = key
+      } else {
+        userCacheKey = nil
+      }
+      let durationInfo: (ownerID: String, startMs: Double?)?
+      if source.role == "assistant", !processOnly {
+        durationInfo = Self.resolveDurationOwner(
+          for: source,
+          at: entryIndex,
+          in: entries,
+          userByID: userByID,
+          turnStartedAt: turnStartedAt,
+          usedDurationIDs: usedDurationIDs,
+          entryIndexOffset: entryIndexOffset
+        )
+      } else {
+        durationInfo = nil
+      }
+      let assistantCacheKey: FinishedEntryCache.AssistantKey?
+      if isCacheable && source.role == "assistant", let durationInfo {
+        let key = FinishedEntryCache.AssistantKey(
+          entry: source,
+          expandedWork: expandedWork.contains(source.id),
+          scopedExpandedThoughts: scopedExpandedThoughts(for: source.id),
+          durationOwnerID: durationInfo.ownerID,
+          startMs: durationInfo.startMs,
+          dayBucket: dayBucket
+        )
+        if let hit = finishedCache.assistants.value(for: source.id), hit.key == key {
+          if hit.usedDurationOwner { usedDurationIDs.insert(durationInfo.ownerID) }
+          return hit.rows
+        }
+        assistantCacheKey = key
+      } else {
+        assistantCacheKey = nil
+      }
       var entry = source
       // Older cached projections omitted notice names; these placeholders are not part of the conversation.
       entry.items.removeAll { $0.hidesFromTranscript || ($0.type == "system_notice" && $0.name == nil) }
-      let processOnly = !processEntryID.isEmpty
-      if processOnly && entry.id != processEntryID { return [] }
       if entry.role == "user" {
         if processOnly || entry.isQueued { return [] }
         var result: [ChatRow] = []
@@ -859,6 +1082,9 @@ struct ChatTranscript {
           let key = "native.chat.message.guide." + delivery
           result.append(ChatRow(id: entry.id + ":delivery", entryID: entry.id, kind: "delivery",
             text: String(localized: String.LocalizationValue(key), bundle: .lody), attention: delivery == "rejected" || delivery == "unknown"))
+        }
+        if let userCacheKey {
+          finishedCache.users.set(.init(key: userCacheKey, rows: result), for: source.id)
         }
         return result
       }
@@ -949,34 +1175,9 @@ struct ChatTranscript {
         return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
       }
       let streamingTextTailID = entry.isRunning ? entry.textTailID : nil
-      if entry.role == "assistant", !processOnly {
-        let turn: ChatEntry?
-        let explicitUserTurnID = entry.userTurnId.flatMap { $0.isEmpty ? nil : $0 }
-        if let userTurnID = explicitUserTurnID {
-          // A reply may arrive before its input; never borrow a neighboring turn's clock.
-          turn = userEntriesByID[userTurnID]
-        } else if let userIndex = entries[..<entryIndex].lastIndex(where: { $0.role == "user" }),
-                  !entries[(userIndex + 1)..<entryIndex].contains(where: { $0.role == "assistant" }) {
-          // Only the first unlinked assistant entry after a user turn inherits that turn's clock;
-          // later autonomous/goal turns measure from their own entry clock and keep a unique row id.
-          turn = entries[userIndex]
-        } else {
-          turn = nil
-        }
-        let candidateTurnID = explicitUserTurnID ?? turn?.id ?? entry.id
-        let durationOwnerID: String
-        let start: Double?
-        if !usedDurationIDs.contains(candidateTurnID) {
-          durationOwnerID = candidateTurnID
-          start = turnStartedAt[candidateTurnID] ?? turn.flatMap(ChatWorkDuration.startMilliseconds)
-        } else {
-          // A second assistant entry sharing the same userTurnId keeps a unique row/section id
-          // and measures from its own clock instead of colliding with the first reply.
-          let globalIndex = entryIndex + entryIndexOffset
-          durationOwnerID = usedDurationIDs.contains(entry.id) ? "\(entry.id):\(globalIndex)" : entry.id
-          start = turnStartedAt[entry.id]
-        }
-        if let duration = ChatWorkDuration.milliseconds(for: entry, now: now, startOverride: start) {
+      if entry.role == "assistant", !processOnly, let durationInfo {
+        let durationOwnerID = durationInfo.ownerID
+        if let duration = ChatWorkDuration.milliseconds(for: entry, now: now, startOverride: durationInfo.startMs) {
           usedDurationIDs.insert(durationOwnerID)
           var row = ChatRow(
             id: durationOwnerID + ":duration",
@@ -1181,7 +1382,15 @@ struct ChatTranscript {
           result.append(ChatRow(id: entry.id + ":meta", entryID: entry.id, kind: "meta", text: finishedAt))
         }
       }
-      return Self.stackImages(result)
+      let stacked = Self.stackImages(result)
+      if let assistantCacheKey {
+        let usedDuration = usedDurationIDs.contains(assistantCacheKey.durationOwnerID)
+        finishedCache.assistants.set(
+          .init(key: assistantCacheKey, usedDurationOwner: usedDuration, rows: stacked),
+          for: source.id
+        )
+      }
+      return stacked
     }
   }
 }
@@ -1201,6 +1410,7 @@ extension ChatTranscript {
   /// images follow it. Prose or any other row ends the stack. The stack's id derives from its
   /// first image, so it stays stable while later images join; a lone image keeps its `image` row.
   static func stackImages(_ rows: [ChatRow]) -> [ChatRow] {
+    guard rows.contains(where: { $0.kind == "image" && $0.image != nil }) else { return rows }
     let transparent: Set<String> = ["summary", "tool_call", "thought"]
     var result: [ChatRow] = []
     var run: [ChatRow] = []
@@ -1607,6 +1817,7 @@ struct ChatOperationPeer: Equatable {
 enum ChatOperationGrouping {
   /// Group only adjacent receipts in the same turn; never cross a notice or reorder history.
   static func rows(_ rows: [ChatRow], roots: [String: String], opened: Set<String>) -> [ChatRow] {
+    guard rows.contains(where: { $0.operation != nil }) else { return rows }
     var result: [ChatRow] = []
     var index = 0
     while index < rows.count {

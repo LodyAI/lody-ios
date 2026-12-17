@@ -94,6 +94,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     if collectionView.contentInset.bottom != bottom { collectionView.contentInset.bottom = bottom }
 
     LodyScrollEdges.bind(collectionView, to: self)
+    if !backToTodayButton.isHidden {
+      backToTodayButton.updateCapsuleShadowPathIfNeeded()
+    }
     if abs(collectionView.bounds.width - lastMeasuredWidth) > 0.5 {
       lastMeasuredWidth = collectionView.bounds.width
       heightCache.removeAll()

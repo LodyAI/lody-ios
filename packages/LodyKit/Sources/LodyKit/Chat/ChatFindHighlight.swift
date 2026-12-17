@@ -89,6 +89,7 @@ import UIKit
           animation.toValue = 0
           animation.duration = actualDuration
           animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+          animation.preferredFrameRateRange = LodyFrameRate.high
           layer.add(animation, forKey: "fadeOut")
         }
         layer.opacity = 0
@@ -257,6 +258,7 @@ import UIKit
           let alpha: CGFloat = view.traitCollection.userInterfaceStyle == .dark ? 0.28 : 0.34
           layer.fillColor = tint.withAlphaComponent(alpha).cgColor
           view.layer.addSublayer(layer)
+          ChatQuoteHighlightLayer.register(layer)
         }
       }
       for child in view.subviews { walk(child) }
@@ -273,6 +275,7 @@ import UIKit
       let alpha: CGFloat = root.traitCollection.userInterfaceStyle == .dark ? 0.16 : 0.20
       layer.fillColor = tint.withAlphaComponent(alpha).cgColor
       root.layer.insertSublayer(layer, at: 0)
+      ChatQuoteHighlightLayer.register(layer)
       activeRect = root.bounds
     }
     CATransaction.commit()

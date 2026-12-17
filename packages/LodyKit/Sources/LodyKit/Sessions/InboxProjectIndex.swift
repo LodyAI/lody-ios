@@ -22,21 +22,44 @@ final class InboxProjectIndex: UIView {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     return { work.cancel() }
   }
+  private struct ScrubState {
+    let originY: CGFloat
+    let originIndex: Int
+    var selectedIndex: Int?
+  }
+
+  private struct RailGeometry: Equatable {
+    let boundsSize: CGSize
+    let insets: UIEdgeInsets
+    let contentHeightBucket: Int
+
+    init(boundsSize: CGSize, insets: UIEdgeInsets, contentHeight: CGFloat) {
+      self.boundsSize = boundsSize
+      self.insets = insets
+      self.contentHeightBucket = Int((contentHeight * 2).rounded())
+    }
+  }
+
+  private enum SelectionCache: Equatable {
+    case uninitialized
+    case none
+    case index(Int)
+  }
+
   private(set) var items: [Item] = []
   private var positions: [String: Int] = [:]
   private(set) var rail = CGRect.zero
-  private(set) var touching = false
+  var touching: Bool { scrubState != nil }
   private var scrolling = false
   private var usable = false
   private var current: String?
-  private var scrubbed: Int?
-  private var scrubOrigin: (y: CGFloat, index: Int)?
+  private var scrubState: ScrubState?
   private var generation = 0
   private var cancelDismiss: (() -> Void)?
   private let surface = UIView()
   private var cells: [Landmark] = []
   private var needsBinding = false
-  private let selection = UIView()
+  let selection = UIView()
   private let feedback = UISelectionFeedbackGenerator()
   private weak var scroll: UIScrollView?
   private var backgroundObserver: NSObjectProtocol?
@@ -88,18 +111,15 @@ final class InboxProjectIndex: UIView {
     init() {
       super.init(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
       let glyph = CGRect(x: 12, y: 12, width: 24, height: 24)
-      label.tag = 1
       label.frame = glyph
       label.textAlignment = .center
       label.font = .preferredFont(forTextStyle: .caption1)
       label.textColor = .secondaryLabel
-      photo.tag = 2
       photo.frame = glyph
       photo.contentMode = .scaleAspectFit
       photo.tintColor = .secondaryLabel
       photo.clipsToBounds = true
       photo.layer.cornerRadius = 4
-      dot.tag = 3
       dot.frame = CGRect(x: glyph.maxX - 3, y: glyph.minY, width: 6, height: 6)
       dot.layer.cornerRadius = 3
       for view in [label, photo, dot] { addSubview(view) }
@@ -153,48 +173,72 @@ final class InboxProjectIndex: UIView {
     refresh(current: current)
   }
 
+  private var lastRailGeometry: RailGeometry?
+  private var lastSelection: SelectionCache = .uninitialized
+
   func refresh(current: String?) {
     if !touching { self.current = current }
     guard let scroll else { return }
     let inset = scroll.adjustedContentInset
-    let available = bounds.height - inset.top - inset.bottom - 24
-    let pitch: CGFloat = 48
-    let padding: CGFloat = 12
-    let capacity = max(0, Int((available - 2 * padding) / pitch))
-    usable = items.count > 1 && scroll.contentSize.height > scroll.bounds.height - inset.top - inset.bottom + 1 && capacity >= 2
-    guard usable else { cancel(); return }
-    let count = min(items.count, capacity)
-    let height = CGFloat(count) * pitch + 2 * padding
-    let safe = safeAreaLayoutGuide.layoutFrame
-    let trailingX = safe.width > 0 ? safe.maxX : bounds.width
-    rail = CGRect(x: trailingX - 64, y: inset.top + 12 + (available - height) / 2, width: 56, height: height)
-    surface.bounds = CGRect(origin: .zero, size: rail.size)
-    surface.center = CGPoint(x: rail.midX, y: rail.midY)
-    if needsBinding || count != cells.count {
-      needsBinding = false
-      while cells.count > count { cells.removeLast().removeFromSuperview() }
-      while cells.count < count {
-        let cell = Landmark()
-        cell.frame.origin = CGPoint(x: 4, y: padding + CGFloat(cells.count) * pitch)
-        surface.addSubview(cell)
-        cells.append(cell)
+    let contentHeight = scroll.contentSize.height
+    let nextGeometry = RailGeometry(boundsSize: bounds.size, insets: inset, contentHeight: contentHeight)
+    let geometryChanged = needsBinding || lastRailGeometry != nextGeometry
+    if !geometryChanged && !usable {
+      // Fast path: index is hidden/unusable and neither items nor scroll geometry changed.
+      return
+    }
+    if geometryChanged {
+      lastRailGeometry = nextGeometry
+      let available = bounds.height - inset.top - inset.bottom - 24
+      let pitch: CGFloat = 48
+      let padding: CGFloat = 12
+      let capacity = max(0, Int((available - 2 * padding) / pitch))
+      usable = items.count > 1 && contentHeight > scroll.bounds.height - inset.top - inset.bottom + 1 && capacity >= 2
+      guard usable else {
+        if presented || !isHidden { cancel() }
+        return
       }
-      // Keep both endpoints and distribute the remaining 48 pt landmarks evenly.
-      for (slot, cell) in cells.enumerated() {
-        let position = Int((Double(slot) * Double(items.count - 1) / Double(count - 1)).rounded())
-        cell.bind(items[position], at: position)
+      let count = min(items.count, capacity)
+      let height = CGFloat(count) * pitch + 2 * padding
+      let safe = safeAreaLayoutGuide.layoutFrame
+      let trailingX = safe.width > 0 ? safe.maxX : bounds.width
+      let nextRail = CGRect(x: trailingX - 64, y: inset.top + 12 + (available - height) / 2, width: 56, height: height)
+      if rail != nextRail {
+        rail = nextRail
+        surface.bounds = CGRect(origin: .zero, size: rail.size)
+        surface.center = CGPoint(x: rail.midX, y: rail.midY)
+        accessibilityFrame = UIAccessibility.convertToScreenCoordinates(rail, in: self)
+      }
+      if needsBinding || count != cells.count {
+        needsBinding = false
+        while cells.count > count { cells.removeLast().removeFromSuperview() }
+        while cells.count < count {
+          let cell = Landmark()
+          cell.frame.origin = CGPoint(x: 4, y: padding + CGFloat(cells.count) * pitch)
+          surface.addSubview(cell)
+          cells.append(cell)
+        }
+        // Keep both endpoints and distribute the remaining 48 pt landmarks evenly.
+        for (slot, cell) in cells.enumerated() {
+          let position = Int((Double(slot) * Double(items.count - 1) / Double(count - 1)).rounded())
+          cell.bind(items[position], at: position)
+        }
+        lastSelection = .uninitialized
       }
     }
     let selected = self.current.flatMap { positions[$0] }
-    if let selected, let cell = cells.first(where: { $0.position == selected }) {
-      selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
-      selection.layer.cornerRadius = 20
-      selection.isHidden = false
-    } else {
-      selection.isHidden = true
+    let nextSelection: SelectionCache = selected.map { .index($0) } ?? .none
+    if nextSelection != lastSelection {
+      lastSelection = nextSelection
+      if let selected, let cell = cells.first(where: { $0.position == selected }) {
+        selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
+        selection.layer.cornerRadius = 20
+        selection.isHidden = false
+      } else {
+        selection.isHidden = true
+      }
+      accessibilityValue = selected.map { items[$0].title }
     }
-    accessibilityValue = selected.map { items[$0].title }
-    accessibilityFrame = UIAccessibility.convertToScreenCoordinates(rail, in: self)
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -213,50 +257,47 @@ final class InboxProjectIndex: UIView {
   func begin(at y: CGFloat) {
     guard presented, !isHidden, usable else { return }
     invalidateDismiss()
-    touching = true
     scroll?.setContentOffset(scroll?.contentOffset ?? .zero, animated: false)
     scrolling = false
     feedback.prepare()
     let localY = y - rail.minY
     guard let cell = cells.min(by: { abs($0.frame.midY - localY) < abs($1.frame.midY - localY) }) else { return }
     let index = cell.position
-    scrubOrigin = (y, index)
+    scrubState = ScrubState(originY: y, originIndex: index, selectedIndex: nil)
     select(index)
   }
 
   func scrub(at y: CGFloat) {
-    guard touching, let origin = scrubOrigin, !items.isEmpty else { return }
+    guard let origin = scrubState, !items.isEmpty else { return }
     // Keep the tapped landmark anchored. Crossing into scrub mode must not switch
     // to an unrelated absolute proportional index after a one-point finger drift.
-    let delta = y - origin.y
+    let delta = y - origin.originY
     let allowance: CGFloat = 8
-    guard abs(delta) > allowance else { select(origin.index); return }
+    guard abs(delta) > allowance else { select(origin.originIndex); return }
     let distance: CGFloat
     let destinations: Int
     if delta < 0 {
-      distance = max(1, origin.y - allowance - rail.minY)
-      destinations = -origin.index
+      distance = max(1, origin.originY - allowance - rail.minY)
+      destinations = -origin.originIndex
     } else {
-      distance = max(1, rail.maxY - origin.y - allowance)
-      destinations = items.count - 1 - origin.index
+      distance = max(1, rail.maxY - origin.originY - allowance)
+      destinations = items.count - 1 - origin.originIndex
     }
     let progress = min(1, (abs(delta) - allowance) / distance)
-    select(origin.index + Int((CGFloat(destinations) * progress).rounded()))
+    select(origin.originIndex + Int((CGFloat(destinations) * progress).rounded()))
   }
 
   private func select(_ index: Int) {
-    guard index != scrubbed else { return }
-    if scrubbed != nil { feedback.selectionChanged() }
-    scrubbed = index
+    guard index != scrubState?.selectedIndex else { return }
+    if scrubState?.selectedIndex != nil { feedback.selectionChanged() }
+    scrubState?.selectedIndex = index
     current = items[index].id
     refresh(current: current)
     jump?(items[index].id)
   }
 
   func endTouch() {
-    touching = false
-    scrubbed = nil
-    scrubOrigin = nil
+    scrubState = nil
     if !scrolling && !isHidden { linger() }
   }
 
@@ -285,10 +326,8 @@ final class InboxProjectIndex: UIView {
   }
   func cancel() {
     invalidateDismiss()
-    touching = false
+    scrubState = nil
     scrolling = false
-    scrubbed = nil
-    scrubOrigin = nil
     present(false, animated: false)
   }
 

@@ -388,16 +388,40 @@ final class ChatQuoteViewerController: UIViewController {
 /// Keep transient quote-jump highlights independent of full search and Markdown highlighting.
 @MainActor enum ChatQuoteHighlightLayer {
   static let name = "lody-quote-highlight"
+  /// Weak registry of active highlight layers. `count` is a conservative upper bound (zeroed weak
+  /// slots are pruned on a miss in `clear(from:)`), guaranteeing the empty fast-path is sound.
+  private static var activeLayers = NSHashTable<CALayer>.weakObjects()
+
+  static func register(_ layer: CALayer) {
+    activeLayers.add(layer)
+  }
 
   static func clear(from root: UIView) {
+    // Fast path: when no quote highlights exist anywhere, avoid walking every subview/sublayer on cell reuse.
+    guard activeLayers.count > 0 else { return }
+    var removedAny = false
     func walk(_ view: UIView) {
-      view.layer.sublayers?.filter { $0.name == name }.forEach { $0.removeFromSuperlayer() }
+      if let sublayers = view.layer.sublayers {
+        for sublayer in sublayers where sublayer.name == name {
+          sublayer.removeFromSuperlayer()
+          activeLayers.remove(sublayer)
+          removedAny = true
+        }
+      }
       for child in view.subviews { walk(child) }
     }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     walk(root)
     CATransaction.commit()
+    if !removedAny {
+      // Prune any deallocated or detached highlight layers so the fast path re-engages promptly.
+      let remaining = activeLayers.allObjects.filter { $0.superlayer != nil }
+      if remaining.count != activeLayers.count {
+        activeLayers.removeAllObjects()
+        for layer in remaining { activeLayers.add(layer) }
+      }
+    }
   }
 }
 #endif

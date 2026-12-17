@@ -16,18 +16,44 @@ import UIKit
     chipFill: UIColor = ChatReferenceNode.chipFill,
     quoteColor: UIColor = .secondaryLabel
   ) -> NSAttributedString {
+    decorateWithMetadata(
+      source,
+      references: references,
+      repository: repository,
+      traits: traits,
+      expandQuotes: expandQuotes,
+      accentColor: accentColor,
+      chipFill: chipFill,
+      quoteColor: quoteColor
+    ).attributed
+  }
+
+  static func decorateWithMetadata(
+    _ source: NSAttributedString,
+    references: [ChatTextReference],
+    repository: String,
+    traits: UITraitCollection,
+    expandQuotes: Bool = false,
+    accentColor: UIColor = .lodyAccent,
+    chipFill: UIColor = ChatReferenceNode.chipFill,
+    quoteColor: UIColor = .secondaryLabel
+  ) -> (attributed: NSAttributedString, hasChipDecorations: Bool) {
     guard !references.isEmpty else {
-      return decorate(source, repository: repository, traits: traits, accentColor: accentColor, chipFill: chipFill)
+      return decorateLegacy(source, repository: repository, traits: traits, accentColor: accentColor, chipFill: chipFill)
     }
     let result = NSMutableAttributedString(string: "")
+    var hasDecorations = false
     var cursor = 0
     let sorted = references.sorted(by: { $0.start < $1.start })
     let text = source.string as NSString
     for (index, reference) in sorted.enumerated() {
       guard reference.start >= cursor, reference.end > reference.start, reference.end <= source.length else { continue }
       let leading = source.attributedSubstring(from: NSRange(location: cursor, length: reference.start - cursor))
-      result.append(decorate(leading, repository: repository, traits: traits, accentColor: accentColor, chipFill: chipFill))
+      let decoratedLeading = decorateLegacy(leading, repository: repository, traits: traits, accentColor: accentColor, chipFill: chipFill)
+      if decoratedLeading.hasChipDecorations { hasDecorations = true }
+      result.append(decoratedLeading.attributed)
       if reference.kind == "message_quote", let quote = reference.quote {
+        hasDecorations = true
         result.append(
           quoteBlock(
             quote,
@@ -45,6 +71,7 @@ import UIKit
         }
         continue
       }
+      hasDecorations = true
       let label = NSMutableAttributedString(attributedString: source.attributedSubstring(from: NSRange(location: reference.start, length: reference.end - reference.start)))
       label.addAttributes([.foregroundColor: accentColor, .lodyReferenceChip: chipFill],
         range: NSRange(location: 0, length: label.length))
@@ -55,8 +82,10 @@ import UIKit
       cursor = reference.end
     }
     let trailing = source.attributedSubstring(from: NSRange(location: cursor, length: source.length - cursor))
-    result.append(decorate(trailing, repository: repository, traits: traits, accentColor: accentColor, chipFill: chipFill))
-    return result
+    let decoratedTrailing = decorateLegacy(trailing, repository: repository, traits: traits, accentColor: accentColor, chipFill: chipFill)
+    if decoratedTrailing.hasChipDecorations { hasDecorations = true }
+    result.append(decoratedTrailing.attributed)
+    return (result, hasDecorations)
   }
 
   /// Lines of a sent quote shown in the bubble; the full snapshot opens on tap.
@@ -106,7 +135,18 @@ import UIKit
     accentColor: UIColor = .lodyAccent,
     chipFill: UIColor = ChatReferenceNode.chipFill
   ) -> NSAttributedString {
+    decorateLegacy(source, repository: repository, traits: traits, accentColor: accentColor, chipFill: chipFill).attributed
+  }
+
+  private static func decorateLegacy(
+    _ source: NSAttributedString,
+    repository: String,
+    traits: UITraitCollection,
+    accentColor: UIColor = .lodyAccent,
+    chipFill: UIColor = ChatReferenceNode.chipFill
+  ) -> (attributed: NSAttributedString, hasChipDecorations: Bool) {
     let result = NSMutableAttributedString(attributedString: source)
+    var hasDecorations = false
     let text = source.string as NSString
     let repo = repository.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$"#, options: .regularExpression) != nil
       && ![".", ".."].contains(repository.components(separatedBy: "/").last ?? "")
@@ -140,6 +180,7 @@ import UIKit
         target = "https://github.com/\(repository)/issues/\(number)"
         symbol = "link"
       } else { continue }
+      hasDecorations = true
       var attributes = source.attributes(at: match.range.location, effectiveRange: nil)
       attributes[.foregroundColor] = accentColor
       attributes[.lodyReferenceChip] = chipFill
@@ -155,7 +196,7 @@ import UIKit
       node.addAttributes(attributes, range: NSRange(location: 0, length: node.length))
       result.replaceCharacters(in: replacementRange, with: node)
     }
-    return result
+    return (result, hasDecorations)
   }
 
   private static func fileTarget(_ path: String) -> String? {

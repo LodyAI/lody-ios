@@ -84,7 +84,10 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
     if let floatingCreate {
       // UIKit can load the compact controller before attaching its tab bar on iPad.
       floatingBarConstraint?.isActive = tabBar.isDescendant(of: view)
-      view.bringSubviewToFront(floatingCreate)
+      if view.subviews.last !== floatingCreate {
+        view.bringSubviewToFront(floatingCreate)
+      }
+      floatingCreate.updateCapsuleShadowPathIfNeeded()
     }
   }
 

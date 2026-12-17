@@ -599,8 +599,18 @@ final class ChatComposerInput: TextView {
 
 private final class ChatComposerProgressView: UIView {
   private static let rotationKey = "composer.loading.rotation"
+  private static let spinnerFrameRate = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
   private let arc = CAShapeLayer()
   private var animating = false
+  private var appActive = ChatComposerProgressView.isApplicationActive
+
+  private static var isApplicationActive: Bool {
+    #if LODY_SHARE_EXTENSION
+    return true
+    #else
+    return UIApplication.shared.applicationState == .active
+    #endif
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -611,18 +621,39 @@ private final class ChatComposerProgressView: UIView {
     arc.lineCap = .round
     arc.lineWidth = 2.25
     layer.addSublayer(arc)
-    NotificationCenter.default.addObserver(
+    let center = NotificationCenter.default
+    center.addObserver(
       self,
       selector: #selector(refreshAnimation),
       name: UIAccessibility.reduceMotionStatusDidChangeNotification,
       object: nil
     )
+    #if LODY_SHARE_EXTENSION
+    let resignName = Notification.Name.NSExtensionHostWillResignActive
+    let activeName = Notification.Name.NSExtensionHostDidBecomeActive
+    #else
+    let resignName = UIApplication.willResignActiveNotification
+    let activeName = UIApplication.didBecomeActiveNotification
+    #endif
+    center.addObserver(self, selector: #selector(appWillResignActive), name: resignName, object: nil)
+    center.addObserver(self, selector: #selector(appDidBecomeActive), name: activeName, object: nil)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    appActive = Self.isApplicationActive
+    refreshAnimation()
+  }
+
+  @objc private func appWillResignActive() {
+    appActive = false
+    refreshAnimation()
+  }
+
+  @objc private func appDidBecomeActive() {
+    appActive = Self.isApplicationActive
     refreshAnimation()
   }
 
@@ -652,7 +683,7 @@ private final class ChatComposerProgressView: UIView {
   }
 
   @objc private func refreshAnimation() {
-    let shouldAnimate = animating && !isHidden && window != nil && !UIAccessibility.isReduceMotionEnabled
+    let shouldAnimate = animating && !isHidden && window != nil && appActive && !UIAccessibility.isReduceMotionEnabled
     guard shouldAnimate else {
       layer.removeAnimation(forKey: Self.rotationKey)
       return
@@ -664,6 +695,7 @@ private final class ChatComposerProgressView: UIView {
     rotation.duration = 0.8
     rotation.repeatCount = .infinity
     rotation.timingFunction = CAMediaTimingFunction(name: .linear)
+    rotation.preferredFrameRateRange = Self.spinnerFrameRate
     layer.add(rotation, forKey: Self.rotationKey)
   }
 }
@@ -810,7 +842,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private let composer = UIVisualEffectView(effect: nil)
   private let inputSurface = UIVisualEffectView(effect: nil)
   private let editorView = ChatComposerInput.makeEditorView()
-  private lazy var input = editorView.textView as! ChatComposerInput
+  lazy var input = editorView.textView as! ChatComposerInput
   private let hint = UILabel()
   private let notice = UIButton(type: .system)
   private let quotaNotice = UILabel()
@@ -1011,6 +1043,47 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var onComposerOptionChange: (([String: Any]) -> Void)?
   var onDraftChange: ((String) -> Void)?
   var onHeightChange: ((CGFloat) -> Void)?
+  private var lastReportedHeight: CGFloat?
+  private struct AgentMarkKey: Hashable {
+    let asset: String
+    let sideTenths: Int
+    let style: UIUserInterfaceStyle
+    let contrast: UIAccessibilityContrast
+  }
+  /// Render-key memos for composer buttons. Invariant: every input that affects button content,
+  /// truncation/role-face width, or accessibility labels MUST be part of the corresponding key.
+  private struct ComposerMemoState {
+    struct CollapsedMarkKey: Equatable {
+      let asset: String
+      let style: UIUserInterfaceStyle
+      let contrast: UIAccessibilityContrast
+      let enabled: Bool
+      let label: String?
+    }
+    struct OptionsKey: Equatable {
+      let options: ChatComposerOptions
+      let cardStyle: Bool
+      let enabled: Bool
+      let hasRunConfig: Bool
+      let style: UIUserInterfaceStyle
+      let contrast: UIAccessibilityContrast
+      let contentSize: UIContentSizeCategory
+      let inputWidth: Int
+      let usageWidth: Int
+      let warningWidth: Int
+    }
+#if !LODY_SHARE_EXTENSION
+    struct UsageKey: Equatable {
+      let usage: ChatSessionUsage?
+      let style: UIUserInterfaceStyle
+      let contrast: UIAccessibilityContrast
+    }
+    var usage = RenderMemo<UsageKey>()
+#endif
+    var collapsedMark = RenderMemo<CollapsedMarkKey>()
+    var options = RenderMemo<OptionsKey>()
+  }
+  private var memo = ComposerMemoState()
   var displayError: String? { didSet { updateComposer() } }
   private var measuredWidth: CGFloat = 0
   /// Web's mobile composer card instead of the glass pill / keyboard sheet: always shows its
@@ -2118,21 +2191,27 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       needsMentionHydration = false
       input.hydrateReferences(activeMentionItems ?? [])
     }
-    mentionPanel.update(input: input, items: activeMentionItems ?? [], enabled: activeMentionItems != nil)
+    if activeMentionItems != nil || mentionPanel.panelHeight > 0 {
+      mentionPanel.update(input: input, items: activeMentionItems ?? [], enabled: activeMentionItems != nil)
+    }
     // Card style (new session) has no @ button, like web: typing @ still opens mentions.
     mentionButton.isHidden = cardStyle || activeMentionItems == nil || !input.isFirstResponder
     mentionButton.isEnabled = state.editable && !state.sending && pendingDraft == nil
     let sending = state.sending || pendingDraft != nil || queueEditSaving
     if !state.editable && input.isFirstResponder { input.resignFirstResponder() }
-    queueEditBanner.render(queueEdit)
-    queueEditBannerHeight.constant = queueEditBanner.bannerHeight
+    if queueEdit != nil || queueEditBanner.bannerHeight > 0 {
+      queueEditBanner.render(queueEdit)
+    }
+    if queueEditBannerHeight.constant != queueEditBanner.bannerHeight {
+      queueEditBannerHeight.constant = queueEditBanner.bannerHeight
+    }
     let expanded = input.isFirstResponder || cardOpen
     // The card always shows its controls; editing is what gives the bar's row to the editor.
     let editing = input.isFirstResponder
     let expansionChanged = composerExpanded != expanded
     // The bottom anchor belongs to the host; animate its layout with the contents.
-    let layoutRoot = window ?? superview ?? self
-    if expansionChanged && window != nil { layoutRoot.layoutIfNeeded() }
+    let layoutRoot = superview ?? self
+    if expansionChanged && window != nil && bounds.isEmpty { self.layoutIfNeeded() }
     // Keep one visible mark while its two button layouts exchange places.
     var movingMark: UIImageView?
     if expansionChanged && restsCollapsed && window != nil && !UIAccessibility.isReduceMotionEnabled,
@@ -2153,7 +2232,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       }
     }
     composerExpanded = expanded
-    input.isEditable = state.editable && (sendHandoff || !sending)
+    let nextEditable = state.editable && (sendHandoff || !sending)
+    if input.isEditable != nextEditable { input.isEditable = nextEditable }
     attach.isEnabled = state.editable && !sending
     #if !LODY_SHARE_EXTENSION
     if !attach.isEnabled { attachmentOverlay.cancel() }
@@ -2162,14 +2242,21 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     attach.alpha = attach.isEnabled ? 1 : 0.5
     #endif
     attachmentBar.isUserInteractionEnabled = state.editable && !sending
-    attachmentBar.render(attachments, quotes: quotes)
+    if !attachments.isEmpty || !quotes.isEmpty || attachmentBar.hasVisiblePills {
+      attachmentBar.render(attachments, quotes: quotes)
+    }
     attachmentBar.isHidden = !expanded
     let showsAttachmentRow = expanded && attachmentBar.hasVisiblePills
-    attachmentHeight.constant = showsAttachmentRow ? attachmentBar.rowHeight : 0
-    attachmentTop.constant = showsAttachmentRow ? 8 : 0
-    attachmentStack.render(attachments, quotes: quotes)
+    let nextAttachHeight: CGFloat = showsAttachmentRow ? attachmentBar.rowHeight : 0
+    if attachmentHeight.constant != nextAttachHeight { attachmentHeight.constant = nextAttachHeight }
+    let nextAttachTop: CGFloat = showsAttachmentRow ? 8 : 0
+    if attachmentTop.constant != nextAttachTop { attachmentTop.constant = nextAttachTop }
+    if !attachments.isEmpty || !quotes.isEmpty || attachmentStack.stackWidth > 0 {
+      attachmentStack.render(attachments, quotes: quotes)
+    }
     attachmentStack.isHidden = expanded || (attachments.isEmpty && quotes.isEmpty)
-    hint.text = attachments.isEmpty && quotes.isEmpty ? state.placeholder : String(localized: "native.chat.composer.addMessage", bundle: .lody)
+    let nextHint = attachments.isEmpty && quotes.isEmpty ? state.placeholder : String(localized: "native.chat.composer.addMessage", bundle: .lody)
+    if hint.text != nextHint { hint.text = nextHint }
     let isQueueEdit = queueEdit != nil
     let hasMarkedText = input.markedTextRange != nil
     hadMarkedTextForSuggestion = hasMarkedText
@@ -2185,8 +2272,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     currentVisiblePromptSuggestion = visibleSuggestion
     suggestionOverlay.isHidden = visibleSuggestion == nil
     if let visibleSuggestion {
-      suggestionLabel.text = visibleSuggestion
-      suggestionLabel.numberOfLines = expanded ? 3 : 1
+      if suggestionLabel.text != visibleSuggestion { suggestionLabel.text = visibleSuggestion }
+      let nextLines = expanded ? 3 : 1
+      if suggestionLabel.numberOfLines != nextLines { suggestionLabel.numberOfLines = nextLines }
     }
     hint.isHidden = !input.text.isEmpty || visibleSuggestion != nil
     // A quote card alone is a message: Send is enabled without main text.
@@ -2213,6 +2301,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     if isQueueEdit { actionMode = .save }
     if stop { actionMode = .stop }
     if loading { actionMode = .loading }
+    let wasSendEnabled = send.isEnabled
     send.isEnabled = !blocked && actionable && !loading
     switch dictator.state {
     case .listening:
@@ -2230,34 +2319,40 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     case .idle:
       break
     }
-    if send.isEnabled && (actionMode == .send || actionMode == .save) { sendFeedback.prepare() }
-    send.accessibilityLabel = String(localized: String.LocalizationValue(label), bundle: .lody)
+    if !wasSendEnabled && send.isEnabled && (actionMode == .send || actionMode == .save) { sendFeedback.prepare() }
+    let nextSendLabel = String(localized: String.LocalizationValue(label), bundle: .lody)
+    if send.accessibilityLabel != nextSendLabel { send.accessibilityLabel = nextSendLabel }
+    let nextSendId: String
     if isQueueEdit {
-      send.accessibilityIdentifier = "composer-queue-edit-save"
+      nextSendId = "composer-queue-edit-save"
     } else if stop && !dictator.isActive {
-      send.accessibilityIdentifier = "session-stop"
+      nextSendId = "session-stop"
     } else {
-      send.accessibilityIdentifier = "session-send"
+      nextSendId = "session-send"
     }
+    if send.accessibilityIdentifier != nextSendId { send.accessibilityIdentifier = nextSendId }
     sendVisual.render(actionMode)
     sendVisual.isHidden = false
-    sendVisual.alpha = send.isEnabled || actionMode == .loading ? 1 : 0.35
+    let nextSendAlpha: CGFloat = (send.isEnabled || actionMode == .loading) ? 1 : 0.35
+    if sendVisual.alpha != nextSendAlpha { sendVisual.alpha = nextSendAlpha }
     // The one-line composer keeps Send in place (dimmed until there is something to send).
     send.isHidden = false
     let canMutate = state.editable && !sending && state.controlling != true && (state.canMutateQueue ?? (state.canSend || state.canStop == true))
     let suppressedHandoff = suppressedQueueHandoffIDs
     suppressedQueueHandoffIDs.removeAll()
-    queueView.render(
-      queuedDrafts,
-      canMutate: canMutate,
-      running: state.running == true,
-      canSteerNow: state.canStop == true && !sending && state.controlling != true,
-      steeringID: state.steerID ?? "",
-      firstOnly: state.steerInterrupts == true,
-      editingCid: queueEdit?.cid,
-      suppressedHandoffIDs: suppressedHandoff
-    )
-    queueHeight.constant = queueView.panelHeight
+    if !queuedDrafts.isEmpty || queueView.panelHeight > 0 || !suppressedHandoff.isEmpty || queueEdit != nil {
+      queueView.render(
+        queuedDrafts,
+        canMutate: canMutate,
+        running: state.running == true,
+        canSteerNow: state.canStop == true && !sending && state.controlling != true,
+        steeringID: state.steerID ?? "",
+        firstOnly: state.steerInterrupts == true,
+        editingCid: queueEdit?.cid,
+        suppressedHandoffIDs: suppressedHandoff
+      )
+    }
+    if queueHeight.constant != queueView.panelHeight { queueHeight.constant = queueView.panelHeight }
     // The action bar stays while typing; expanded editing gives its row to the editor.
     let showsBar = !editing && ChatActionBarView.shows(state.actionBar)
     actionBar.render(state.actionBar, visible: showsBar, animated: true)
@@ -2266,33 +2361,51 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     queueGap.constant = showsBar && queueHeight.constant > 0 ? 8 : 0
     let noticeText = failedDraft == nil ? (displayError ?? state.notice) : String(localized: "native.chat.composer.failedDraft", bundle: .lody)
     let canRestoreDraft = failedDraft != nil
-    notice.setTitle(noticeText, for: .normal)
+    if notice.title(for: .normal) != noticeText {
+      notice.setTitle(noticeText, for: .normal)
+    }
     notice.isHidden = noticeText.isEmpty
     notice.setTitleColor(canRestoreDraft ? .lodyAccent : .secondaryLabel, for: .normal)
     notice.isUserInteractionEnabled = canRestoreDraft
     notice.accessibilityTraits = canRestoreDraft ? .button : .staticText
-    let noticeSize = notice.sizeThatFits(CGSize(width: max(1, bounds.width - 40), height: .greatestFiniteMagnitude))
-    noticeHeight.constant = noticeText.isEmpty ? 0 : max(44, noticeSize.height + 12)
-    quotaNotice.text = state.quotaNotice
+    if noticeText.isEmpty {
+      noticeHeight.constant = 0
+    } else {
+      let noticeSize = notice.sizeThatFits(CGSize(width: max(1, bounds.width - 40), height: .greatestFiniteMagnitude))
+      noticeHeight.constant = max(44, noticeSize.height + 12)
+    }
+    if quotaNotice.text != state.quotaNotice {
+      quotaNotice.text = state.quotaNotice
+    }
     quotaNotice.isHidden = state.quotaNotice?.isEmpty != false
     quotaNotice.isAccessibilityElement = !quotaNotice.isHidden
-    let quotaWidth = inputSurface.bounds.width > 32 ? inputSurface.bounds.width - 32 : bounds.width - 96
-    let quotaSize = quotaNotice.sizeThatFits(CGSize(width: max(1, quotaWidth), height: .greatestFiniteMagnitude))
-    quotaNoticeHeight.constant = quotaNotice.isHidden ? 0 : max(quotaNotice.font.lineHeight, quotaSize.height)
-    quotaGap.constant = quotaNotice.isHidden ? 8 : 6
+    if quotaNotice.isHidden {
+      quotaNoticeHeight.constant = 0
+    } else {
+      let quotaWidth = inputSurface.bounds.width > 32 ? inputSurface.bounds.width - 32 : bounds.width - 96
+      let quotaSize = quotaNotice.sizeThatFits(CGSize(width: max(1, quotaWidth), height: .greatestFiniteMagnitude))
+      quotaNoticeHeight.constant = max(quotaNotice.font.lineHeight, quotaSize.height)
+    }
+    let nextQuotaGap: CGFloat = quotaNotice.isHidden ? 8 : 6
+    if quotaGap.constant != nextQuotaGap { quotaGap.constant = nextQuotaGap }
     if (fullScreen || dragProgress != nil) && (!allowsFullScreen || !editing || !state.editable) {
       fullScreen = false
       dragProgress = nil
       fullScreenDim.removeFromSuperview()
     }
     let showsGrabber = editing && allowsFullScreen
-    grabber.isHidden = !showsGrabber
-    grabberHeight.constant = showsGrabber ? ChatComposerGrabber.height : 0
-    grabber.accessibilityLabel = String(localized: String.LocalizationValue(fullScreen ? "native.chat.composer.collapse" : "native.chat.composer.expand"), bundle: .lody)
+    if grabber.isHidden != !showsGrabber { grabber.isHidden = !showsGrabber }
+    let nextGrabberHeight: CGFloat = showsGrabber ? ChatComposerGrabber.height : 0
+    if grabberHeight.constant != nextGrabberHeight { grabberHeight.constant = nextGrabberHeight }
+    let nextGrabberLabel = fullScreen ? Self.collapseGrabberLabel : Self.expandGrabberLabel
+    if grabber.accessibilityLabel != nextGrabberLabel { grabber.accessibilityLabel = nextGrabberLabel }
     var fullProgress = dragProgress ?? (fullScreen ? 1 : 0)
-    accessoryHeight.constant = expanded ? 48 : 0
-    attachLeading.constant = expanded ? 8 : 2
-    sheetContentBottom.constant = expanded && !cardStyle ? -ChatComposerLiquidGlassSurfaceLayout.sheetBleed : 0
+    let nextAccessoryHeight: CGFloat = expanded ? 48 : 0
+    if accessoryHeight.constant != nextAccessoryHeight { accessoryHeight.constant = nextAccessoryHeight }
+    let nextAttachLeading: CGFloat = expanded ? 8 : 2
+    if attachLeading.constant != nextAttachLeading { attachLeading.constant = nextAttachLeading }
+    let nextSheetBottom: CGFloat = expanded && !cardStyle ? -ChatComposerLiquidGlassSurfaceLayout.sheetBleed : 0
+    if sheetContentBottom.constant != nextSheetBottom { sheetContentBottom.constant = nextSheetBottom }
     var verticalInset = max(0, (48 - input.font!.lineHeight) / 2)
     if expanded { verticalInset = cardStyle ? 10 : 14 }
     var topInset = showsGrabber ? 4 : verticalInset
@@ -2304,24 +2417,37 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     if !expanded {
       leadingInset = attachmentStack.isHidden ? 46 : 46 + attachmentStack.stackWidth + 8
     }
-    input.textContainer.maximumNumberOfLines = expanded ? 0 : 1
-    input.textContainer.lineBreakMode = expanded ? .byWordWrapping : .byTruncatingTail
+    let nextMaxLines = expanded ? 0 : 1
+    if input.textContainer.maximumNumberOfLines != nextMaxLines {
+      input.textContainer.maximumNumberOfLines = nextMaxLines
+    }
+    let nextBreakMode: NSLineBreakMode = expanded ? .byWordWrapping : .byTruncatingTail
+    if input.textContainer.lineBreakMode != nextBreakMode {
+      input.textContainer.lineBreakMode = nextBreakMode
+    }
 #if !LODY_SHARE_EXTENSION
     renderUsage()
 #endif
-    renderCollapsedMark()
+    updateComposerOptions()
     let showsMark = showsCollapsedMark(expanded: expanded)
     var trailingInset: CGFloat = 46 + usageWidth.constant + warningWidth.constant
     if showsMark { trailingInset += collapsedMarkWidth }
     if expanded { trailingInset = expandedInset }
-    input.textContainerInset = UIEdgeInsets(top: topInset, left: leadingInset, bottom: verticalInset, right: trailingInset)
-    hintLeading.constant = leadingInset + input.textContainer.lineFragmentPadding
-    hintTop.constant = topInset
+    let nextTextInset = UIEdgeInsets(top: topInset, left: leadingInset, bottom: verticalInset, right: trailingInset)
+    if input.textContainerInset != nextTextInset {
+      input.textContainerInset = nextTextInset
+    }
+    let nextHintLeading = leadingInset + input.textContainer.lineFragmentPadding
+    if hintLeading.constant != nextHintLeading { hintLeading.constant = nextHintLeading }
+    if hintTop.constant != topInset { hintTop.constant = topInset }
     let caretRoom: CGFloat = input.isFirstResponder ? 4 : 0
-    suggestionLeading.constant = leadingInset + input.textContainer.lineFragmentPadding + caretRoom
-    suggestionTrailing.constant = -(trailingInset + input.textContainer.lineFragmentPadding)
-    suggestionTop.constant = topInset
-    suggestionApplyCenterY.constant = input.font!.lineHeight / 2
+    let nextSuggestionLeading = nextHintLeading + caretRoom
+    if suggestionLeading.constant != nextSuggestionLeading { suggestionLeading.constant = nextSuggestionLeading }
+    let nextSuggestionTrailing = -(trailingInset + input.textContainer.lineFragmentPadding)
+    if suggestionTrailing.constant != nextSuggestionTrailing { suggestionTrailing.constant = nextSuggestionTrailing }
+    if suggestionTop.constant != topInset { suggestionTop.constant = topInset }
+    let nextApplyCenterY = input.font!.lineHeight / 2
+    if suggestionApplyCenterY.constant != nextApplyCenterY { suggestionApplyCenterY.constant = nextApplyCenterY }
     let height = input.sizeThatFits(CGSize(width: max(1, input.bounds.width), height: .greatestFiniteMagnitude)).height
     let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + noticeHeight.constant + queueEditBannerHeight.constant + attachmentTop.constant + attachmentHeight.constant + quotaNoticeHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
     // Attached media takes the third line's room so larger previews grow upward
@@ -2353,7 +2479,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       inlineHeight = min(inlineHeight, max(topInset + verticalInset + input.font!.lineHeight, room - others - dock))
     }
     let dockChanged = mentionHeight.constant != dock
-    mentionHeight.constant = dock
+    if dockChanged { mentionHeight.constant = dock }
     // The prompt (and everything above it) sits on top of the docked panel.
     (surfaceLayout as? ChatComposerLiquidGlassSurfaceLayout)?.setBottomInset(dock)
     let chrome = others + dock
@@ -2364,11 +2490,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     cardFocused = input.isFirstResponder
     let fullHeight = fullScreenInputHeight(chrome: chrome, minimum: inlineHeight)
     dragDistance = max(1, fullHeight - inlineHeight)
-    if fullProgress > 0 {
-      inputHeight.constant = inlineHeight + (fullHeight - inlineHeight) * fullProgress
-    } else {
-      inputHeight.constant = inlineHeight
-    }
+    let nextInputHeight = fullProgress > 0
+      ? inlineHeight + (fullHeight - inlineHeight) * fullProgress
+      : inlineHeight
+    if inputHeight.constant != nextInputHeight { inputHeight.constant = nextInputHeight }
     let wasScrollEnabled = input.isScrollEnabled
     input.isScrollEnabled = expanded && (fullProgress > 0 || height > inputHeight.constant + 0.5)
     if !wasScrollEnabled && input.isScrollEnabled && input.isFirstResponder {
@@ -2378,10 +2503,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       }
     }
     if !expanded { input.contentOffset = .zero }
-    updateComposerOptions()
     inlineTotalHeight = chrome + inlineHeight
-    onHeightChange?(chrome + inputHeight.constant)
-    setNeedsLayout()
+    let totalHeight = chrome + inputHeight.constant
+    if lastReportedHeight != totalHeight {
+      lastReportedHeight = totalHeight
+      onHeightChange?(totalHeight)
+      setNeedsLayout()
+    } else if expansionChanged || cardFocusChanged || dockChanged {
+      setNeedsLayout()
+    }
     // The card is always "expanded", so its focus change grows the input here: ride along with
     // the keyboard on the same spring rather than jumping.
     if (cardFocusChanged || dockChanged) && !fittingRoom && window != nil && !UIAccessibility.isReduceMotionEnabled {
@@ -2435,23 +2565,52 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     !expanded && composerOptions.agentAsset != nil
   }
 
+  private static var agentMarkCache = BoundedCache<AgentMarkKey, UIImage>(limit: 64)
+
+  private static func cachedAgentMark(asset: String, side: CGFloat, traits: UITraitCollection) -> UIImage? {
+    let key = AgentMarkKey(
+      asset: asset,
+      sideTenths: Int((side * 10).rounded()),
+      style: traits.userInterfaceStyle,
+      contrast: traits.accessibilityContrast
+    )
+    if let cached = agentMarkCache[key] { return cached }
+    guard let mark = UIImage(named: asset, in: .main, compatibleWith: traits) else { return nil }
+    let rendered = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+      mark.withTintColor(.label.resolvedColor(with: traits)).draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+    }.withRenderingMode(.alwaysOriginal)
+    agentMarkCache[key] = rendered
+    return rendered
+  }
+
   /// The collapsed face of the run-config chip: the agent mark alone, tinted like text.
   private func renderCollapsedMark() {
-    guard let asset = composerOptions.agentAsset,
-          let mark = UIImage(named: asset, in: .main, compatibleWith: traitCollection) else { return }
-    let side: CGFloat = 20
-    let face = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
-      mark.withTintColor(.label.resolvedColor(with: traitCollection)).draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+    guard let asset = composerOptions.agentAsset else {
+      memo.collapsedMark.reset()
+      return
     }
-    var configuration = UIButton.Configuration.plain()
-    configuration.image = face.withRenderingMode(.alwaysOriginal)
-    // The 44 pt target keeps its width but leans its padding leading, so the mark sits close
-    // to the context ring and Send.
-    configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 6)
-    collapsedMark.configuration = configuration
+    let key = ComposerMemoState.CollapsedMarkKey(
+      asset: asset,
+      style: traitCollection.userInterfaceStyle,
+      contrast: traitCollection.accessibilityContrast,
+      enabled: modelButton.isEnabled,
+      label: modelButton.accessibilityLabel
+    )
+    if memo.collapsedMark.shouldUpdate(key) {
+      guard let mark = Self.cachedAgentMark(asset: asset, side: 20, traits: traitCollection) else {
+        memo.collapsedMark.reset()
+        return
+      }
+      var configuration = UIButton.Configuration.plain()
+      configuration.image = mark
+      // The 44 pt target keeps its width but leans its padding leading, so the mark sits close
+      // to the context ring and Send.
+      configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 6)
+      collapsedMark.configuration = configuration
+      collapsedMark.isEnabled = modelButton.isEnabled
+      collapsedMark.accessibilityLabel = modelButton.accessibilityLabel
+    }
     collapsedMark.imageView?.alpha = movingAgentMark == nil ? 1 : 0
-    collapsedMark.isEnabled = modelButton.isEnabled
-    collapsedMark.accessibilityLabel = modelButton.accessibilityLabel
   }
 
   @objc private func openFromCollapsedMark() {
@@ -2468,93 +2627,108 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
   }
   private func updateComposerOptions() {
+    let enabled = state.editable && !state.sending && pendingDraft == nil
     let permissions = composerOptions.permissions ?? []
-    // Card style shows the mode inside the run-config chip (web's face), not as a shield button.
-    permissionButton.isHidden = !composerExpanded || permissions.isEmpty || cardStyle
-    permissionButton.isEnabled = state.editable && !state.sending && pendingDraft == nil
-    permissionButton.accessibilityValue = permissions.first { $0.id == composerOptions.permissionId }?.title
-      ?? String(localized: "create.runConfig.notSet", bundle: .lody)
-    permissionButton.menu = UIMenu(title: String(localized: "model.tab.permission", bundle: .lody), children: permissions.map { option in
-      UIAction(title: option.title, subtitle: option.description, state: option.id == composerOptions.permissionId ? .on : .off) { [weak self] _ in
-        guard let self, self.permissionButton.isEnabled,
-          self.composerOptions.permissions?.contains(where: { $0.id == option.id }) == true else { return }
-        self.composerOptions.permissionId = option.id
-        self.updateComposerOptions()
-        // Emit only the changed field so inherited model/effort are never overwritten or cleared.
-        self.onComposerOptionChange?(["permissionId": option.id])
-      }
-    })
-    // Whenever the collapsed mark opens the run config, the expanded chip must too.
     let hasRunConfig = cardStyle && onRunConfig != nil
       && (composerOptions.agentName?.isEmpty == false || composerOptions.agentAsset != nil)
+    // Visibility flips on expand/collapse without rebuilding AttributedString or UIButton.Configuration.
+    permissionButton.isHidden = !composerExpanded || permissions.isEmpty || cardStyle
+    permissionButton.isEnabled = enabled
     modelButton.isHidden = !composerExpanded || (composerOptions.models.isEmpty && !hasRunConfig)
-    modelButton.isEnabled = state.editable && !state.sending && pendingDraft == nil
-    // Web's run-config chip: assistant mark, model · effort, and a fast bolt, in one line.
-    let font = LodyTextStyle.subhead.uiFont
-    let dot = NSAttributedString(string: "  ·  ", attributes: [.foregroundColor: UIColor.tertiaryLabel])
-    let title = NSMutableAttributedString(string: composerOptions.modelTitle, attributes: [.foregroundColor: UIColor.label])
-    if let effortLabel = composerOptions.chipEffortTitle {
-      title.append(dot)
-      title.append(NSAttributedString(string: effortLabel, attributes: [.foregroundColor: UIColor.label]))
-    }
-    var summary = title.string
-    if cardStyle, let mode = composerOptions.permissions?.first(where: { $0.id == composerOptions.permissionId }) {
-      summary += " · " + mode.title
-      let icon: LodyIcon?
-      var tint = LodyUIColor.textSecondary
-      switch mode.id {
-      case "agent", "default": icon = .permissionDefault
-      case "read-only": icon = .eye
-      case "acceptEdits": icon = .edit
-      case "plan": icon = .permissionPlan
-      case "agent-full-access", "danger-full-access", "dontAsk", "bypassPermissions", "yolo", "always-approve":
-        icon = .permissionWarning
-        tint = LodyUIColor.warningDefault
-      case "auto", "agent-auto-review":
-        icon = nil
-        title.append(dot)
-        title.append(NSAttributedString(string: "Auto", attributes: [.foregroundColor: tint]))
-      default: icon = nil
+    modelButton.isEnabled = enabled
+    let optionsKey = ComposerMemoState.OptionsKey(
+      options: composerOptions,
+      cardStyle: cardStyle,
+      enabled: enabled,
+      hasRunConfig: hasRunConfig,
+      style: traitCollection.userInterfaceStyle,
+      contrast: traitCollection.accessibilityContrast,
+      contentSize: traitCollection.preferredContentSizeCategory,
+      inputWidth: Int(input.bounds.width.rounded()),
+      usageWidth: Int(usageWidth.constant.rounded()),
+      warningWidth: Int(warningWidth.constant.rounded())
+    )
+    if memo.options.shouldUpdate(optionsKey) {
+      if !cardStyle && !permissions.isEmpty {
+        permissionButton.accessibilityValue = permissions.first { $0.id == composerOptions.permissionId }?.title
+          ?? String(localized: "create.runConfig.notSet", bundle: .lody)
+        permissionButton.menu = UIMenu(title: String(localized: "model.tab.permission", bundle: .lody), children: permissions.map { option in
+          UIAction(title: option.title, subtitle: option.description, state: option.id == composerOptions.permissionId ? .on : .off) { [weak self] _ in
+            guard let self, self.permissionButton.isEnabled,
+              self.composerOptions.permissions?.contains(where: { $0.id == option.id }) == true else { return }
+            self.composerOptions.permissionId = option.id
+            self.updateComposerOptions()
+            // Emit only the changed field so inherited model/effort are never overwritten or cleared.
+            self.onComposerOptionChange?(["permissionId": option.id])
+          }
+        })
+      } else if permissionButton.menu != nil {
+        permissionButton.menu = nil
       }
-      if let icon {
-        let mark = NSTextAttachment()
-        mark.image = icon.uiImage?.withTintColor(tint, renderingMode: .alwaysOriginal)
-        mark.bounds = CGRect(x: 0, y: font.descender, width: font.lineHeight, height: font.lineHeight)
+      // Web's run-config chip: assistant mark, model · effort, and a fast bolt, in one line.
+      let font = LodyTextStyle.subhead.uiFont
+      let dot = NSAttributedString(string: "  ·  ", attributes: [.foregroundColor: UIColor.tertiaryLabel])
+      let title = NSMutableAttributedString(string: composerOptions.modelTitle, attributes: [.foregroundColor: UIColor.label])
+      if let effortLabel = composerOptions.chipEffortTitle {
         title.append(dot)
-        title.append(NSAttributedString(attachment: mark))
+        title.append(NSAttributedString(string: effortLabel, attributes: [.foregroundColor: UIColor.label]))
       }
-    }
-    if composerOptions.fast == true {
-      let symbol = NSTextAttachment()
-      symbol.image = UIImage(systemName: "bolt", withConfiguration: UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .medium))?
-        .withTintColor(.lodyAccent, renderingMode: .alwaysOriginal)
-      title.append(dot)
-      title.append(NSAttributedString(attachment: symbol))
-    }
-    var agentImage: UIImage?
-    if let emoji = composerOptions.roleEmoji, !emoji.isEmpty {
-      // An Agent Role leads with its emoji instead of the assistant's mark (web's Role face).
+      var summary = title.string
+      if cardStyle, let mode = composerOptions.permissions?.first(where: { $0.id == composerOptions.permissionId }) {
+        summary += " · " + mode.title
+        let icon: LodyIcon?
+        var tint = LodyUIColor.textSecondary
+        switch mode.id {
+        case "agent", "default": icon = .permissionDefault
+        case "read-only": icon = .eye
+        case "acceptEdits": icon = .edit
+        case "plan": icon = .permissionPlan
+        case "agent-full-access", "danger-full-access", "dontAsk", "bypassPermissions", "yolo", "always-approve":
+          icon = .permissionWarning
+          tint = LodyUIColor.warningDefault
+        case "auto", "agent-auto-review":
+          icon = nil
+          title.append(dot)
+          title.append(NSAttributedString(string: "Auto", attributes: [.foregroundColor: tint]))
+        default: icon = nil
+        }
+        if let icon {
+          let mark = NSTextAttachment()
+          mark.image = icon.uiImage?.withTintColor(tint, renderingMode: .alwaysOriginal)
+          mark.bounds = CGRect(x: 0, y: font.descender, width: font.lineHeight, height: font.lineHeight)
+          title.append(dot)
+          title.append(NSAttributedString(attachment: mark))
+        }
+      }
+      if composerOptions.fast == true {
+        let symbol = NSTextAttachment()
+        symbol.image = UIImage(systemName: "bolt", withConfiguration: UIImage.SymbolConfiguration(pointSize: font.pointSize, weight: .medium))?
+          .withTintColor(.lodyAccent, renderingMode: .alwaysOriginal)
+        title.append(dot)
+        title.append(NSAttributedString(attachment: symbol))
+      }
+      var agentImage: UIImage?
+      if let emoji = composerOptions.roleEmoji, !emoji.isEmpty {
+        // An Agent Role leads with its emoji instead of the assistant's mark (web's Role face).
+        title.addAttribute(.font, value: font, range: NSRange(location: 0, length: title.length))
+        title.setAttributedString(roleFace(emoji: emoji, name: composerOptions.roleName ?? "", rest: title, font: font))
+        summary = [composerOptions.roleName ?? "", summary].filter { !$0.isEmpty }.joined(separator: " · ")
+      } else if let asset = composerOptions.agentAsset {
+        agentImage = Self.cachedAgentMark(asset: asset, side: font.lineHeight, traits: traitCollection)
+      }
       title.addAttribute(.font, value: font, range: NSRange(location: 0, length: title.length))
-      title.setAttributedString(roleFace(emoji: emoji, name: composerOptions.roleName ?? "", rest: title, font: font))
-      summary = [composerOptions.roleName ?? "", summary].filter { !$0.isEmpty }.joined(separator: " · ")
-    } else if let asset = composerOptions.agentAsset, let mark = UIImage(named: asset, in: .main, compatibleWith: traitCollection) {
-      // Marks are template images: draw them in the title's ink so they read in dark mode.
-      agentImage = UIGraphicsImageRenderer(size: CGSize(width: font.lineHeight, height: font.lineHeight)).image { _ in
-        mark.withTintColor(.label.resolvedColor(with: traitCollection)).draw(in: CGRect(x: 0, y: 0, width: font.lineHeight, height: font.lineHeight))
-      }.withRenderingMode(.alwaysOriginal)
+      var configuration = UIButton.Configuration.plain()
+      configuration.attributedTitle = AttributedString(title)
+      configuration.image = agentImage
+      configuration.imagePadding = 8
+      configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+      configuration.baseForegroundColor = .label
+      configuration.titleLineBreakMode = .byTruncatingTail
+      modelButton.configuration = configuration
+      modelButton.accessibilityLabel = String.localizedStringWithFormat(String(localized: "native.chat.composer.modelButton", bundle: .lody), String(describing: summary))
+      modelButton.accessibilityValue = composerOptions.fast == true ? String(localized: "native.chat.composer.fast", bundle: .lody) + ": " + String(localized: "native.chat.composer.fastOn", bundle: .lody) : nil
     }
-    title.addAttribute(.font, value: font, range: NSRange(location: 0, length: title.length))
-    var configuration = UIButton.Configuration.plain()
-    configuration.attributedTitle = AttributedString(title)
-    configuration.image = agentImage
-    configuration.imagePadding = 8
-    configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
-    configuration.baseForegroundColor = .label
-    configuration.titleLineBreakMode = .byTruncatingTail
-    modelButton.configuration = configuration
     modelButton.imageView?.alpha = movingAgentMark == nil ? 1 : 0
-    modelButton.accessibilityLabel = String.localizedStringWithFormat(String(localized: "native.chat.composer.modelButton", bundle: .lody), String(describing: summary))
-    modelButton.accessibilityValue = composerOptions.fast == true ? String(localized: "native.chat.composer.fast", bundle: .lody) + ": " + String(localized: "native.chat.composer.fastOn", bundle: .lody) : nil
     optionsPopover?.render(composerOptions)
     if !modelButton.isEnabled { optionsPopover?.dismiss(animated: true) }
     renderCollapsedMark()
@@ -2584,6 +2758,12 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private func renderUsage() {
     let usage = state.usage
     if let panel = usagePanel, panel.usage != usage { panel.dismiss(animated: false) }
+    let key = ComposerMemoState.UsageKey(
+      usage: usage,
+      style: traitCollection.userInterfaceStyle,
+      contrast: traitCollection.accessibilityContrast
+    )
+    guard memo.usage.shouldUpdate(key) else { return }
     let visible = usage?.visible == true
     usageButton.isHidden = !visible
     usageWidth.constant = 0
@@ -2696,6 +2876,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     } else { focus() }
   }
   @objc private func openMentions() { mentionPanel.open(input: input) }
+  private static let collapseGrabberLabel = String(localized: "native.chat.composer.collapse", bundle: .lody)
+  private static let expandGrabberLabel = String(localized: "native.chat.composer.expand", bundle: .lody)
+
   private func applyPromptSuggestionButtonStyle(compatibleWith traits: UITraitCollection? = nil) {
     var config = UIButton.Configuration.filled()
     config.cornerStyle = .capsule

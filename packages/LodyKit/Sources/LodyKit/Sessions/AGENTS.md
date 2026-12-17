@@ -28,6 +28,10 @@
 
 - Presence and connection-only catalog notifications update Home chrome and empty-state text without rebuilding unchanged conversation content. Account/workspace changes, read watermarks, search results, members, preferences, traits and foreground refreshes must still invalidate content. Build Home's session index, attention summary and families once per projection, and carry whole families through pinning and grouping.
 
+- `ChatListView` scrolling and projection invariants:
+  - Keep all list cells pure UIKit (`ChatListBaseCell` subclasses with `automaticallyUpdatesContentConfiguration = false` and `automaticallyUpdatesBackgroundConfiguration = false`) and `collection.selfSizingInvalidation = .disabled` with explicit heights (`ChatListSessionCell.RowMetrics` shared by `computedHeight` and `layoutSubviews`).
+  - `ListProjection` is committed before `dataSource.apply` under `applyingSections` so cell providers never read stale state; update `ChatListSessionCell.LayoutSignature` whenever any new field can change row height or swipe presentation so the in-place reconfigure fast path stays sound.
+
 ## Project index
 
 - Keep folded and expanded projects on the same summary. The root supplies the repository and the full family supplies attention. Folded projects retain no display rows. Include every layout field used by project rows in the cache key, including permissions and idle marks. Scope cached groups to the current Home account and workspace, and discard them when leaving project grouping.

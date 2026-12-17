@@ -49,12 +49,22 @@ enum RepositoryImages {
     size: mutedSize,
     rasterScale: 3
   )
+  private static var fastMemoryCache = BoundedCache<URL, UIImage>(limit: 128)
+  private static var urlCache = BoundedCache<String, URL>(limit: 256)
+
+  static func clearMemoryCache() {
+    fastMemoryCache.removeAll(keepingCapacity: false)
+    urlCache.removeAll(keepingCapacity: false)
+  }
 
   static func url(_ repository: String) -> URL? {
+    if let cached = urlCache[repository] { return cached }
     let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
     guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
-          let owner = String(parts[0]).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
-    return URL(string: "https://avatars.githubusercontent.com/\(owner)?size=96")
+          let owner = String(parts[0]).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+          let built = URL(string: "https://avatars.githubusercontent.com/\(owner)?size=96") else { return nil }
+    urlCache[repository] = built
+    return built
   }
 
   static func image(_ repository: String, ready: @escaping (UIImage) -> Void) -> UIImage? {
@@ -62,36 +72,35 @@ enum RepositoryImages {
     return image(for: url, ready: ready)
   }
 
+  private static func cacheMuted(_ original: UIImage, for url: URL) -> UIImage {
+    let muted = LodyMutedRepositoryProcessor.mute(original, size: mutedSize)
+    LodyImagePipeline.publicCache.store(
+      muted,
+      forKey: url.cacheKey,
+      processorIdentifier: mutedProcessor.identifier,
+      toDisk: false
+    )
+    fastMemoryCache[url] = muted
+    return muted
+  }
+
   static func image(for url: URL, ready: @escaping (UIImage) -> Void) -> UIImage? {
-    let key = url.cacheKey
+    if let fast = fastMemoryCache[url] { return fast }
     if let cached = LodyImagePipeline.publicCache.retrieveImageInMemoryCache(
-      forKey: key,
+      forKey: url.cacheKey,
       options: [.processor(mutedProcessor)]
     ) {
+      fastMemoryCache[url] = cached
       return cached
     }
-    // If an original avatar was already primed in memory (for example in offline fixtures),
+    // If an original avatar was already primed in memory or is local/inline data,
     // derive and cache the muted variant synchronously through Kingfisher's memory cache.
     if let primed = LodyListPhoto.cached(url, shape: .original) {
-      let muted = LodyMutedRepositoryProcessor.mute(primed, size: mutedSize)
-      LodyImagePipeline.publicCache.store(
-        muted,
-        forKey: key,
-        processorIdentifier: mutedProcessor.identifier,
-        toDisk: false
-      )
-      return muted
+      return cacheMuted(primed, for: url)
     }
     if url.isFileURL || url.scheme?.lowercased() == "data" {
       guard let original = LodyListPhoto.image(for: url, shape: .original, ready: { _ in }) else { return nil }
-      let muted = LodyMutedRepositoryProcessor.mute(original, size: mutedSize)
-      LodyImagePipeline.publicCache.store(
-        muted,
-        forKey: key,
-        processorIdentifier: mutedProcessor.identifier,
-        toDisk: false
-      )
-      return muted
+      return cacheMuted(original, for: url)
     }
     let options = LodyImagePipeline.publicOptions(
       processor: mutedProcessor,
@@ -105,7 +114,9 @@ enum RepositoryImages {
       ) else {
         return
       }
-      ready(value.image.withRenderingMode(.alwaysOriginal))
+      let img = value.image.withRenderingMode(.alwaysOriginal)
+      fastMemoryCache[url] = img
+      ready(img)
     }
     return nil
   }

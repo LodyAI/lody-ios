@@ -30,6 +30,21 @@ private final class InlineCompletionDataSource: UICollectionViewDiffableDataSour
 }
 
 @MainActor
+private final class SpyCollectionLayout: UICollectionViewFlowLayout {
+  var invalidationCount = 0
+
+  override func invalidateLayout() {
+    invalidationCount += 1
+    super.invalidateLayout()
+  }
+
+  override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
+    invalidationCount += 1
+    super.invalidateLayout(with: context)
+  }
+}
+
+@MainActor
 final class ChatSnapshotReentrancyTests: XCTestCase {
   func testInlineSnapshotCompletionDefersReentrantUpdate() async throws {
     let view = LodyChatView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -525,6 +540,266 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertFalse(view.followsBottom)
     XCTAssertFalse(view.pinTrailingCardToBottom)
     XCTAssertLessThan(view.collection.contentOffset.y, view.bottomOffset - 100)
+  }
+
+  func testIncrementalStreamingFastPathSkipsSnapshotAndInvalidatesOnlyOnHeightChange() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    let spyLayout = SpyCollectionLayout()
+    spyLayout.minimumLineSpacing = 0
+    spyLayout.minimumInteritemSpacing = 0
+    spyLayout.sectionInset = UIEdgeInsets(
+      top: ChatReadingColumn.sectionTop,
+      left: ChatReadingColumn.cellMargin,
+      bottom: ChatReadingColumn.sectionBottom,
+      right: ChatReadingColumn.cellMargin
+    )
+    view.collection.collectionViewLayout = spyLayout
+    let spySource = InlineCompletionDataSource(collectionView: view.collection) { [weak view] collection, index, id in
+      guard let view, let row = view.rows[id] else {
+        return collection.dequeueReusableCell(withReuseIdentifier: "fallback", for: index)
+      }
+      if row.kind == "text" {
+        let cell = collection.dequeueReusableCell(withReuseIdentifier: "markdown", for: index) as! ChatMarkdownCell
+        let width = ChatCell.textWidth(row, width: view.transcriptItemWidth)
+        cell.configure(
+          row,
+          markdown: view.store.view(id: id, text: row.text, secondary: false, streaming: row.streaming, width: width)
+        )
+        return cell
+      }
+      return collection.dequeueReusableCell(withReuseIdentifier: "fallback", for: index)
+    }
+    view.dataSource = spySource
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    view.layoutIfNeeded()
+    await waitForApplyToSettle(view)
+
+    func streamingEntries(_ text: String) throws -> [ChatEntry] {
+      let raw: [[String: Any]] = [
+        [
+          "id": "u1", "role": "user", "status": "completed", "finished": true,
+          "startedAt": 1700000000000.0,
+          "items": [["itemId": "ut1", "type": "text", "text": "Stream test"]],
+        ],
+        [
+          "id": "a1", "role": "assistant", "status": "running", "finished": false,
+          "userTurnId": "u1", "startedAt": 1700000001000.0,
+          "items": [["itemId": "t1", "type": "text", "text": text]],
+        ],
+      ]
+      return try JSONDecoder().decode([ChatEntry].self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+
+    // Initial commit goes through diffable snapshot apply once.
+    let initialText = String(repeating: "Word ", count: 220) + "A"
+    XCTAssertGreaterThan(initialText.utf16.count, 1024)
+    view.transcript.entries = try streamingEntries(initialText)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.collection.layoutIfNeeded()
+    let applyCountAfterInitial = spySource.applications
+
+    // Same-line token append: zero snapshot applies AND zero layout invalidations.
+    spyLayout.invalidationCount = 0
+    view.transcript.entries = try streamingEntries(initialText + "B")
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertEqual(spySource.applications, applyCountAfterInitial, "Streaming fast path must bypass dataSource.apply")
+    XCTAssertEqual(spyLayout.invalidationCount, 0, "Unchanged row height must skip invalidateLayout")
+
+    // Multi-paragraph growth: still zero snapshot applies, but layout invalidates to reflect new height.
+    spyLayout.invalidationCount = 0
+    view.transcript.entries = try streamingEntries(initialText + "B\n\nSecond paragraph.\n\nThird paragraph.")
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertEqual(spySource.applications, applyCountAfterInitial, "Height growth in place still bypasses dataSource.apply")
+    XCTAssertGreaterThan(spyLayout.invalidationCount, 0, "Growing row height must invalidate collection layout")
+  }
+
+  func testFinishedEntryCacheScopesExpandedThoughtsPerTurn() throws {
+    let json = """
+    [
+      {"id":"u1","role":"user","status":"completed","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"First"}]},
+      {"id":"a1","role":"assistant","status":"completed","finished":true,"userTurnId":"u1",
+       "startedAt":1700000001000,"endedAt":1700000005000,
+       "items":[
+         {"itemId":"th1","type":"thought","text":"First thought"},
+         {"itemId":"t1","type":"text","text":"First answer"}
+       ]},
+      {"id":"u2","role":"user","status":"completed","finished":true,"startedAt":1700000010000,
+       "items":[{"itemId":"ut2","type":"text","text":"Second"}]},
+      {"id":"a2","role":"assistant","status":"completed","finished":true,"userTurnId":"u2",
+       "startedAt":1700000011000,"endedAt":1700000015000,
+       "items":[
+         {"itemId":"th2","type":"thought","text":"Second thought"},
+         {"itemId":"t2","type":"text","text":"Second answer"}
+       ]}
+    ]
+    """
+    let decoded = try PreparedChatEntries.decode(json)
+    var transcript = ChatTranscript(entries: decoded, expandedWork: ["a1", "a2"])
+    let collapsed = transcript.rows(now: 1700000020000)
+    XCTAssertFalse(collapsed.contains { $0.id == "a1:th1" })
+    XCTAssertFalse(collapsed.contains { $0.id == "a2:th2" })
+
+    // Expanding thought on turn a1 must reveal a1:th1 while leaving a2's rows identical.
+    transcript.expandedThoughts.insert("a1:process")
+    let expandedA1 = transcript.rows(now: 1700000020000)
+    XCTAssertTrue(expandedA1.contains { $0.id == "a1:th1" })
+    XCTAssertFalse(expandedA1.contains { $0.id == "a2:th2" })
+    XCTAssertEqual(
+      collapsed.filter { $0.entryID == "a2" },
+      expandedA1.filter { $0.entryID == "a2" }
+    )
+  }
+
+  func testChatMetaTimeHandlesExtremeFiniteAndInvalidTimestampsWithoutCrashing() throws {
+    let validNow = 1_700_000_020_000.0
+    let validEnded = 1_700_000_000_000.0
+    XCTAssertFalse(ChatMetaTime.label(validEnded, now: validNow).isEmpty)
+    XCTAssertEqual(ChatMetaTime.label(nil, now: validNow), "")
+    XCTAssertEqual(ChatMetaTime.label(0, now: validNow), "")
+    XCTAssertEqual(ChatMetaTime.label(-1000, now: validNow), "")
+    XCTAssertEqual(ChatMetaTime.label(.nan, now: validNow), "")
+    XCTAssertEqual(ChatMetaTime.label(.infinity, now: validNow), "")
+    XCTAssertEqual(ChatMetaTime.label(1e23, now: validNow), "")
+    XCTAssertEqual(ChatMetaTime.label(.greatestFiniteMagnitude, now: validNow), "")
+    XCTAssertEqual(ChatMetaTime.label(validEnded, now: 1e23), "")
+
+    let malformedJSON = """
+    [
+      {"id":"u1","role":"user","status":"completed","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"Hi"}]},
+      {"id":"a1","role":"assistant","status":"completed","finished":true,"userTurnId":"u1",
+       "startedAt":1700000001000,"endedAt":1e23,
+       "items":[{"itemId":"t1","type":"text","text":"Reply"}]}
+    ]
+    """
+    let decoded = try PreparedChatEntries.decode(malformedJSON)
+    let transcript = ChatTranscript(entries: decoded)
+    let rows = transcript.rows(now: validNow)
+    XCTAssertTrue(rows.contains { $0.id == "a1:t1" })
+  }
+
+  func testDurationFastPathUpdatesSubtitleAndChevronWhenNonClockFieldsChange() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    let initialJSON = """
+    [
+      {"id":"u1","role":"user","status":"handled","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"Run checks"}]},
+      {"id":"a1","role":"assistant","status":"running","finished":false,"userTurnId":"u1",
+       "startedAt":1700000001000,
+       "items":[{"itemId":"t1","type":"text","text":"Working..."}]}
+    ]
+    """
+    view.transcript.entries = try PreparedChatEntries.decode(initialJSON)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.layoutIfNeeded()
+    view.collection.layoutIfNeeded()
+
+    let durationID = "u1:duration"
+    let indexPath = try XCTUnwrap(view.dataSource.indexPath(for: durationID))
+    let cell = try XCTUnwrap(view.collection.cellForItem(at: indexPath) as? ChatCell)
+    XCTAssertTrue(cell.processDetail.isHidden)
+
+    // Clock-only change helper must accept text/workDurationMs changes and reject detail/actionable changes.
+    let baseRow = try XCTUnwrap(view.rows[durationID])
+    var clockOnly = baseRow
+    clockOnly.text = "Working for 5s"
+    clockOnly.workDurationMs = 5_000
+    XCTAssertTrue(LodyChatView.isDurationClockOnlyChange(old: baseRow, new: clockOnly))
+    var detailChanged = clockOnly
+    detailChanged.detail = "Running unit tests"
+    XCTAssertFalse(LodyChatView.isDurationClockOnlyChange(old: baseRow, new: detailChanged))
+
+    // Changing liveStatusLabel keeps exact row order and updates only the duration row's detail.
+    view.setLiveStatusLabel("Reading App.swift")
+    await waitForApplyToSettle(view)
+    XCTAssertFalse(cell.processDetail.isHidden)
+    XCTAssertEqual(cell.processDetail.text, "Reading App.swift")
+
+    // Changing detail again while row order stays fixed must update the displayed subtitle.
+    view.setLiveStatusLabel("Running swift test")
+    await waitForApplyToSettle(view)
+    XCTAssertFalse(cell.processDetail.isHidden)
+    XCTAssertEqual(cell.processDetail.text, "Running swift test")
+  }
+
+  func testLegacyUserMentionWithoutStructuredReferencesRetainsChipDecorations() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    let legacyJSON = """
+    [{"id":"u1","role":"user","status":"completed","finished":true,
+      "items":[{"itemId":"t1","type":"text","text":"Please inspect @Sources/App.swift and #123"}]}]
+    """
+    view.transcript.entries = try PreparedChatEntries.decode(legacyJSON)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.layoutIfNeeded()
+    view.collection.layoutIfNeeded()
+
+    let row = try XCTUnwrap(view.rows["u1:user"])
+    XCTAssertTrue(row.references.isEmpty)
+    XCTAssertTrue(view.decoratedText(for: row).hasChipDecorations)
+
+    let path = try XCTUnwrap(view.dataSource.indexPath(for: "u1:user"))
+    let cell = try XCTUnwrap(view.collection.cellForItem(at: path) as? ChatCell)
+    XCTAssertTrue(cell.messageContent.hasChipDecorations)
+  }
+
+  func testRefreshTextRenderingRebindsMarkdownSelectionGroupsToNewLabels() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    let json = """
+    [
+      {"id":"u1","role":"user","status":"completed","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"Explain cache"}]},
+      {"id":"a1","role":"assistant","status":"completed","finished":true,"userTurnId":"u1",
+       "startedAt":1700000001000,"endedAt":1700000005000,
+       "items":[{"itemId":"t1","type":"text","text":"First paragraph.\\n\\nSecond paragraph."}]}
+    ]
+    """
+    view.transcript.entries = try PreparedChatEntries.decode(json)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.layoutIfNeeded()
+    view.collection.layoutIfNeeded()
+
+    let path = try XCTUnwrap(view.dataSource.indexPath(for: "a1:t1"))
+    let cell = try XCTUnwrap(view.collection.cellForItem(at: path) as? ChatMarkdownCell)
+    let oldLabels = cell.selectionLabels
+    XCTAssertFalse(oldLabels.isEmpty)
+    let initialGroup = try XCTUnwrap(view.markdownSelections["a1:t1"])
+    XCTAssertTrue(initialGroup.labels.elementsEqual(oldLabels, by: ===))
+
+    // Changing mentionRepository calls refreshTextRendering(), clearing ChatMarkdownStore's view pool
+    // and reconfiguring visible cells with freshly built ChatMarkdownView/TextLabel instances.
+    view.mentionRepository = "LodyAI/lody-ios"
+    view.collection.layoutIfNeeded()
+
+    let updatedCell = try XCTUnwrap(view.collection.cellForItem(at: path) as? ChatMarkdownCell)
+    let newLabels = updatedCell.selectionLabels
+    XCTAssertFalse(newLabels.isEmpty)
+    XCTAssertFalse(oldLabels.elementsEqual(newLabels, by: ===))
+    let reboundGroup = try XCTUnwrap(view.markdownSelections["a1:t1"])
+    XCTAssertTrue(reboundGroup.labels.elementsEqual(newLabels, by: ===))
   }
 
   private func multiTurnEntries(

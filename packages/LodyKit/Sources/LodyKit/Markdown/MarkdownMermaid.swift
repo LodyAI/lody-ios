@@ -94,6 +94,10 @@ enum MarkdownMermaid {
     return actions
   }
 
+  static func isDiagramView(_ view: UIView) -> Bool {
+    view is DiagramView
+  }
+
   static func resize(_ label: TextLabelView, width: CGFloat) {
     guard width > 0, label.preferredMaxLayoutWidth != width else { return }
     var hasDiagram = false
@@ -145,17 +149,8 @@ private final class DiagramAttachment: TextLabel.Attachment {
 
   override var size: CGSize {
     get {
-      var indent: CGFloat = 0
-      if let text = label?.attributedText {
-        text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-          guard let attachment = value as? TextLabel.Attachment, attachment === self,
-            let style = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle else { return }
-          indent = max(style.headIndent, style.firstLineHeadIndent) + max(0, -style.tailIndent)
-        }
-      }
-      let preferred = label?.preferredMaxLayoutWidth ?? 0
-      let available = (preferred > 0 ? preferred : CGFloat(graph.width)) - indent
-      let width = min(CGFloat(graph.width), max(1, available))
+      let available = availableWidth(in: label, fallback: CGFloat(graph.width))
+      let width = min(CGFloat(graph.width), available)
       return CGSize(width: width, height: ceil(width * CGFloat(graph.height / graph.width)))
     }
     set {}

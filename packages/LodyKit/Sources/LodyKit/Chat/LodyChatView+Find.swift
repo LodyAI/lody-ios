@@ -132,15 +132,23 @@ extension LodyChatView {
   }
 
   func refreshFindHighlights() {
+    guard findPresented else {
+      if collection.layer.mask != nil {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        collection.layer.mask = nil
+        CATransaction.commit()
+      }
+      return
+    }
     // Clip behind search without changing scroll geometry during keyboard dismissal.
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     findClip.backgroundColor = UIColor.black.cgColor
     findClip.frame = collection.bounds.inset(by: UIEdgeInsets(
-      top: findPresented ? findBar.frame.maxY : 0, left: 0, bottom: 0, right: 0))
-    collection.layer.mask = findPresented ? findClip : nil
+      top: findBar.frame.maxY, left: 0, bottom: 0, right: 0))
+    collection.layer.mask = findClip
     CATransaction.commit()
-    guard findPresented else { return }
     let query = (findBar.field.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     for cell in collection.visibleCells {
       guard let index = collection.indexPath(for: cell), let id = dataSource.itemIdentifier(for: index) else { continue }

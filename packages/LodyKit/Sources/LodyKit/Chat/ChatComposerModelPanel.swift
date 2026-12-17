@@ -1,13 +1,13 @@
 import UIKit
 import MetalKit
 
-struct ChatComposerOption: Codable {
+struct ChatComposerOption: Codable, Equatable {
   let id: String
   let title: String
   var description: String?
 }
 
-struct ChatComposerOptions: Codable {
+struct ChatComposerOptions: Codable, Equatable {
   var modelId = ""
   var effort = ""
   var displayModelId: String?

@@ -191,12 +191,15 @@ extension LodyChatView {
       if !expandedPlans.insert(row.id).inserted { expandedPlans.remove(row.id) }
       cell.expanded = expandedPlans.contains(row.id)
       rowHeights[row.id] = nil
+      rowCache.invalidateHeight(for: row.id)
     } else if let cell = cell as? ChatMessageAttachmentsCell {
       if !expandedAttachments.insert(row.entryID).inserted { expandedAttachments.remove(row.entryID) }
       cell.expanded = expandedAttachments.contains(row.entryID)
+      rowCache.invalidateHeight(for: row.id)
     } else if let cell = cell as? ChatCell {
       if !expandedMessages.insert(row.entryID).inserted { expandedMessages.remove(row.entryID) }
       cell.expanded = expandedMessages.contains(row.entryID)
+      rowCache.invalidateHeight(for: row.id)
     }
     let offset = collection.contentOffset
     let update = {
@@ -339,14 +342,16 @@ extension LodyChatView {
   @discardableResult
   func updateDeferredStreams() -> Bool {
     guard hasPositionedContent, !applying, !rendering else { return false }
-    let candidates = Set(rows.values.filter(\.streaming).map(\.entryID)).union(deferredRows.keys)
+    guard hasStreamingRows || !deferredRows.isEmpty else { return false }
+    let streamingByEntry = committedState.streamingRowsByEntryID
+    let candidates = Set(streamingByEntry.keys).union(deferredRows.keys)
     let viewport = collection.bounds.inset(by: UIEdgeInsets(
       top: collection.adjustedContentInset.top, left: 0,
       bottom: collection.safeAreaInsets.bottom + composerInset, right: 0))
     var resumed = false
     for entryID in candidates {
-      let entryRows = deferredRows[entryID] ?? rows.values.filter { $0.entryID == entryID }
-      let textRows = entryRows.filter { $0.streaming && ($0.kind == "text" || $0.kind == "thought") }
+      let streamingRows = streamingByEntry[entryID] ?? []
+      let textRows = (deferredRows[entryID] ?? streamingRows).filter { $0.streaming && ($0.kind == "text" || $0.kind == "thought") }
       // Resume before the boundary reaches the screen, with hysteresis to avoid churn.
       let margin: CGFloat = deferredRows[entryID] == nil ? 80 : 160
       let nearby = viewport.insetBy(dx: 0, dy: -margin)
@@ -358,9 +363,17 @@ extension LodyChatView {
       }
       if !followsBottom, !findPresented, offscreen {
         if deferredRows[entryID] == nil {
-          deferredRows[entryID] = dataSource.snapshot().itemIdentifiers.compactMap { rows[$0] }.filter { $0.entryID == entryID }
+          let entryRows = committedState.sections
+            .filter { $0.id == entryID || $0.id.hasPrefix(entryID + ":") }
+            .flatMap(\.items)
+            .compactMap { rows[$0] }
+            .filter { $0.entryID == entryID }
+          let frozen = entryRows.isEmpty
+            ? committedState.itemIDs.compactMap { rows[$0] }.filter { $0.entryID == entryID }
+            : entryRows
+          deferredRows[entryID] = frozen
           stream.finish(entries: [entryID])
-          for row in entryRows { rowHeights[row.id] = nil }
+          for row in frozen { rowHeights[row.id] = nil }
         }
       } else if deferredRows.removeValue(forKey: entryID) != nil {
         catchingUpEntries.insert(entryID)
@@ -422,6 +435,7 @@ extension LodyChatView {
   func startMotion() {
     guard motionLink == nil, window != nil else { return }
     let link = CADisplayLink(target: ChatMotionTarget(self), selector: #selector(ChatMotionTarget.tick(_:)))
+    link.preferredFrameRateRange = LodyFrameRate.high
     motionTime = CACurrentMediaTime()
     motionLink = link
     link.add(to: .main, forMode: .common)
@@ -498,15 +512,22 @@ extension LodyChatView {
     collection.contentOffset.y = max(-collection.adjustedContentInset.top, frame.minY - y)
   }
 
-  func prepareRowHeights(_ projected: [ChatRow], previous: [String: ChatRow], animate: Bool) {
-    let ids = Set(projected.map(\.id))
-    rowHeights = rowHeights.filter { ids.contains($0.key) }
+  func prepareRowHeights(
+    _ changedItems: [CommittedTranscriptState.ChangedItem],
+    retainedIDs: Set<String>?,
+    animate: Bool
+  ) {
+    if let retainedIDs, !rowHeights.isEmpty {
+      rowHeights = rowHeights.filter { retainedIDs.contains($0.key) }
+    }
     guard animate, hasPositionedContent, window != nil, !UIAccessibility.isReduceMotionEnabled else {
       rowHeights.removeAll()
       return
     }
+    guard !changedItems.isEmpty else { return }
     let width = transcriptItemWidth
-    for row in projected where row != previous[row.id] {
+    for item in changedItems {
+      let row = item.row
       if catchingUpEntries.contains(row.entryID) { rowHeights[row.id] = nil; continue }
       // Long replies grow at the content-commit cadence. Animating their height
       // would invalidate the entire collection at display refresh rate; the
@@ -515,7 +536,7 @@ extension LodyChatView {
         rowHeights[row.id] = nil
         continue
       }
-      guard row.streaming || previous[row.id]?.streaming == true else {
+      guard row.streaming || item.old?.streaming == true else {
         rowHeights[row.id] = nil
         continue
       }
@@ -527,26 +548,48 @@ extension LodyChatView {
     }
   }
 
-  func measure(_ row: ChatRow, width: CGFloat) -> CGFloat {
-    if let image = row.image {
-      let height = ChatImageCell.size(image, width: width).height
-      return height
+  func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+    guard !applying else { return }
+    let parser = store.parser
+    var itemsToParse: [(text: String, streaming: Bool)] = []
+    for path in indexPaths {
+      guard let id = dataSource.itemIdentifier(for: path),
+            let row = rows[id],
+            row.kind == "text" || row.kind == "thought" || row.kind == "proposed_plan" else { continue }
+      itemsToParse.append((row.text, row.streaming))
     }
-    if row.kind == "imageStack" { return ChatImageStackCell.height(row, width: width) }
+    guard !itemsToParse.isEmpty else { return }
+    let batch = itemsToParse
+    preparation.async {
+      for item in batch {
+        _ = parser.parse(item.text, streaming: item.streaming)
+      }
+    }
+  }
+
+  func measure(_ row: ChatRow, width: CGFloat) -> (height: CGFloat, collapsedLimit: CGFloat) {
+    if let image = row.image {
+      return (ChatImageCell.size(image, width: width).height, 0)
+    }
+    if row.kind == "imageStack" { return (ChatImageStackCell.height(row, width: width), 0) }
     let textWidth = ChatCell.textWidth(row, width: width)
     if row.kind == "text" || row.kind == "thought" {
-      return store.height(id: row.id, text: row.text, secondary: row.kind == "thought", streaming: row.streaming, width: textWidth)
+      return (store.height(id: row.id, text: row.text, secondary: row.kind == "thought", streaming: row.streaming, width: textWidth), 0)
     }
     let text = text(for: row)
-    if let cached = measurements[row.id], cached.width == textWidth, cached.text.isEqual(to: text) {
-      return cached.height
+    if let cached = rowCache.measurement(for: row.id, width: textWidth, text: text) {
+      return cached
     }
     measuringText.setText(text)
     let height = measuringText.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
+    let collapsedLimit = row.kind == "user" ? ChatMessageContent.collapsedHeight(label: measuringText, width: textWidth) : 0
     if height > 0.5 {
-      measurements[row.id] = (textWidth, text, height)
+      rowCache.storeMeasurement(
+        RowMeasurementCache.TextMeasurement(width: textWidth, text: text, height: height, collapsedLimit: collapsedLimit),
+        for: row.id
+      )
     }
-    return height
+    return (height, collapsedLimit)
   }
 
   func collectionView(_ collectionView: UICollectionView, targetContentOffsetForProposedContentOffset proposed: CGPoint) -> CGPoint {
@@ -573,7 +616,15 @@ extension LodyChatView {
 
   func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let width = transcriptItemWidth
-    guard let id = dataSource.itemIdentifier(for: indexPath), let row = rows[id] ?? retiringRows[id] else { return CGSize(width: width, height: 0) }
+    // Only use the O(1) mirror outside snapshot application; animated diffs can ask for
+    // pre-update or transitioning index paths that only `dataSource` resolves accurately.
+    let fastID: String?
+    if !applying, let mirrored = committedState.itemID(at: indexPath) {
+      fastID = mirrored
+    } else {
+      fastID = dataSource.itemIdentifier(for: indexPath)
+    }
+    guard let id = fastID, let row = rows[id] ?? retiringRows[id] else { return CGSize(width: width, height: 0) }
     if let height = rowHeights[id], height.width == width {
       return CGSize(width: width, height: height.current)
     }
@@ -583,13 +634,39 @@ extension LodyChatView {
   }
 
   func rowHeight(_ row: ChatRow, width: CGFloat, previousKind: String? = nil) -> CGFloat {
+    let resolvedPreviousKind = previousKind ?? kind(before: row.id)
+    let isExpanded: Bool
+    switch row.kind {
+    case "proposed_plan": isExpanded = expandedPlans.contains(row.id)
+    case "attachments": isExpanded = expandedAttachments.contains(row.entryID)
+    case "user": isExpanded = expandedMessages.contains(row.entryID)
+    default: isExpanded = false
+    }
+    if let version = committedState.version(for: row.id) {
+      let key = RowMeasurementCache.HeightKey(
+        rowVersion: version,
+        width: width,
+        previousKind: resolvedPreviousKind,
+        expanded: isExpanded
+      )
+      if let cached = rowCache.height(for: row.id, key: key) {
+        return cached
+      }
+      let computed = computeRowHeight(row, width: width, previousKind: resolvedPreviousKind, expanded: isExpanded)
+      rowCache.storeHeight(computed, for: row.id, key: key)
+      return computed
+    }
+    return computeRowHeight(row, width: width, previousKind: resolvedPreviousKind, expanded: isExpanded)
+  }
+
+  private func computeRowHeight(_ row: ChatRow, width: CGFloat, previousKind: String?, expanded: Bool) -> CGFloat {
     if row.kind == "proposed_plan" {
       let body = store.height(id: row.id, text: row.text, secondary: false, streaming: row.streaming, width: max(1, width - 32))
-      return ChatPlanCell.height(body: body, expanded: expandedPlans.contains(row.id), review: !row.planPermissionItemID.isEmpty, decision: row.planDecision)
+      return ChatPlanCell.height(body: body, expanded: expanded, review: !row.planPermissionItemID.isEmpty, decision: row.planDecision)
     }
     if row.kind == "attachments" {
       return ChatMessageAttachmentsCell.height(count: row.attachments.count, width: width,
-        expanded: expandedAttachments.contains(row.entryID), author: !row.author.isEmpty)
+        expanded: expanded, author: !row.author.isEmpty)
     }
     if row.kind == "chat_failed" || row.kind == "agent_warning" { return ChatErrorCell.height(row, width: width, traits: traitCollection) }
     if row.kind == "automation_note", let note = row.automationNote { return ChatAutomationCell.height(note, width: width, traits: traitCollection) }
@@ -606,13 +683,11 @@ extension LodyChatView {
     if row.kind == "changesHeader" { return ChatFileCell.headerHeight }  // Same height as the tasks row without a step.
     let measured = measure(row, width: width)
     if row.kind == "user" {
-      measuringText.setText(text(for: row))
-      let limit = ChatMessageContent.collapsedHeight(label: measuringText, width: ChatCell.textWidth(row, width: width))
-      return ChatMessageContent.height(textHeight: measured,
-        limit: limit,
-        expanded: expandedMessages.contains(row.entryID)) + ChatCell.rowExtra(for: row)
+      return ChatMessageContent.height(textHeight: measured.height,
+        limit: measured.collapsedLimit,
+        expanded: expanded) + ChatCell.rowExtra(for: row)
     }
-    let measuredHeight = measured + ChatCell.rowExtra(for: row, previousKind: previousKind ?? kind(before: row.id))
+    let measuredHeight = measured.height + ChatCell.rowExtra(for: row, previousKind: previousKind)
     // Process summaries sit close together (32 pt rows, the whole width taps); other actionable
     // rows keep the 44 pt floor.
     if row.kind == "summary" { return max(ChatCell.summaryHeight, measuredHeight) }
@@ -625,9 +700,7 @@ extension LodyChatView {
   }
 
   func kind(before id: String) -> String? {
-    let ids = dataSource.snapshot().itemIdentifiers
-    guard let index = ids.firstIndex(of: id), index > 0 else { return nil }
-    return rows[ids[index - 1]]?.kind
+    committedState.previousKind(for: id)
   }
 
   func setAttachmentContext(_ json: String) {
@@ -659,6 +732,7 @@ extension LodyChatView {
 
   func deliverPendingContent() {
     guard window != nil, hasAppeared, !applying, !needsApply else { return }
+    guard handoffID != nil || ChatSendHandoff.hasAnyActive else { return }
     // The native optimistic row precedes the published local connection/queue state.
     // Start from that committed projection, not a destination that its echo moves.
     if let pendingSend, pendingSend.id == handoffID,

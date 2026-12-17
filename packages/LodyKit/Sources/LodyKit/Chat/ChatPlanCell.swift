@@ -9,7 +9,13 @@ final class ChatPlanCell: UICollectionViewCell {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let copy = UIButton(type: .system)
   private let viewport = UIView()
-  private let previewMask = CAGradientLayer()
+  private let previewFade = LodyEdgeFade(
+    edge: .bottom,
+    color: .secondarySystemGroupedBackground,
+    opacity: 1,
+    fadeHeight: 24,
+    curve: .linear
+  )
   private let toggle = UIButton(type: .system)
   private let review = UIButton(type: .system)
   private let execute = UIButton(type: .system)
@@ -45,7 +51,8 @@ final class ChatPlanCell: UICollectionViewCell {
     title.font = .preferredFont(forTextStyle: .subheadline)
     title.textColor = .secondaryLabel
     viewport.clipsToBounds = true
-    previewMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+    previewFade.isHidden = true
+    viewport.addSubview(previewFade)
     viewport.isAccessibilityElement = true
     viewport.accessibilityTraits = .staticText
     copy.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
@@ -157,9 +164,16 @@ final class ChatPlanCell: UICollectionViewCell {
     copy.frame = CGRect(x: width - 52, y: 0, width: 44, height: 44)
     viewport.frame = CGRect(x: 16, y: 44, width: width - 32, height: visibleBody)
     markdown.frame = CGRect(x: 0, y: 0, width: width - 32, height: body)
-    previewMask.frame = viewport.bounds
-    previewMask.locations = [0, NSNumber(value: Double(max(0, 1 - 24 / max(1, visibleBody)))), 1]
-    viewport.layer.mask = !expanded && body > Self.previewHeight ? previewMask : nil
+    let showFade = !expanded && body > Self.previewHeight
+    previewFade.isHidden = !showFade
+    if showFade {
+      let fadeHeight: CGFloat = min(24, visibleBody)
+      let nextFrame = CGRect(x: 0, y: max(0, visibleBody - fadeHeight), width: viewport.bounds.width, height: fadeHeight)
+      if previewFade.frame != nextFrame { previewFade.frame = nextFrame }
+      if viewport.subviews.last !== previewFade {
+        viewport.bringSubviewToFront(previewFade)
+      }
+    }
     var y = 44 + visibleBody
     let hasDecision = row?.planDecision != nil
     toggle.isHidden = body <= Self.previewHeight || (hasDecision && expanded)
@@ -185,9 +199,6 @@ final class ChatPlanCell: UICollectionViewCell {
     if !execute.isHidden { elements.append(contentsOf: [discuss, execute]) }
     if !decisionMessage.isHidden { elements.append(decisionMessage) }
     card.accessibilityElements = elements
-    var ancestor: UIView? = superview
-    while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-    markdown.trackedScrollView = ancestor as? UIScrollView
-    ChatTableViewport.apply(to: markdown)
+    markdown.bindTrackedScrollViewIfNeeded(from: superview)
   }
 }
