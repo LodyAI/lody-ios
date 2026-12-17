@@ -10,6 +10,7 @@ enum MachineOfferPollOutcome: String {
     switch status {
     case "offered": self = .pending
     case "awaiting_approval": self = .claimed
+    case "approved": self = .registered
     default: self.init(rawValue: status)
     }
   }

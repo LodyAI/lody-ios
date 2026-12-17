@@ -113,6 +113,7 @@ enum WorkspaceDeleteBillingGuard: Equatable, Sendable {
   private var cached: (workspace: String, user: String, expiresAt: TimeInterval, value: Entitlement)?
   private var inflight: (workspace: String, user: String, task: Task<Entitlement?, Never>)?
   private var generation = 0
+  private(set) var warmCount = 0
 
   func clear() {
     generation += 1
@@ -125,6 +126,7 @@ enum WorkspaceDeleteBillingGuard: Equatable, Sendable {
   /// user-initiated creation does not stall on a cold Convex query.
   func warm(workspace: String, user: String) {
     guard !workspace.isEmpty, !user.isEmpty, !LodyUIVerify.enabled else { return }
+    warmCount += 1
     Task { @MainActor [weak self] in
       _ = await self?.entitlement(workspace: workspace, user: user)
     }

@@ -52,4 +52,49 @@ final class SealedNotificationTests: XCTestCase {
     let info: [AnyHashable: Any] = ["lodySealed": "AAEC", "recipientUserId": recipient, "eventId": eventId]
     XCTAssertNil(SealedPush.resolve(userInfo: info, showContent: false))
   }
+
+  func testDirectAPNsAndOneSignalCustomAPayloadsOpenWhenKeyMatches() throws {
+    let raw = Data(SealedNotification.hexBytes(ascii.frame)!)
+    let b64 = raw.base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "=", with: "")
+    let key = Data(SealedNotification.hexBytes(ascii.key)!)
+
+    let expectedEpoch = ascii.epoch
+    let expectedGenesis = genesis
+    let candidates: (UInt32) -> [(genesisHex: String, key: Data)] = { epoch in
+      epoch == expectedEpoch ? [(expectedGenesis, key)] : []
+    }
+
+    let directInfo: [AnyHashable: Any] = [
+      "lodySealed": b64,
+      "recipientUserId": recipient,
+      "eventId": eventId,
+    ]
+    XCTAssertEqual(SealedPush.payload(from: directInfo)?["lodySealed"] as? String, b64)
+    XCTAssertEqual(
+      SealedPush.resolve(userInfo: directInfo, showContent: true, candidatesForEpoch: candidates),
+      .init(title: ascii.title, body: ascii.body)
+    )
+
+    let oneSignalInfo: [AnyHashable: Any] = [
+      "aps": ["alert": ["title": "New message", "body": "Open Lody"]],
+      "custom": [
+        "i": "onesignal-msg-1",
+        "a": [
+          "lodySealed": b64,
+          "recipientUserId": recipient,
+          "eventId": eventId,
+          "route": "/w/ws-1/s/sess-1",
+        ],
+      ],
+    ]
+    XCTAssertEqual(SealedPush.payload(from: oneSignalInfo)?["lodySealed"] as? String, b64)
+    XCTAssertEqual(
+      SealedPush.resolve(userInfo: oneSignalInfo, showContent: true, candidatesForEpoch: candidates),
+      .init(title: ascii.title, body: ascii.body)
+    )
+    XCTAssertNil(SealedPush.resolve(userInfo: oneSignalInfo, showContent: false, candidatesForEpoch: candidates))
+  }
 }

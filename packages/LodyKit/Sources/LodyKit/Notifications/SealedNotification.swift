@@ -229,13 +229,30 @@ enum SealedNotificationPreference {
 
 /// What the extension should display for one push.
 enum SealedPush {
+  static func payload(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any]? {
+    if userInfo["lodySealed"] != nil {
+      return userInfo
+    }
+    if let custom = userInfo["custom"] as? [AnyHashable: Any],
+       let additional = custom["a"] as? [AnyHashable: Any],
+       additional["lodySealed"] != nil {
+      return additional
+    }
+    return nil
+  }
+
   /// The decrypted text, or nil to keep the relay's generic fallback unchanged.
-  static func resolve(userInfo: [AnyHashable: Any], showContent: Bool = SealedNotificationPreference.showContent) -> SealedNotification.Content? {
-    guard showContent, let sealed = userInfo["lodySealed"] as? String,
-      let recipient = userInfo["recipientUserId"] as? String, let eventId = userInfo["eventId"] as? String,
+  static func resolve(
+    userInfo: [AnyHashable: Any],
+    showContent: Bool = SealedNotificationPreference.showContent,
+    candidatesForEpoch: (UInt32) -> [(genesisHex: String, key: Data)] = SealedNotificationKeys.candidates
+  ) -> SealedNotification.Content? {
+    guard showContent, let payload = payload(from: userInfo),
+      let sealed = payload["lodySealed"] as? String,
+      let recipient = payload["recipientUserId"] as? String, let eventId = payload["eventId"] as? String,
       let frame = base64URLDecode(sealed), let epoch = SealedNotification.epoch(of: frame)
     else { return nil }
-    for candidate in SealedNotificationKeys.candidates(epoch: epoch) {
+    for candidate in candidatesForEpoch(epoch) {
       if let content = SealedNotification.open(
         key: candidate.key, genesisHex: candidate.genesisHex, frame: frame, recipientUserId: recipient, eventId: eventId)
       { return content }

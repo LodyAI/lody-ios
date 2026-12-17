@@ -299,6 +299,55 @@ final class KeychainKekCustodyTests: XCTestCase {
     XCTAssertNotNil(try backend.read(service: custody.service, account: legacy))
   }
 
+  func testInstallationIdPermissionDeniedMapsToLockedBeforeFirstUnlock() throws {
+    let dir = makeTempDirectory()
+    let installURL = dir.appendingPathComponent("installation_id")
+    let backend = MemoryKekBackend()
+    let custody = KeychainKekCustody(
+      service: "ai.lody.test.bfu-file",
+      installationIdURL: installURL,
+      backend: backend
+    )
+    let installId = try custody.ensureKek(accountId: "user-bfu-file", namespace: "ws-1", keyId: "e2ee-dek-v1")
+    let wrapped = try custody.wrap(
+      accountId: "user-bfu-file", namespace: "ws-1", keyId: "e2ee-dek-v1",
+      aad: Data("aad".utf8), plaintext: Data("seed".utf8)
+    )
+    custody.clearMemoryCache()
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: installURL.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: installURL.path) }
+
+    XCTAssertThrowsError(try custody.ensureKek(accountId: "user-bfu-file", namespace: "ws-1", keyId: "e2ee-dek-v1")) { error in
+      XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .lockedBeforeFirstUnlock)
+    }
+    XCTAssertEqual(try custody.status(accountId: "user-bfu-file", namespace: "ws-1", keyId: "e2ee-dek-v1"), .lockedBeforeFirstUnlock)
+    XCTAssertThrowsError(try custody.wrap(
+      accountId: "user-bfu-file", namespace: "ws-1", keyId: "e2ee-dek-v1",
+      aad: Data("aad".utf8), plaintext: Data("seed".utf8)
+    )) { error in
+      XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .lockedBeforeFirstUnlock)
+    }
+    XCTAssertThrowsError(try custody.unwrap(
+      accountId: "user-bfu-file", namespace: "ws-1", keyId: "e2ee-dek-v1",
+      aad: Data("aad".utf8), wrapped: wrapped
+    )) { error in
+      XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .lockedBeforeFirstUnlock)
+    }
+    XCTAssertEqual(backend.deleteCallCount, 0)
+
+    let bridge = HostKekCustodyBridge(accountId: "user-bfu-file", custody: custody)
+    XCTAssertThrowsError(try bridge.wrapKek(namespace: "ws-1", keyId: "e2ee-dek-v1", plaintextKek: Data(repeating: 7, count: 32))) { error in
+      XCTAssertEqual(
+        error as? MobileClientError,
+        .failed(code: "e2ee_custody_locked_before_first_unlock", message: "e2ee_custody_locked_before_first_unlock")
+      )
+    }
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: installURL.path)
+    XCTAssertEqual(try custody.status(accountId: "user-bfu-file", namespace: "ws-1", keyId: "e2ee-dek-v1"), .present(installationId: installId))
+  }
+
   private func seedLegacySlot(_ custody: KeychainKekCustody, _ backend: MemoryKekBackend, _ id: String) throws -> String {
     let digest = SHA256.hash(data: Data(id.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     let account = "kek:\(digest)"

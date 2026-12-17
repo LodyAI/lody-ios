@@ -103,8 +103,9 @@ final class S5OnboardingTests: XCTestCase {
       try EncryptedMachinePairing.pollRequest(id: "one", reply: .init(status: status, offerId: "one"))
     }
     XCTAssertEqual(try poll("registered")?.status, .registered)
+    XCTAssertEqual(try poll("approved")?.status, .registered)
     XCTAssertNil(try poll("expired"))
-    for status in ["mac_mismatch", "claim_secret_lost", "approved", "unknown"] {
+    for status in ["mac_mismatch", "claim_secret_lost", "unknown"] {
       XCTAssertThrowsError(try poll(status), status) { XCTAssertTrue($0 is MachinePairingService.PollRejected) }
     }
   }
