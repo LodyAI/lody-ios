@@ -41,65 +41,93 @@ function sessionPresent(flock: Flock, room: string) {
     .some((row) => row.value !== undefined);
 }
 
-function sessionIdFromRoom(room: string) {
-  if (!room.startsWith('session-') || room.startsWith('session-comment-'))
-    return undefined;
-  return room.slice('session-'.length);
-}
-
 function childTab(fields: Record<string, unknown>) {
   return (
     typeof fields.parentSessionId === 'string' && fields.parentSessionId !== ''
   );
 }
 
-function lifecycleSessionIds(flock: Flock, sessionId: string) {
-  const activeRooms = new Set<string>();
-  for (const row of flock.scan({
-    start: { kind: 'inclusive', key: ['e', 'session-'] },
-    end: { kind: 'exclusive', key: ['e', 'session.'] },
-    includeRaw: false,
-  })) {
-    const room = row.key[1];
-    if (row.key.length !== 2 || row.value !== true || typeof room !== 'string')
-      continue;
-    if (sessionIdFromRoom(room)) activeRooms.add(room);
-  }
-  const fieldsByRoom = new Map<string, Record<string, unknown>>();
-  for (const row of flock.scan({
-    start: { kind: 'inclusive', key: ['m', 'session-'] },
-    end: { kind: 'exclusive', key: ['m', 'session.'] },
-    includeRaw: false,
-  })) {
-    const room = row.key[1];
-    if (typeof room !== 'string' || !activeRooms.has(room)) continue;
-    let fields = fieldsByRoom.get(room);
-    if (!fields) {
-      fields = Object.create(null) as Record<string, unknown>;
-      fieldsByRoom.set(room, fields);
-    }
-    if (row.key.length === 2) {
-      Object.assign(fields, object(row.value));
-    } else if (row.key.length === 3 && typeof row.key[2] === 'string') {
-      if (row.value === undefined) delete fields[row.key[2]];
-      else fields[row.key[2]] = row.value;
-    }
-  }
+function sessionIdFromRoom(room: string) {
+  if (!room.startsWith('session-') || room.startsWith('session-comment-'))
+    return undefined;
+  return room.slice('session-'.length);
+}
+
+export type LifecycleSessionInfo = {
+  id: string;
+  parentSessionId?: string;
+  openedBySessionId?: string;
+  openedByRootSessionId?: string;
+};
+
+export type ArchiveSessionOptions = {
+  beforeArchive?: (roostSessionIds: string[]) => Promise<void>;
+  onMetaCommitted?: (sessionIds: readonly string[]) => void;
+  sessions?: readonly LifecycleSessionInfo[];
+};
+
+function lifecycleSessionIds(
+  flock: Flock,
+  sessionId: string,
+  sessions?: readonly LifecycleSessionInfo[],
+) {
   const childrenByOwner = new Map<string, string[]>();
-  for (const room of activeRooms) {
-    const id = sessionIdFromRoom(room);
-    if (!id) continue;
-    const fields = fieldsByRoom.get(room);
-    if (!fields) continue;
-    for (const owner of [
-      fields.parentSessionId,
-      fields.openedBySessionId,
-      fields.openedByRootSessionId,
-    ]) {
-      if (typeof owner !== 'string' || !owner || owner === id) continue;
-      const list = childrenByOwner.get(owner);
-      if (list) list.push(id);
-      else childrenByOwner.set(owner, [id]);
+  const addChild = (owner: unknown, id: string) => {
+    if (typeof owner !== 'string' || !owner || owner === id) return;
+    const list = childrenByOwner.get(owner);
+    if (list) list.push(id);
+    else childrenByOwner.set(owner, [id]);
+  };
+  if (sessions) {
+    for (const session of sessions) {
+      addChild(session.parentSessionId, session.id);
+      addChild(session.openedBySessionId, session.id);
+      addChild(session.openedByRootSessionId, session.id);
+    }
+  } else {
+    const activeRooms = new Set<string>();
+    for (const row of flock.scan({
+      start: { kind: 'inclusive', key: ['e', 'session-'] },
+      end: { kind: 'exclusive', key: ['e', 'session.'] },
+      includeRaw: false,
+    })) {
+      const room = row.key[1];
+      if (
+        row.key.length !== 2 ||
+        row.value !== true ||
+        typeof room !== 'string'
+      )
+        continue;
+      if (sessionIdFromRoom(room)) activeRooms.add(room);
+    }
+    const fieldsByRoom = new Map<string, Record<string, unknown>>();
+    for (const row of flock.scan({
+      start: { kind: 'inclusive', key: ['m', 'session-'] },
+      end: { kind: 'exclusive', key: ['m', 'session.'] },
+      includeRaw: false,
+    })) {
+      const room = row.key[1];
+      if (typeof room !== 'string' || !activeRooms.has(room)) continue;
+      let fields = fieldsByRoom.get(room);
+      if (!fields) {
+        fields = Object.create(null) as Record<string, unknown>;
+        fieldsByRoom.set(room, fields);
+      }
+      if (row.key.length === 2) {
+        Object.assign(fields, object(row.value));
+      } else if (row.key.length === 3 && typeof row.key[2] === 'string') {
+        if (row.value === undefined) delete fields[row.key[2]];
+        else fields[row.key[2]] = row.value;
+      }
+    }
+    for (const room of activeRooms) {
+      const id = sessionIdFromRoom(room);
+      if (!id) continue;
+      const fields = fieldsByRoom.get(room);
+      if (!fields) continue;
+      addChild(fields.parentSessionId, id);
+      addChild(fields.openedBySessionId, id);
+      addChild(fields.openedByRootSessionId, id);
     }
   }
   const result: string[] = [];
@@ -297,13 +325,14 @@ export async function archiveSession(
   meta: { flock: Flock; client: StreamsClient },
   machines: Map<string, Flock>,
   getGrant: Grant,
-  beforeArchive?: (roostSessionIds: string[]) => Promise<void>,
-) {
+  options?: ArchiveSessionOptions,
+): Promise<string[]> {
   if (typeof args.sessionId !== 'string' || typeof args.archived !== 'boolean')
     throw new Error('invalid_session');
+  const { beforeArchive, onMetaCommitted, sessions } = options ?? {};
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
-  const ids = lifecycleSessionIds(meta.flock, args.sessionId);
+  const ids = lifecycleSessionIds(meta.flock, args.sessionId, sessions);
   if (args.archived && beforeArchive) {
     const roostIds = ids.filter(
       (id) => docFields(meta.flock, `session-${id}`).historyBackend === 'roost',
@@ -335,6 +364,7 @@ export async function archiveSession(
         staged.set(['m', sessionRoom, 'status'], { type: 'idle' });
     }
   });
+  onMetaCommitted?.(ids);
   // Mirrors desktop: the session flag is the archive; the machine cleanup
   // command is best effort so an offline or unsynced machine cannot block it.
   const queued = new Map<string, string[]>();
@@ -412,12 +442,13 @@ export async function setTabClosed(
 export async function setCollaborationStopped(
   args: { sessionId: string; stopped: boolean },
   meta: { flock: Flock; client: StreamsClient },
-) {
+  sessions?: readonly LifecycleSessionInfo[],
+): Promise<string[]> {
   if (!args.sessionId || typeof args.stopped !== 'boolean')
     throw new Error('invalid_session');
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
-  const ids = lifecycleSessionIds(meta.flock, args.sessionId);
+  const ids = lifecycleSessionIds(meta.flock, args.sessionId, sessions);
   const machines = new Set<string>();
   for (const id of ids) {
     const machineId = String(

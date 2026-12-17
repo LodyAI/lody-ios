@@ -12,6 +12,7 @@ async function runtimeFixture({
   serverOffset,
   workspaceMissing = false,
   failAppend = () => false,
+  beforeAppend = undefined,
   serverTime = () => Date.now() + serverOffset,
 }) {
   const now = Date.now();
@@ -94,6 +95,7 @@ async function runtimeFixture({
       const update = JSON.parse(
         new TextDecoder().decode(part.body.subarray(4)),
       );
+      if (beforeAppend) await beforeAppend(this.stream, update);
       if (failAppend(this.stream, update))
         return { ok: false, result: { code: 'network_error' } };
       if (!snapshots[this.stream] && !created.includes(this.stream))
@@ -654,6 +656,188 @@ test(
         'Synced workspaceReplica serves agentRoles list without re-bootstrapping',
       );
     } finally {
+      await runtime.call('setActive', { active: false });
+      runtime.dispose();
+    }
+  },
+);
+
+function withholdThrottledPublish(t) {
+  const frozenNow = Date.now();
+  t.mock.method(Date, 'now', () => frozenNow);
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (typeof ms === 'number' && ms >= 50) return { __held: true };
+    return origSetTimeout(fn, ms, ...args);
+  };
+  globalThis.clearTimeout = (handle) => {
+    if (handle && typeof handle === 'object' && handle.__held) return;
+    return origClearTimeout(handle);
+  };
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+}
+
+test(
+  'statusViewCommand publishes immediately inside the steady-state throttle window for session and section commands',
+  { timeout: 30_000 },
+  async (t) => {
+    const runtime = await runtimeFixture({ signal: t.signal, serverOffset: 0 });
+    try {
+      await runtime.call('hello', { protocol: 1, gen: 1 });
+      await runtime.call('start', {
+        workspaceId: 'w1',
+        userId: 'u1',
+        active: true,
+      });
+      await runtime.catalog((c) => c.statusView?.sectionsLoaded);
+      await runtime.waitForPoller('w1:mf:m1');
+      withholdThrottledPublish(t);
+
+      const sessionRes = await runtime.call('statusViewCommand', {
+        workspaceId: 'w1',
+        scope: 'team',
+        command: { type: 'settle', sessionId: 'other', includeOpened: false },
+      });
+      assert.deepEqual(sessionRes.payload, { writes: 1 });
+      assert.equal(
+        runtime.catalogs
+          .at(-1)
+          ?.statusView.team.settled.some((r) => r.id === 'other'),
+        true,
+      );
+
+      const sectionRes = await runtime.call('statusViewCommand', {
+        workspaceId: 'w1',
+        scope: 'team',
+        command: { type: 'createSection', sectionId: 's2', name: 'Two' },
+      });
+      assert.deepEqual(sectionRes.payload, { writes: 1 });
+      assert.equal(
+        runtime.catalogs.at(-1)?.pinSections.some((s) => s.id === 's2'),
+        true,
+      );
+    } finally {
+      await runtime.call('setActive', { active: false });
+      runtime.dispose();
+    }
+  },
+);
+
+test(
+  'archiveSession publishes archived catalog immediately before machine Flock append resolves inside throttle window',
+  { timeout: 30_000 },
+  async (t) => {
+    const machineStarted = Promise.withResolvers();
+    const machineGate = Promise.withResolvers();
+    const runtime = await runtimeFixture({
+      signal: t.signal,
+      serverOffset: 0,
+      beforeAppend: async (stream) => {
+        if (stream === 'w1:mf:m1') {
+          machineStarted.resolve();
+          await machineGate.promise;
+        }
+      },
+    });
+    try {
+      await runtime.call('hello', { protocol: 1, gen: 1 });
+      await runtime.call('start', {
+        workspaceId: 'w1',
+        userId: 'u1',
+        active: true,
+      });
+      await runtime.catalog((c) => c.statusView?.sectionsLoaded);
+      await runtime.waitForPoller('w1:mf:m1');
+      withholdThrottledPublish(t);
+
+      const archiveCall = runtime.call('archiveSession', {
+        workspaceId: 'w1',
+        sessionId: 'recent',
+        archived: true,
+      });
+      await machineStarted.promise;
+      assert.equal(
+        runtime.catalogs.at(-1)?.sessions.find((s) => s.id === 'recent')
+          ?.archived,
+        true,
+      );
+      machineGate.resolve();
+      const reply = await archiveCall;
+      assert.equal(reply.kind, 'result');
+      assert.equal(
+        runtime.appends.some((a) => a.stream === 'w1:mf:m1'),
+        true,
+      );
+    } finally {
+      machineGate.resolve();
+      await runtime.call('setActive', { active: false });
+      runtime.dispose();
+    }
+  },
+);
+
+test(
+  'statusViewCommand serializes concurrent commands so rapid pin then settle ends unpinned and settled',
+  { timeout: 30_000 },
+  async (t) => {
+    const firstWriteStarted = Promise.withResolvers();
+    const firstWriteGate = Promise.withResolvers();
+    let metaAppendCount = 0;
+    const runtime = await runtimeFixture({
+      signal: t.signal,
+      serverOffset: 0,
+      beforeAppend: async (stream) => {
+        if (stream === 'w1:meta' && ++metaAppendCount === 1) {
+          firstWriteStarted.resolve();
+          await firstWriteGate.promise;
+        }
+      },
+    });
+    try {
+      await runtime.call('hello', { protocol: 1, gen: 1 });
+      await runtime.call('start', {
+        workspaceId: 'w1',
+        userId: 'u1',
+        active: true,
+      });
+      await runtime.catalog((c) => c.statusView?.sectionsLoaded);
+      await runtime.waitForPoller('w1:mf:m1');
+
+      const pinCall = runtime.call('statusViewCommand', {
+        workspaceId: 'w1',
+        scope: 'team',
+        command: { type: 'setPinned', sessionId: 'other', pinned: true },
+      });
+      await firstWriteStarted.promise;
+
+      const settleCall = runtime.call('statusViewCommand', {
+        workspaceId: 'w1',
+        scope: 'team',
+        command: { type: 'settle', sessionId: 'other', includeOpened: false },
+      });
+
+      firstWriteGate.resolve();
+      const [pinReply, settleReply] = await Promise.all([pinCall, settleCall]);
+      assert.deepEqual(pinReply.payload, { writes: 1 });
+      assert.deepEqual(settleReply.payload, { writes: 1 });
+
+      const finalCatalog = await runtime.catalog((c) =>
+        c.statusView?.team.settled.some((r) => r.id === 'other'),
+      );
+      const other = finalCatalog.sessions.find((s) => s.id === 'other');
+      assert.equal(other?.pinned, false);
+      assert.equal(
+        finalCatalog.statusView.team.pinned.some((g) =>
+          g.rows.some((r) => r.id === 'other'),
+        ),
+        false,
+      );
+    } finally {
+      firstWriteGate.resolve();
       await runtime.call('setActive', { active: false });
       runtime.dispose();
     }

@@ -8,15 +8,17 @@ final class InboxController: UIViewController {
   private let chrome = InboxChrome()
   private lazy var actions = SessionActions(source: source)
   private lazy var status = StatusViewActions(source: source)
+  private(set) lazy var holds = HomeHoldStore(
+    source: source,
+    performStatus: { [weak self] command in await self?.status.perform(command) },
+    onChange: { [weak self] in self?.render() }
+  )
   private var query = ""
   /// Settled shows every conversation; not persisted, so it opens folded.
   private var settledExpanded = false
-  /// A dropped row's order, held until the catalog reads the move back.
-  /// Dropped orders, oldest first, each held until the catalog reads its move back.
-  private var holds: [(key: String, generation: Int, value: StatusViewHold)] = []
-  private var holdGeneration = 0
-  /// The layout the list shows (hold applied); drag, drop and accessibility moves resolve against it.
+  /// The layout the list shows (holds applied); drag, drop and accessibility moves resolve against it.
   private var shownLayout: StatusViewLayout?
+  var onRender: (@MainActor () -> Void)?
   /// Re-renders Later countdowns each minute while any are listed.
   private var countdownTimer: Timer?
   private struct SearchKey: Equatable {
@@ -115,7 +117,12 @@ final class InboxController: UIViewController {
     list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     list.accessibilityIdentifier = "ipad-inbox-list"
     list.forwarded = { [weak self] name, body in self?.event(name, body) }
-    status.runMove = { [weak self] command in self?.runMove(command) }
+    status.holds = holds
+    actions.runArchive = { [weak self] id, archived in self?.holds.archive(id, archived: archived) }
+    actions.archivedState = { [weak self] id in
+      guard let self else { return nil }
+      return self.holds.archived(of: id, in: self.source.state.key)
+    }
     list.shareOnboarding = { [weak self] items, source in
       let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
       sheet.popoverPresentationController?.sourceView = source
@@ -316,7 +323,21 @@ final class InboxController: UIViewController {
     }
     let archived = HomeArchive.shown
     list.chats.archivedStyle = archived
+    if let view = state.catalog.statusView {
+      // `nowMs` belongs with the instant the catalog arrived, not with this render.
+      StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: view.receivedAt ?? LodyRelativeTime.now())
+    }
+    let publishedLayout = state.catalog.statusView?.layout(
+      team: HomeScope.stored == .team,
+      readOnly: StatusViewActions.readOnly(state)
+    )
     var catalog = state.catalog.viewed(views, seenFailures: seenFailures)
+    let layout = holds.project(
+      catalog: &catalog,
+      publishedLayout: publishedLayout,
+      workspaceKey: state.key,
+      scope: HomeScope.stored
+    )
     // The Archived switch narrows every view, search included, to archived chats.
     if archived { catalog.sessions = catalog.sessions.filter(\.archived) }
     let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(catalog.sessions.map { session in
@@ -324,12 +345,12 @@ final class InboxController: UIViewController {
     }, uniquingKeysWith: { _, new in new }) : [:]
     list.chats.owners = owners
     list.chats.pinsGroupLabels = term.isEmpty
-    let layout = statusLayout(state)
     shownLayout = term.isEmpty && !archived ? layout : nil
     list.chats.status = shownLayout == nil ? nil : statusHooks
     scheduleCountdown(shownLayout)
     guard term.isEmpty else {
       renderSearch(term, state: state, catalog: catalog, archived: archived)
+      onRender?()
       return
     }
     searchTask?.cancel()
@@ -337,6 +358,7 @@ final class InboxController: UIViewController {
     requested = nil
     if archived {
       setSections(InboxSections.archived(catalog, owner: HomeScope.stored == .mine ? state.userId : nil), for: state)
+      onRender?()
       return
     }
     // Every size class groups by the view menu's choice (time / project / status).
@@ -347,6 +369,7 @@ final class InboxController: UIViewController {
       now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now,
       projects: list.chats.projectGroups
     ), for: state)
+    onRender?()
   }
 
   private func setSections(_ sections: [LodyListSection], for state: SessionListState) {
@@ -354,21 +377,6 @@ final class InboxController: UIViewController {
   }
 
   // MARK: Status view
-
-  /// The runtime layout for the current scope, with a held drop applied until it reads back.
-  private func statusLayout(_ state: SessionListState) -> StatusViewLayout? {
-    if let view = state.catalog.statusView {
-      // `nowMs` belongs with the instant the catalog arrived, not with this render.
-      StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: view.receivedAt ?? LodyRelativeTime.now())
-    }
-    guard let published = state.catalog.statusView?.layout(team: HomeScope.stored == .team, readOnly: StatusViewActions.readOnly(state)) else {
-      holds = []
-      return nil
-    }
-    let key = state.key + HomeScope.stored.rawValue
-    holds.removeAll { $0.key != key || $0.value.released(by: published) }
-    return StatusViewHold.apply(holds.map(\.value), to: published)
-  }
 
   /// Outside the Status grouping only the Pinned area is on screen, so only its rows (and the rows
   /// they carry) move there.
@@ -400,55 +408,8 @@ final class InboxController: UIViewController {
       guard let self, self.movable(id) else { return nil }
       return self.shownLayout.flatMap { StatusViewPlanning.step(id, up: up, in: $0) }
     },
-    perform: { [weak self] command in self?.runMove(command) }
+    perform: { [weak self] command in self?.holds.run(command) }
   )
-
-  /// Drops, Move to section, Move to top and accessibility moves: the list shows the new order at
-  /// once and keeps it until the catalog reads the write back (or the write fails).
-  private func runMove(_ command: StatusViewCommand) {
-    let state = source.state
-    guard let base = state.catalog.statusView?.layout(team: HomeScope.stored == .team, readOnly: StatusViewActions.readOnly(state)),
-      var value = StatusViewHold(command, base: base)
-    else {
-      status.run(command)
-      return
-    }
-    // Dropped where it already was: nothing to write, but the list must settle again.
-    guard !value.landed(in: base) else {
-      render()
-      return
-    }
-    holdGeneration += 1
-    let generation = holdGeneration
-    // A newer move of the same row replaces its older hold; other rows keep theirs.
-    let key = state.key + HomeScope.stored.rawValue
-    holds.removeAll { $0.key != key || $0.value.sessionId == value.sessionId }
-    for index in holds.indices {
-      value.concurrentMoves.insert(holds[index].value.sessionId)
-      holds[index].value.concurrentMoves.insert(value.sessionId)
-    }
-    holds.append((key, generation, value))
-    render()
-    Task { [weak self] in
-      guard let self else { return }
-      let writes = await self.status.perform(command)
-      guard let index = self.holds.firstIndex(where: { $0.generation == generation }) else { return }
-      // 0 writes: the planner refused the move or it changed nothing, so no read-back will come.
-      if let writes, writes > 0 { self.holds[index].value.acknowledged = true } else { self.holds[index].value.failed = true }
-      // The planner refused the drop (a failed write already warned): say so, as desktop does.
-      if writes == 0 {
-        LodyToastOverlay.shared.show(message: String(localized: "home.status.toast.refused", bundle: .lody), kind: .neutral)
-      }
-      self.render()
-      guard (writes ?? 0) > 0 else { return }
-      // An accepted write that never moves the published row (another device won the race) must not
-      // pin the local order forever.
-      try? await Task.sleep(for: .seconds(5))
-      guard let late = self.holds.firstIndex(where: { $0.generation == generation }) else { return }
-      self.holds[late].value.failed = true
-      self.render()
-    }
-  }
 
   private func scheduleCountdown(_ layout: StatusViewLayout?) {
     let needed = HomeGrouping.stored == .status && !(layout?.later.isEmpty ?? true)

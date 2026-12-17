@@ -9,6 +9,7 @@ import type { FileContext } from '../files';
 import type { E2eeSessionController } from '../e2ee-session.ts';
 import type { ExecutionIntentInput } from '../e2ee-transport.ts';
 import { sessionFileRootMounts } from '../../protocol/session-file-roots.ts';
+import { projectRows } from '../../protocol/catalog.ts';
 
 export type RuntimeGrant = Grant & {
   /** Scoped Streams bucket id (`'lody'` for plaintext, `LORO_STREAMS_E2EE_CONTENT_BUCKET_ID` for `.e2ee`). */
@@ -272,5 +273,27 @@ export function syncWorkspaceReplica(
   if (live && live.synced && !live.missing && live.flock !== written) {
     if (delta) live.flock.importJson(delta);
     else live.flock.merge(written);
+  }
+}
+
+export function flushCatalogPublish(ctx: RuntimeContext): void {
+  (ctx.flushPublish ?? ctx.publish)();
+}
+
+export function projectMetaReplica(
+  ctx: RuntimeContext,
+  replica: MetaReplica,
+  rooms?: readonly string[],
+): void {
+  if (ctx.state.metaReplica !== replica) return;
+  if (rooms?.length && ctx.projectMetaRooms) {
+    ctx.projectMetaRooms(replica.flock, rooms);
+  } else if (ctx.projectMeta) {
+    ctx.projectMeta(replica.flock);
+  } else {
+    ctx.state.catalogs.set(
+      'meta',
+      projectRows(replica.flock.scan({ includeRaw: false }), 'meta'),
+    );
   }
 }

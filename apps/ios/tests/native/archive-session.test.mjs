@@ -3,13 +3,18 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 
+const root = new URL('../../../../', import.meta.url).pathname;
 const bundle = await build({
-  entryPoints: [
-    new URL(
-      '../../../../packages/cloud-runtime/src/runtime/archive-session.ts',
-      import.meta.url,
-    ).pathname,
-  ],
+  absWorkingDir: root,
+  stdin: {
+    contents: `
+      export * from './packages/cloud-runtime/src/runtime/archive-session.ts';
+      export { projectRows } from './packages/cloud-runtime/src/protocol/catalog.ts';
+      export { registerSessions } from './packages/cloud-runtime/src/runtime/handlers/sessions.ts';
+    `,
+    resolveDir: root,
+    loader: 'ts',
+  },
   bundle: true,
   format: 'esm',
   platform: 'browser',
@@ -18,6 +23,18 @@ const bundle = await build({
     {
       name: 'streams',
       setup(b) {
+        b.onResolve({ filter: /^loro-crdt$/ }, () =>
+          b.resolve('loro-crdt/base64', {
+            resolveDir: root,
+            kind: 'import-statement',
+          }),
+        );
+        b.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>
+          b.resolve('@loro-dev/flock-wasm/base64', {
+            resolveDir: root,
+            kind: 'import-statement',
+          }),
+        );
         b.onResolve({ filter: /^@loro-dev\/streams-client$/ }, () => ({
           path: 'mock',
           namespace: 'test',
@@ -40,6 +57,8 @@ const {
   setSessionOwner,
   setCollaborationStopped,
   unlinkPullRequest,
+  projectRows,
+  registerSessions,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
 );
@@ -664,4 +683,233 @@ test('setCollaborationStopped atomically updates a session tree and fails closed
     /collaboration_control_unsupported/,
   );
   assert.equal(appends, 1);
+});
+
+test('archiveSession invokes onMetaCommitted immediately after meta commit before machine Flock RTT and preserves traversal across archived nodes', async () => {
+  const meta = new Flock('archive-immediate-meta');
+  const machine = new Flock('archive-immediate-machine');
+  for (const [id, fields] of [
+    ['root', { id: 'root', machineId: 'm1', isArchived: false }],
+    [
+      'archivedMid',
+      {
+        id: 'archivedMid',
+        machineId: 'm1',
+        openedBySessionId: 'root',
+        isArchived: true,
+      },
+    ],
+    [
+      'openGrandchild',
+      {
+        id: 'openGrandchild',
+        machineId: 'm1',
+        openedBySessionId: 'archivedMid',
+        isArchived: false,
+      },
+    ],
+    ['unrelated', { id: 'unrelated', machineId: 'm1', isArchived: false }],
+  ]) {
+    meta.set(['e', `session-${id}`], true);
+    meta.set(['m', `session-${id}`], fields);
+  }
+  meta.commit();
+
+  const machineStarted = Promise.withResolvers();
+  const machineGate = Promise.withResolvers();
+  let started = false;
+  let committedIds = null;
+  globalThis.__archiveClient = class {
+    async append() {
+      started = true;
+      machineStarted.resolve();
+      await machineGate.promise;
+      return { ok: true, result: {} };
+    }
+  };
+  const replica = {
+    flock: meta,
+    client: {
+      async append() {
+        return { ok: true, result: {} };
+      },
+    },
+  };
+  const grant = async () => ({ token: 't', gatewayBaseUrl: 'https://x' });
+
+  const catalogSessions = projectRows(
+    meta.scan({ includeRaw: false }),
+    'meta',
+  ).sessions;
+
+  const pending = archiveSession(
+    { workspaceId: 'w1', sessionId: 'root', archived: true },
+    replica,
+    new Map([['m1', machine]]),
+    grant,
+    {
+      sessions: catalogSessions,
+      onMetaCommitted: (ids) => {
+        assert.equal(started, false);
+        committedIds = [...ids];
+      },
+    },
+  );
+  await machineStarted.promise;
+  assert.deepEqual(committedIds, ['root', 'archivedMid', 'openGrandchild']);
+  assert.equal(meta.get(['m', 'session-root', 'isArchived']), true);
+  assert.equal(meta.get(['m', 'session-archivedMid', 'isArchived']), true);
+  assert.equal(meta.get(['m', 'session-openGrandchild', 'isArchived']), true);
+  assert.equal(meta.get(['m', 'session-unrelated']).isArchived, false);
+  assert.equal(meta.get(['m', 'session-unrelated', 'isArchived']), undefined);
+
+  machineGate.resolve();
+  const returned = await pending;
+  assert.deepEqual(returned, ['root', 'archivedMid', 'openGrandchild']);
+});
+
+test('archiveSession scan-based traversal matches across archived intermediates and rechecks targets after beforeArchive', async () => {
+  const meta = new Flock('archive-before-recheck');
+  meta.set(['e', 'session-root'], true);
+  meta.set(['m', 'session-root'], {
+    id: 'root',
+    machineId: 'm1',
+    historyBackend: 'roost',
+  });
+  meta.set(['e', 'session-mid'], true);
+  meta.set(['m', 'session-mid'], {
+    id: 'mid',
+    machineId: 'm1',
+    openedBySessionId: 'root',
+    isArchived: true,
+  });
+  meta.set(['e', 'session-leaf'], true);
+  meta.set(['m', 'session-leaf'], {
+    id: 'leaf',
+    machineId: 'm1',
+    openedBySessionId: 'mid',
+    isArchived: false,
+  });
+  meta.commit();
+
+  const replica = {
+    flock: meta,
+    client: {
+      async append() {
+        return { ok: true, result: {} };
+      },
+    },
+  };
+  await assert.rejects(
+    archiveSession(
+      { workspaceId: 'w1', sessionId: 'root', archived: true },
+      replica,
+      new Map(),
+      async () => ({ token: 't', gatewayBaseUrl: 'https://x' }),
+      {
+        beforeArchive: async (roostIds) => {
+          assert.deepEqual(roostIds, ['root']);
+          meta.set(['e', 'session-late'], true);
+          meta.set(['m', 'session-late'], {
+            id: 'late',
+            machineId: 'm1',
+            openedBySessionId: 'root',
+          });
+          meta.commit();
+        },
+      },
+    ),
+    /session_archive_targets_changed/,
+  );
+  assert.equal(meta.get(['m', 'session-leaf', 'isArchived']), undefined);
+});
+
+test('freshMetaSessions publishes consumed catalog updates even when archiveSession fails', async () => {
+  const meta = new Flock('fresh-meta-publish');
+  meta.set(['e', 'session-target'], true);
+  meta.set(['m', 'session-target'], {
+    id: 'target',
+    machineId: 'm1',
+    userId: 'u1',
+  });
+  meta.set(['e', 'session-other'], true);
+  meta.set(['m', 'session-other'], {
+    id: 'other',
+    machineId: 'm1',
+    userId: 'u1',
+    lastReadAt: 100,
+  });
+  meta.commit();
+
+  const initialCatalog = projectRows(meta.scan({ includeRaw: false }), 'meta');
+  const handlers = new Map();
+  let publishCount = 0;
+  const state = {
+    workspace: 'w1',
+    userId: 'u1',
+    workspaceReadOnly: false,
+    nativeRepoStorage: false,
+    metaReplica: {
+      flock: meta,
+      client: {
+        async append() {
+          throw new Error('offline');
+        },
+      },
+    },
+    presence: { byMachine: new Map(), online: new Set() },
+    knownProjects: [],
+    machineReplicas: new Map(),
+    catalogs: new Map([['meta', initialCatalog]]),
+    unhealthy: new Set(),
+    workspaceReplica: undefined,
+    pinSections: { sections: [], loaded: false },
+  };
+  registerSessions({
+    channel: {
+      handle(name, fn) {
+        handlers.set(name, fn);
+      },
+      emit() {},
+    },
+    state,
+    getGrant: async () => ({ token: 't', gatewayBaseUrl: 'https://x' }),
+    broker: async () => ({}),
+    publish() {
+      publishCount += 1;
+    },
+    projectMetaRooms(flock) {
+      // Simulate consuming pending dirty rooms on `other` into a new catalog.
+      flock.set(['m', 'session-other', 'lastReadAt'], 250);
+      state.catalogs.set(
+        'meta',
+        projectRows(flock.scan({ includeRaw: false }), 'meta'),
+      );
+    },
+    publishSubscriptions() {},
+    emitSession() {},
+    markDispatch: async () => {},
+    statusSources: () => undefined,
+    discardReplica() {},
+    observeMeta: () => () => {},
+    refreshWorkspace() {},
+    watch() {},
+    startPresence() {},
+    stopPresence() {},
+  });
+
+  await assert.rejects(
+    handlers.get('archiveSession')({
+      workspaceId: 'w1',
+      sessionId: 'target',
+      archived: true,
+    }),
+    /offline/,
+  );
+  assert.equal(publishCount, 1);
+  assert.equal(
+    state.catalogs.get('meta').sessions.find((s) => s.id === 'other')
+      ?.lastReadAt,
+    250,
+  );
 });

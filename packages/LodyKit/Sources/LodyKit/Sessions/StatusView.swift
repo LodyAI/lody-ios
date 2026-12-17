@@ -121,16 +121,55 @@ struct StatusViewLayout: Equatable, Sendable {
       return row
     }
     var result = self
-    result.pinned = pinned.map { section in
-      var section = section
-      section.rows = section.rows.map(strip)
-      return section
-    }
-    result.focus = focus.map(strip)
-    result.later = later.map(strip)
-    result.settled = settled.map(strip)
+    result.mutateRowLists { $0 = $0.map(strip) }
     result.canManageSections = false
     return result
+  }
+
+  mutating func mutateRowLists(_ body: (inout [StatusViewRow]) -> Void) {
+    body(&focus)
+    body(&later)
+    body(&settled)
+    for index in pinned.indices { body(&pinned[index].rows) }
+  }
+
+  fileprivate mutating func extractRow(id: String) -> StatusViewRow? {
+    var found: StatusViewRow?
+    mutateRowLists { rows in
+      var next: [StatusViewRow] = []
+      next.reserveCapacity(rows.count)
+      for var row in rows {
+        if row.id == id {
+          found = row
+          continue
+        }
+        if let childIndex = row.children.firstIndex(where: { $0.id == id }) {
+          found = row.children.remove(at: childIndex)
+        }
+        next.append(row)
+      }
+      rows = next
+    }
+    return found
+  }
+
+  fileprivate mutating func insertRow(
+    _ row: StatusViewRow, in area: StatusViewArea, beforeId: String?, atTop: Bool = false
+  ) {
+    var rows = self.rows(in: area)
+    let position = atTop ? 0 : (beforeId.flatMap { before in rows.firstIndex { $0.id == before } } ?? rows.count)
+    rows.insert(row, at: position)
+    switch area {
+    case .focus:
+      focus = rows
+    case .pinned(let id):
+      if let section = pinned.firstIndex(where: { $0.sectionId == id }) {
+        pinned[section].rows = rows
+      } else {
+        // The default section is omitted from the layout while it is empty.
+        pinned.insert(StatusViewPinnedSection(sectionId: id, name: nil, rows: rows), at: id == nil ? 0 : pinned.count)
+      }
+    }
   }
 
   func rows(in area: StatusViewArea) -> [StatusViewRow] {
@@ -271,6 +310,13 @@ struct StatusViewPinSection: Decodable, Equatable, Sendable {
 enum StatusViewArea: Hashable, Sendable {
   case focus
   case pinned(String?)
+
+  var tier: StatusViewRow.Tier {
+    switch self {
+    case .focus: .focus
+    case .pinned: .pinned
+    }
+  }
 }
 
 /// The runtime's command union; encodes to the note's JSON shape.
@@ -467,96 +513,378 @@ enum StatusViewPlanning {
   }
 }
 
-/// A dropped order held on screen until the catalog reads the write back. Applying it moves the
-/// dropped family into its target area in front of `beforeId`; it never reorders anything else.
+/// An optimistic Status view change held on screen until the catalog reads the write back (or the
+/// write fails). Applying a move places the row before `beforeId`; status and pin commands place
+/// the affected row(s) in their target tier without reclassifying anything else.
 struct StatusViewHold: Equatable, Sendable {
+  enum Kind: Equatable, Sendable {
+    case move(area: StatusViewArea, beforeId: String?)
+    case settle(ids: [String])
+    case snooze(until: Double, ids: [String])
+    case moveToFocus(ids: [String])
+    case setPinned(pinned: Bool)
+  }
+
   var sessionId: String
-  var area: StatusViewArea
-  var beforeId: String?
-  /// The published layout when the row was dropped.
+  var kind: Kind
+  /// The published layout when the command ran.
   var base: StatusViewLayout
-  /// The runtime accepted the write.
-  var acknowledged = false
-  var failed = false
   /// Other local moves in flight can change a neighbour without moving this row.
   var concurrentMoves: Set<String> = []
 
-  init?(_ command: StatusViewCommand, base: StatusViewLayout) {
-    guard case let .move(id, area, before) = command else { return nil }
-    sessionId = id
-    self.area = area
-    beforeId = before
+  init?(_ command: StatusViewCommand, base: StatusViewLayout, openedIds: [String] = []) {
+    switch command {
+    case let .move(id, area, before):
+      sessionId = id
+      kind = .move(area: area, beforeId: before)
+    case let .settle(id, includeOpened):
+      guard let row = base.index[id] else { return nil }
+      sessionId = id
+      kind = .settle(ids: Self.targetIds(root: row, openedIds: openedIds, includeOpened: includeOpened))
+    case let .snooze(id, until, includeOpened):
+      guard let row = base.index[id] else { return nil }
+      sessionId = id
+      kind = .snooze(until: until, ids: Self.targetIds(root: row, openedIds: openedIds, includeOpened: includeOpened))
+    case let .moveToFocus(id, includeOpened):
+      guard let row = base.index[id] else { return nil }
+      sessionId = id
+      kind = .moveToFocus(ids: Self.targetIds(root: row, openedIds: openedIds, includeOpened: includeOpened))
+    case let .setPinned(id, pinned):
+      guard base.index[id] != nil else { return nil }
+      sessionId = id
+      kind = .setPinned(pinned: pinned)
+    case .createSection, .renameSection, .deleteSection, .moveSection:
+      return nil
+    }
     self.base = base
   }
 
-  /// Whether `layout`, the one now published, replaces the held order: the write failed, the row
-  /// already shows where it was dropped, or the write was accepted and the published layout moved
-  /// this row. Unrelated catalog updates that arrive before the write reads back leave the row where
-  /// it was in `base`, so they keep the hold instead of flashing the old order.
-  func released(by layout: StatusViewLayout) -> Bool {
-    failed || landed(in: layout) || (acknowledged && placement(in: layout) != placement(in: base))
+  private static func targetIds(root: StatusViewRow, openedIds: [String], includeOpened: Bool) -> [String] {
+    guard includeOpened else { return [root.id] }
+    let extras = openedIds.isEmpty ? root.children.flatMap(\.family).map(\.id) : openedIds
+    var seen: Set = [root.id]
+    var result = [root.id]
+    for id in extras where seen.insert(id).inserted {
+      result.append(id)
+    }
+    return result
   }
 
-  /// Where the row renders: its area or tier and the row after it.
+  /// Whether `layout`, the one now published, replaces the held state: the target state already
+  /// landed, or the write was accepted and the published layout moved this row away from `base`.
+  func released(by layout: StatusViewLayout, catalog: SessionCatalog? = nil, acknowledged: Bool = false) -> Bool {
+    landed(in: layout, catalog: catalog) || (acknowledged && placement(in: layout) != placement(in: base))
+  }
+
+  /// Where the row renders: its area/tier and the row after it (or its parent and tier when nested).
   private func placement(in layout: StatusViewLayout) -> String {
-    for (name, rows) in [("focus", layout.focus), ("later", layout.later), ("settled", layout.settled)]
-      + layout.pinned.map({ ("pinned:" + ($0.sectionId ?? ""), $0.rows) }) {
+    let containers: [(String, [StatusViewRow])] = [("focus", layout.focus), ("later", layout.later), ("settled", layout.settled)]
+      + layout.pinned.map { ("pinned:" + ($0.sectionId ?? ""), $0.rows) }
+    for (name, rows) in containers {
       if let position = rows.firstIndex(where: { $0.id == sessionId }) {
         let next = rows[(position + 1)...].first { !concurrentMoves.contains($0.id) }
         return name + ">" + (next?.id ?? "")
+      }
+      if let parent = rows.first(where: { $0.children.contains { $0.id == sessionId } }),
+         let child = parent.children.first(where: { $0.id == sessionId }) {
+        return name + ":child:" + parent.id + ":" + child.tier.rawValue
       }
     }
     return ""
   }
 
-  /// Several holds apply in order, so a second quick move never drops the first one's order.
+  /// Several holds apply in order, so a second quick command never drops the first one's change.
   static func apply(_ holds: [StatusViewHold], to layout: StatusViewLayout) -> StatusViewLayout {
     holds.reduce(layout) { $1.apply(to: $0) }
   }
 
-  /// The published layout already shows the row where it was dropped.
-  func landed(in layout: StatusViewLayout) -> Bool {
-    let ids = layout.rows(in: area).map(\.id)
-    guard let position = ids.firstIndex(of: sessionId) else { return false }
-    let next = position + 1 < ids.count ? ids[position + 1] : nil
-    return next == beforeId
+  /// Overlays optimistic pin changes onto `catalog` so row flags match the held layout before read-back.
+  static func apply(_ holds: [StatusViewHold], to catalog: inout SessionCatalog) {
+    for hold in holds { hold.apply(to: &catalog) }
+  }
+
+  var pinnedOverrides: (ids: [String], pinned: Bool)? {
+    switch kind {
+    case .move(let area, _):
+      ([sessionId], area.tier == .pinned)
+    case .settle(let ids):
+      (ids, false)
+    case .setPinned(let pinned):
+      ([sessionId], pinned)
+    case .snooze, .moveToFocus:
+      nil
+    }
+  }
+
+  /// The optimistic `pinned` flag this hold imposes on `id`, or nil when unchanged.
+  func pinnedOverride(for id: String) -> Bool? {
+    guard let (ids, pinned) = pinnedOverrides, ids.contains(id) else { return nil }
+    return pinned
+  }
+
+  func apply(to catalog: inout SessionCatalog) {
+    guard let (ids, pinned) = pinnedOverrides else { return }
+    let targets = Set(ids)
+    for index in catalog.sessions.indices where targets.contains(catalog.sessions[index].id) {
+      catalog.sessions[index].pinned = pinned
+    }
+  }
+
+  /// The published layout already reflects this hold's target state.
+  func landed(in layout: StatusViewLayout, catalog: SessionCatalog? = nil) -> Bool {
+    switch kind {
+    case let .move(area, beforeId):
+      let ids = layout.rows(in: area).map(\.id)
+      guard let position = ids.firstIndex(of: sessionId) else { return false }
+      let next = position + 1 < ids.count ? ids[position + 1] : nil
+      return next == beforeId
+    case let .settle(ids):
+      return Self.targetsLanded(ids, in: layout) { $0.tier == .settled }
+    case let .snooze(until, ids):
+      return Self.targetsLanded(ids, in: layout) { row in
+        guard row.tier == .later else { return false }
+        if let rowUntil = row.snoozedUntil { return abs(rowUntil - until) < 1 }
+        return true
+      }
+    case let .moveToFocus(ids):
+      return Self.targetsLanded(ids, in: layout) { $0.tier == .focus && !$0.woken }
+    case let .setPinned(pinned):
+      let isPinnedRoot = layout.pinned.contains { $0.rows.contains { $0.id == sessionId } }
+      if let session = catalog?.session(sessionId) {
+        return session.pinned == pinned && (pinned || !isPinnedRoot)
+      }
+      return pinned ? isPinnedRoot : (!isPinnedRoot && layout.index[sessionId] != nil)
+    }
+  }
+
+  private static func targetsLanded(
+    _ ids: [String], in layout: StatusViewLayout, matching: (StatusViewRow) -> Bool
+  ) -> Bool {
+    guard let primary = ids.first, let root = layout.index[primary], matching(root) else { return false }
+    return ids.dropFirst().allSatisfy { id in
+      guard let row = layout.index[id] else { return true }
+      return matching(row)
+    }
   }
 
   func apply(to layout: StatusViewLayout) -> StatusViewLayout {
+    switch kind {
+    case let .move(area, beforeId):
+      return applyPlacement(area: area, beforeId: beforeId, atTop: false, to: layout)
+    case let .settle(ids):
+      return applyStatus(ids: ids, to: layout)
+    case let .snooze(_, ids):
+      return applyStatus(ids: ids, to: layout)
+    case let .moveToFocus(ids):
+      return applyStatus(ids: ids, to: layout)
+    case let .setPinned(pinned):
+      return applyPlacement(area: pinned ? .pinned(nil) : .focus, beforeId: nil, atTop: true, to: layout)
+    }
+  }
+
+  private func applyPlacement(
+    area: StatusViewArea, beforeId: String?, atTop: Bool, to layout: StatusViewLayout
+  ) -> StatusViewLayout {
     // A nested row moves on its own (desktop): it leaves its opener's children for the target area.
-    guard let row = layout.index[sessionId] else { return layout }
     var result = layout
-    func remove(_ rows: inout [StatusViewRow]) {
-      rows.removeAll { $0.id == sessionId }
-      for index in rows.indices { remove(&rows[index].children) }
+    guard let extracted = result.extractRow(id: sessionId) else { return layout }
+    let moved = Self.retier(extracted, to: area.tier)
+    result.insertRow(moved, in: area, beforeId: beforeId, atTop: atTop)
+    return result
+  }
+
+  private func applyStatus(ids: [String], to layout: StatusViewLayout) -> StatusViewLayout {
+    let targetSet = Set(ids)
+    guard !targetSet.isEmpty, layout.index[sessionId] != nil else { return layout }
+    var result = layout
+    var extracted: [String: StatusViewRow] = [:]
+
+    func extract(from rows: inout [StatusViewRow]) {
+      var next: [StatusViewRow] = []
+      next.reserveCapacity(rows.count)
+      for var row in rows {
+        if targetSet.contains(row.id) {
+          var keptChildren: [StatusViewRow] = []
+          var promoted: [StatusViewRow] = []
+          for child in row.children {
+            if targetSet.contains(child.id) {
+              keptChildren.append(child)
+            } else {
+              promoted.append(child)
+            }
+          }
+          row.children = keptChildren
+          extracted[row.id] = row
+          next.append(contentsOf: promoted)
+        } else {
+          var keptChildren: [StatusViewRow] = []
+          for child in row.children {
+            if targetSet.contains(child.id) {
+              extracted[child.id] = child
+            } else {
+              keptChildren.append(child)
+            }
+          }
+          row.children = keptChildren
+          next.append(row)
+        }
+      }
+      rows = next
     }
-    remove(&result.focus)
-    remove(&result.later)
-    remove(&result.settled)
-    for index in result.pinned.indices { remove(&result.pinned[index].rows) }
-    var moved = row
-    var rows = result.rows(in: area)
-    switch area {
-    case .focus:
-      moved.tier = .focus
-      moved.snoozedUntil = nil
-    case .pinned:
-      moved.tier = .pinned
-    }
-    let position = beforeId.flatMap { before in rows.firstIndex { $0.id == before } } ?? rows.count
-    rows.insert(moved, at: position)
-    switch area {
-    case .focus:
-      result.focus = rows
-    case .pinned(let id):
-      if let section = result.pinned.firstIndex(where: { $0.sectionId == id }) {
-        result.pinned[section].rows = rows
-      } else {
-        // The default section is omitted from the layout while it is empty.
-        result.pinned.insert(StatusViewPinnedSection(sectionId: id, name: nil, rows: rows), at: id == nil ? 0 : result.pinned.count)
+
+    result.mutateRowLists { extract(from: &$0) }
+
+    guard let rawRoot = extracted[sessionId] else { return layout }
+    var movedRoot = transformed(rawRoot)
+    var movedChildren: [StatusViewRow] = []
+    var seen: Set = [sessionId]
+    for source in rawRoot.children + ids.dropFirst().compactMap({ extracted[$0] }) {
+      for member in source.family where seen.insert(member.id).inserted {
+        var flat = transformed(member)
+        flat.children = []
+        movedChildren.append(flat)
       }
     }
+    movedRoot.children = movedChildren
+
+    switch kind {
+    case .settle:
+      result.settled.insert(movedRoot, at: 0)
+    case .snooze(let until, _):
+      let position = result.later.firstIndex { existing in
+        let existingUntil = existing.snoozedUntil ?? .infinity
+        if existingUntil != until { return existingUntil > until }
+        return existing.id > movedRoot.id
+      } ?? result.later.count
+      result.later.insert(movedRoot, at: position)
+    case .moveToFocus:
+      result.focus.insert(movedRoot, at: 0)
+    case .move, .setPinned:
+      break
+    }
     return result
+  }
+
+  private func transformed(_ row: StatusViewRow) -> StatusViewRow {
+    var updated = row
+    switch kind {
+    case .settle:
+      updated.tier = .settled
+      updated.snoozedUntil = nil
+      updated.woken = false
+      updated.idle = false
+    case .snooze(let until, _):
+      updated.tier = .later
+      updated.snoozedUntil = until
+      updated.woken = false
+      updated.idle = false
+    case .moveToFocus:
+      updated.tier = .focus
+      updated.snoozedUntil = nil
+      updated.woken = false
+    case .move, .setPinned:
+      break
+    }
+    return updated
+  }
+
+  private static func retier(_ row: StatusViewRow, to tier: StatusViewRow.Tier) -> StatusViewRow {
+    var row = row
+    row.tier = tier
+    row.snoozedUntil = nil
+    row.woken = false
+    row.children = row.children.map { retier($0, to: tier) }
+    return row
+  }
+}
+
+/// An optimistic Archive / Unarchive write held until the catalog reads back `archived`.
+/// Applies `archived` across `sessionId` and its open tabs / opened tree, and drops
+/// newly archived sessions from the Status view layout until read-back.
+struct ArchiveHold: Equatable, Sendable {
+  var sessionId: String
+  var archived: Bool
+  var ids: Set<String>
+
+  init(sessionId: String, archived: Bool, catalog: SessionCatalog) {
+    self.sessionId = sessionId
+    self.archived = archived
+    var children: [String: [String]] = [:]
+    for session in catalog.sessions {
+      for owner in [session.parentSessionId, session.openedBySessionId, session.openedByRootSessionId] {
+        guard let owner, !owner.isEmpty, owner != session.id else { continue }
+        children[owner, default: []].append(session.id)
+      }
+    }
+    var visited: Set = [sessionId]
+    var queue = [sessionId]
+    while !queue.isEmpty {
+      let current = queue.removeFirst()
+      for child in children[current] ?? [] where visited.insert(child).inserted {
+        queue.append(child)
+      }
+    }
+    ids = visited
+  }
+
+  func released(by catalog: SessionCatalog) -> Bool {
+    guard let session = catalog.session(sessionId) else { return true }
+    return session.archived == archived
+  }
+
+  static func apply(_ holds: [ArchiveHold], to catalog: inout SessionCatalog) {
+    for hold in holds { hold.apply(to: &catalog) }
+  }
+
+  func apply(to catalog: inout SessionCatalog) {
+    for index in catalog.sessions.indices where ids.contains(catalog.sessions[index].id) {
+      catalog.sessions[index].archived = archived
+    }
+  }
+
+  static func apply(_ holds: [ArchiveHold], to layout: StatusViewLayout) -> StatusViewLayout {
+    holds.reduce(layout) { $1.apply(to: $0) }
+  }
+
+  func apply(to layout: StatusViewLayout) -> StatusViewLayout {
+    guard archived else { return layout }
+    var result = layout
+    result.mutateRowLists { rows in
+      var next: [StatusViewRow] = []
+      next.reserveCapacity(rows.count)
+      for row in rows {
+        if ids.contains(row.id) {
+          for child in row.children where !ids.contains(child.id) {
+            next.append(child)
+          }
+        } else {
+          var kept = row
+          kept.children = kept.children.filter { !ids.contains($0.id) }
+          next.append(kept)
+        }
+      }
+      rows = next
+    }
+    return result
+  }
+}
+
+extension SessionCatalog {
+  /// Active (not archived) conversations below `id` by the runtime's parent rule (the planner's
+  /// opened tree), Tabs excluded. A runtime older than `parents` falls back to direct openers.
+  func activeOpenedDescendants(of id: String) -> [String] {
+    if let view = statusView, view.parents != nil {
+      return view.descendants(of: id).filter { childId in
+        guard let session = session(childId) else { return false }
+        return !session.archived && !SessionRows.isTab(session)
+      }
+    }
+    return sessions.compactMap { session in
+      guard !session.archived, !SessionRows.isTab(session), session.id != id,
+        session.openedBySessionId == id || session.openedByRootSessionId == id
+      else { return nil }
+      return session.id
+    }
   }
 }
 
