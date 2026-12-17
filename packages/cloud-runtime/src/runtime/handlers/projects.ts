@@ -291,7 +291,10 @@ export function registerProjects(ctx: RuntimeContext) {
             signal,
           );
           if (machineReplicas.get(machineId) === flock) {
-            state.catalogs.set(machineId, projectRows(flock.scan(), machineId));
+            state.catalogs.set(
+              machineId,
+              projectRows(flock.scan({ includeRaw: false }), machineId),
+            );
             ctx.publish();
           }
           const { alreadyRegistered, ...project } = registered;
@@ -335,12 +338,18 @@ export function registerProjects(ctx: RuntimeContext) {
       grant: scopedWorkspaceGrant(ctx, args.workspaceId, args.userId),
       checkScope,
       onStreamDiscovered: () => ctx.refreshWorkspace(),
-      onWorkspaceWritten: (written, created) => {
+      onWorkspaceWritten: (written, created, delta) => {
         const live = state.workspaceReplica;
         if (created || live?.missing) {
           ctx.refreshWorkspace();
-        } else if (live && live.synced && !live.missing) {
-          live.flock.importFile(written.exportFile());
+        } else if (
+          live &&
+          live.synced &&
+          !live.missing &&
+          live.flock !== written
+        ) {
+          if (delta) live.flock.importJson(delta);
+          else live.flock.merge(written);
         }
         channel.emit('mcpCatalogChanged', {});
       },

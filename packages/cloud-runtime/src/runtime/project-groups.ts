@@ -7,7 +7,12 @@ import {
 type Grant = Parameters<typeof openSettings>[1];
 
 export type WorkspaceProjectsReplica = {
-  flock: { scan(): Iterable<{ key: unknown[]; value?: unknown }> };
+  flock: {
+    scan(options?: {
+      prefix?: (string | number)[];
+      includeRaw?: boolean;
+    }): Iterable<{ key: unknown[]; value?: unknown }>;
+  };
   missing?: boolean;
   synced?: boolean;
 };
@@ -22,7 +27,9 @@ export async function readWorkspaceProjects(
   const synced = workspaceReplica?.();
   if (synced?.synced) {
     if (synced.missing) return [];
-    return listWorkspaceProjects([...synced.flock.scan()]);
+    return listWorkspaceProjects([
+      ...synced.flock.scan({ prefix: ['project'], includeRaw: false }),
+    ]);
   }
   try {
     const { flock } = await openSettings(
@@ -31,11 +38,16 @@ export async function readWorkspaceProjects(
       signal,
       { cached: true },
     );
-    return listWorkspaceProjects(flock.scan());
+    return listWorkspaceProjects(
+      flock.scan({ prefix: ['project'], includeRaw: false }),
+    );
   } catch (error) {
     if (error instanceof Error && error.message === 'not_found') return [];
     if (synced?.missing) return [];
-    if (synced) return listWorkspaceProjects([...synced.flock.scan()]);
+    if (synced)
+      return listWorkspaceProjects([
+        ...synced.flock.scan({ prefix: ['project'], includeRaw: false }),
+      ]);
     throw error;
   }
 }

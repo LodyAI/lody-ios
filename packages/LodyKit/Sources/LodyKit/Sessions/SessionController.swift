@@ -132,6 +132,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   /// Latched once before `markViewed()` clears unread state so unread openings anchor to the last user bubble.
   private var capturedEntryUnread = false
   private var sentSeenFailures: [String: String] = [:]
+  var lastCreationRuntimeLive = false
   private struct OperationMapsCacheKey: Equatable {
     let scope: String
     let revision: Int

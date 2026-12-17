@@ -48,6 +48,7 @@ public final class LodyApplication {
   private var pendingEncryptionLink: EncryptionLink?
   private weak var encryptionPage: LodyPageController?
   private var linkTimeoutTask: Task<Void, Never>?
+  private var lastRuntimeLive = false
   private let shares = NativeShareCoordinator()
 
   private func configureCacheVault() {
@@ -118,12 +119,16 @@ public final class LodyApplication {
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
-      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
-      let live = note.userInfo?["state"] as? String == "live"
-      guard optionsChanged || live else { return }
+      let info = note.userInfo
+      guard info?["session"] == nil && info?["sessionId"] == nil else { return }
+      let optionsChanged = info?["creationOptionsChanged"] as? Bool == true
+      let live = info?["state"] as? String == "live"
       MainActor.assumeIsolated {
-        guard !LodyUIVerify.enabled else { return }
-        self?.shares.refreshSnapshot()
+        guard let self else { return }
+        let becameLive = live && !self.lastRuntimeLive
+        self.lastRuntimeLive = live
+        guard optionsChanged || becameLive, !LodyUIVerify.enabled else { return }
+        self.shares.refreshSnapshot()
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyRolesChanged, object: nil, queue: .main) { [weak self] _ in

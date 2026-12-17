@@ -236,7 +236,7 @@ export function registerSchedules(ctx: RuntimeContext) {
     const roomId = `session-${sessionId}`;
     return sessionActionMeta(
       meta.get(['m', roomId]),
-      meta.scan({ prefix: ['m', roomId] }),
+      meta.scan({ prefix: ['m', roomId], includeRaw: false }),
       meta.get(['e', roomId]),
     );
   };

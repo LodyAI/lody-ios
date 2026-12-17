@@ -1,4 +1,4 @@
-import type { Flock } from '@loro-dev/flock-wasm/base64';
+import type { ExportBundle, Flock } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
 import type { Catalog, Project } from '../../models/catalog.ts';
 import type { MachinePresence } from '../../models/machines.ts';
@@ -262,13 +262,15 @@ export function syncWorkspaceReplica(
   ctx: RuntimeContext,
   written: Flock,
   created: boolean,
+  delta?: ExportBundle,
 ): void {
   const live = ctx.state.workspaceReplica;
   if (created || live?.missing) {
     ctx.refreshWorkspace();
     return;
   }
-  if (live && live.synced && !live.missing) {
-    live.flock.importFile(written.exportFile());
+  if (live && live.synced && !live.missing && live.flock !== written) {
+    if (delta) live.flock.importJson(delta);
+    else live.flock.merge(written);
   }
 }

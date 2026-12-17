@@ -346,10 +346,10 @@ export function registerSettings(ctx: RuntimeContext) {
       check();
       if (!live || state.machineReplicas.get(args.machineId) !== live)
         throw new Error('provider_quota_sync_unknown');
-      live.importFile(fresh.flock.exportFile());
+      if (live !== fresh.flock) live.merge(fresh.flock);
       state.catalogs.set(
         args.machineId,
-        projectRows(live.scan(), args.machineId),
+        projectRows(live.scan({ includeRaw: false }), args.machineId),
       );
       ctx.publish();
     }
@@ -429,8 +429,8 @@ export function registerSettings(ctx: RuntimeContext) {
         workspaceReplica: () => state.workspaceReplica,
         presence: state.presence,
         onStreamDiscovered: () => ctx.refreshWorkspace(),
-        onWritten: (written, created) =>
-          syncWorkspaceReplica(ctx, written, created),
+        onWritten: (written, created, delta) =>
+          syncWorkspaceReplica(ctx, written, created, delta),
       },
     );
   });

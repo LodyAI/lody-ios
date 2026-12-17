@@ -60,7 +60,11 @@ export function gitHostMachines(
 ): GitHostMachine[] {
   const online = new Set(onlineMachineIds);
   const machines: GitHostMachine[] = [];
-  for (const row of meta.scan({ includeRaw: false })) {
+  for (const row of meta.scan({
+    start: { kind: 'inclusive', key: ['e', 'machine-'] },
+    end: { kind: 'exclusive', key: ['e', 'machine.'] },
+    includeRaw: false,
+  })) {
     const room = text(row.key[1]);
     if (row.key[0] !== 'e' || row.key.length !== 2 || row.value !== true)
       continue;

@@ -1,4 +1,4 @@
-import type { Flock } from '@loro-dev/flock-wasm/base64';
+import type { ExportBundle, Flock } from '@loro-dev/flock-wasm/base64';
 import type { AgentRoleItem } from '../../models/agent-roles.ts';
 import {
   readRole,
@@ -189,8 +189,8 @@ export function registerProposals(ctx: RuntimeContext) {
     const signal = AbortSignal.timeout(35000);
     const machines = healthyMachines();
     const syncWorkspace = {
-      onWritten: (written: Flock, created: boolean) =>
-        syncWorkspaceReplica(ctx, written, created),
+      onWritten: (written: Flock, created: boolean, delta?: ExportBundle) =>
+        syncWorkspaceReplica(ctx, written, created, delta),
     };
     const list = await roleSettings(
       { workspaceId, action: 'list' },
@@ -278,7 +278,7 @@ export function registerProposals(ctx: RuntimeContext) {
     const room = `session-${sessionId}`;
     const session = sessionActionMeta(
       meta.get(['m', room]),
-      meta.scan({ prefix: ['m', room] }),
+      meta.scan({ prefix: ['m', room], includeRaw: false }),
       meta.get(['e', room]),
     );
     if (!session) throw new Error('proposal_unavailable');

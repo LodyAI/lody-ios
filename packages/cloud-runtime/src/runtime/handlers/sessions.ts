@@ -396,7 +396,7 @@ export function registerSessions(
       const room = `session-${sessionId}`;
       const meta = sessionActionMeta(
         replica.flock.get(['m', room]),
-        replica.flock.scan({ prefix: ['m', room] }),
+        replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
         replica.flock.get(['e', room]),
       );
       if (
@@ -592,7 +592,10 @@ export function registerSessions(
       const room = `session-${id}`;
       if (replica.flock.get(['e', room]) === false) return undefined;
       const base = replica.flock.get(['m', room]);
-      const rows = replica.flock.scan({ prefix: ['m', room] });
+      const rows = replica.flock.scan({
+        prefix: ['m', room],
+        includeRaw: false,
+      });
       if (!base && !rows.length) return undefined;
       const value = {
         ...(base && typeof base === 'object' && !Array.isArray(base)
@@ -908,37 +911,51 @@ export function registerSessions(
     const replica = metaWrite(args, true);
     const sessionIds = await deleteSession(args, replica);
     if (state.metaReplica === replica) releaseDeletedSessions(sessionIds);
-    republish(replica);
+    republish(
+      replica,
+      sessionIds.map((id) => `session-${id}`),
+    );
     return { sessionIds };
   });
   channel.handle('archiveSession', async (args) => {
     const replica = metaWrite(args);
-    await archiveSession(args, replica, state.machineReplicas, getGrant);
-    republish(replica);
+    const affectedIds = await archiveSession(
+      args,
+      replica,
+      state.machineReplicas,
+      getGrant,
+    );
+    republish(
+      replica,
+      affectedIds.map((id) => `session-${id}`),
+    );
     return {};
   });
   channel.handle('setTabClosed', async (args) => {
     const replica = metaWrite(args);
     await setTabClosed(args, replica);
-    republish(replica);
+    republish(replica, [`session-${args.sessionId}`]);
     return {};
   });
   channel.handle('setCollaborationStopped', async (args) => {
     const replica = metaWrite(args);
-    await setCollaborationStopped(args, replica);
-    republish(replica);
+    const affectedIds = await setCollaborationStopped(args, replica);
+    republish(
+      replica,
+      affectedIds.map((id) => `session-${id}`),
+    );
     return {};
   });
   channel.handle('unlinkPullRequest', async (args) => {
     const replica = metaWrite(args);
     await unlinkPullRequest(args, replica);
-    republish(replica);
+    republish(replica, [`session-${args.sessionId}`]);
     return {};
   });
   channel.handle('pinSession', async (args) => {
     const replica = metaWrite(args);
     await pinSession(args, replica);
-    republish(replica);
+    republish(replica, [`session-${args.sessionId}`]);
     return {};
   });
   channel.handle('markSessionRead', async (args) => {
@@ -951,7 +968,7 @@ export function registerSessions(
       ) {
         ctx.publish();
       } else {
-        republish(replica);
+        republish(replica, [`session-${args.sessionId}`]);
       }
     }
     return {};
@@ -959,13 +976,13 @@ export function registerSessions(
   channel.handle('markSessionUnread', async (args) => {
     const replica = metaWrite(args);
     await markSessionUnread(args, replica);
-    republish(replica);
+    republish(replica, [`session-${args.sessionId}`]);
     return {};
   });
   channel.handle('renameSession', async (args) => {
     const replica = metaWrite(args);
     await renameSession(args, replica);
-    republish(replica);
+    republish(replica, [`session-${args.sessionId}`]);
     return {};
   });
   channel.handle('generateSessionTitle', async (args) => {
@@ -1032,14 +1049,14 @@ export function registerSessions(
   channel.handle('setSessionOwner', async (args) => {
     const replica = metaWrite(args);
     await setSessionOwner(args, replica);
-    republish(replica);
+    republish(replica, [`session-${args.sessionId}`]);
     return {};
   });
   /** Metadata may be one legacy object or per-field rows; see `sessionActionMeta`. */
   function metaOf(flock: MetaReplica['flock'], room: string) {
     return sessionActionMeta(
       flock.get(['m', room]),
-      flock.scan({ prefix: ['m', room] }),
+      flock.scan({ prefix: ['m', room], includeRaw: false }),
       flock.get(['e', room]),
     );
   }
@@ -1208,7 +1225,7 @@ export function registerSessions(
     const flock = state.metaReplica.flock;
     const meta = sessionActionMeta(
       flock.get(['m', room]),
-      flock.scan({ prefix: ['m', room] }),
+      flock.scan({ prefix: ['m', room], includeRaw: false }),
       flock.get(['e', room]),
     );
     if (!meta) {
@@ -1286,7 +1303,7 @@ export function registerSessions(
     const flock = state.metaReplica.flock;
     const meta = sessionActionMeta(
       flock.get(['m', room]),
-      flock.scan({ prefix: ['m', room] }),
+      flock.scan({ prefix: ['m', room], includeRaw: false }),
       flock.get(['e', room]),
     );
     if (!meta) return { state: 'not_sent', reason: 'session_not_ready' };

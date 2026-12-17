@@ -51,7 +51,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
     if (exists === false) return { exists: false };
     const meta = sessionActionMeta(
       replica.flock.get(['m', roomId]),
-      replica.flock.scan({ prefix: ['m', roomId] }),
+      replica.flock.scan({ prefix: ['m', roomId], includeRaw: false }),
       exists,
     );
     return meta
@@ -120,7 +120,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
       const room = `session-${id}`;
       const meta = sessionActionMeta(
         replica.flock.get(['m', room]),
-        replica.flock.scan({ prefix: ['m', room] }),
+        replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
         replica.flock.get(['e', room]),
       );
       return !meta?.historyBackend || meta.historyBackend === 'loro';

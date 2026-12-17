@@ -43,8 +43,17 @@ export function registerStatusView(ctx: RuntimeContext) {
       // than after the missing-stream retry delay.
       if (created && workspace?.missing === false) ctx.refreshWorkspace();
       // Show the result before the stream reads it back.
-      if (state.metaReplica === meta) {
-        if (ctx.projectMeta) ctx.projectMeta(meta.flock);
+      const sessionRooms = [
+        ...new Set(
+          writes.flatMap((write) =>
+            write.type === 'session' ? [`session-${write.sessionId}`] : [],
+          ),
+        ),
+      ];
+      if (state.metaReplica === meta && sessionRooms.length > 0) {
+        if (ctx.projectMetaRooms)
+          ctx.projectMetaRooms(meta.flock, sessionRooms);
+        else if (ctx.projectMeta) ctx.projectMeta(meta.flock);
         else
           state.catalogs.set(
             'meta',
@@ -54,7 +63,7 @@ export function registerStatusView(ctx: RuntimeContext) {
       if (workspace && state.workspaceReplica === workspace)
         state.pinSections = {
           sections: pinSectionRows(
-            workspace.flock.scan({ prefix: ['pinSection'] }),
+            workspace.flock.scan({ prefix: ['pinSection'], includeRaw: false }),
           ),
           loaded: true,
         };
@@ -81,7 +90,9 @@ export function registerStatusView(ctx: RuntimeContext) {
         parentConversationId,
       );
       if (state.metaReplica === meta) {
-        if (ctx.projectMeta) ctx.projectMeta(meta.flock);
+        if (ctx.projectMetaRooms)
+          ctx.projectMetaRooms(meta.flock, [`session-${sessionId}`]);
+        else if (ctx.projectMeta) ctx.projectMeta(meta.flock);
         else
           state.catalogs.set(
             'meta',

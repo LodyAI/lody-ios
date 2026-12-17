@@ -138,6 +138,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private lazy var projectIndex = InboxProjectIndex(scroll: collection)
   private var applyingSections = false
   private var sectionGeneration = 0
+  private var cachedSectionIds: [String] = []
+  private var cachedLiveSections: Set<String> = []
+  private var cachedSectionIndex: [String: Int] = [:]
   private var detailsObserver: NSObjectProtocol?
   /// Status view hooks; nil leaves rows undraggable and the context menu flat.
   var status: ChatListStatusHooks? {
@@ -353,6 +356,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       if !label.title.isEmpty && groupFolds.isCollapsed(section.id) { continue }
       let children = section.rows.contains { !$0.parent }
       var previous: String?
+      var sectionItems: [Item] = []
+      sectionItems.reserveCapacity(section.rows.count)
       for row in section.rows {
         let item = Item(section: section.id, row: row.id)
         let entry: Entry
@@ -378,7 +383,10 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         guard next[item] == nil else { continue }
         next[item] = entry
         previous = row.id
-        snapshot.appendItems([item], toSection: section.id)
+        sectionItems.append(item)
+      }
+      if !sectionItems.isEmpty {
+        snapshot.appendItems(sectionItems, toSection: section.id)
       }
     }
     let nextMoveDirections = status?.moveDirections() ?? [:]
@@ -417,6 +425,10 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     let current = Set(currentSnapshot.sectionIdentifiers)
     let reloadedHeaders = snapshot.sectionIdentifiers.filter { current.contains($0) && headersChanged.contains($0) }
     if !reloadedHeaders.isEmpty { snapshot.reloadSections(reloadedHeaders) }
+    let nextSectionIds = snapshot.sectionIdentifiers
+    cachedSectionIds = nextSectionIds
+    cachedLiveSections = Set(nextSectionIds)
+    cachedSectionIndex = Dictionary(nextSectionIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
     dataSource.apply(snapshot, animatingDifferences: window != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
       guard let self, self.sectionGeneration == generation else { return }
       self.applyingSections = false
@@ -578,8 +590,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       return
     }
 
-    let snapshot = dataSource.snapshot()
-    let sectionIds = snapshot.sectionIdentifiers
+    let sectionIds = cachedSectionIds
     // Slot in collection content coordinates: [slotTop, slotBottom] = [top - slotHeight, top].
     let slotTop = top - slotHeight
     let slotBottom = top
@@ -590,7 +601,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     var activeId = sectionIds.first ?? ""
     var pushOffset: CGFloat = 0
     var hiddenHeaderCell: ChatSectionHeaderCell?
-    let liveSections = Set(sectionIds)
+    let liveSections = cachedLiveSections
     let sortedHeaders = headers
       .filter { liveSections.contains($0.sectionId) }
       .sorted { $0.frame.minY < $1.frame.minY }
@@ -601,12 +612,12 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         pushOffset = slotBottom - incoming.frame.minY
       }
     } else if let incoming = sortedHeaders.first(where: { $0.frame.minY < slotBottom }) {
-      if let incomingIndex = sectionIds.firstIndex(of: incoming.sectionId), incomingIndex > 0 {
+      if let incomingIndex = cachedSectionIndex[incoming.sectionId], incomingIndex > 0 {
         activeId = sectionIds[incomingIndex - 1]
       }
       pushOffset = slotBottom - incoming.frame.minY
     } else if let nextHeader = sortedHeaders.first {
-      if let nextIndex = sectionIds.firstIndex(of: nextHeader.sectionId), nextIndex > 0 {
+      if let nextIndex = cachedSectionIndex[nextHeader.sectionId], nextIndex > 0 {
         activeId = sectionIds[nextIndex - 1]
       }
     } else if let topItemPath = collection.indexPathsForVisibleItems

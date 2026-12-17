@@ -76,7 +76,9 @@ struct SessionItem: Equatable, Sendable {
   /// The agent config (ACP provider) the session runs; picks its model capability.
   var agentConfigId: String?
   var projectId = ""
-  var createdAt = ""
+  var createdAt = "" {
+    didSet { cachedCreatedAtMs.value = Self.parse(createdAt) }
+  }
   var openedBySessionId: String?
   var openedByRootSessionId: String?
   var childSessionPlacement: String?
@@ -123,15 +125,30 @@ struct SessionItem: Equatable, Sendable {
   var projectRun: SessionProjectRun?
   /// A local creation the catalog has not read back yet (Outbox); the runtime layout cannot list it.
   var pending = false
+  /// Cached parsed epoch-ms for `createdAt`, excluded from `Equatable` so decoded and constructed items match.
+  var cachedCreatedAtMs = IgnoredInEquality<Double?>(nil)
 
-  var activityAt: Double { lastMessageAt ?? SessionItem.parse(createdAt) }
+  struct IgnoredInEquality<Value: Sendable>: Equatable, Sendable {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+    static func == (_: Self, _: Self) -> Bool { true }
+  }
+
+  var activityAt: Double {
+    if let lastMessageAt { return lastMessageAt }
+    if let cached = cachedCreatedAtMs.value { return cached }
+    return createdAt.isEmpty ? .nan : Self.parse(createdAt) ?? .nan
+  }
 
   /// The message time that drives unread (shared `resolveSessionEffectiveUnreadAt`).
   var unreadAt: Double? { unreadQuiet ? nil : unreadMessageAt ?? lastMessageAt }
 
-  private static func parse(_ value: String) -> Double {
-    let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-    guard let date = (try? precise.parse(value)) ?? (try? Date.ISO8601FormatStyle().parse(value)) else { return .nan }
+  private static let isoFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+  private static let isoPlain = Date.ISO8601FormatStyle()
+
+  private static func parse(_ value: String) -> Double? {
+    guard !value.isEmpty else { return nil }
+    guard let date = (try? isoFractional.parse(value)) ?? (try? isoPlain.parse(value)) else { return nil }
     return date.timeIntervalSince1970 * 1000
   }
 }
@@ -198,6 +215,7 @@ extension SessionItem: Decodable {
     agentConfigId = present(value(.agentConfigId))
     projectId = value(.projectId) ?? ""
     createdAt = value(.createdAt) ?? ""
+    cachedCreatedAtMs = IgnoredInEquality(Self.parse(createdAt))
     openedBySessionId = present(value(.openedBySessionId))
     openedByRootSessionId = present(value(.openedByRootSessionId))
     parentSessionId = present(value(.parentSessionId))

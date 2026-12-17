@@ -34,7 +34,7 @@ export async function workspaceRoleMentions(
   if (synced?.synced) {
     if (synced.missing)
       return { items: [], truncated: false, incomplete: false };
-    rows = synced.flock.scan();
+    rows = synced.flock.scan({ prefix: ['agentRole'], includeRaw: false });
   } else {
     try {
       const { flock } = await openSettings(
@@ -43,13 +43,14 @@ export async function workspaceRoleMentions(
         AbortSignal.timeout(30000),
         { cached: true },
       );
-      rows = flock.scan();
+      rows = flock.scan({ prefix: ['agentRole'], includeRaw: false });
     } catch (error) {
       if (error instanceof Error && error.message === 'not_found')
         return { items: [], truncated: false, incomplete: false };
       if (synced?.missing)
         return { items: [], truncated: false, incomplete: false };
-      if (synced) rows = synced.flock.scan();
+      if (synced)
+        rows = synced.flock.scan({ prefix: ['agentRole'], includeRaw: false });
       else throw error;
     }
   }

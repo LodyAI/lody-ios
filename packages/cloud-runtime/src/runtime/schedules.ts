@@ -5,6 +5,7 @@ import { Mirror, schema } from 'loro-mirror';
 import { ContractError } from './channel.ts';
 import { loadUpstreamE2ee } from './e2ee-session.ts';
 import { clientFor, importUpdates, unpack } from './session';
+import { stageFlockAppend, type StagedFlock } from './flock-stage.ts';
 import { openSettings } from './settings';
 import { encodeFrame } from '../frames';
 import {
@@ -211,7 +212,7 @@ export function scheduleStreams(
   const list = async () => {
     const replica = await registry(false);
     return replica
-      ? readScheduleRegistry(replica.flock.scan())
+      ? readScheduleRegistry(replica.flock.scan({ includeRaw: false }))
       : { rows: [], runtimes: [] };
   };
   const openDoc = async (scheduleId: string, create: boolean) => {
@@ -269,16 +270,20 @@ export function scheduleStreams(
   };
   const publishFlock = async (
     replica: { flock: Flock; client: StreamsClient },
-    version: ReturnType<Flock['version']>,
-  ) =>
-    append(
-      replica.client,
-      encodeFrame(
-        new TextEncoder().encode(
-          JSON.stringify(replica.flock.exportJson(version)),
-        ),
-      ),
-    );
+    mutate: (staged: StagedFlock) => void,
+  ) => {
+    try {
+      await stageFlockAppend(replica.flock, replica.client, mutate, {
+        peerKey: registryId,
+        beforeAppend: () => signal.throwIfAborted(),
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw writeError(
+        error instanceof Error ? error.message : 'schedule_write_unknown',
+      );
+    }
+  };
   /** Doc first, then the Registry row: the publication is the execution gate. */
   const write = async (
     document: ScheduleDocument,
@@ -340,9 +345,12 @@ export function scheduleStreams(
       ).success
     )
       throw new Error('schedule_deleted');
-    const version = replica.flock.version();
-    replica.flock.set(scheduleRegistryKeys.schedule(row.scheduleId), row);
-    await publishFlock(replica, version);
+    await publishFlock(replica, (staged) => {
+      staged.set(
+        scheduleRegistryKeys.schedule(row.scheduleId),
+        row as Parameters<Flock['set']>[1],
+      );
+    });
   };
   const authorizeManualRun = async (
     document: ScheduleDocument,
@@ -582,17 +590,19 @@ export function scheduleRepository(streams: ScheduleStreams) {
         throw new Error('schedule_not_owner');
       return;
     }
-    const { rows } = readScheduleRegistry(replica.flock.scan());
+    const { rows } = readScheduleRegistry(
+      replica.flock.scan({ includeRaw: false }),
+    );
     const row = rows.find((entry) => entry.scheduleId === scheduleId);
     if (!row) throw new Error('schedule_not_found');
     // Scheduled messages are deletable without parsing their payload.
     if (row.ownerId !== actorId) throw new Error('schedule_not_owner');
-    const version = replica.flock.version();
-    replica.flock.set(scheduleRegistryKeys.tombstone(scheduleId), {
-      deletedAt: now,
-      actorId,
+    await streams.publishFlock(replica, (staged) => {
+      staged.set(scheduleRegistryKeys.tombstone(scheduleId), {
+        deletedAt: now,
+        actorId,
+      });
     });
-    await streams.publishFlock(replica, version);
   };
 
   const requestRun = async (args: {
@@ -624,9 +634,9 @@ export function scheduleRepository(streams: ScheduleStreams) {
       return;
     }
     await streams.authorizeManualRun(document, args.manualRunId);
-    const version = replica.flock.version();
-    replica.flock.set(key, request);
-    await streams.publishFlock(replica, version);
+    await streams.publishFlock(replica, (staged) => {
+      staged.set(key, request);
+    });
   };
 
   return { save, setEnabled, remove, requestRun, owned };

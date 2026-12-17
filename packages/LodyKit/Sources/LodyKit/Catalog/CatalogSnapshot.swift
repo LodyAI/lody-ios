@@ -102,15 +102,25 @@ final class CatalogPublished: @unchecked Sendable {
   private let lock = NSLock()
   private var state = CatalogSnapshot().json
   private var catalog: @Sendable () -> String = { "null" }
+  private var sessionRaw: (@Sendable (String) -> String?)?
 
   var json: String { lock.withLock { state } }
   var raw: String { lock.withLock { catalog }() }
 
-  func set(_ json: String, catalog: @escaping @Sendable () -> String) -> Bool {
+  func lookupRawSession(_ id: String) -> String?? {
+    lock.withLock { sessionRaw }.map { $0(id) }
+  }
+
+  func set(
+    _ json: String,
+    catalog: @escaping @Sendable () -> String,
+    sessionRaw: (@Sendable (String) -> String?)? = nil
+  ) -> Bool {
     lock.withLock {
       let changed = state != json
       state = json
       self.catalog = catalog
+      self.sessionRaw = sessionRaw
       return changed
     }
   }

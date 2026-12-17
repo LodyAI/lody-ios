@@ -13,7 +13,7 @@
  * - Writes compare `base` against the fresh server row (including target order
  *   and canonical runConfig) and throw `role_conflict` on any divergence.
  */
-import { Flock } from '@loro-dev/flock-wasm/base64';
+import { Flock, type ExportBundle } from '@loro-dev/flock-wasm/base64';
 import type {
   AgentRoleItem,
   AgentRoleRequest,
@@ -36,7 +36,7 @@ import {
   roleTargetsSignature,
   sensitiveRoleOption,
 } from '../protocol/agent-roles';
-import { encodeFrame } from '../frames';
+import { stageFlockAppend } from './flock-stage.ts';
 import type { WorkspaceFlockReplica } from './agent-roles';
 import { creationOptions, machineNameFor } from './create-session';
 import { clientFor } from './session';
@@ -175,8 +175,8 @@ export type RoleWorkspaceOptions = {
   workspaceReplica?: () => WorkspaceFlockReplica | undefined;
   /** Current workspace presence, surfaced as onlineMachineIds when live. */
   presence?: MachinePresence;
-  /** Called after a write lands on the server with the updated Flock and whether it created the stream. */
-  onWritten?: (flock: Flock, created: boolean) => void;
+  /** Called after a write lands on the server with the updated Flock, whether it created the stream, and the confirmed delta. */
+  onWritten?: (flock: Flock, created: boolean, delta?: ExportBundle) => void;
   /** Called when a list read finds a stream the watcher still marks as missing. */
   onStreamDiscovered?: () => void;
 };
@@ -291,7 +291,7 @@ export async function roleSettings(
     )
       throw new Error('role_conflict');
     replica = {
-      flock: new Flock(`lody-ios-roles-${crypto.randomUUID()}`),
+      flock: new Flock('lody-ios-roles-reader'),
       client: await clientFor(stream, grant),
     };
     missing = true;
@@ -329,10 +329,9 @@ export async function roleSettings(
     )
       throw new Error('role_conflict');
   } else if (raw !== undefined) throw new Error('role_conflict');
-  const version = flock.version();
+  let nextRoleValue: Record<string, unknown> | undefined;
   if (request.action === 'delete') {
     if (!base) throw new Error('role_invalid');
-    flock.delete(key);
   } else {
     const fields = request.fields;
     if (
@@ -453,47 +452,49 @@ export async function roleSettings(
       revision: (current?.revision ?? 0) + 1,
       updatedAt: Date.now(),
     });
-    flock.set(key, value as Parameters<Flock['set']>[1]);
+    nextRoleValue = value;
   }
-  flock.commit();
   signal.throwIfAborted();
   checkScope();
-  let saved;
+  let delta: ExportBundle;
   try {
-    if (missing) {
-      const created = await client.create({
-        contentType: 'application/octet-stream',
-      });
-      if (!created.ok)
-        throw new Error(
-          created.result.code === 'forbidden'
-            ? 'role_forbidden'
-            : 'role_write_unknown',
-        );
-      signal.throwIfAborted();
-      checkScope();
-    }
-    saved = await client.append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(
-          new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
-        ),
+    delta = await stageFlockAppend(
+      flock,
+      client,
+      (staged) => {
+        if (request.action === 'delete') staged.delete(key);
+        else staged.set(key, nextRoleValue as Parameters<Flock['set']>[1]);
       },
-    });
+      {
+        peerKey: stream,
+        beforeAppend: async () => {
+          signal.throwIfAborted();
+          checkScope();
+          if (missing) {
+            const created = await client.create({
+              contentType: 'application/octet-stream',
+            });
+            if (!created.ok)
+              throw new Error(
+                created.result.code === 'forbidden'
+                  ? 'role_forbidden'
+                  : 'role_write_unknown',
+              );
+            signal.throwIfAborted();
+            checkScope();
+          }
+        },
+      },
+    );
   } catch (error) {
     if (error instanceof Error && error.message === 'role_forbidden')
       throw error;
+    if (error instanceof Error && error.message === 'forbidden')
+      throw new Error('role_forbidden');
     throw new Error('role_write_unknown');
   }
-  if (!saved.ok)
-    throw new Error(
-      saved.result.code === 'forbidden'
-        ? 'role_forbidden'
-        : 'role_write_unknown',
-    );
   checkScope();
   forgetSettings(stream);
-  options?.onWritten?.(flock, missing);
+  options?.onWritten?.(flock, missing, delta);
   return snapshot();
 }

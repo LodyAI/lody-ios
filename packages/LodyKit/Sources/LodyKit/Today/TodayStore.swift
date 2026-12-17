@@ -816,7 +816,15 @@ final class TodayStore {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           guard let self else { return }
-          self.sessionSnapshot = TodaySessionSnapshot(source: self.source)
+          let state = self.source.state
+          let readOnly = StatusViewActions.readOnly(state)
+          let unchanged = state.catalogRevision != nil
+            && state.catalogRevision == self.sessionSnapshot.revision
+            && state.workspaceId == self.sessionSnapshot.workspaceId
+            && readOnly == self.sessionSnapshot.readOnly
+            && state.pendingSessionIds == self.sessionSnapshot.pendingSessionIds
+          guard !unchanged else { return }
+          self.sessionSnapshot = TodaySessionSnapshot(state: state)
           self.sessionSnapshotVersion += 1
           self.setDates([], for: \.failed)
           self.onChange?(.sessions)

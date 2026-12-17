@@ -152,13 +152,56 @@ export function watchMetaEphemeral(options: {
       let joined = false;
       let disconnectedAt = Date.now();
       let lastEmitAt = 0;
-      const emitSnapshot = () => {
+      let mirror: Record<string, unknown> = Object.create(null);
+      let mirrorInitialized = false;
+      const supportsIncrementalGet = typeof store.get === 'function';
+      const syncFullMirror = () => {
+        mirror = Object.assign(Object.create(null), store.getAllStates());
+        mirrorInitialized = true;
+      };
+      const emitSnapshot = (forceFull = false) => {
         if (stopped || version !== generation || !joined) return;
         const now = Date.now();
         lastEmitAt = now;
-        onSnapshot(store.getAllStates(), now);
+        if (forceFull || !mirrorInitialized || !supportsIncrementalGet) {
+          syncFullMirror();
+        }
+        onSnapshot(mirror, now);
       };
-      const detach = store.subscribe(emitSnapshot);
+      const detach = store.subscribe(
+        (event?: {
+          added?: readonly string[];
+          updated?: readonly string[];
+          removed?: readonly string[];
+        }) => {
+          if (stopped || version !== generation) return;
+          const hasDiff =
+            supportsIncrementalGet &&
+            mirrorInitialized &&
+            event !== undefined &&
+            (Array.isArray(event.added) ||
+              Array.isArray(event.updated) ||
+              Array.isArray(event.removed));
+          if (hasDiff) {
+            for (const key of event.added ?? []) {
+              const value = store.get(key);
+              if (value === undefined) delete mirror[key];
+              else mirror[key] = value;
+            }
+            for (const key of event.updated ?? []) {
+              const value = store.get(key);
+              if (value === undefined) delete mirror[key];
+              else mirror[key] = value;
+            }
+            for (const key of event.removed ?? []) {
+              delete mirror[key];
+            }
+            emitSnapshot(false);
+          } else {
+            emitSnapshot(true);
+          }
+        },
+      );
       const tick = setInterval(() => {
         if (stopped || version !== generation) return;
         if (!joined) {
@@ -171,7 +214,7 @@ export function watchMetaEphemeral(options: {
           policy.refreshIntervalMs !== undefined &&
           Date.now() - lastEmitAt >= policy.refreshIntervalMs
         ) {
-          emitSnapshot();
+          emitSnapshot(false);
         }
       }, WATCHDOG_INTERVAL_MS);
       (tick as { unref?: () => void }).unref?.();
@@ -193,8 +236,9 @@ export function watchMetaEphemeral(options: {
           joined = status === 'joined';
           if (joined) {
             retryAttempt = 0;
-            emitSnapshot();
+            emitSnapshot(true);
           } else {
+            mirrorInitialized = false;
             onDisconnect();
             if (status === 'error' || status === 'disconnected') reconnect();
           }

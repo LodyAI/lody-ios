@@ -34,8 +34,10 @@ import {
   type BillingEntitlement,
 } from './billing';
 import {
+  buildFlockDelta,
+  finishStagedFlockImport,
   nextStagingTimestamp,
-  recordStagedBeforeVersion,
+  recordStagedBeforeGeneration,
   stagingPeerFor,
 } from './flock-stage.ts';
 
@@ -850,7 +852,10 @@ export async function createSession(
   write.set(['e', room], true, now);
   write.set(['m', room], meta, now);
   write.commit();
-  const update = write.exportJson();
+  const update = buildFlockDelta(write, [
+    ['e', room],
+    ['m', room],
+  ]);
   attempted.add(args.sessionId);
   try {
     const result = await replica.client.append({
@@ -860,8 +865,9 @@ export async function createSession(
       },
     });
     if (!result.ok) throw new Error(result.result.code);
-    recordStagedBeforeVersion(replica.flock);
+    const before = recordStagedBeforeGeneration(replica.flock);
     replica.flock.importJson(update);
+    finishStagedFlockImport(replica.flock, before);
     return { state: 'created', session };
   } catch {
     // A lost ACK can still mean durable metadata. Keep the ID; never replay creation.
