@@ -17,6 +17,8 @@ final class WorkspaceModePins: @unchecked Sendable {
   private var encrypted: Set<String> = []
   private var verifiedPlaintext: Set<String> = []
   private var unconfirmed: Set<String> = []
+  private var cachedPins: [String: String]?
+  private var cachedPlaintext: [String: String]?
   init(file: URL, write: @escaping Writer = { data, url in
     try StorageProtection.writeProtected(data, to: url, protectParentDirectory: false)
   }) { self.file = file; self.write = write }
@@ -26,16 +28,28 @@ final class WorkspaceModePins: @unchecked Sendable {
     guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
     return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
   }
+  private func pinsLocked() throws -> [String: String] {
+    if let cachedPins { return cachedPins }
+    let loaded = try load(file)
+    cachedPins = loaded
+    return loaded
+  }
+  private func plaintextCacheLocked() -> [String: String] {
+    if let cachedPlaintext { return cachedPlaintext }
+    let loaded = (try? load(plaintextFile)) ?? [:]
+    cachedPlaintext = loaded
+    return loaded
+  }
   private func current(_ id: String, retained: [String: String]) -> WorkspaceContentMode {
     if encrypted.contains(id) || retained[id].map({ $0 != "plaintext" }) == true { return .e2ee }
     if unconfirmed.contains(id) { return .unknown }
-    if verifiedPlaintext.contains(id) || retained[id] == "plaintext" || (try? load(plaintextFile)[id]) == "plaintext" { return .plaintext }
+    if verifiedPlaintext.contains(id) || retained[id] == "plaintext" || plaintextCacheLocked()[id] == "plaintext" { return .plaintext }
     return .unknown
   }
   func mode(_ id: String) -> WorkspaceContentMode {
     Self.lock.withLock {
       if encrypted.contains(id) { return .e2ee }
-      guard let retained = try? load(file) else { return .unknown }
+      guard let retained = try? pinsLocked() else { return .unknown }
       return current(id, retained: retained)
     }
   }
@@ -69,7 +83,7 @@ final class WorkspaceModePins: @unchecked Sendable {
 
   func genesisHash(_ id: String) -> String? {
     Self.lock.withLock {
-      guard let retained = try? load(file),
+      guard let retained = try? pinsLocked(),
             let raw = retained[id],
             raw.hasPrefix("e2ee:") else { return nil }
       let hash = String(raw.dropFirst("e2ee:".count))
@@ -84,7 +98,18 @@ final class WorkspaceModePins: @unchecked Sendable {
     }
     return try Self.lock.withLock {
       if mode == .e2ee { encrypted.insert(id); verifiedPlaintext.remove(id) }
-      let retained = try load(file)
+      // Low-frequency durable pin writes re-read from disk so a damaged pins file is never overwritten.
+      let retained: [String: String]
+      if mode == .e2ee {
+        do {
+          retained = try load(file)
+        } catch {
+          cachedPins = nil
+          throw error
+        }
+      } else {
+        retained = try pinsLocked()
+      }
       if mode == .e2ee {
         var pins = retained.filter { $0.value != "plaintext" }
         let normalizedGenesis = genesis ?? ""
@@ -92,15 +117,18 @@ final class WorkspaceModePins: @unchecked Sendable {
           pins[id] = "e2ee:" + normalizedGenesis
         }
         try write(JSONEncoder().encode(pins), file)
+        cachedPins = pins
         return .e2ee
       }
       if current(id, retained: retained) == .e2ee { return .e2ee }
       guard mode == .plaintext else { return current(id, retained: retained) }
       unconfirmed.remove(id)
       verifiedPlaintext.insert(id)
-      var cache = (try? load(plaintextFile)) ?? [:]
+      var cache = plaintextCacheLocked()
       cache[id] = "plaintext"
-      try? write(JSONEncoder().encode(cache), plaintextFile)
+      if (try? write(JSONEncoder().encode(cache), plaintextFile)) != nil {
+        cachedPlaintext = cache
+      }
       return .plaintext
     }
   }

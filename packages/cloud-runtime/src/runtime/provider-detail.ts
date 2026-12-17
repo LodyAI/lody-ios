@@ -57,7 +57,13 @@ export function endpoint(value: string) {
 }
 export function providerRevision(
   flock: Awaited<ReturnType<typeof openSettings>>['flock'],
+  id?: string,
 ) {
+  if (id && typeof flock.getEntry === 'function') {
+    const direct = flock.getEntry(['agentConfig', id])?.clock ?? null;
+    const pending = flock.getEntry(['providerSetup', id])?.clock ?? null;
+    return JSON.stringify([direct, pending]);
+  }
   return JSON.stringify(flock.version());
 }
 export function presetCatalog() {
@@ -185,7 +191,7 @@ export async function providerDetail(
   const read = await readProvider(args, grant, signal, check);
   const { flock, protocol } = read;
   let config = read.config;
-  let revision = providerRevision(flock);
+  let revision = providerRevision(flock, args.id);
   // The document row is display data only; the machine holds the rest. An offline, older or
   // encrypted machine keeps showing the row.
   let envKeys: { key: string; hasValue: boolean }[] | undefined;

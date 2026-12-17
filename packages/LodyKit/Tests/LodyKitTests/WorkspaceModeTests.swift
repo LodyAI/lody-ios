@@ -199,6 +199,34 @@ final class WorkspaceModeTests: XCTestCase {
     XCTAssertNil(store.pendingPairing)
     XCTAssertNil(store.pendingUnlockWorkspaceId)
   }
+
+  func testWorkspaceModePinsCachesReadsAndFailsClosedOnCorruptFreshLoad() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("pins.json")
+    let genesis = String(repeating: "a", count: 64)
+    let pins = WorkspaceModePins(file: file)
+
+    try pins.observe("ws-e2ee", mode: .e2ee, genesis: genesis)
+    try pins.observe("ws-plain", mode: .plaintext)
+
+    // Subsequent reads hit the in-memory cache cleanly.
+    XCTAssertEqual(pins.mode("ws-e2ee"), .e2ee)
+    XCTAssertEqual(pins.genesisHash("ws-e2ee"), genesis)
+    XCTAssertEqual(pins.mode("ws-plain"), .plaintext)
+    XCTAssertEqual(pins.mode("ws-missing"), .unknown)
+
+    // Corrupting the file on disk still causes durable e2ee observe writes to fail without overwriting the corrupt file,
+    // and causes a fresh instance to fail closed (never caching corrupt reads).
+    let corruptPayload = Data("not-valid-json".utf8)
+    try corruptPayload.write(to: file, options: .atomic)
+    XCTAssertThrowsError(try pins.observe("ws-e2ee-2", mode: .e2ee))
+    XCTAssertEqual(try Data(contentsOf: file), corruptPayload)
+    let fresh = WorkspaceModePins(file: file)
+    XCTAssertEqual(fresh.mode("ws-e2ee"), .unknown)
+    XCTAssertNil(fresh.genesisHash("ws-e2ee"))
+    XCTAssertEqual(fresh.mode("ws-plain"), .unknown)
+  }
 }
 
 private actor ModeQueryGate {

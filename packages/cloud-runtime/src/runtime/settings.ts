@@ -1,7 +1,7 @@
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { decompress } from 'fzstd';
 import { clientFor } from './session';
-import { encodeFrame } from '../frames';
+import { stageFlockAppend } from './flock-stage.ts';
 import {
   catalogImportCheckpoint,
   importCatalogUpdates,
@@ -215,12 +215,6 @@ export function forgetSettings(stream?: string) {
   }
 }
 
-function copy(flock: Flock) {
-  const result = new Flock(`lody-ios-settings-${crypto.randomUUID()}`);
-  result.importFile(flock.exportFile());
-  return result;
-}
-
 async function catchUp(
   client: Awaited<ReturnType<typeof clientFor>>,
   cached: Cached,
@@ -303,7 +297,7 @@ export async function openSettings(
   };
   const resolved = await awaitWithSignal(entry.promise, signal, releaseWaiter);
   signal.throwIfAborted();
-  return { flock: copy(resolved.flock), client: resolved.client };
+  return resolved;
 }
 
 async function openSettingsUncachedOrCached(
@@ -349,7 +343,7 @@ async function openSettingsUncachedOrCached(
         : await repoSession.syncFlockOnce(stream, signal);
     signal.throwIfAborted();
     if (synced.result.ok) {
-      return { flock: copy(synced.flock), client };
+      return { flock: synced.flock, client };
     }
     if (isStreamNotFoundError(synced.result.error)) {
       throw new Error('not_found');
@@ -376,7 +370,7 @@ async function openSettingsUncachedOrCached(
       );
       if (!preparedBootstrap) {
         await catchUp(client, cached, signal, trackedGrant, () => lastToken);
-        return { flock: copy(cached.flock), client };
+        return { flock: cached.flock, client };
       }
       replicas.delete(stream);
     } catch (error) {
@@ -422,7 +416,7 @@ async function openSettingsUncachedOrCached(
       await waitRetry(retryMs, signal);
     }
   }
-  const flock = new Flock(`lody-ios-settings-${crypto.randomUUID()}`);
+  const flock = new Flock('lody-ios-settings-reader');
   const snapshotBytes = data.snapshot?.body.length ?? 0;
   const checkpoint = catalogImportCheckpoint(signal);
   let size = 0;
@@ -471,7 +465,7 @@ async function openSettingsUncachedOrCached(
   if (!options.cached) return { flock, client };
   if (replicas.size >= 64) replicas.delete(replicas.keys().next().value!);
   replicas.set(stream, { flock, offset, cursor, snapshotBytes });
-  return { flock: copy(flock), client };
+  return { flock, client };
 }
 
 export function settingsRows(
@@ -480,7 +474,15 @@ export function settingsRows(
   machineId?: string,
 ): RemoteSetting[] {
   const rows: RemoteSetting[] = [];
-  for (const row of flock.scan()) {
+  const scanned =
+    kind === 'machine'
+      ? flock.scan({
+          start: { kind: 'inclusive', key: ['e', 'machine-'] },
+          end: { kind: 'exclusive', key: ['e', 'machine.'] },
+          includeRaw: false,
+        })
+      : flock.scan({ prefix: ['agentConfig'], includeRaw: false });
+  for (const row of scanned) {
     if (row.key.length !== 2) continue;
     const id = text(row.key[1]),
       value = object(row.value);
@@ -518,7 +520,10 @@ export function settingsRows(
   return rows.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function editSetting(flock: Flock, request: SettingsRequest) {
+function planSettingEdit(
+  flock: Flock,
+  request: SettingsRequest,
+): { key: [string, string, string]; value: string } {
   const edit = request.edit;
   // Agent configuration lives on its machine and changes only through `machine/agent-config`.
   if (request.kind === 'agent') throw new Error('agent_config_via_machine');
@@ -540,7 +545,12 @@ export function editSetting(flock: Flock, request: SettingsRequest) {
   for (const field of fields)
     if (edit[field] !== undefined && current[field] !== edit.item[field])
       throw new Error('setting_conflict');
-  flock.set(['m', `machine-${current.id}`, 'name'], name);
+  return { key: ['m', `machine-${current.id}`, 'name'], value: name };
+}
+
+export function editSetting(flock: Flock, request: SettingsRequest) {
+  const { key, value } = planSettingEdit(flock, request);
+  flock.set(key, value);
   flock.commit();
 }
 
@@ -605,19 +615,19 @@ export async function remoteSettings(
     }
     const { flock, client } = replica;
     if (writing) {
-      const version = flock.version();
-      editSetting(flock, request);
+      const planned = planSettingEdit(flock, request);
       signal.throwIfAborted();
-      const saved = await client.append({
-        part: {
-          contentType: 'application/octet-stream',
-          body: encodeFrame(
-            new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
-          ),
-        },
-      });
-      if (!saved.ok) {
-        if (saved.result.code === 'forbidden')
+      try {
+        await stageFlockAppend(
+          flock,
+          client,
+          (staged) => {
+            staged.set(planned.key, planned.value);
+          },
+          { peerKey: stream },
+        );
+      } catch (error) {
+        if (error instanceof Error && error.message === 'forbidden')
           throw new Error('setting_read_only');
         throw new Error('setting_write_unknown');
       }

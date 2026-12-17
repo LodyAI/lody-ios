@@ -92,8 +92,9 @@ final class LocalStore: @unchecked Sendable {
     guard let value = try readValue(key, protection) else { return nil }
     guard key.hasPrefix("catalog:"), let index = try CatalogIndex(stored: value) else { return value }
     let prefix = Self.catalogRowPrefix(key)
+    let rows = try readValues(prefix: prefix, protection: protection)
     return try index.saved { id in
-      guard let row = try readValue(prefix + id.uuidString, protection) else { throw failure() }
+      guard let row = rows[prefix + id.uuidString] else { throw failure() }
       return row
     }
   }
@@ -104,13 +105,40 @@ final class LocalStore: @unchecked Sendable {
     let result = sqlite3_step(statement)
     if result == SQLITE_DONE { return nil }
     guard result == SQLITE_ROW else { throw failure() }
-    guard case .sealed(let scope) = protection else { return decodeCacheColumn(statement, index: 0) }
-    if let blob = Self.blob(statement, index: 0), WorkspaceCacheVault.isSealed(blob) {
+    return decodeCacheValue(statement, key: key, column: 0, protection: protection)
+  }
+
+  private func readValues(prefix: String, protection: Protection) throws -> [String: String] {
+    let upper = Self.prefixUpperBound(prefix)
+    let statement = try prepare("SELECT key, value FROM cache WHERE key >= ? AND key < ?", [prefix, upper])
+    defer { sqlite3_finalize(statement) }
+    var values: [String: String] = [:]
+    while true {
+      let result = sqlite3_step(statement)
+      if result == SQLITE_DONE { break }
+      guard result == SQLITE_ROW else { throw failure() }
+      guard let cKey = sqlite3_column_text(statement, 0) else { continue }
+      let rowKey = String(cString: cKey)
+      if let decoded = decodeCacheValue(statement, key: rowKey, column: 1, protection: protection) {
+        values[rowKey] = decoded
+      }
+    }
+    return values
+  }
+
+  private func decodeCacheValue(_ statement: OpaquePointer, key: String, column: Int32, protection: Protection) -> String? {
+    guard case .sealed(let scope) = protection else { return decodeCacheColumn(statement, index: column) }
+    if let blob = Self.blob(statement, index: column), WorkspaceCacheVault.isSealed(blob) {
       guard let opened = vault.open(blob, name: key, userId: scope.userId, workspaceId: scope.workspaceId) else { return nil }
       return String(decoding: Self.decompressCacheBlob(opened) ?? opened, as: UTF8.self)
     }
     // Text the user has not sent may predate sealing; `sealOldRows` replaces the row itself.
-    return Self.holdsUserText(key) ? decodeCacheColumn(statement, index: 0) : nil
+    return Self.holdsUserText(key) ? decodeCacheColumn(statement, index: column) : nil
+  }
+
+  private static func prefixUpperBound(_ prefix: String) -> String {
+    guard prefix.hasSuffix(":") else { return prefix + "\u{FFFF}" }
+    return String(prefix.dropLast()) + ";"
   }
 
   /// Waits while the key's encrypted workspace is locked, so a locked row is never taken for an empty one.
@@ -147,7 +175,8 @@ final class LocalStore: @unchecked Sendable {
     try transaction {
       try execute("DELETE FROM cache WHERE key = ?", [key])
       if key.hasPrefix("catalog:") {
-        try execute("DELETE FROM cache WHERE substr(key, 1, length(?1)) = ?1", [Self.catalogRowPrefix(key)])
+        let prefix = Self.catalogRowPrefix(key)
+        try execute("DELETE FROM cache WHERE key >= ? AND key < ?", [prefix, Self.prefixUpperBound(prefix)])
       }
     }
     writtenDigests[key] = nil
@@ -518,11 +547,18 @@ final class LocalStore: @unchecked Sendable {
         matches(project["name"]) || matches(project["rootPath"]) else { return nil }
       return id
     }
+    var projectsByID: [String: [String: Any]] = [:]
+    projectsByID.reserveCapacity(projects.count)
+    for project in projects {
+      if let id = project["id"] as? String, projectsByID[id] == nil {
+        projectsByID[id] = project
+      }
+    }
     var hits: [String: Any] = [:]
     for session in sessions {
       guard let id = session["id"] as? String else { continue }
       let projectID = session["projectId"] as? String ?? ""
-      let project = projects.first { $0["id"] as? String == projectID }
+      let project = projectsByID[projectID]
       let name = projectID.hasSuffix(":unassigned") ? String(localized: "inbox.section.chat", bundle: .lody) : project?["name"] as? String
       if [session["title"], name, session["branchName"], project?["rootPath"]].contains(where: matches) {
         hits[id] = NSNull()

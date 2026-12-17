@@ -2081,3 +2081,235 @@ test('negotiated catalog revisions send only changed rows and rebase after a gap
     messages.every((m) => m.payload.runs.every((run) => run.type === 'insert')),
   );
 });
+
+test('meta repo reconnect reusing the same Flock projects sessions imported during catch-up', async () => {
+  const previousBroadcastChannel = globalThis.BroadcastChannel;
+  const previousFetch = globalThis.fetch;
+  globalThis.BroadcastChannel = undefined;
+  globalThis.fetch = async () => {
+    throw new Error('network_disabled');
+  };
+
+  const metaFlock = new Flock('synthetic-meta-reconnect');
+  metaFlock.set(['e', 'session-s1'], true, 1);
+  metaFlock.set(['m', 'session-s1'], { title: 'Initial S1' }, 2);
+  metaFlock.commit();
+
+  const publishedSessions = [];
+  const waiters = [];
+  const notifyWaiters = () => {
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      if (waiters[i].pred()) {
+        const { resolve } = waiters[i];
+        waiters.splice(i, 1);
+        resolve();
+      }
+    }
+  };
+  const waitFor = (pred) =>
+    pred()
+      ? Promise.resolve()
+      : new Promise((resolve) => waiters.push({ pred, resolve }));
+
+  const wsFlock = new Flock('synthetic-ws-reconnect');
+  let metaJoinCount = 0;
+  let activeStatusListener;
+  globalThis.__runtimeReconnectRepo = {
+    gatewayBaseUrl: 'https://example.invalid',
+    storageBackend: 'memory',
+    destroyed: () => false,
+    destroy: async () => {},
+    reconnect: async () => {},
+    clearRoomFailure: () => {},
+    getRoomFailure: () => undefined,
+    joinMeta: async () => {
+      metaJoinCount += 1;
+      const joinIndex = metaJoinCount;
+      // On reconnect (joinIndex === 2), simulate a new session s2 imported into
+      // the SAME reused metaFlock BEFORE flock.subscribe is re-attached!
+      if (joinIndex === 2) {
+        const remote = new Flock('remote-during-disconnect');
+        remote.set(['e', 'session-s2'], true, 10);
+        remote.set(['m', 'session-s2'], { title: 'Caught-up S2' }, 11);
+        remote.commit();
+        metaFlock.importJson(remote.exportJson());
+      }
+      return {
+        flock: metaFlock,
+        subscription: {
+          status: 'joined',
+          onStatusChange: (cb) => {
+            activeStatusListener = cb;
+            return () => {
+              if (activeStatusListener === cb) activeStatusListener = undefined;
+            };
+          },
+          waitFor: async () => ({ status: 'complete' }),
+          unsubscribe: () => {},
+        },
+      };
+    },
+    joinFlock: async () => ({
+      flock: wsFlock,
+      subscription: {
+        status: 'joined',
+        onStatusChange: () => () => {},
+        waitFor: async () => ({ status: 'complete' }),
+        unsubscribe: () => {},
+      },
+    }),
+  };
+
+  globalThis.webkit = {
+    messageHandlers: {
+      dataRuntime: {
+        postMessage(event) {
+          if (event.type !== 'envelope') return;
+          const message = JSON.parse(event.envelope);
+          if (message.kind === 'request' && message.method === 'grant') {
+            queueMicrotask(() =>
+              globalThis.dataRuntime.receive(
+                JSON.stringify({
+                  v: 1,
+                  gen: message.gen,
+                  kind: 'result',
+                  id: message.id,
+                  method: 'grant',
+                  payload: {
+                    token: 'synthetic',
+                    gatewayBaseUrl: 'https://example.invalid',
+                    expiresIn: 3600,
+                  },
+                }),
+              ),
+            );
+          }
+          if (message.kind === 'event' && message.method === 'catalog') {
+            const parsed = JSON.parse(message.payload.catalog);
+            const ids = (parsed?.sessions ?? []).map((s) => s.id).sort();
+            publishedSessions.push(ids);
+            notifyWaiters();
+          }
+        },
+      },
+    },
+  };
+
+  const root = new URL('../../../../', import.meta.url).pathname;
+  const bundle = await build({
+    absWorkingDir: root,
+    entryPoints: ['packages/cloud-runtime/src/runtime/index.ts'],
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    plugins: [
+      {
+        name: 'reconnect-stubs',
+        setup(b) {
+          b.onResolve({ filter: /^loro-crdt$/ }, () =>
+            b.resolve('loro-crdt/base64', {
+              resolveDir: root,
+              kind: 'import-statement',
+            }),
+          );
+          b.onResolve({ filter: /\.\/workspace-repo(\.ts)?$/ }, () => ({
+            path: 'workspace-repo',
+            namespace: 'workspace-repo-stub',
+          }));
+          b.onLoad({ filter: /.*/, namespace: 'workspace-repo-stub' }, () => ({
+            contents: `
+              export class WorkspaceRepoStorageError extends Error {};
+              export const workspaceRepoErrorCode = () => "unknown";
+              export const isWorkspaceRepoAvailable = () => true;
+              export const isStreamNotFoundError = (err) => err?.code === "not_found";
+              export const isWorkspaceRepoStorageError = () => false;
+              export const openWorkspaceRepo = async () => globalThis.__runtimeReconnectRepo;
+            `,
+          }));
+          b.onResolve({ filter: /^@loro-dev\/flock-wasm(\/base64)?$/ }, () => ({
+            path: 'flock',
+            namespace: 'reconnect-flock',
+          }));
+          b.onLoad({ filter: /.*/, namespace: 'reconnect-flock' }, () => ({
+            contents: `export * from ${JSON.stringify(fileURLToPath(import.meta.resolve('@loro-dev/flock-wasm/base64')))};`,
+            resolveDir: '/',
+          }));
+          b.onResolve({ filter: /^@loro-dev\/streams-crdt\/loro$/ }, () => ({
+            path: 'streams-crdt',
+            namespace: 'reconnect-stub',
+          }));
+          b.onLoad({ filter: /.*/, namespace: 'reconnect-stub' }, () => ({
+            contents: `
+              export const EphemeralStoreAdaptor = (s) => s;
+              export class EphemeralStreamCrdt {
+                async join() { return { ok: true, value: { unsubscribe() {} } }; }
+                async close() {}
+                async disposeLegacy() {}
+              }
+            `,
+          }));
+        },
+      },
+    ],
+  });
+
+  try {
+    await import(
+      `data:text/javascript;base64,${Buffer.from(`${bundle.outputFiles[0].text}\n// reconnect-runtime-test`).toString('base64')}`
+    );
+    globalThis.dataRuntime.receive(
+      JSON.stringify({
+        v: 1,
+        gen: 1,
+        kind: 'request',
+        id: 'hello-reconnect-test',
+        method: 'hello',
+        payload: { protocol: 1, gen: 1 },
+      }),
+    );
+    globalThis.dataRuntime.receive(
+      JSON.stringify({
+        v: 1,
+        gen: 1,
+        kind: 'request',
+        id: 'start-reconnect-test',
+        method: 'start',
+        payload: { workspaceId: 'w-reconn', userId: 'u-reconn', active: false },
+      }),
+    );
+
+    await waitFor(() =>
+      publishedSessions.some((ids) => ids.length === 1 && ids[0] === 's1'),
+    );
+    assert.equal(metaJoinCount, 1);
+
+    // Force disconnect -> cleanupRoom() tears down flock.subscribe -> reconnect loop calls joinMeta() again.
+    activeStatusListener?.('disconnected');
+
+    await waitFor(() =>
+      publishedSessions.some(
+        (ids) => ids.length === 2 && ids[0] === 's1' && ids[1] === 's2',
+      ),
+    );
+    assert.equal(metaJoinCount, 2);
+    assert.deepEqual(publishedSessions.at(-1), ['s1', 's2']);
+  } finally {
+    globalThis.dataRuntime?.receive(
+      JSON.stringify({
+        v: 1,
+        gen: 1,
+        kind: 'request',
+        id: 'stop-reconnect-test',
+        method: 'stop',
+        payload: {},
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    delete globalThis.__runtimeReconnectRepo;
+    delete globalThis.webkit;
+    delete globalThis.dataRuntime;
+    globalThis.BroadcastChannel = previousBroadcastChannel;
+    globalThis.fetch = previousFetch;
+  }
+});

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openTestSession } from '../helpers.mjs';
+import {
+  createMockRoostStreamsServer,
+  createRoostFrameProducer,
+  openTestSession,
+} from '../helpers.mjs';
 
 const send = {
   sessionId: 's1',
@@ -744,6 +748,494 @@ test('manageMessageQueue supports reorder, lock/unlock, in-place save, remove, a
         .queuedMessages.map((i) => i.id),
       [first.id],
     );
+  } finally {
+    fixture.close();
+  }
+});
+
+test('respondPermission re-validates requestId and remote outcome inside staging lock', async () => {
+  let appendGate;
+  let appendStarted;
+  const fixture = await openTestSession({
+    afterAppend: async (url) => {
+      if (url.endsWith(':s:s1') && appendGate) {
+        appendStarted?.resolve();
+        await appendGate.promise;
+      }
+    },
+  });
+  try {
+    const historyList = fixture.server.getList('history');
+    const entry = historyList.pushContainer(
+      new (await import('loro-crdt/base64')).LoroMap(),
+    );
+    const { LoroList, LoroMap } = await import('loro-crdt/base64');
+    entry.set('id', 'active-reply');
+    entry.set('role', 'assistant');
+    entry.set('finished', false);
+    const itemsList = entry.setContainer('items', new LoroList());
+    const addTool = (itemId, requestId) => {
+      const tool = itemsList.pushContainer(new LoroMap());
+      tool.set('toolCallId', itemId);
+      tool.set('type', 'tool_call');
+      const req = tool.setContainer('permissionRequest', new LoroMap());
+      req.set('requestId', requestId);
+      req.set('options', [
+        { optionId: 'allow', kind: 'allow_once' },
+        { optionId: 'reject', kind: 'reject_once' },
+      ]);
+      return req;
+    };
+    const req1 = addTool('tool-1', 'r1');
+    const req2 = addTool('tool-2', 'r-conflict');
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    // Case A: While staging lock is held by a sendTurn append, remote replaces r1 with r2.
+    appendGate = Promise.withResolvers();
+    appendStarted = Promise.withResolvers();
+    const blockingSend = fixture.runtime.sendTurn({
+      ...send,
+      text: 'Hold lock A',
+    });
+    await appendStarted.promise;
+
+    const staleReplyPromise = fixture.runtime.respondPermission({
+      sessionId: 's1',
+      entryId: 'active-reply',
+      itemId: 'tool-1',
+      requestId: 'r1',
+      optionId: 'allow',
+    });
+
+    // Mutate remote permission request from r1 -> r2 while respondPermission is queued.
+    req1.set('requestId', 'r2');
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    // Release blocking sendTurn; respondPermission must see r2 and return stale without writing outcome.
+    const gateA = appendGate;
+    appendGate = undefined;
+    gateA.resolve();
+    await blockingSend;
+
+    const staleReply = await staleReplyPromise;
+    assert.deepEqual(staleReply, { state: 'stale' });
+    const reqAfterStale =
+      fixture.server.toJSON().history[0].items[0].permissionRequest;
+    assert.equal(reqAfterStale.requestId, 'r2');
+    assert.equal(reqAfterStale.outcome, undefined);
+
+    // Case B: While staging lock is held, remote writes a reject outcome on r-conflict.
+    appendGate = Promise.withResolvers();
+    appendStarted = Promise.withResolvers();
+    const blockingSend2 = fixture.runtime.sendTurn({
+      ...send,
+      text: 'Hold lock B',
+    });
+    await appendStarted.promise;
+
+    const conflictReplyPromise = fixture.runtime.respondPermission({
+      sessionId: 's1',
+      entryId: 'active-reply',
+      itemId: 'tool-2',
+      requestId: 'r-conflict',
+      optionId: 'allow',
+    });
+
+    req2.set('outcome', { outcome: 'selected', optionId: 'reject' });
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const gateB = appendGate;
+    appendGate = undefined;
+    gateB.resolve();
+    await blockingSend2;
+
+    const conflictReply = await conflictReplyPromise;
+    assert.deepEqual(conflictReply, { state: 'conflict' });
+    assert.deepEqual(
+      fixture.server.toJSON().history[0].items[1].permissionRequest.outcome,
+      { outcome: 'selected', optionId: 'reject' },
+    );
+  } finally {
+    fixture.close();
+  }
+});
+
+test('steer re-locates queue index inside staging lock after remote mq reorder', async () => {
+  let appendGate;
+  let appendStarted;
+  const fixture = await openTestSession({
+    afterAppend: async (url) => {
+      if (url.endsWith(':s:s1') && appendGate) {
+        appendStarted?.resolve();
+        await appendGate.promise;
+      }
+    },
+    onRpc: async () => ({ result: { applied: true } }),
+  });
+  try {
+    const { LoroList, LoroMap } = await import('loro-crdt/base64');
+    const entry = fixture.server
+      .getList('history')
+      .pushContainer(new LoroMap());
+    entry.set('id', 'active-reply');
+    entry.set('role', 'assistant');
+    entry.set('finished', false);
+    const itemsList = entry.setContainer('items', new LoroList());
+    const tool = itemsList.pushContainer(new LoroMap());
+    tool.set('toolCallId', 'tool-hold');
+    tool.set('type', 'tool_call');
+    const req = tool.setContainer('permissionRequest', new LoroMap());
+    req.set('requestId', 'r-hold');
+    req.set('options', [{ optionId: 'allow', kind: 'allow_once' }]);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const msgA = await fixture.runtime.sendTurn({ ...send, text: 'Msg A' });
+    const msgB = await fixture.runtime.sendTurn({ ...send, text: 'Msg B' });
+
+    // Hold the staging lock with respondPermission (which does NOT set state.sending).
+    appendGate = Promise.withResolvers();
+    appendStarted = Promise.withResolvers();
+    const blockingPerm = fixture.runtime.respondPermission({
+      sessionId: 's1',
+      entryId: 'active-reply',
+      itemId: 'tool-hold',
+      requestId: 'r-hold',
+      optionId: 'allow',
+    });
+    await appendStarted.promise;
+
+    // Start steering A while it is at index 0.
+    const steerPromise = fixture.runtime.controlTurn({
+      ...control,
+      action: 'steer',
+      messageId: msgA.id,
+    });
+
+    // While steer is waiting on the staging lock, remote reorders [A, B] -> [B, A].
+    fixture.server.getMovableList('mq').move(0, 1);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const gate = appendGate;
+    appendGate = undefined;
+    gate.resolve();
+    await blockingPerm;
+
+    const steered = await steerPromise;
+    assert.deepEqual(steered, { state: 'applied' });
+
+    const finalDoc = fixture.server.toJSON();
+    const remainingMqIds = finalDoc.mq.map((q) => q.userTurnId);
+    const historyIds = finalDoc.history.map((h) => h.id);
+    assert.equal(
+      remainingMqIds.includes(msgB.id),
+      true,
+      'B must not be deleted by stale index 0',
+    );
+    assert.equal(
+      remainingMqIds.includes(msgA.id),
+      false,
+      'A must be removed from mq at its updated index',
+    );
+    assert.equal(
+      historyIds.filter((id) => id === msgA.id).length,
+      1,
+      'A must appear once in history',
+    );
+  } finally {
+    fixture.close();
+  }
+});
+
+test('steer display-status append failure leaves live doc clean so subsequent sends have no causal gap', async () => {
+  let failDisplayAppend = false;
+  let sessionAppendCount = 0;
+  const fixture = await openTestSession({
+    failAppend: (url) => {
+      if (!url.endsWith(':s:s1')) return false;
+      sessionAppendCount += 1;
+      return failDisplayAppend;
+    },
+    onRpc: async (request) => {
+      if (request.method === 'session/steer') {
+        // Fail the redundant display-status append right after RPC confirms delivery.
+        failDisplayAppend = true;
+        return { result: { applied: true } };
+      }
+      return { result: { accepted: true } };
+    },
+  });
+  try {
+    fixture.server.getList('history').push({
+      id: 'active-reply',
+      role: 'assistant',
+      finished: false,
+      items: [],
+    });
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const msgA = await fixture.runtime.sendTurn({ ...send, text: 'Steer A' });
+    const steerResult = await fixture.runtime.controlTurn({
+      ...control,
+      action: 'steer',
+      messageId: msgA.id,
+    });
+    assert.deepEqual(steerResult, { state: 'applied' });
+    assert.equal(failDisplayAppend, true);
+
+    // Re-enable appends and send follow-up message B. If live doc had imported the
+    // failed display-status op, B would causally depend on an op missing from server
+    // and server would hold B in pending instead of exposing it in mq.
+    failDisplayAppend = false;
+    const msgB = await fixture.runtime.sendTurn({
+      ...send,
+      text: 'Followup B',
+    });
+    assert.equal(msgB.state, 'queued');
+    const serverMqIds = fixture.server.toJSON().mq.map((q) => q.userTurnId);
+    assert.equal(
+      serverMqIds.includes(msgB.id),
+      true,
+      'Subsequent send B must apply cleanly on server without causal hole',
+    );
+    assert.ok(sessionAppendCount >= 3);
+  } finally {
+    fixture.close();
+  }
+});
+
+test('native steer and interrupt abort inside staging lock when acpSessionConfig attachments change', async () => {
+  let appendGate;
+  let appendStarted;
+  const rpcs = [];
+  const fixture = await openTestSession({
+    afterAppend: async (url) => {
+      if (url.endsWith(':s:s1') && appendGate) {
+        appendStarted?.resolve();
+        await appendGate.promise;
+      }
+    },
+    onRpc: async (request) => {
+      rpcs.push(request);
+      return { result: { applied: true, success: true } };
+    },
+  });
+  try {
+    const { LoroList, LoroMap } = await import('loro-crdt/base64');
+    const entry = fixture.server
+      .getList('history')
+      .pushContainer(new LoroMap());
+    entry.set('id', 'active-reply');
+    entry.set('role', 'assistant');
+    entry.set('finished', false);
+    const itemsList = entry.setContainer('items', new LoroList());
+    const addTool = (toolCallId, requestId) => {
+      const tool = itemsList.pushContainer(new LoroMap());
+      tool.set('toolCallId', toolCallId);
+      tool.set('type', 'tool_call');
+      const req = tool.setContainer('permissionRequest', new LoroMap());
+      req.set('requestId', requestId);
+      req.set('options', [{ optionId: 'allow', kind: 'allow_once' }]);
+    };
+    addTool('tool-hold-1', 'r-hold-1');
+    addTool('tool-hold-2', 'r-hold-2');
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const attachment = {
+      type: 'file',
+      fileId: 'file-attach',
+      fileName: 'secret.txt',
+      mimeType: 'text/plain',
+      sizeBytes: 12,
+      transport: 'r2',
+      sha256: 'fixture-sha',
+      textPreview: true,
+      uploadedAt: 1,
+    };
+    const msgNative = await fixture.runtime.sendTurn({
+      ...send,
+      text: 'Same body',
+      attachmentBlocks: [attachment],
+    });
+    const msgInterrupt = await fixture.runtime.sendTurn({
+      ...send,
+      text: 'Paused body',
+      attachmentBlocks: [attachment],
+    });
+    // Mark second message paused so interrupt path needs queue prep (stageSessionDocWrite).
+    fixture.server.getMovableList('mq').get(1).set('paused', true);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    // 1. Native steer: while queued behind respondPermission, remote strips attachment from acpSessionConfig.
+    appendGate = Promise.withResolvers();
+    appendStarted = Promise.withResolvers();
+    const hold1 = fixture.runtime.respondPermission({
+      sessionId: 's1',
+      entryId: 'active-reply',
+      itemId: 'tool-hold-1',
+      requestId: 'r-hold-1',
+      optionId: 'allow',
+    });
+    await appendStarted.promise;
+
+    const nativeSteerPromise = fixture.runtime.controlTurn({
+      ...control,
+      action: 'steer',
+      messageId: msgNative.id,
+    });
+
+    const mq0Config = fixture.server
+      .getMovableList('mq')
+      .get(0)
+      .get('acpSessionConfig');
+    mq0Config.set('inputBlocks', [{ type: 'text', text: 'Same body' }]);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const gate1 = appendGate;
+    appendGate = undefined;
+    gate1.resolve();
+    await hold1;
+
+    await assert.rejects(nativeSteerPromise, /message_not_queued/);
+    assert.equal(rpcs.length, 0, 'No steer RPC may be sent after config edit');
+    const afterNative = fixture.server.toJSON();
+    assert.equal(
+      afterNative.history.some((h) => h.id === msgNative.id),
+      false,
+      'Stale attachment must not be written into history',
+    );
+    assert.equal(
+      afterNative.mq.some((q) => q.userTurnId === msgNative.id),
+      true,
+      'Updated queue item must remain in mq',
+    );
+
+    // 2. Interrupt steer: while queued behind respondPermission, remote strips attachment from paused item.
+    appendGate = Promise.withResolvers();
+    appendStarted = Promise.withResolvers();
+    const hold2 = fixture.runtime.respondPermission({
+      sessionId: 's1',
+      entryId: 'active-reply',
+      itemId: 'tool-hold-2',
+      requestId: 'r-hold-2',
+      optionId: 'allow',
+    });
+    await appendStarted.promise;
+
+    const interruptSteerPromise = fixture.runtime.controlTurn({
+      ...control,
+      action: 'steer',
+      interrupt: true,
+      messageId: msgInterrupt.id,
+    });
+
+    const mq1Config = fixture.server
+      .getMovableList('mq')
+      .get(1)
+      .get('acpSessionConfig');
+    mq1Config.set('inputBlocks', [{ type: 'text', text: 'Paused body' }]);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const gate2 = appendGate;
+    appendGate = undefined;
+    gate2.resolve();
+    await hold2;
+
+    await assert.rejects(interruptSteerPromise, /message_not_queued/);
+    assert.equal(
+      rpcs.length,
+      0,
+      'No cancel RPC may be sent after interrupt target config changed',
+    );
+    assert.equal(
+      fixture.server.toJSON().mq[1].paused,
+      true,
+      'Paused queue item must stay unmodified when interrupt aborts',
+    );
+  } finally {
+    fixture.close();
+  }
+});
+
+test('Roost steer aborts without accepting old turn or deleting NEW queue item when edited during receipt append', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 19);
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: 'active-reply',
+      role: 'assistant',
+      timestamp: '2026-11-01T00:00:01.000Z',
+      finished: false,
+      items: [],
+    }),
+  );
+
+  let receiptGate;
+  let receiptStarted;
+  const rpcs = [];
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+    afterAppend: async (url) => {
+      if (url.endsWith(':s:s1') && receiptGate) {
+        receiptStarted?.resolve();
+        await receiptGate.promise;
+      }
+    },
+    onRpc: async (request) => {
+      rpcs.push(request);
+      return { result: { applied: true } };
+    },
+  });
+  try {
+    const queued = await fixture.runtime.sendTurn({ ...send, text: 'old' });
+    assert.equal(queued.state, 'queued');
+    const postsBefore = roostServer.postedBatches.length;
+
+    // Gate persistRoostControlReceipt's append on :s:s1; while waiting, another
+    // peer edits the queued message from 'old' -> 'NEW'.
+    receiptGate = Promise.withResolvers();
+    receiptStarted = Promise.withResolvers();
+    const steerPromise = fixture.runtime.controlTurn({
+      ...control,
+      action: 'steer',
+      messageId: queued.id,
+    });
+    await receiptStarted.promise;
+
+    const mq0 = fixture.server.getMovableList('mq').get(0);
+    mq0.set('task', 'NEW');
+    mq0.get('acpSessionConfig').set('prompt', 'NEW');
+    mq0
+      .get('acpSessionConfig')
+      .set('inputBlocks', [{ type: 'text', text: 'NEW' }]);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const gate = receiptGate;
+    receiptGate = undefined;
+    gate.resolve();
+
+    await assert.rejects(steerPromise, /message_not_queued/);
+    assert.equal(
+      roostServer.postedBatches.length,
+      postsBefore,
+      'Stale old turn must not be written to Roost history',
+    );
+    assert.equal(rpcs.length, 0, 'No steer RPC may be sent for stale content');
+    const finalMq = fixture.server.toJSON().mq;
+    assert.equal(finalMq.length, 1, 'Edited NEW queue item must be preserved');
+    assert.equal(finalMq[0].userTurnId, queued.id);
+    assert.equal(finalMq[0].task, 'NEW');
   } finally {
     fixture.close();
   }

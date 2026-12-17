@@ -173,11 +173,8 @@ export type StatusViewScope = 'mine' | 'team';
  * Pinned-area rows it hid. Archived and scope-hidden rows stay reachable as
  * `related`.
  */
-export function statusViewState(
-  sources: StatusViewSources,
-  scope: StatusViewScope,
-): StatusViewState {
-  const { catalog, machineCatalogs, userId, readOnly, nowMs } = sources;
+function buildStatusViewShared(sources: StatusViewSources) {
+  const { catalog, machineCatalogs, userId, readOnly } = sources;
   const indexed = new Map(catalog.sessions.map((s) => [s.id, s]));
   const conversation = (id: string) => {
     let current = id;
@@ -244,6 +241,16 @@ export function statusViewState(
   };
   const all = [...listed.values()].map(toInput);
   const active = all.filter((s) => !listed.get(s.id)!.archived);
+  return { listed, all, active };
+}
+
+function statusViewStateFromShared(
+  sources: StatusViewSources,
+  shared: ReturnType<typeof buildStatusViewShared>,
+  scope: StatusViewScope,
+): StatusViewState {
+  const { userId, readOnly, nowMs } = sources;
+  const { listed, all, active } = shared;
   let visible = active;
   const scopeHiddenCounts: Record<string, number> = {};
   if (scope === 'mine') {
@@ -284,23 +291,34 @@ export function statusViewState(
   };
 }
 
+export function statusViewState(
+  sources: StatusViewSources,
+  scope: StatusViewScope,
+): StatusViewState {
+  return statusViewStateFromShared(
+    sources,
+    buildStatusViewShared(sources),
+    scope,
+  );
+}
+
 /** Catalog `statusView` for both scopes at one instant. */
 export function catalogStatusView(
   sources: StatusViewSources,
 ): CatalogStatusView {
-  const layout = (scope: StatusViewScope) => {
-    const { related: _related, ...input } = statusViewState(sources, scope);
-    return buildStatusViewLayout(input satisfies StatusViewLayoutInput);
-  };
-  const team = statusViewState(sources, 'team');
+  const shared = buildStatusViewShared(sources);
+  const team = statusViewStateFromShared(sources, shared, 'team');
+  const mine = statusViewStateFromShared(sources, shared, 'mine');
   // Every open conversation's parent row, so hosts follow the same tree outside
   // the layout (time and project groupings, the opened sub-conversation question).
   const parents: Record<string, string> = {};
   for (const session of team.sessions)
     if (session.openedById) parents[session.id] = session.openedById;
+  const { related: _teamRelated, ...teamInput } = team;
+  const { related: _mineRelated, ...mineInput } = mine;
   return {
-    mine: layout('mine'),
-    team: layout('team'),
+    mine: buildStatusViewLayout(mineInput satisfies StatusViewLayoutInput),
+    team: buildStatusViewLayout(teamInput satisfies StatusViewLayoutInput),
     nowMs: sources.nowMs,
     sectionsLoaded: sources.sectionsLoaded,
     parents,

@@ -11,6 +11,7 @@ struct CatalogDelta {
   struct Update: Sendable {
     let catalog: SessionCatalog
     let rows: CatalogRows<CatalogRow>
+    let sessionRawById: [String: String]
     var syncedAt: Int { rows.syncedAt }
     func saved() -> String { rows.saved(json: \.json) }
   }
@@ -21,15 +22,17 @@ struct CatalogDelta {
     let storage: CatalogRow
     let value: Value?
 
-    init(_ json: String) throws {
+    init(_ json: String, decoder: JSONDecoder) throws {
       storage = CatalogRow(json: json)
-      value = try JSONDecoder().decode(Lossy<Value>.self, from: Data(json.utf8)).value
+      value = try decoder.decode(Lossy<Value>.self, from: Data(json.utf8)).value
     }
   }
 
+  private let decoder = JSONDecoder()
   private var projects = [Row<SessionProject>]()
   private var sessions = [Row<SessionItem>]()
   private var metadata = [CatalogRow]()
+  private var sessionRawById: [String: String] = [:]
   private var projection = SessionCatalog()
   private var revision = 0
 
@@ -106,8 +109,9 @@ struct CatalogDelta {
     guard first.revision == synced, synced > revision, first.total == batch.count,
           reset ? changes.count == 3 : (first.baseRevision == revision && synced - 1 == revision)
     else { throw Failure.gap }
-    let newProjects = try apply(changes[.projects], to: reset ? [] : projects, decode: Row<SessionProject>.init)
-    let newSessions = try apply(changes[.sessions], to: reset ? [] : sessions, decode: Row<SessionItem>.init)
+    let rowDecoder = decoder
+    let newProjects = try apply(changes[.projects], to: reset ? [] : projects) { try Row<SessionProject>($0, decoder: rowDecoder) }
+    let newSessions = try apply(changes[.sessions], to: reset ? [] : sessions) { try Row<SessionItem>($0, decoder: rowDecoder) }
     let newMetadata = try apply(changes[.metadata], to: reset ? [] : metadata, decode: CatalogRow.init)
     var next = projection
     if changes[.metadata] != nil {
@@ -122,6 +126,16 @@ struct CatalogDelta {
     }
     next.projects = changes[.projects] == nil ? projection.projects : newProjects.compactMap(\.value)
     next.sessions = changes[.sessions] == nil ? projection.sessions : newSessions.compactMap(\.value)
+    if reset || changes[.sessions] != nil {
+      var rawById: [String: String] = [:]
+      rawById.reserveCapacity(newSessions.count)
+      for row in newSessions {
+        if let id = row.value?.id, rawById[id] == nil {
+          rawById[id] = row.storage.json
+        }
+      }
+      sessionRawById = rawById
+    }
     projects = newProjects
     sessions = newSessions
     metadata = newMetadata
@@ -129,7 +143,7 @@ struct CatalogDelta {
     revision = synced
     let rows = CatalogRows(metadata: newMetadata, projects: newProjects.map(\.storage),
                            sessions: newSessions.map(\.storage), syncedAt: time, nowMs: nowMs)
-    return Update(catalog: next, rows: rows)
+    return Update(catalog: next, rows: rows, sessionRawById: sessionRawById)
   }
 }
 

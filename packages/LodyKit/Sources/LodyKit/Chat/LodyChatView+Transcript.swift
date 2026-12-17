@@ -306,7 +306,10 @@ extension LodyChatView {
       now: now,
       turnStartedAt: turnStartedAt
     )
-    deferredRows = deferredRows.filter { id, _ in transcript.entries.contains { $0.id == id } }
+    if !deferredRows.isEmpty {
+      let validEntryIDs = Set(transcript.entries.map(\.id))
+      deferredRows = deferredRows.filter { validEntryIDs.contains($0.key) }
+    }
     if !deferredRows.isEmpty {
       let byEntry = Dictionary(grouping: projected, by: \.entryID)
       var deferredInserted = Set<String>()
@@ -405,7 +408,10 @@ extension LodyChatView {
         }
       }
     }
-    localAttachments = localAttachments.filter { key, _ in projected.contains { $0.entryID == key } }
+    if !localAttachments.isEmpty {
+      let projectedEntryIDs = Set(projected.map(\.entryID))
+      localAttachments = localAttachments.filter { projectedEntryIDs.contains($0.key) }
+    }
     projected = ChatPendingSend.hidingStatus(
       projected,
       inFlight: Set(projected.map(\.entryID).filter { ChatSendHandoff.isInFlight(id: $0) })
@@ -429,7 +435,10 @@ extension LodyChatView {
         if rowHeights[row.id] != nil { projected.insert(row, at: index + 1) }
       }
     }
-    deliveryExits = deliveryExits.filter { id, _ in projected.contains { $0.id == id } }
+    if !deliveryExits.isEmpty {
+      let projectedRowIDs = Set(projected.map(\.id))
+      deliveryExits = deliveryExits.filter { projectedRowIDs.contains($0.key) }
+    }
     let signedInUser = AuthSession.shared.snapshot.account?.user
     for index in projected.indices where !projected[index].author.isEmpty {
       if let agentAuthor = projected[index].agentAuthor {
@@ -526,16 +535,17 @@ extension LodyChatView {
     let folding = completing && hasPositionedContent && !insertingHistory && catchingUpEntries.isEmpty
       && deferredRows[previousLive ?? ""] == nil && processEntryID.isEmpty && window != nil
       && projected.last(where: { $0.entryID != "__automation__" })?.entryID == previousLive
-    let toggled = toggleAnchor.flatMap { id in projected.contains { $0.id == id } ? id : nil }
+    let finalIDs = Set(projected.map(\.id))
+    let toggled = toggleAnchor.flatMap { id in finalIDs.contains(id) ? id : nil }
     toggleAnchor = nil
     let anchorID = toggled ?? (folding && following
       ? projected.last(where: { $0.entryID == previousLive && $0.kind == "text" })?.id
-      : collection.indexPathsForVisibleItems.sorted().compactMap { dataSource.itemIdentifier(for: $0) }.first(where: { id in projected.contains { $0.id == id } }))
+      : collection.indexPathsForVisibleItems.sorted().compactMap { dataSource.itemIdentifier(for: $0) }.first(where: { finalIDs.contains($0) }))
     let anchor = anchorID.flatMap { id -> (String, CGFloat)? in
       guard let index = dataSource.indexPath(for: id), let frame = collection.layoutAttributesForItem(at: index)?.frame else { return nil }
       return (id, frame.minY - previousOffset)
     }
-    guard Set(projected.map(\.id)).count == projected.count else {
+    guard finalIDs.count == projected.count else {
       applying = false
       recordDuplicateRowError(in: projected)
       displayError = String(localized: "native.chat.error.transcript", bundle: .lody)

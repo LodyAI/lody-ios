@@ -182,12 +182,18 @@ extension SessionController {
   }
 
   func observeCreationOptions() -> NSObjectProtocol {
-    NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
-      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
-      let live = note.userInfo?["state"] as? String == "live"
-      guard optionsChanged || live else { return }
+    lastCreationRuntimeLive = false
+    return NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
+      let info = note.userInfo
+      guard info?["session"] == nil && info?["sessionId"] == nil else { return }
+      let optionsChanged = info?["creationOptionsChanged"] as? Bool == true
+      let live = info?["state"] as? String == "live"
       MainActor.assumeIsolated {
-        guard let self, DataRuntime.current?.workspace == self.source.state.workspaceId else { return }
+        guard let self else { return }
+        let becameLive = live && !self.lastCreationRuntimeLive
+        self.lastCreationRuntimeLive = live
+        guard optionsChanged || becameLive else { return }
+        guard DataRuntime.current?.workspace == self.source.state.workspaceId else { return }
         self.pendingRoleRefresh = self.pendingRoleRefresh || optionsChanged
         self.optionsRefresh?.cancel()
         self.optionsRefresh = Task { [weak self] in

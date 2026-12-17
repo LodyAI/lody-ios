@@ -31,7 +31,7 @@ export function registerSharing(ctx: RuntimeContext) {
       const room = `session-${id}`;
       const meta = sessionActionMeta(
         flock.get(['m', room]),
-        flock.scan({ prefix: ['m', room] }),
+        flock.scan({ prefix: ['m', room], includeRaw: false }),
         flock.get(['e', room]),
       );
       if (!meta) throw new Error('session_not_ready');

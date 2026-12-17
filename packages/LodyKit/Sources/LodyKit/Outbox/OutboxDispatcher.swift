@@ -223,7 +223,24 @@ final class OutboxDispatcher {
   private struct Trigger: Equatable {
     let store: ObjectIdentifier?
     let revision: Int
-    let inputs: Inputs
+    let userId: String
+    let connected: Bool
+    let foregroundSessionId: String
+    let catalogRevision: Int
+    let context: OutboxForeground
+    /// Only compared when `catalogRevision == 0` (e.g. unit tests); live catalogs version `latestUserMessages` by `catalogRevision`.
+    let latestUserMessages: [String: String]?
+
+    init(store: ObjectIdentifier?, revision: Int, inputs: Inputs) {
+      self.store = store
+      self.revision = revision
+      self.userId = inputs.userId
+      self.connected = inputs.connected
+      self.foregroundSessionId = inputs.foregroundSessionId
+      self.catalogRevision = inputs.catalogRevision
+      self.context = inputs.context
+      self.latestUserMessages = inputs.catalogRevision == 0 ? inputs.latestUserMessages : nil
+    }
   }
 
   static let maxSessionReserves = 8

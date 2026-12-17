@@ -17,6 +17,18 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
   private var cards: [String: ProjectCard] = [:]
   private let empty = UILabel()
   private var query = ""
+  private struct RenderKey: Equatable {
+    let userId: String
+    let workspaceId: String
+    let catalogRevision: Int
+    let pendingSessionIds: [String]
+    let owner: String?
+    let source: ProjectSource
+    let hideEmpty: Bool
+    let query: String
+    let loading: Bool
+  }
+  private var renderedKey: RenderKey?
   private var observers: [NSObjectProtocol] = []
   private var clock: Timer?
 
@@ -118,6 +130,7 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
     guard isViewLoaded else { return }
     let state = source.state
     guard !state.userId.isEmpty else {
+      renderedKey = nil
       chrome.update(nil)
       apply([], reconfigure: false)
       empty.text = ""
@@ -130,7 +143,26 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
       connection: state.connected ? (state.loading ? .syncing : .live) : .connecting
     ))
     let owner = HomeScope.stored == .mine ? state.userId : nil
-    let next = ProjectCards.build(state.catalog, owner: owner, source: .stored, hideEmpty: ProjectSource.hidesEmpty, query: query)
+    let projectSource = ProjectSource.stored
+    let hideEmpty = ProjectSource.hidesEmpty
+    if !reconfigure, let revision = state.catalogRevision {
+      let key = RenderKey(
+        userId: state.userId, workspaceId: state.workspaceId, catalogRevision: revision,
+        pendingSessionIds: state.pendingSessionIds, owner: owner, source: projectSource,
+        hideEmpty: hideEmpty, query: query, loading: state.loading
+      )
+      if renderedKey == key { return }
+      renderedKey = key
+    } else {
+      renderedKey = state.catalogRevision.map {
+        RenderKey(
+          userId: state.userId, workspaceId: state.workspaceId, catalogRevision: $0,
+          pendingSessionIds: state.pendingSessionIds, owner: owner, source: projectSource,
+          hideEmpty: hideEmpty, query: query, loading: state.loading
+        )
+      }
+    }
+    let next = ProjectCards.build(state.catalog, owner: owner, source: projectSource, hideEmpty: hideEmpty, query: query)
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if next.isEmpty {
       empty.text = term.isEmpty

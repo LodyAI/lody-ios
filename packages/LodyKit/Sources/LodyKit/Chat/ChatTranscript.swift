@@ -461,6 +461,25 @@ enum ChatAuthors {
 enum ChatMetaTime {
   static let relativeDayLimit = 7
 
+  private final class LockedRelativeFormatter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatter: RelativeDateTimeFormatter
+
+    init() {
+      let formatter = RelativeDateTimeFormatter()
+      formatter.unitsStyle = .full
+      self.formatter = formatter
+    }
+
+    func string(days: Int) -> String {
+      lock.withLock {
+        formatter.localizedString(from: DateComponents(day: -days))
+      }
+    }
+  }
+
+  private static let relativeFormatter = LockedRelativeFormatter()
+
   static func label(_ endedAt: Double?, now: Double, calendar: Calendar = .current) -> String {
     guard let endedAt, endedAt.isFinite, endedAt > 0, now.isFinite else { return "" }
     let ended = Date(timeIntervalSince1970: endedAt / 1000)
@@ -474,9 +493,7 @@ enum ChatMetaTime {
     guard let days, days >= 1, days < relativeDayLimit else {
       return ended.formatted(date: .abbreviated, time: .omitted)
     }
-    let formatter = RelativeDateTimeFormatter()
-    formatter.unitsStyle = .full
-    return formatter.localizedString(from: DateComponents(day: -days))
+    return relativeFormatter.string(days: days)
   }
 }
 
@@ -747,10 +764,15 @@ struct ChatTranscript {
   ) -> [ChatRow] {
     var explicitRepliedIDs: Set<String> = []
     var repliedIDs: Set<String> = []
+    var userEntriesByID: [String: ChatEntry] = [:]
+    userEntriesByID.reserveCapacity(entries.count / 2 + 1)
     var precedingUserID: String?
     for item in entries {
       if item.role == "user" {
         precedingUserID = item.id
+        if userEntriesByID[item.id] == nil {
+          userEntriesByID[item.id] = item
+        }
       } else if item.role == "assistant" {
         if let target = item.userTurnId, !target.isEmpty {
           explicitRepliedIDs.insert(target)
@@ -922,12 +944,17 @@ struct ChatTranscript {
       }
       var result: [ChatRow] = []
       var absorbed: Int?
+      let visibleTailIndex = entry.items.indices.last {
+        let item = entry.items[$0]
+        return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
+      }
+      let streamingTextTailID = entry.isRunning ? entry.textTailID : nil
       if entry.role == "assistant", !processOnly {
         let turn: ChatEntry?
         let explicitUserTurnID = entry.userTurnId.flatMap { $0.isEmpty ? nil : $0 }
         if let userTurnID = explicitUserTurnID {
           // A reply may arrive before its input; never borrow a neighboring turn's clock.
-          turn = entries.first { $0.role == "user" && $0.id == userTurnID }
+          turn = userEntriesByID[userTurnID]
         } else if let userIndex = entries[..<entryIndex].lastIndex(where: { $0.role == "user" }),
                   !entries[(userIndex + 1)..<entryIndex].contains(where: { $0.role == "assistant" }) {
           // Only the first unlinked assistant entry after a user turn inherits that turn's clock;
@@ -971,11 +998,7 @@ struct ChatTranscript {
                     let first = visible.first(where: { entry.items[$0].type != "subagent_task" }),
                     let indices = groups[first], !inlineGroups.contains(first) {
             let process = indices.map { entry.items[$0] }
-            let tail = entry.items.indices.last {
-              let item = entry.items[$0]
-              return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
-            }
-            let live = entry.isRunning && indices.last == tail
+            let live = entry.isRunning && indices.last == visibleTailIndex
             row.detail = ChatProcessSummary.title(items: process, running: live)
             row.actionable = true
             row.processStartID = entry.items[first].itemId
@@ -989,11 +1012,7 @@ struct ChatTranscript {
           if index == absorbed { continue }
           let process = indices.map { entry.items[$0] }
           let needsPermission = process.contains { $0.permission?.pending == true }
-          let tail = entry.items.indices.last {
-            let item = entry.items[$0]
-            return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
-          }
-          let running = entry.isRunning && indices.last == tail
+          let running = entry.isRunning && indices.last == visibleTailIndex
           // Only a step waiting on the person flags the summary; a failed command needs no special
           // treatment (its own row says it failed).
           let attention = needsPermission
@@ -1032,7 +1051,7 @@ struct ChatTranscript {
         var row = ChatRow(id: entry.id + ":" + item.itemId, entryID: entry.id,
           kind: item.type, text: item.text ?? "", itemID: item.itemId,
           running: entry.isRunning && item.status == "in_progress", attention: attention,
-          streaming: entry.isRunning && item.itemId == entry.textTailID)
+          streaming: streamingTextTailID != nil && item.itemId == streamingTextTailID)
         switch item.type {
         case "system_notice" where item.proposal != nil:
           row.kind = "proposal"
@@ -1168,8 +1187,12 @@ struct ChatTranscript {
 }
 
 extension ChatTranscript {
+  private static let parentHopsRegex = try? NSRegularExpression(pattern: #"(?:\.\./){2,}"#)
+
   static func compactParentHops(_ text: String) -> String {
-    text.replacingOccurrences(of: #"(?:\.\./){2,}"#, with: "…/", options: .regularExpression)
+    guard text.contains("../.."), let regex = parentHopsRegex else { return text }
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "…/")
   }
 
   /// Images of one turn that only tool work separates (an agent uploading several images, one

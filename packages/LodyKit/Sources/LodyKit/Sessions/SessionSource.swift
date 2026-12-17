@@ -258,8 +258,12 @@ enum SessionPublished {
   }
 
   static func raw(_ id: String) -> String? {
-    let saved = try? JSONSerialization.jsonObject(with: Data(CatalogSession.published.raw.utf8)) as? [String: Any]
-    if let found = SessionSource.rawSession(in: (saved?["catalog"] as? [String: Any])?["sessions"], id) { return found }
+    if let lookedUp = CatalogSession.published.lookupRawSession(id) {
+      if let found = lookedUp { return found }
+    } else {
+      let saved = try? JSONSerialization.jsonObject(with: Data(CatalogSession.published.raw.utf8)) as? [String: Any]
+      if let found = SessionSource.rawSession(in: (saved?["catalog"] as? [String: Any])?["sessions"], id) { return found }
+    }
     let state = try? JSONSerialization.jsonObject(with: Data(CatalogSession.published.json.utf8)) as? [String: Any]
     return SessionSource.rawSession(in: state?["pendingSessions"], id)
   }

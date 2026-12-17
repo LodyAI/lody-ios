@@ -198,6 +198,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private(set) var phase = "stopped"
   private var reason = ""
   private var lastPresenceLiveness: (state: RuntimeContract.MachinePresenceState, online: [String])?
+  private var lastPresenceEvent: RuntimeContract.MachinePresence?
   private var restartLimitReached: Bool { phase == "failed" && reason == "restart_limit" }
   private var lastStartReason = ""
   private var acknowledgements = 0
@@ -664,6 +665,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func publishPresenceUnknown() {
     lastPresenceLiveness = nil
+    lastPresenceEvent = nil
     PromptSuggestionsStore.shared.clearLatest()
     emitStatus()
     onMachinePresence?(owner, nil)
@@ -1214,8 +1216,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           if let update { self.onCatalogUpdate?(self.owner, self.phase, update) }
           return
         }
-        if self.phase != "live" || update != nil { self.publish("live", reason: "synced", update: update) }
-        self.emitStatus(["creationOptionsChanged": true])
+        if self.phase != "live" || update != nil {
+          self.publish("live", reason: "synced", update: update)
+          self.emitStatus(["creationOptionsChanged": true])
+        }
       }
     }
   }
@@ -1248,6 +1252,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       NotificationCenter.default.post(name: .lodyShareProgress, object: value)
     case .machinePresence(let value):
       guard !backgrounded, value.onlineMachineIds.reduce(0, { $0 + $1.utf8.count }) <= 1024 * 1024 else { return }
+      if lastPresenceEvent == value { return }
+      lastPresenceEvent = value
       let nextLiveness = (state: value.state, online: value.onlineMachineIds)
       let livenessChanged = lastPresenceLiveness?.state != nextLiveness.state || lastPresenceLiveness?.online != nextLiveness.online
       lastPresenceLiveness = nextLiveness
