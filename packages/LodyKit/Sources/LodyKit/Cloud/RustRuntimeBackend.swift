@@ -177,9 +177,21 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   nonisolated func runClientBlocking<T: Sendable>(
     _ work: @escaping @Sendable () throws -> T
   ) async throws -> T {
-    try await Task.detached(priority: .userInitiated) {
-      try work()
-    }.value
+    try await withCheckedThrowingContinuation { continuation in
+      let thread = Thread {
+        do {
+          continuation.resume(returning: try work())
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+      thread.name = "ai.lody.rust-client-call"
+      thread.qualityOfService = .userInitiated
+      // iOS cooperative pool threads have a 512 KiB stack, which overflows during
+      // ML-DSA key derivation inside Tokio `block_on`; give blocking FFI calls 4 MiB.
+      thread.stackSize = 4 * 1024 * 1024
+      thread.start()
+    }
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
@@ -530,11 +542,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
   }
 
-  func refreshE2EEAttachmentToken(workspaceId: String) async -> String? {
+  func refreshE2EEAttachmentToken(workspaceId: String, forceRefresh: Bool = false) async -> String? {
     guard workspaceId == workspace, state.ledger != nil, modePins.mode(workspaceId) == .e2ee, let client else { return nil }
     let scope = generation
     do {
-      let token = try await runClientBlocking { try client.e2eeAttachmentToken(workspaceId: workspaceId) }
+      let token = try await runClientBlocking {
+        try client.refreshE2eeAttachmentToken(workspaceId: workspaceId, forceRefresh: forceRefresh)
+      }
       guard generation == scope, state.ledger != nil, self.client === client, !Task.isCancelled, !token.isEmpty else { return nil }
       return token
     } catch {

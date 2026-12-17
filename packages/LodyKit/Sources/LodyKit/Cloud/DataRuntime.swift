@@ -597,7 +597,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         guard current() else { return nil }
         if let rust = activeBackend as? RustRuntimeBackend {
           // Rust owns the grant lifetime. Do not invent a TTL for a bare token.
-          return await rust.refreshE2EEAttachmentToken(workspaceId: wsId)
+          return await rust.refreshE2EEAttachmentToken(workspaceId: wsId, forceRefresh: forceRefresh)
         }
         guard let cred = cachedE2EEContentTokenCredential,
               cred.workspaceId == wsId, cred.userId == account, !cred.credential.isEmpty else { return nil }
