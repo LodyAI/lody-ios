@@ -125,26 +125,39 @@ class Evidence:
 
     def register(self, kind):
         nonce = uuid.uuid4().hex[:16]
-        data = json.dumps(dict(label=f'ios-{kind}-{uuid.uuid4().hex}', text=nonce)).encode()
+        return self.register_value(f'ios-{kind}-{uuid.uuid4().hex}', nonce)
+
+    def register_value(self, label, value):
+        data = json.dumps(dict(label=label, text=value)).encode()
         req = urllib.request.Request(self.config['convexUrl'] + '/__audit/canaries', data,
                                      headers={'Content-Type': 'application/json'})
         context = ssl.create_default_context(cafile=self.config['caPath'])
         client = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
         with client.open(req, timeout=10) as response:
             require(response.status == 201 and json.load(response)['ok'] is True, 'Canary registration failed')
-        self.needles.append(nonce)
-        return nonce
+        self.needles.append(value)
+        return value
+
+    def _scan_files(self):
+        files = [*self.root.glob('riverrun.sqlite*'), *self.root.glob('mailbox-*.sqlite*')]
+        files.extend(p for p in (self.root / 'riverrun').rglob('*') if p.is_file())
+        if self.log:
+            files.append(self.log)
+        return files
 
     def scan(self, state, sid):
         require(state['workspaces']['e2ee'] == self.workspace, 'Wrong encrypted workspace')
         require(self.db.stat().st_size > 0, 'Missing Riverrun database')
         require(self.rows("SELECT 1 FROM streams WHERE bucket_id='lody-ec' AND stream_id=? AND next_offset>0",
                           f'{self.workspace}:s:{sid}'), 'Missing encrypted session stream')
-        files = [*self.root.glob('riverrun.sqlite*'), *self.root.glob('mailbox-*.sqlite*')]
-        files.extend(p for p in (self.root / 'riverrun').rglob('*') if p.is_file())
-        if self.log:
-            files.append(self.log)
-        return check_canaries(state, files, self.needles)
+        return check_canaries(state, self._scan_files(), self.needles)
+
+    def scan_vault(self, state, workspace_id, day):
+        require(self.db.stat().st_size > 0, 'Missing Riverrun database')
+        rows = self.rows("SELECT next_offset FROM streams WHERE bucket_id='lody-ec' AND stream_id=?",
+                         f"{workspace_id}:td:{self.config['userId']}:{day}")
+        require(rows and rows[0][0] > 0, 'Missing encrypted Today stream for restored vault workspace')
+        return check_canaries(state, self._scan_files(), self.needles)
 
     def rows(self, query, *params):
         with sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True) as db:
