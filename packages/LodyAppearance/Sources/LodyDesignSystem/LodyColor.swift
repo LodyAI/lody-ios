@@ -100,6 +100,8 @@ public enum LodyColor {
     public static let prMerged = Color(uiColor: LodyUIColor.prMerged)
     public static let prClosed = Color(uiColor: LodyUIColor.prClosed)
     public static let prDraft = Color(uiColor: LodyUIColor.prDraft)
+    /// Open PR waiting in GitHub's merge queue (web `--github-queued`).
+    public static let prQueued = Color(uiColor: LodyUIColor.prQueued)
     public static let labelGrayFg = Color(uiColor: LodyUIColor.labelGrayFg)
     public static let labelGrayBg = Color(uiColor: LodyUIColor.labelGrayBg)
     public static let labelRedFg = Color(uiColor: LodyUIColor.labelRedFg)
@@ -218,6 +220,7 @@ public enum LodyColor {
         ("pr.merged", prMerged),
         ("pr.closed", prClosed),
         ("pr.draft", prDraft),
+        ("pr.queued", prQueued),
         ("label.gray.fg", labelGrayFg),
         ("label.gray.bg", labelGrayBg),
         ("label.red.fg", labelRedFg),
@@ -329,6 +332,7 @@ public enum LodyUIColor {
     public static let prMerged = UIColor(lodyLight: 0x814EDFFF, dark: 0xA37AFFFF)
     public static let prClosed = UIColor(lodyLight: 0xCE222DFF, dark: 0xFD5554FF)
     public static let prDraft = UIColor(lodyLight: 0x898989FF, dark: 0x8C8C8CFF)
+    public static let prQueued = UIColor(lodyLight: 0x996600FF, dark: 0xDDA52CFF)
     public static let labelGrayFg = UIColor(lodyLight: 0x646464FF, dark: 0xABABABFF)
     public static let labelGrayBg = UIColor(lodyLight: 0x0000000F, dark: 0xFFFFFF1A)
     public static let labelRedFg = UIColor(lodyLight: 0xAB3937FF, dark: 0xF58B84FF)

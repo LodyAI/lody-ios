@@ -203,6 +203,12 @@ extension SessionController {
     guard openPullRequests.insert(key).inserted else { return }
     let state = source.state
     let page = pullRequestPage(reference, state)
+    page.catalogQueued = { [weak self] in
+      guard let self, source.state.key == state.key else { return false }
+      let session = source.state.catalog.session(sessionId)
+      let prs = (session?.pullRequests ?? []) + (session?.projectRun?.pullRequests ?? [])
+      return prs.first { "\($0.repository.lowercased())#\($0.number)" == key }?.displayStatus == "queued"
+    }
     page.investigate = { [weak self] text in
       guard let self, source.state.key == state.key else { throw OutboxError.scopeExpired }
       chat.composer.appendDraft(Self.json(["id": UUID().uuidString, "text": text]))

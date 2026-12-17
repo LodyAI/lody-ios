@@ -84,7 +84,7 @@ extension SessionController {
     if let pr = bar.pullRequest {
       label = "#\(pr.number)"
       symbol = pr.status == "merged" ? "arrow.triangle.merge" : "arrow.triangle.pull"
-      tint = pr.status
+      tint = pr.displayStatus
       let subtitle = Self.pullRequestSubtitle(pr)
       if !listed {
         actions.append([
@@ -103,7 +103,7 @@ extension SessionController {
         "canUnlink": link.reason != "unsupported",
       ]
       if let pr = link.pullRequest {
-        row["status"] = pr.status
+        row["status"] = pr.displayStatus
         if let ci = pr.ci { row["ci"] = ci }
         row["subtitle"] = Self.pullRequestSubtitle(pr)
       } else if let reason = link.reason {
@@ -120,7 +120,7 @@ extension SessionController {
       "accessibilityLabel": description.filter { !$0.isEmpty }.joined(separator: ", "),
       "menuTitle": bar.repository.isEmpty ? (projectName ?? "") : bar.repository,
       "repository": bar.repository,
-      "prStatus": bar.pullRequest?.status ?? "", "prCI": bar.pullRequest?.ci ?? "",
+      "prStatus": bar.pullRequest?.displayStatus ?? "", "prCI": bar.pullRequest?.ci ?? "",
       // A PR write in flight: the mark spins until GitHub answers, then shows the real status.
       "busy": bar.pullRequest != nil && githubOperation != nil,
       "links": links,
@@ -129,7 +129,7 @@ extension SessionController {
   }
 
   private static func pullRequestSubtitle(_ pr: SessionPullRequest) -> String {
-    var subtitle = String(localized: String.LocalizationValue("pr.state." + pr.status), bundle: .lody)
+    var subtitle = String(localized: String.LocalizationValue("pr.state." + pr.displayStatus), bundle: .lody)
     if let ci = pr.ci, ["s", "f", "e", "p", "x"].contains(ci) {
       let key = ci == "x" ? "home.ci.expected" : "bar.ci." + ci
       subtitle += " · " + String(localized: String.LocalizationValue(key), bundle: .lody)
@@ -171,7 +171,7 @@ extension SessionController {
       if let diff = member.diff { row["added"] = diff.add; row["removed"] = diff.del }
       if let pr = member.pullRequest {
         row["prNumber"] = pr.number
-        row["prStatus"] = pr.status
+        row["prStatus"] = pr.displayStatus
         if let ci = pr.ci { row["prCI"] = ci }
       }
       return row

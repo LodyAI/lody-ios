@@ -46,8 +46,11 @@ export type PullRequestReference = {
   number: number;
   status: PullRequestPreviewData['state'];
   ci?: 's' | 'f' | 'p' | 'e' | 'x';
-  /** GitHub merge state: clean / blocked / dirty (conflicts) / behind / unstable. */
-  merge?: 'c' | 'b' | 'd' | 'h' | 'u';
+  /**
+   * GitHub merge state: clean / blocked / dirty (conflicts) / behind / unstable / queued
+   * (in the merge queue). `q` is set only while `status` is `open`.
+   */
+  merge?: 'c' | 'b' | 'd' | 'h' | 'u' | 'q';
 };
 
 /**

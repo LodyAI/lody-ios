@@ -6,8 +6,13 @@ struct SessionPullRequest: Decodable, Equatable, Sendable {
   var status: String
   var ci: String?
   var url: String? = nil
-  /// GitHub merge state: `c` clean, `b` blocked, `d` conflicts, `h` behind, `u` unstable.
+  /// GitHub merge state: `c` clean, `b` blocked, `d` conflicts, `h` behind, `u` unstable,
+  /// `q` waiting in the merge queue.
   var merge: String? = nil
+
+  /// Web `resolveSessionPullRequestDisplayStatus`: `queued` only for an open PR in GitHub's merge
+  /// queue; merged, closed and draft always win over a stale queue mark.
+  var displayStatus: String { status == "open" && merge == "q" ? "queued" : status }
 
   var resolvedURL: String {
     url ?? "https://github.com/\(repository)/pull/\(number)"

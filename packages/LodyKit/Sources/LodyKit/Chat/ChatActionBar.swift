@@ -460,6 +460,7 @@ struct ChatActionBarContent: View {
     case "merged": LodyColor.prMerged
     case "closed": LodyColor.prClosed
     case "draft": LodyColor.prDraft
+    case "queued": LodyColor.prQueued
     case "warning": LodyColor.warningDefault
     case "danger": LodyColor.dangerDefault
     case "primary": LodyColor.textPrimary

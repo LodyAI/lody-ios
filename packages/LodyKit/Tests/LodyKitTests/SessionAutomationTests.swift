@@ -235,4 +235,32 @@ final class SessionAutomationTests: XCTestCase {
       [.fixCi, .merge]
     )
   }
+
+  /// GitHub merge queue (catalog `merge == "q"`): Queued only while open, merged/closed win, and
+  /// the bar never offers Merge for a PR that GitHub will merge on its own.
+  func testMergeQueuedPullRequestDisplaysQueuedAndHidesMerge() throws {
+    let json = """
+    {
+      "id": "s-1", "title": "Ship", "status": "idle", "archived": false, "isTabClosed": false,
+      "pinned": false, "projectId": "github:LodyAI/Lody", "createdAt": "2026-12-01T00:00:00Z",
+      "pullRequests": [
+        { "repository": "LodyAI/Lody", "number": 30, "status": "merged", "merge": "q" },
+        { "repository": "LodyAI/Lody", "number": 31, "status": "open", "ci": "s", "merge": "q" }
+      ]
+    }
+    """
+    let session = try JSONDecoder().decode(SessionItem.self, from: Data(json.utf8))
+    XCTAssertEqual(session.pullRequests.map(\.displayStatus), ["merged", "queued"])
+    XCTAssertEqual(SessionInfoBar(session: session, repository: "LodyAI/Lody", busy: false).actions, [])
+
+    // An unknown merge code from a newer computer stays Open.
+    var unknown = session
+    unknown.pullRequests[1].merge = "z"
+    XCTAssertEqual(unknown.pullRequests[1].displayStatus, "open")
+
+    // Once GitHub acknowledges a merge the confirmed status wins over the catalog's queue mark.
+    var updates = SessionPullRequestUpdates()
+    updates.confirm(session.pullRequests[1], merged: true)
+    XCTAssertEqual(updates.apply(session).pullRequests[1].displayStatus, "merged")
+  }
 }

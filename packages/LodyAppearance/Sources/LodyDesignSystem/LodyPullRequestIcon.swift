@@ -5,6 +5,7 @@ import UIKit
 
 /// Native port of Web SessionPrIcon / MaskedPrCiIcon (sidebar-row-shared.tsx).
 /// Lucide base: 14/16, stroke 2.25. Verdict: 10/16, stroke 3, transparent cutout.
+/// `status` is the display status: `queued` is an open PR waiting in GitHub's merge queue.
 public struct LodyPullRequestIcon: View {
   public let status: String
   public let ci: String?
@@ -31,13 +32,14 @@ public struct LodyPullRequestIcon: View {
   }
 
   private enum PRStyle: Hashable {
-    case open, merged, closed, draft
+    case open, merged, closed, draft, queued
 
     init(status: String) {
       switch status {
       case "merged": self = .merged
       case "closed": self = .closed
       case "draft": self = .draft
+      case "queued": self = .queued
       default: self = .open
       }
     }
@@ -47,6 +49,7 @@ public struct LodyPullRequestIcon: View {
       case .merged: .merge
       case .closed: .pullRequestClosed
       case .draft: .pullRequestDraft
+      case .queued: .pullRequestQueued
       case .open: .pullRequest
       }
     }
@@ -56,6 +59,7 @@ public struct LodyPullRequestIcon: View {
       case .merged: LodyColor.prMerged
       case .closed: LodyColor.prClosed
       case .draft: LodyColor.prDraft
+      case .queued: LodyColor.prQueued
       case .open: LodyColor.prOpen
       }
     }
@@ -66,6 +70,7 @@ public struct LodyPullRequestIcon: View {
       case .merged: LodyUIColor.prMerged
       case .closed: LodyUIColor.prClosed
       case .draft: LodyUIColor.prDraft
+      case .queued: LodyUIColor.prQueued
       case .open: LodyUIColor.prOpen
       }
     }

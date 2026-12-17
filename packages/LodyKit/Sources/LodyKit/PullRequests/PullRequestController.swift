@@ -8,6 +8,9 @@ class PullRequestController: UIViewController {
   private let page: Page
   var investigate: ((String) async throws -> Void)?
   var external: (() -> Void)?
+  /// Whether the conversation's catalog currently shows this PR in GitHub's merge queue. GitHub's
+  /// REST read cannot tell, so the page asks the catalog; nil outside a conversation.
+  var catalogQueued: (@MainActor () -> Bool)?
   private weak var mergeItem: UIBarButtonItem?
   private let markdownRegistration = UICollectionView.CellRegistration<LodyMarkdownListCell, LodyMarkdownListCell.Content> { cell, _, content in
     cell.configure(content)
@@ -66,9 +69,11 @@ class PullRequestController: UIViewController {
 
   private func overview(_ data: PullRequestSnapshot) -> [LodyListSection] {
     let conflicts = data.mergeable && data.mergeState == "d" ? String(localized: "bar.conflicts", bundle: .lody) : ""
-    var identity = row("pr-title", data.title, subtitle: [text("state." + data.state), conflicts, data.author].filter { !$0.isEmpty }.joined(separator: " · "))
-    identity.imageAsset = ["merged": "lody-git-merge", "closed": "lody-git-pull-request-closed", "draft": "lody-git-pull-request-draft"][data.state] ?? "lody-git-pull-request"
-    identity.imageTint = ["merged": "purple", "closed": "danger", "draft": "secondary"][data.state] ?? "blue"
+    let state = displayState(data)
+    var identity = row("pr-title", data.title, subtitle: [text("state." + state), conflicts, data.author].filter { !$0.isEmpty }.joined(separator: " · "))
+    identity.imageAsset = ["merged": "lody-git-merge", "closed": "lody-git-pull-request-closed", "draft": "lody-git-pull-request-draft",
+                           "queued": "lody-git-merge-queue"][state] ?? "lody-git-pull-request"
+    identity.imageTint = ["merged": "purple", "closed": "danger", "draft": "secondary", "queued": "prQueued"][state] ?? "blue"
     let summary = data.summary
     let value = summary == "failed" ? String.localizedStringWithFormat(String(localized: "pr.failedCount", bundle: .lody), String(describing: data.checks.filter(\.failed).count)) : text("summary." + summary)
     var checks = row("pr-checks", text("checks"), value: value, action: true)
@@ -91,6 +96,11 @@ class PullRequestController: UIViewController {
       section("activity", comments.isEmpty ? [row("pr-empty-comments", data.commentsError.map(PullRequestStore.errorText) ?? text("noComments"))] : comments,
               header: text("activity"), footer: text(data.commentsTruncated == true ? "moreComments" : "commentsScope")),
     ]
+  }
+
+  /// GitHub's state, or `queued` while the catalog shows the open PR in the merge queue.
+  private func displayState(_ data: PullRequestSnapshot) -> String {
+    data.state == "open" && catalogQueued?() == true ? "queued" : data.state
   }
 
   private func markdownRow(_ id: String, body: String, empty: String, author: String = "") -> LodyListRow {
@@ -164,7 +174,8 @@ class PullRequestController: UIViewController {
   private func writeItem() -> UIBarButtonItem? {
     guard let data = store.data else { return nil }
     let enabled = store.valid && store.error == nil && store.writing == nil && !store.loading
-    if data.mergeable {
+    // A queued PR merges on its own; web hides Merge while it waits.
+    if data.mergeable, displayState(data) != "queued" || store.writing == "merge" {
       let merging = store.writing == "merge"
       let item = UIBarButtonItem(title: text(merging ? "merging" : "merge"), primaryAction: UIAction { [weak self] _ in self?.chooseMergeMethod() })
       mergeItem = item
@@ -183,7 +194,7 @@ class PullRequestController: UIViewController {
   }
 
   private func chooseMergeMethod() {
-    guard store.writing == nil, store.data?.mergeable == true, let item = mergeItem else { return }
+    guard store.writing == nil, let data = store.data, data.mergeable, displayState(data) != "queued", let item = mergeItem else { return }
     let sheet = MergeOptionsController(title: "\(store.repository) #\(store.number)", preferred: MergeOptionsController.preferred, item: item) { [weak self] method in
       self?.write(String(localized: "bar.merge.done", bundle: .lody)) { store in try await store.merge(method) }
     }
