@@ -1,10 +1,9 @@
 {
-  "status": "pending-first-release",
   "repo": "LodyAI/Lody",
-  "tag": null,
-  "sourceSha": null,
-  "cliRsTreeHash": null,
+  "tag": "mobile-uniffi-e5b4a861e763-1",
+  "sourceSha": "e5b4a861e76342053253cf547ffce11e141e4d4b",
+  "cliRsTreeHash": "742f1ae61f87653c9d3b9d273efa445252e6e713",
   "uniffiVersion": "0.32.2",
-  "iosArchiveSha256": null,
-  "iosArchiveBytes": null
+  "iosArchiveSha256": "c7f8a73ddca4f8bbbd37098d29f76a6833714f2645d67b97afceaf4f51cc31e8",
+  "iosArchiveBytes": 77264350
 }
