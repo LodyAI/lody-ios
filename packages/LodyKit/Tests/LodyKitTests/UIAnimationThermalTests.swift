@@ -206,6 +206,49 @@ final class UIAnimationThermalTests: XCTestCase {
     XCTAssertNil(label.timer)
   }
 
+  func testChatFadeLabelViewPausesActiveFadeTimerWhenDisplayInactive() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+    window.makeKeyAndVisible()
+    let label = ChatFadeLabelView(frame: CGRect(x: 0, y: 0, width: 300, height: 30))
+    window.addSubview(label)
+    let first = NSAttributedString(string: "Hello", attributes: [.font: UIFont.systemFont(ofSize: 15)])
+    let second = NSAttributedString(string: "Hello streaming world", attributes: [.font: UIFont.systemFont(ofSize: 15)])
+    label.prepare(animate: false, reset: true)
+    label.attributedText = first
+    label.prepare(animate: true, reset: false)
+    label.attributedText = second
+
+    if UIApplication.shared.applicationState == .active && !UIAccessibility.isReduceMotionEnabled {
+      XCTAssertNotNil(label.timer)
+      label.setDisplayActive(false)
+      XCTAssertNil(label.timer)
+      label.setDisplayActive(true)
+      XCTAssertNotNil(label.timer)
+    }
+    label.removeFromSuperview()
+    XCTAssertNil(label.timer)
+  }
+
+  func testConversationTabStripWithOpaqueFadeColorUsesOverlaysWithoutLayerMask() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 220, height: 80))
+    window.makeKeyAndVisible()
+    let strip = ConversationTabStrip(frame: CGRect(x: 0, y: 0, width: 200, height: 36))
+    strip.fadeColor = .lodyBackground
+    window.addSubview(strip)
+    strip.configure(
+      (1...6).map { i in
+        ConversationTabStrip.Item(
+          id: "tab-\(i)",
+          title: "Long Conversation Tab Title \(i)",
+          current: i == 3
+        )
+      }
+    )
+    strip.layoutIfNeeded()
+    XCTAssertNil(strip.layer.mask, "Opaque tab strip must use direct LodyEdgeFade overlays without CALayer.mask")
+    XCTAssertTrue(strip.fadesLeading || strip.fadesTrailing, "Overflowing tabs should activate edge fades")
+  }
+
   func testSimulatorStreamViewSkipsForegroundReconnectWhenOffscreenAndReconnectsOnAttach() {
     let streamID = "thermal-test-\(UUID().uuidString)"
     let json = """

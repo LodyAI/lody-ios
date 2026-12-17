@@ -477,7 +477,10 @@ enum ChatAuthors {
 
 enum ChatMetaTime {
   static let relativeDayLimit = 7
-  private struct CacheKey: Hashable {
+  /// Sane calendar range (0001-01-01 .. 9999-12-31 UTC) so malformed finite timestamps
+  /// (e.g. `1e23`) never trap on `Int64` conversion or `Calendar.startOfDay`.
+  private static let maxValidEpochSeconds: Int64 = 253_402_300_799
+  private struct CacheKey: Hashable, Sendable {
     let endedSecond: Int64
     let currentDayStart: Int64
     let calendarID: Calendar.Identifier
@@ -488,11 +491,19 @@ enum ChatMetaTime {
 
   static func label(_ endedAt: Double?, now: Double, calendar: Calendar = .current) -> String {
     guard let endedAt, endedAt.isFinite, endedAt > 0, now.isFinite else { return "" }
-    let ended = Date(timeIntervalSince1970: endedAt / 1000)
-    let current = Date(timeIntervalSince1970: now / 1000)
-    let currentDayStart = Int64(calendar.startOfDay(for: current).timeIntervalSince1970)
+    guard let endedSecond = Int64(exactly: (endedAt / 1000).rounded(.towardZero)),
+          let nowSecond = Int64(exactly: (now / 1000).rounded(.towardZero)),
+          endedSecond > 0,
+          endedSecond <= maxValidEpochSeconds,
+          abs(nowSecond) <= maxValidEpochSeconds else {
+      return ""
+    }
+    let ended = Date(timeIntervalSince1970: TimeInterval(endedSecond))
+    let current = Date(timeIntervalSince1970: TimeInterval(nowSecond))
+    let dayStartSeconds = calendar.startOfDay(for: current).timeIntervalSince1970.rounded(.towardZero)
+    guard let currentDayStart = Int64(exactly: dayStartSeconds) else { return "" }
     let key = CacheKey(
-      endedSecond: Int64(endedAt / 1000),
+      endedSecond: endedSecond,
       currentDayStart: currentDayStart,
       calendarID: calendar.identifier,
       tzOffset: calendar.timeZone.secondsFromGMT(for: current),
@@ -635,13 +646,17 @@ struct ChatTranscript {
   /// skip settled turns. Invariant: every input that can change a finished turn's emitted rows
   /// MUST be part of `UserKey` or `AssistantKey`; never mutate cached rows in place.
   private final class FinishedEntryCache: @unchecked Sendable {
-    struct UserKey: Equatable {
+    struct UserKey: Equatable, Sendable {
       let entry: ChatEntry
       let replied: Bool
       let explicitReplied: Bool
       let dayBucket: Int64
     }
-    struct AssistantKey: Equatable {
+    struct UserValue: Sendable {
+      let key: UserKey
+      let rows: [ChatRow]
+    }
+    struct AssistantKey: Equatable, Sendable {
       let entry: ChatEntry
       let expandedWork: Bool
       let scopedExpandedThoughts: Set<String>
@@ -649,8 +664,13 @@ struct ChatTranscript {
       let startMs: Double?
       let dayBucket: Int64
     }
-    let users = LockedBoundedCache<String, (key: UserKey, rows: [ChatRow])>(limit: 512)
-    let assistants = LockedBoundedCache<String, (key: AssistantKey, usedDurationOwner: Bool, rows: [ChatRow])>(limit: 512)
+    struct AssistantValue: Sendable {
+      let key: AssistantKey
+      let usedDurationOwner: Bool
+      let rows: [ChatRow]
+    }
+    let users = LockedBoundedCache<String, UserValue>(limit: 512)
+    let assistants = LockedBoundedCache<String, AssistantValue>(limit: 512)
   }
 
   var entries: [ChatEntry] = []
@@ -890,7 +910,15 @@ struct ChatTranscript {
       }
     }
     let processOnly = !processEntryID.isEmpty
-    let dayBucket: Int64 = processOnly ? 0 : Int64(Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now / 1000)).timeIntervalSince1970)
+    let dayBucket: Int64
+    if !processOnly, now.isFinite,
+       let nowSec = Int64(exactly: (now / 1000).rounded(.towardZero)),
+       abs(nowSec) <= 253_402_300_799,
+       let bucket = Int64(exactly: Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(nowSec))).timeIntervalSince1970.rounded(.towardZero)) {
+      dayBucket = bucket
+    } else {
+      dayBucket = 0
+    }
     var usedDurationIDs = reservedDurationOwners
     return entries.enumerated().flatMap { entryIndex, source -> [ChatRow] in
       if processOnly && source.id != processEntryID { return [] }
@@ -1018,7 +1046,7 @@ struct ChatTranscript {
             text: String(localized: String.LocalizationValue(key), bundle: .lody), attention: delivery == "rejected" || delivery == "unknown"))
         }
         if let userCacheKey {
-          finishedCache.users.set((key: userCacheKey, rows: result), for: source.id)
+          finishedCache.users.set(.init(key: userCacheKey, rows: result), for: source.id)
         }
         return result
       }
@@ -1314,7 +1342,7 @@ struct ChatTranscript {
       if let assistantCacheKey {
         let usedDuration = usedDurationIDs.contains(assistantCacheKey.durationOwnerID)
         finishedCache.assistants.set(
-          (key: assistantCacheKey, usedDurationOwner: usedDuration, rows: stacked),
+          .init(key: assistantCacheKey, usedDurationOwner: usedDuration, rows: stacked),
           for: source.id
         )
       }

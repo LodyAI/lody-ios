@@ -236,8 +236,7 @@ final class ChatFadeLabelView: TextLabelView {
   private func pokeTimer() {
     let now = CACurrentMediaTime()
     let fading = fade.isAnimating(at: now)
-    let activeShine = shineEnabled && displayActive
-    let keep = window != nil && appActive && !UIAccessibility.isReduceMotionEnabled && (activeShine || fading)
+    let keep = window != nil && appActive && displayActive && !UIAccessibility.isReduceMotionEnabled && (shineEnabled || fading)
     guard keep else {
       timer?.invalidate()
       timer = nil

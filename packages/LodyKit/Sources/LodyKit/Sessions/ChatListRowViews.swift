@@ -376,6 +376,9 @@ private final class ChatListAccessibleSurface: UIView {
 class ChatListBaseCell: UICollectionViewListCell {
   private static let clearBackground: UIBackgroundConfiguration = .clear()
   private var lastAppliedBgColor: UIColor = .clear
+  /// Monotonic per-item render version set by `ChatListView` so `willDisplay` detects stale
+  /// prefetched cells in O(1) without re-running diffable snapshots.
+  var boundItemVersion: Int = -1
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -415,6 +418,43 @@ final class ChatListSessionCell: ChatListBaseCell {
   static let childLevel = LodyLayout.childIndent - LodyLayout.screenPaddingX
   static let childIndent = LodyLayout.listEdgeX + childLevel
 
+  /// Single source of truth for session row presentation and geometry, shared by
+  /// `LayoutSignature`, `configure`, and `measureRow(for:)` so height/visibility never drift.
+  struct SessionRowPresentation: Equatable {
+    let nested: Bool
+    let lastChild: Bool
+    let project: String
+    let branch: String
+    let hasPR: Bool
+    let snippet: String?
+    let hasDetailLine: Bool
+    let attention: Attention?
+    let showInlinePR: Bool
+    let showDetailPR: Bool
+    let showsFamilyToggle: Bool
+
+    init(row: LodyListRow, details: ChatRowDetails, expanded: Bool?) {
+      let nested = !row.parentId.isEmpty
+      let project = details.contains(.project) ? row.place : ""
+      let branch = details.contains(.branch) ? row.branch : ""
+      let hasPR = details.contains(.pullRequest) && ChatListStyleCache.isValidPRStatus(row.prStatus)
+      let snippet: String? = (row.wrapSubtitle && !row.subtitle.isEmpty) ? row.subtitle : nil
+      let hasDetailLine = snippet == nil && (!project.isEmpty || !branch.isEmpty)
+      let attention = Attention(tint: row.imageTint, unread: row.unread)
+      self.nested = nested
+      self.lastChild = nested && row.lastChild
+      self.project = project
+      self.branch = branch
+      self.hasPR = hasPR
+      self.snippet = snippet
+      self.hasDetailLine = hasDetailLine
+      self.attention = attention
+      self.showInlinePR = hasPR && attention == nil && (snippet != nil || !hasDetailLine)
+      self.showDetailPR = hasPR && hasDetailLine
+      self.showsFamilyToggle = expanded == false
+    }
+  }
+
   /// Exact set of inputs that determine a session cell's height. Used by `ChatListView`'s
   /// O(visible) in-place reconfigure fast path so height-changing updates never clip or overlap.
   struct LayoutSignature: Equatable {
@@ -426,18 +466,13 @@ final class ChatListSessionCell: ChatListBaseCell {
     let hasDetailPR: Bool
 
     init(row: LodyListRow, details: ChatRowDetails, expanded: Bool?) {
-      let nested = !row.parentId.isEmpty
-      let project = details.contains(.project) ? row.place : ""
-      let branch = details.contains(.branch) ? row.branch : ""
-      let hasPR = details.contains(.pullRequest) && ChatListStyleCache.isValidPRStatus(row.prStatus)
-      let snippet: String? = (row.wrapSubtitle && !row.subtitle.isEmpty) ? row.subtitle : nil
-      let hasDetailLine = snippet == nil && (!project.isEmpty || !branch.isEmpty)
-      self.nested = nested
-      self.lastChild = nested && row.lastChild
-      self.showsFamilyToggle = expanded == false
-      self.snippet = snippet
-      self.hasDetailLine = hasDetailLine
-      self.hasDetailPR = hasPR && hasDetailLine
+      let p = SessionRowPresentation(row: row, details: details, expanded: expanded)
+      self.nested = p.nested
+      self.lastChild = p.lastChild
+      self.showsFamilyToggle = p.showsFamilyToggle
+      self.snippet = p.snippet
+      self.hasDetailLine = p.hasDetailLine
+      self.hasDetailPR = p.showDetailPR
     }
   }
 
@@ -460,9 +495,9 @@ final class ChatListSessionCell: ChatListBaseCell {
   }
 
   private let surface = ChatListAccessibleSurface()
-  private let titleLabel = UILabel()
+  let titleLabel = UILabel()
   private var attentionView: ChatAttentionUIView?
-  private var inlinePRView: UIImageView?
+  private(set) var inlinePRView: UIImageView?
   private var valueSymbolView: UIImageView?
   private let valueLabel = UILabel()
   private var ownerAvatar: ChatOwnerAvatarUIView?
@@ -472,7 +507,7 @@ final class ChatListSessionCell: ChatListBaseCell {
   private let projectLabel = UILabel()
   private var branchIconView: UIImageView?
   private var branchLabel: UILabel?
-  private var detailPRView: UIImageView?
+  private(set) var detailPRView: UIImageView?
 
   private var railLayer: CAShapeLayer?
   private var lastRailSignature: RailSignature?
@@ -486,14 +521,13 @@ final class ChatListSessionCell: ChatListBaseCell {
 
   private var row = LodyListRow()
   private var details = ChatRowDetails.defaults
+  private var presentation = SessionRowPresentation(row: LodyListRow(), details: .defaults, expanded: nil)
   private var owner: WorkspaceMember?
   private var muted = false
   private var expanded: Bool?
   private var hasCollapseFamily = false
   private var boundRepoString = ""
   private var boundRepoIconURL: URL?
-  private var boundPRStatus = ""
-  private var boundPRCI = ""
   private var onToggle: (() -> Void)?
   private var onCollapseFamily: (() -> Void)?
   private var currentHighlightColor: UIColor = LodyUIColor.fillPressed
@@ -752,21 +786,18 @@ final class ChatListSessionCell: ChatListBaseCell {
     self.isCurrentSelected = current
 
     ChatListStyleCache.refreshFontsIfNeeded(for: traitCollection)
-    let nested = !row.parentId.isEmpty
-    let project = details.contains(.project) ? row.place : ""
-    let branch = details.contains(.branch) ? row.branch : ""
-    let hasPR = details.contains(.pullRequest) && ChatListStyleCache.isValidPRStatus(row.prStatus)
-    let snippet: String? = (row.wrapSubtitle && !row.subtitle.isEmpty) ? row.subtitle : nil
-    let hasDetailLine = !project.isEmpty || !branch.isEmpty
-    let attention = Attention(tint: row.imageTint, unread: row.unread)
-    let showInlinePR = hasPR && attention == nil && (snippet != nil || !hasDetailLine)
-    let showDetailPR = hasPR && snippet == nil && hasDetailLine
+    let presentation = SessionRowPresentation(row: row, details: details, expanded: expanded)
+    self.presentation = presentation
+    let nested = presentation.nested
+    let project = presentation.project
+    let branch = presentation.branch
+    let snippet = presentation.snippet
+    let hasDetailLine = presentation.hasDetailLine
+    let attention = presentation.attention
+    let showInlinePR = presentation.showInlinePR
+    let showDetailPR = presentation.showDetailPR
 
-    if nested {
-      titleLabel.font = row.unread ? ChatListStyleCache.calloutSemiboldFont : ChatListStyleCache.calloutFont
-    } else {
-      titleLabel.font = row.unread ? ChatListStyleCache.bodyEmphasisFont : ChatListStyleCache.bodyFont
-    }
+    applyFonts()
     titleLabel.textColor = muted ? LodyUIColor.textTertiary : LodyUIColor.textPrimary
     if titleLabel.text != row.title { titleLabel.text = row.title }
 
@@ -776,34 +807,7 @@ final class ChatListSessionCell: ChatListBaseCell {
       attentionView?.apply(nil)
     }
 
-    if showInlinePR || showDetailPR {
-      let prChanged = boundPRStatus != row.prStatus || boundPRCI != row.prCI
-      let currentImage = showInlinePR ? inlinePRView?.image : detailPRView?.image
-      let prImage: UIImage?
-      if !prChanged, let currentImage {
-        prImage = currentImage
-      } else {
-        boundPRStatus = row.prStatus
-        boundPRCI = row.prCI
-        prImage = LodyPullRequestIcon.uiImage(status: row.prStatus, ci: row.prCI, size: LodyIconSize.sm, traits: traitCollection)
-      }
-      if showInlinePR {
-        let view = ensureInlinePRView()
-        view.image = prImage
-        view.isHidden = false
-        detailPRView?.isHidden = true
-      } else {
-        let view = ensureDetailPRView()
-        view.image = prImage
-        view.isHidden = false
-        inlinePRView?.isHidden = true
-      }
-    } else {
-      boundPRStatus = ""
-      boundPRCI = ""
-      inlinePRView?.isHidden = true
-      detailPRView?.isHidden = true
-    }
+    applyPRIcon()
 
     let showTrailingMeta = attention == nil && (showInlinePR || !row.value.isEmpty)
     if showTrailingMeta && !row.valueSymbol.isEmpty, let symbol = ChatListStyleCache.valueSymbol(row.valueSymbol) {
@@ -944,13 +948,44 @@ final class ChatListSessionCell: ChatListBaseCell {
     }
   }
 
+  private func applyFonts() {
+    if presentation.nested {
+      titleLabel.font = row.unread ? ChatListStyleCache.calloutSemiboldFont : ChatListStyleCache.calloutFont
+    } else {
+      titleLabel.font = row.unread ? ChatListStyleCache.bodyEmphasisFont : ChatListStyleCache.bodyFont
+    }
+    valueLabel.font = ChatListStyleCache.footnoteMonoFont
+    snippetLabel?.font = ChatListStyleCache.footnoteFont
+    projectLabel.font = ChatListStyleCache.footnoteFont
+    branchLabel?.font = ChatListStyleCache.footnoteFont
+    familyCountLabel?.font = ChatListStyleCache.footnoteMonoFont
+  }
+
+  private func applyPRIcon() {
+    if presentation.showInlinePR || presentation.showDetailPR {
+      // `LodyPullRequestIcon.uiImage` caches rendered bitmaps by `(status, ci, size, traits)`.
+      let prImage = LodyPullRequestIcon.uiImage(status: row.prStatus, ci: row.prCI, size: LodyIconSize.sm, traits: traitCollection)
+      if presentation.showInlinePR {
+        let view = ensureInlinePRView()
+        view.image = prImage
+        view.isHidden = false
+        detailPRView?.isHidden = true
+      } else {
+        let view = ensureDetailPRView()
+        view.image = prImage
+        view.isHidden = false
+        inlinePRView?.isHidden = true
+      }
+    } else {
+      inlinePRView?.isHidden = true
+      detailPRView?.isHidden = true
+    }
+  }
+
   private func refreshAppearanceForTraits() {
     ChatListStyleCache.refreshFontsIfNeeded(for: traitCollection)
-    if !boundPRStatus.isEmpty {
-      let image = LodyPullRequestIcon.uiImage(status: boundPRStatus, ci: boundPRCI, size: LodyIconSize.sm, traits: traitCollection)
-      if let inlinePRView, !inlinePRView.isHidden { inlinePRView.image = image }
-      if let detailPRView, !detailPRView.isHidden { detailPRView.image = image }
-    }
+    applyFonts()
+    applyPRIcon()
     if let rail = railLayer, rail.path != nil {
       rail.strokeColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
     }
@@ -1253,6 +1288,12 @@ final class ChatListGroupHeaderCell: ChatListBaseCell {
     }, for: .touchUpInside)
     contentView.addSubview(composeButton)
     contentView.accessibilityTraits = .header
+    lodyObserveTraitChanges([.preferredContentSizeCategory]) { (cell: ChatListGroupHeaderCell, _) in
+      ChatListStyleCache.refreshFontsIfNeeded(for: cell.traitCollection)
+      cell.titleLabel.font = ChatListStyleCache.groupLabelFont
+      cell.badgeLabel.font = ChatListStyleCache.footnoteMonoFont
+      cell.setNeedsLayout()
+    }
   }
 
   @available(*, unavailable)
@@ -1370,6 +1411,11 @@ final class ChatListMoreCell: ChatListBaseCell {
     titleLabel.isAccessibilityElement = true
     titleLabel.accessibilityTraits = .button
     contentView.addSubview(titleLabel)
+    lodyObserveTraitChanges([.preferredContentSizeCategory]) { (cell: ChatListMoreCell, _) in
+      ChatListStyleCache.refreshFontsIfNeeded(for: cell.traitCollection)
+      cell.titleLabel.font = ChatListStyleCache.bodyFont
+      cell.setNeedsLayout()
+    }
   }
 
   func configure(id: String, title: String, pressedColor: UIColor) {
@@ -1522,6 +1568,12 @@ final class ChatSectionTitleView: UIView {
     countLabel.isAccessibilityElement = false
     countLabel.isHidden = true
     addSubview(countLabel)
+    lodyObserveTraitChanges([.preferredContentSizeCategory]) { (view: ChatSectionTitleView, _) in
+      ChatListStyleCache.refreshFontsIfNeeded(for: view.traitCollection)
+      view.titleLabel.font = ChatListStyleCache.groupLabelFont
+      view.countLabel.font = ChatListStyleCache.footnoteMonoFont
+      view.setNeedsLayout()
+    }
   }
 
   @available(*, unavailable)

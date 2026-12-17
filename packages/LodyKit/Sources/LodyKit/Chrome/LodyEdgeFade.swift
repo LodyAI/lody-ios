@@ -3,7 +3,7 @@ import UIKit
 /// Monotonic page-colour edge fade rendered directly via `CAGradientLayer` (`layerClass`) with
 /// zero `CALayer.mask` offscreen GPU passes while content scrolls underneath.
 final class LodyEdgeFade: UIView {
-  enum Edge { case top, bottom }
+  enum Edge { case top, bottom, leading, trailing }
   enum Curve { case cosine, linear }
 
   override class var layerClass: AnyClass { CAGradientLayer.self }
@@ -42,7 +42,10 @@ final class LodyEdgeFade: UIView {
   private let curve: Curve
   private let fadeHeight: CGFloat
   private var gradientOpacity: CGFloat
-  private var lastLayoutHeight: CGFloat = -1
+  private var lastLayoutExtent: CGFloat = -1
+
+  private var isHorizontal: Bool { edge == .leading || edge == .trailing }
+  private var isLeadingEdge: Bool { edge == .top || edge == .leading }
 
   init(
     edge: Edge = .bottom,
@@ -59,8 +62,13 @@ final class LodyEdgeFade: UIView {
     super.init(frame: .zero)
     isUserInteractionEnabled = false
     backgroundColor = .clear
-    gradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
-    gradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+    if edge == .leading || edge == .trailing {
+      gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
+      gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
+    } else {
+      gradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
+      gradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+    }
     updateGradientColors()
     lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: LodyEdgeFade, _) in
       view.updateGradientColors()
@@ -71,8 +79,9 @@ final class LodyEdgeFade: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    guard abs(bounds.height - lastLayoutHeight) > 0.25 else { return }
-    lastLayoutHeight = bounds.height
+    let extent = isHorizontal ? bounds.width : bounds.height
+    guard abs(extent - lastLayoutExtent) > 0.25 else { return }
+    lastLayoutExtent = extent
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     updateGradientLocations()
@@ -86,12 +95,12 @@ final class LodyEdgeFade: UIView {
     case .linear:
       let solid = resolved.withAlphaComponent(gradientOpacity).cgColor
       let clear = resolved.withAlphaComponent(0).cgColor
-      cgColors = edge == .top ? [solid, solid, clear] : [clear, solid, solid]
+      cgColors = isLeadingEdge ? [solid, solid, clear] : [clear, solid, solid]
     case .cosine:
       let weights = Self.cosineWeights
       var stops: [CGColor] = []
       stops.reserveCapacity(weights.count + 1)
-      if edge == .top {
+      if isLeadingEdge {
         stops.append(resolved.withAlphaComponent(gradientOpacity).cgColor)
         for weight in weights.reversed() {
           stops.append(resolved.withAlphaComponent(gradientOpacity * weight).cgColor)
@@ -111,22 +120,22 @@ final class LodyEdgeFade: UIView {
   }
 
   private func updateGradientLocations() {
-    let height = max(1, bounds.height)
+    let extent = max(1, isHorizontal ? bounds.width : bounds.height)
     switch curve {
     case .linear:
-      if edge == .top {
-        let stop = Double(max(0, min(1, (height - fadeHeight) / height)))
+      if isLeadingEdge {
+        let stop = Double(max(0, min(1, (extent - fadeHeight) / extent)))
         gradientLayer.locations = [0, NSNumber(value: stop), 1]
       } else {
-        let stop = Double(max(0, min(1, fadeHeight / height)))
+        let stop = Double(max(0, min(1, fadeHeight / extent)))
         gradientLayer.locations = [0, NSNumber(value: stop), 1]
       }
     case .cosine:
       let steps = Self.gradientSteps
       var locations: [NSNumber] = []
       locations.reserveCapacity(steps + 2)
-      if edge == .top {
-        let solidEnd = max(0, min(1, (height - fadeHeight) / height))
+      if isLeadingEdge {
+        let solidEnd = max(0, min(1, (extent - fadeHeight) / extent))
         let tailSpan = 1 - solidEnd
         locations.append(0)
         for step in 0...steps {
@@ -134,7 +143,7 @@ final class LodyEdgeFade: UIView {
           locations.append(NSNumber(value: Double(solidEnd + tailSpan * fraction)))
         }
       } else {
-        let fadeEnd = max(0, min(1, fadeHeight / height))
+        let fadeEnd = max(0, min(1, fadeHeight / extent))
         for step in 0...steps {
           let fraction = CGFloat(step) / CGFloat(steps)
           locations.append(NSNumber(value: Double(fadeEnd * fraction)))

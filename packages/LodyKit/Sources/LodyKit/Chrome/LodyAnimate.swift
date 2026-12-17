@@ -43,11 +43,14 @@ struct BoundedCache<Key: Hashable, Value> {
   }
 }
 
-/// Thread-safe bounded dictionary cache backed by `NSLock.withLock`.
-final class LockedBoundedCache<Key: Hashable, Value>: @unchecked Sendable {
+/// Thread-safe bounded dictionary cache backed by `NSLock.withLock` with O(1) amortized
+/// FIFO eviction so hitting capacity never wipes the entire working set at once.
+final class LockedBoundedCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
   private let limit: Int
   private let lock = NSLock()
   private var storage: [Key: Value] = [:]
+  private var order: [Key] = []
+  private var head = 0
 
   init(limit: Int) {
     self.limit = max(1, limit)
@@ -59,20 +62,21 @@ final class LockedBoundedCache<Key: Hashable, Value>: @unchecked Sendable {
 
   func set(_ value: Value, for key: Key) {
     lock.withLock {
-      if storage.count >= limit && storage[key] == nil {
-        storage.removeAll(keepingCapacity: true)
+      if storage[key] != nil {
+        storage[key] = value
+        return
+      }
+      while storage.count >= limit, head < order.count {
+        let oldest = order[head]
+        head += 1
+        storage.removeValue(forKey: oldest)
+      }
+      if head >= limit && head <= order.count {
+        order.removeFirst(head)
+        head = 0
       }
       storage[key] = value
-    }
-  }
-
-  func getOrInsert(_ key: Key, create: () -> Value) -> Value {
-    lock.withLock {
-      if let existing = storage[key] { return existing }
-      let value = create()
-      if storage.count >= limit { storage.removeAll(keepingCapacity: true) }
-      storage[key] = value
-      return value
+      order.append(key)
     }
   }
 }

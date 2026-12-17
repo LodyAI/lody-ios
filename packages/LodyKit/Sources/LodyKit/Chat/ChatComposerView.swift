@@ -599,8 +599,18 @@ final class ChatComposerInput: TextView {
 
 private final class ChatComposerProgressView: UIView {
   private static let rotationKey = "composer.loading.rotation"
+  private static let spinnerFrameRate = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
   private let arc = CAShapeLayer()
   private var animating = false
+  private var appActive = ChatComposerProgressView.isApplicationActive
+
+  private static var isApplicationActive: Bool {
+    #if LODY_SHARE_EXTENSION
+    return true
+    #else
+    return UIApplication.shared.applicationState == .active
+    #endif
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -611,18 +621,39 @@ private final class ChatComposerProgressView: UIView {
     arc.lineCap = .round
     arc.lineWidth = 2.25
     layer.addSublayer(arc)
-    NotificationCenter.default.addObserver(
+    let center = NotificationCenter.default
+    center.addObserver(
       self,
       selector: #selector(refreshAnimation),
       name: UIAccessibility.reduceMotionStatusDidChangeNotification,
       object: nil
     )
+    #if LODY_SHARE_EXTENSION
+    let resignName = Notification.Name.NSExtensionHostWillResignActive
+    let activeName = Notification.Name.NSExtensionHostDidBecomeActive
+    #else
+    let resignName = UIApplication.willResignActiveNotification
+    let activeName = UIApplication.didBecomeActiveNotification
+    #endif
+    center.addObserver(self, selector: #selector(appWillResignActive), name: resignName, object: nil)
+    center.addObserver(self, selector: #selector(appDidBecomeActive), name: activeName, object: nil)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    appActive = Self.isApplicationActive
+    refreshAnimation()
+  }
+
+  @objc private func appWillResignActive() {
+    appActive = false
+    refreshAnimation()
+  }
+
+  @objc private func appDidBecomeActive() {
+    appActive = Self.isApplicationActive
     refreshAnimation()
   }
 
@@ -652,7 +683,7 @@ private final class ChatComposerProgressView: UIView {
   }
 
   @objc private func refreshAnimation() {
-    let shouldAnimate = animating && !isHidden && window != nil && !UIAccessibility.isReduceMotionEnabled
+    let shouldAnimate = animating && !isHidden && window != nil && appActive && !UIAccessibility.isReduceMotionEnabled
     guard shouldAnimate else {
       layer.removeAnimation(forKey: Self.rotationKey)
       return
@@ -664,7 +695,7 @@ private final class ChatComposerProgressView: UIView {
     rotation.duration = 0.8
     rotation.repeatCount = .infinity
     rotation.timingFunction = CAMediaTimingFunction(name: .linear)
-    rotation.preferredFrameRateRange = LodyFrameRate.high
+    rotation.preferredFrameRateRange = Self.spinnerFrameRate
     layer.add(rotation, forKey: Self.rotationKey)
   }
 }

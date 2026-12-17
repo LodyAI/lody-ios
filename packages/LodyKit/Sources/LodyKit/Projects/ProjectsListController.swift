@@ -74,14 +74,58 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
     wireChrome()
     observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.render() }
+        MainActor.assumeIsolated { self?.renderIfVisible() }
       }
     }
-    // Relative times move on even when nothing else does.
-    clock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.render(reconfigure: true) }
-    }
+    observers.append(
+      NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.stopClock() }
+      }
+    )
     render()
+  }
+
+  private var isVisible = false
+  private var needsRenderOnAppear = false
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    isVisible = true
+    startClock()
+    if needsRenderOnAppear {
+      needsRenderOnAppear = false
+      render(reconfigure: true)
+    }
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    isVisible = false
+    stopClock()
+  }
+
+  private func startClock() {
+    guard clock == nil, isVisible, UIApplication.shared.applicationState == .active else { return }
+    // Relative times move on even when nothing else does.
+    let timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.renderIfVisible(reconfigure: true) }
+    }
+    timer.tolerance = 5
+    clock = timer
+  }
+
+  private func stopClock() {
+    clock?.invalidate()
+    clock = nil
+  }
+
+  private func renderIfVisible(reconfigure: Bool = false) {
+    guard isVisible && UIApplication.shared.applicationState == .active else {
+      needsRenderOnAppear = true
+      return
+    }
+    startClock()
+    render(reconfigure: reconfigure)
   }
 
   override func viewDidLayoutSubviews() {

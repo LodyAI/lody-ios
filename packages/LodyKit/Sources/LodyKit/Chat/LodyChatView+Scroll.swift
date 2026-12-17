@@ -343,14 +343,15 @@ extension LodyChatView {
   func updateDeferredStreams() -> Bool {
     guard hasPositionedContent, !applying, !rendering else { return false }
     guard hasStreamingRows || !deferredRows.isEmpty else { return false }
-    let candidates = Set(rows.values.filter(\.streaming).map(\.entryID)).union(deferredRows.keys)
+    let streamingByEntry = committedState.streamingRowsByEntryID
+    let candidates = Set(streamingByEntry.keys).union(deferredRows.keys)
     let viewport = collection.bounds.inset(by: UIEdgeInsets(
       top: collection.adjustedContentInset.top, left: 0,
       bottom: collection.safeAreaInsets.bottom + composerInset, right: 0))
     var resumed = false
     for entryID in candidates {
-      let entryRows = deferredRows[entryID] ?? rows.values.filter { $0.entryID == entryID }
-      let textRows = entryRows.filter { $0.streaming && ($0.kind == "text" || $0.kind == "thought") }
+      let streamingRows = streamingByEntry[entryID] ?? []
+      let textRows = (deferredRows[entryID] ?? streamingRows).filter { $0.streaming && ($0.kind == "text" || $0.kind == "thought") }
       // Resume before the boundary reaches the screen, with hysteresis to avoid churn.
       let margin: CGFloat = deferredRows[entryID] == nil ? 80 : 160
       let nearby = viewport.insetBy(dx: 0, dy: -margin)
@@ -362,9 +363,17 @@ extension LodyChatView {
       }
       if !followsBottom, !findPresented, offscreen {
         if deferredRows[entryID] == nil {
-          deferredRows[entryID] = dataSource.snapshot().itemIdentifiers.compactMap { rows[$0] }.filter { $0.entryID == entryID }
+          let entryRows = committedState.sections
+            .filter { $0.id == entryID || $0.id.hasPrefix(entryID + ":") }
+            .flatMap(\.items)
+            .compactMap { rows[$0] }
+            .filter { $0.entryID == entryID }
+          let frozen = entryRows.isEmpty
+            ? committedState.itemIDs.compactMap { rows[$0] }.filter { $0.entryID == entryID }
+            : entryRows
+          deferredRows[entryID] = frozen
           stream.finish(entries: [entryID])
-          for row in entryRows { rowHeights[row.id] = nil }
+          for row in frozen { rowHeights[row.id] = nil }
         }
       } else if deferredRows.removeValue(forKey: entryID) != nil {
         catchingUpEntries.insert(entryID)
@@ -504,9 +513,8 @@ extension LodyChatView {
   }
 
   func prepareRowHeights(
-    _ changedRows: [ChatRow],
+    _ changedItems: [CommittedTranscriptState.ChangedItem],
     retainedIDs: Set<String>?,
-    previous: [String: ChatRow],
     animate: Bool
   ) {
     if let retainedIDs, !rowHeights.isEmpty {
@@ -516,9 +524,10 @@ extension LodyChatView {
       rowHeights.removeAll()
       return
     }
-    guard !changedRows.isEmpty else { return }
+    guard !changedItems.isEmpty else { return }
     let width = transcriptItemWidth
-    for row in changedRows {
+    for item in changedItems {
+      let row = item.row
       if catchingUpEntries.contains(row.entryID) { rowHeights[row.id] = nil; continue }
       // Long replies grow at the content-commit cadence. Animating their height
       // would invalidate the entire collection at display refresh rate; the
@@ -527,7 +536,7 @@ extension LodyChatView {
         rowHeights[row.id] = nil
         continue
       }
-      guard row.streaming || previous[row.id]?.streaming == true else {
+      guard row.streaming || item.old?.streaming == true else {
         rowHeights[row.id] = nil
         continue
       }

@@ -111,6 +111,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private(set) var collection: UICollectionView!
   private var dataSource: UICollectionViewDiffableDataSource<String, Item>!
   private var projection = ListProjection()
+  private var itemVersions: [Item: Int] = [:]
+  private var itemVersionCounter = 0
   /// Both the inline and pinned label render this same value. Index-only
   /// changes must not cause a header reload or interrupt a scrub.
   private struct Header: Equatable {
@@ -151,7 +153,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   /// The last projection, re-applied when an opener folds or unfolds.
   private var lastSections: [LodyListSection] = []
   /// Device-local group folds and opener family folds persisted with coalesced async writes.
-  private let folds = ChatListFolds()
+  let folds = ChatListFolds()
   /// The same scope owns folding, cached rows and index availability.
   /// Leave project grouping or change accounts to discard the previous projection.
   var projectScope: String? {
@@ -369,10 +371,39 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       [weak self] _ in MainActor.assumeIsolated { self?.stopDragScroll() }
     }
     lodyObserveTraitChanges([.preferredContentSizeCategory]) { (view: ChatListView, _: UITraitCollection) in
-      view.chrome.pinnedSlotHeight = 0
-      view.chrome.dirty = true
-      view.updateTopFade()
+      view.handleContentSizeCategoryChange()
     }
+  }
+
+  /// Refreshes cached fonts, visible/prefetched cells, headers, and explicit heights on Dynamic Type change.
+  private func handleContentSizeCategoryChange() {
+    ChatListStyleCache.refreshFontsIfNeeded(for: traitCollection)
+    chrome.pinnedSlotHeight = 0
+    chrome.pinnedHeaderModel = nil
+    chrome.dirty = true
+    itemVersionCounter += 1
+    let bumped = itemVersionCounter
+    for item in projection.itemIds {
+      itemVersions[item] = bumped
+    }
+    for cell in collection.visibleCells {
+      if let listCell = cell as? ChatListBaseCell,
+         let path = collection.indexPath(for: cell),
+         let item = dataSource.itemIdentifier(for: path) {
+        configure(listCell, item)
+      }
+    }
+    for case let header as ChatSectionHeaderCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader) {
+      if let model = headerModel(for: header.sectionId) {
+        header.configure(
+          model,
+          onToggle: { [weak self] in self?.toggleGroup(model.id) },
+          onAction: { [weak self] action in self?.forwarded?("sectionAction", ["id": model.id, "actionId": action]) }
+        )
+      }
+    }
+    collection.collectionViewLayout.invalidateLayout()
+    updateTopFade()
   }
 
   isolated deinit {
@@ -552,6 +583,25 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       sectionIdSet: Set(nextSectionIds),
       itemIds: nextItemIds
     )
+    if !structureUnchanged {
+      var nextVersions: [Item: Int] = [:]
+      nextVersions.reserveCapacity(nextItemIds.count)
+      for item in nextItemIds {
+        nextVersions[item] = itemVersions[item] ?? {
+          itemVersionCounter += 1
+          return itemVersionCounter
+        }()
+      }
+      itemVersions = nextVersions
+    }
+    for item in changed {
+      itemVersionCounter += 1
+      itemVersions[item] = itemVersionCounter
+    }
+    for item in actionsChanged {
+      itemVersionCounter += 1
+      itemVersions[item] = itemVersionCounter
+    }
     chrome.dirty = true
     if unchanged {
       if projectIndexEnabled && (indexChanged || projectIndex.items.isEmpty) { rebuildProjectIndex() }
@@ -561,9 +611,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     // Fast path for live catalog updates that only mutate row content (timestamps, badges,
     // unread state, PR/CI status, running state) without altering list structure or row heights:
     // reconfigure visible cells directly in O(visible) without building a diffable snapshot.
-    // Soundness relies on `LayoutSignature` matching `ChatListSessionCell.measureRow(for:)` because
-    // `collection.selfSizingInvalidation` is disabled.
-    if structureUnchanged && !changed.isEmpty {
+    // Offscreen prefetched cells catch up on `willDisplay` via `boundItemVersion`.
+    // Guard with `!applyingSections` so an in-flight structural diff finishes before direct updates.
+    if !applyingSections && structureUnchanged && !changed.isEmpty {
       let heightsUnchanged = changed.allSatisfy { key in
         guard let old = previous.entries[key], let new = nextEntries[key] else { return false }
         return Self.sameLayoutGeometry(old, new, details: details)
@@ -905,7 +955,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   private static func same(_ a: LodyListRow, _ b: LodyListRow, _ ea: Bool?, _ eb: Bool?) -> Bool {
-    a.title == b.title && a.subtitle == b.subtitle && a.unread == b.unread && a.imageTint == b.imageTint
+    a.title == b.title && a.subtitle == b.subtitle && a.wrapSubtitle == b.wrapSubtitle && a.unread == b.unread && a.imageTint == b.imageTint
       && a.value == b.value && a.place == b.place && a.placeIsRepo == b.placeIsRepo && a.placeIsChat == b.placeIsChat && a.repository == b.repository && a.branch == b.branch && a.prStatus == b.prStatus && a.prCI == b.prCI
       && a.collapsedImageTint == b.collapsedImageTint && a.collapsedBadge == b.collapsedBadge
       && a.collapsedUnread == b.collapsedUnread && a.collapsedSummary == b.collapsedSummary
@@ -926,6 +976,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private func configureSession(_ cell: ChatListSessionCell, _ item: Item) {
     guard let entry = projection.entries[item] else { return }
+    cell.boundItemVersion = itemVersions[item] ?? 0
     let current = selectingArchive ? cell.isSelected : (entry.row.id == selectedRowId)
     let expandedState: Bool? = selectingArchive ? nil : entry.kind.expanded
     let toggleAction: (() -> Void)? = expandedState != nil
@@ -957,6 +1008,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private func configureGroupHeader(_ cell: ChatListGroupHeaderCell, _ item: Item) {
     guard let entry = projection.entries[item] else { return }
+    cell.boundItemVersion = itemVersions[item] ?? 0
     let expanded: Bool?
     let canToggle: Bool
     if case let .header(exp, toggle) = entry.kind {
@@ -979,8 +1031,19 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private func configureMore(_ cell: ChatListMoreCell, _ item: Item) {
     guard let entry = projection.entries[item] else { return }
+    cell.boundItemVersion = itemVersions[item] ?? 0
     cell.configure(id: entry.row.id, title: entry.row.title, pressedColor: pressedRowColor)
     if !cell.accessories.isEmpty { cell.accessories = [] }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    // Reconcile any prefetched offscreen cell whose item changed via the O(visible) fast path
+    // or a Dynamic Type refresh while it was outside `visibleCells`.
+    guard let base = cell as? ChatListBaseCell,
+          let item = dataSource.itemIdentifier(for: indexPath),
+          let latestVersion = itemVersions[item],
+          base.boundItemVersion != latestVersion else { return }
+    configure(base, item)
   }
 
   private func configure(_ cell: UICollectionViewListCell, _ item: Item) {
@@ -1578,22 +1641,93 @@ extension Notification.Name {
   static let lodyChatRowDetailsChanged = Notification.Name("LodyChatRowDetailsChanged")
 }
 
-/// Device-local fold state for Home group labels and nested opener families,
-/// persisted asynchronously so tap frames never stall on `UserDefaults` IPC.
+/// Shared process-wide store for device-local fold state so concurrent `ChatListView` instances
+/// (e.g. Home and Project pages) never overwrite each other's unrelated `UserDefaults` keys.
 @MainActor
-private final class ChatListFolds {
+private final class ChatListFoldsStore {
+  static let shared = ChatListFoldsStore()
   private static let collapsedGroupsKey = "homeCollapsedGroups"
   /// Groups that start collapsed (Later, Settled) and the person opened.
   private static let expandedGroupsKey = "homeExpandedGroups"
   private static let foldedOpenersKey = "homeFoldedOpeners"
-  private var collapsedGroups = Set(UserDefaults.standard.stringArray(forKey: ChatListFolds.collapsedGroupsKey) ?? [])
-  private var expandedGroups = Set(UserDefaults.standard.stringArray(forKey: ChatListFolds.expandedGroupsKey) ?? [])
-  private var foldedOpeners = Set(UserDefaults.standard.stringArray(forKey: ChatListFolds.foldedOpenersKey) ?? [])
+
+  private enum DirtyKey: Hashable { case collapsedGroups, expandedGroups, foldedOpeners }
+
+  private var collapsedGroups = Set(UserDefaults.standard.stringArray(forKey: ChatListFoldsStore.collapsedGroupsKey) ?? [])
+  private var expandedGroups = Set(UserDefaults.standard.stringArray(forKey: ChatListFoldsStore.expandedGroupsKey) ?? [])
+  private var foldedOpeners = Set(UserDefaults.standard.stringArray(forKey: ChatListFoldsStore.foldedOpenersKey) ?? [])
+  private var dirtyKeys: Set<DirtyKey> = []
   private var persistScheduled = false
+
+  func isGroupCollapsed(scopedKey: String, startsCollapsed: Bool) -> Bool {
+    startsCollapsed ? !expandedGroups.contains(scopedKey) : collapsedGroups.contains(scopedKey)
+  }
+
+  func isOpenerFolded(_ id: String) -> Bool {
+    foldedOpeners.contains(id)
+  }
+
+  func toggleGroup(scopedKey: String, startsCollapsed: Bool) {
+    if startsCollapsed {
+      if expandedGroups.remove(scopedKey) == nil { expandedGroups.insert(scopedKey) }
+      dirtyKeys.insert(.expandedGroups)
+    } else {
+      if collapsedGroups.remove(scopedKey) == nil { collapsedGroups.insert(scopedKey) }
+      dirtyKeys.insert(.collapsedGroups)
+    }
+    schedulePersist()
+  }
+
+  func toggleOpener(_ id: String) {
+    if foldedOpeners.remove(id) == nil { foldedOpeners.insert(id) }
+    dirtyKeys.insert(.foldedOpeners)
+    schedulePersist()
+  }
+
+  func reloadUnmodifiedFromDefaults() {
+    if !dirtyKeys.contains(.collapsedGroups) {
+      collapsedGroups = Set(UserDefaults.standard.stringArray(forKey: Self.collapsedGroupsKey) ?? [])
+    }
+    if !dirtyKeys.contains(.expandedGroups) {
+      expandedGroups = Set(UserDefaults.standard.stringArray(forKey: Self.expandedGroupsKey) ?? [])
+    }
+    if !dirtyKeys.contains(.foldedOpeners) {
+      foldedOpeners = Set(UserDefaults.standard.stringArray(forKey: Self.foldedOpenersKey) ?? [])
+    }
+  }
+
+  private func schedulePersist() {
+    guard !persistScheduled else { return }
+    persistScheduled = true
+    DispatchQueue.main.async {
+      self.persistScheduled = false
+      let keysToWrite = self.dirtyKeys
+      self.dirtyKeys.removeAll()
+      if keysToWrite.contains(.expandedGroups) {
+        UserDefaults.standard.set(Array(self.expandedGroups).sorted(), forKey: Self.expandedGroupsKey)
+      }
+      if keysToWrite.contains(.collapsedGroups) {
+        UserDefaults.standard.set(Array(self.collapsedGroups).sorted(), forKey: Self.collapsedGroupsKey)
+      }
+      if keysToWrite.contains(.foldedOpeners) {
+        UserDefaults.standard.set(Array(self.foldedOpeners).sorted(), forKey: Self.foldedOpenersKey)
+      }
+    }
+  }
+}
+
+/// Per-list fold view backed by `ChatListFoldsStore.shared`.
+@MainActor
+final class ChatListFolds {
+  private let store = ChatListFoldsStore.shared
   /// Home labels collapse; search labels do not.
   var groupsEnabled = true
   /// Archived buckets reuse the activity ids, so they fold separately.
   var groupScope = ""
+
+  init() {
+    store.reloadUnmodifiedFromDefaults()
+  }
 
   private func startsCollapsed(_ id: String) -> Bool {
     groupScope.isEmpty && InboxSections.collapsedByDefault.contains(id)
@@ -1601,38 +1735,19 @@ private final class ChatListFolds {
 
   func isGroupCollapsed(_ id: String) -> Bool {
     guard groupsEnabled else { return false }
-    return startsCollapsed(id) ? !expandedGroups.contains(groupScope + id) : collapsedGroups.contains(groupScope + id)
+    return store.isGroupCollapsed(scopedKey: groupScope + id, startsCollapsed: startsCollapsed(id))
   }
 
   func isOpenerFolded(_ id: String) -> Bool {
-    foldedOpeners.contains(id)
+    store.isOpenerFolded(id)
   }
 
   func toggleGroup(_ id: String) {
-    let key = groupScope + id
-    if startsCollapsed(id) {
-      if expandedGroups.remove(key) == nil { expandedGroups.insert(key) }
-    } else {
-      if collapsedGroups.remove(key) == nil { collapsedGroups.insert(key) }
-    }
-    schedulePersist()
+    store.toggleGroup(scopedKey: groupScope + id, startsCollapsed: startsCollapsed(id))
   }
 
   func toggleOpener(_ id: String) {
-    if foldedOpeners.remove(id) == nil { foldedOpeners.insert(id) }
-    schedulePersist()
-  }
-
-  private func schedulePersist() {
-    guard !persistScheduled else { return }
-    persistScheduled = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.persistScheduled = false
-      UserDefaults.standard.set(Array(self.expandedGroups).sorted(), forKey: Self.expandedGroupsKey)
-      UserDefaults.standard.set(Array(self.collapsedGroups).sorted(), forKey: Self.collapsedGroupsKey)
-      UserDefaults.standard.set(Array(self.foldedOpeners).sorted(), forKey: Self.foldedOpenersKey)
-    }
+    store.toggleOpener(id)
   }
 }
 

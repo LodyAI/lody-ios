@@ -546,4 +546,159 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), payloadB)
     runtime.stop()
   }
+
+  func testChatListSessionCellPRIconUpdatesAcrossSingleAndDoubleLineSwitches() {
+    let cell = ChatListSessionCell(frame: CGRect(x: 0, y: 0, width: 375, height: 64))
+    var row = LodyListRow()
+    row.id = "pr-1"
+    row.title = "Fix PR badge cache"
+    row.place = "Lody"
+    row.branch = "main"
+    row.prStatus = "open"
+    row.prCI = "pass"
+
+    // 1. Single-line mode renders inline PR icon with CI pass.
+    cell.configure(
+      row: row, details: [.pullRequest], owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    let expectedPass = LodyPullRequestIcon.uiImage(status: "open", ci: "pass", traits: cell.traitCollection)
+    XCTAssertTrue(cell.inlinePRView?.image === expectedPass)
+    XCTAssertEqual(cell.inlinePRView?.isHidden, false)
+
+    // 2. Switch to double-line mode while CI transitions to fail.
+    row.prCI = "fail"
+    cell.configure(
+      row: row, details: [.project, .pullRequest], owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    let expectedFail = LodyPullRequestIcon.uiImage(status: "open", ci: "fail", traits: cell.traitCollection)
+    XCTAssertTrue(cell.detailPRView?.image === expectedFail)
+    XCTAssertEqual(cell.detailPRView?.isHidden, false)
+
+    // 3. Switch back to single-line mode with CI still fail: inlinePRView must NOT show stale pass icon.
+    cell.configure(
+      row: row, details: [.pullRequest], owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    XCTAssertTrue(cell.inlinePRView?.image === expectedFail)
+    XCTAssertFalse(cell.inlinePRView?.image === expectedPass)
+    XCTAssertEqual(cell.inlinePRView?.isHidden, false)
+  }
+
+  func testInboxProjectIndexScrubAndVoiceOverUpdateSelectionHighlightAndValue() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let scroll = UIScrollView(frame: window.bounds)
+    scroll.contentSize = CGSize(width: 393, height: 2400)
+    let index = InboxProjectIndex(scroll: scroll)
+    index.frame = window.bounds
+    window.addSubview(scroll)
+    window.addSubview(index)
+    window.makeKeyAndVisible()
+
+    var selectedIDs: [String] = []
+    index.jump = { selectedIDs.append($0) }
+    index.update([
+      .init(id: "p1", title: "Alpha", symbol: "A", tint: ""),
+      .init(id: "p2", title: "Beta", symbol: "B", tint: ""),
+      .init(id: "p3", title: "Gamma", symbol: "G", tint: ""),
+    ])
+    index.refresh(current: "p1")
+    index.setScrolling(true)
+
+    let firstY = index.selection.frame.midY
+    XCTAssertEqual(index.accessibilityValue, "Alpha")
+
+    // Scrub across fixed geometry: highlight frame and VoiceOver value must advance on each scrub.
+    let railFrame = index.rail
+    index.begin(at: railFrame.minY + 12 + 24)
+    index.scrub(at: railFrame.minY + 12 + 48 + 24)
+    let secondY = index.selection.frame.midY
+    XCTAssertEqual(selectedIDs.last, "p2")
+    XCTAssertEqual(index.accessibilityValue, "Beta")
+    XCTAssertGreaterThan(secondY, firstY)
+
+    index.scrub(at: railFrame.maxY)
+    let thirdY = index.selection.frame.midY
+    XCTAssertEqual(selectedIDs.last, "p3")
+    XCTAssertEqual(index.accessibilityValue, "Gamma")
+    XCTAssertGreaterThan(thirdY, secondY)
+    index.endTouch()
+
+    // VoiceOver decrement/increment must also update selection highlight and accessibilityValue.
+    index.accessibilityDecrement()
+    XCTAssertEqual(selectedIDs.last, "p2")
+    XCTAssertEqual(index.accessibilityValue, "Beta")
+    XCTAssertEqual(index.selection.frame.midY, secondY, accuracy: 0.5)
+
+    index.accessibilityIncrement()
+    XCTAssertEqual(selectedIDs.last, "p3")
+    XCTAssertEqual(index.accessibilityValue, "Gamma")
+    XCTAssertEqual(index.selection.frame.midY, thirdY, accuracy: 0.5)
+  }
+
+  func testChatListViewWillDisplayReconcilesStalePrefetchedCellAndSharedFoldsDoNotClobber() async throws {
+    let keys = ["homeCollapsedGroups", "homeExpandedGroups", "homeFoldedOpeners"]
+    let saved = Dictionary(uniqueKeysWithValues: keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
+    defer {
+      for (key, value) in saved {
+        if let value { UserDefaults.standard.set(value, forKey: key) }
+        else { UserDefaults.standard.removeObject(forKey: key) }
+      }
+    }
+    for key in keys { UserDefaults.standard.removeObject(forKey: key) }
+
+    // 1. Two independent ChatListView instances toggling unrelated keys must not overwrite each other.
+    let listA = ChatListView(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let listB = ChatListView(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    listA.folds.toggleGroup("later")
+    listB.folds.toggleOpener("session-opener-1")
+    try await Task.sleep(nanoseconds: 50_000_000)
+    XCTAssertFalse(listA.folds.isGroupCollapsed("later"))
+    XCTAssertFalse(listB.folds.isGroupCollapsed("later"))
+    XCTAssertTrue(listA.folds.isOpenerFolded("session-opener-1"))
+    XCTAssertTrue(listB.folds.isOpenerFolded("session-opener-1"))
+    XCTAssertEqual(UserDefaults.standard.stringArray(forKey: "homeExpandedGroups"), ["later"])
+    XCTAssertEqual(UserDefaults.standard.stringArray(forKey: "homeFoldedOpeners"), ["session-opener-1"])
+
+    // 2. A prefetched cell with a stale boundItemVersion is reconfigured when willDisplay fires.
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    window.addSubview(listA)
+    window.makeKeyAndVisible()
+
+    var row = LodyListRow()
+    row.id = "s-prefetch"
+    row.title = "Old Title"
+    row.place = "Lody"
+    row.value = "1m"
+    listA.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [row])])
+    listA.layoutIfNeeded()
+
+    let indexPath = IndexPath(item: 0, section: 0)
+    let prefetchedCell = ChatListSessionCell(frame: CGRect(x: 0, y: 0, width: 393, height: 64))
+    prefetchedCell.configure(
+      row: row, details: .defaults, owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    prefetchedCell.boundItemVersion = -1
+
+    row.title = "Fresh Title"
+    row.value = "2m"
+    listA.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [row])])
+    listA.collectionView(listA.collection, willDisplay: prefetchedCell, forItemAt: indexPath)
+    XCTAssertEqual(prefetchedCell.titleLabel.text, "Fresh Title")
+  }
+
+  func testLockedBoundedCacheEvictsFIFOInsteadOfWipingAllEntries() {
+    let cache = LockedBoundedCache<String, Int>(limit: 3)
+    cache.set(1, for: "a")
+    cache.set(2, for: "b")
+    cache.set(3, for: "c")
+    cache.set(4, for: "d")
+
+    XCTAssertNil(cache.value(for: "a"))
+    XCTAssertEqual(cache.value(for: "b"), 2)
+    XCTAssertEqual(cache.value(for: "c"), 3)
+    XCTAssertEqual(cache.value(for: "d"), 4)
+  }
 }

@@ -59,7 +59,7 @@ final class InboxProjectIndex: UIView {
   private let surface = UIView()
   private var cells: [Landmark] = []
   private var needsBinding = false
-  private let selection = UIView()
+  let selection = UIView()
   private let feedback = UISelectionFeedbackGenerator()
   private weak var scroll: UIScrollView?
   private var backgroundObserver: NSObjectProtocol?
@@ -177,7 +177,6 @@ final class InboxProjectIndex: UIView {
   private var lastSelection: SelectionCache = .uninitialized
 
   func refresh(current: String?) {
-    let previousCurrent = self.current
     if !touching { self.current = current }
     guard let scroll else { return }
     let inset = scroll.adjustedContentInset
@@ -226,8 +225,6 @@ final class InboxProjectIndex: UIView {
         }
         lastSelection = .uninitialized
       }
-    } else if previousCurrent == self.current {
-      return
     }
     let selected = self.current.flatMap { positions[$0] }
     let nextSelection: SelectionCache = selected.map { .index($0) } ?? .none

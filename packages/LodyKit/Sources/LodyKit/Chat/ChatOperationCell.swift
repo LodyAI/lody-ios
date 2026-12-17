@@ -19,6 +19,7 @@ final class ChatOperationCell: UICollectionViewCell {
   override init(frame: CGRect) {
     super.init(frame: frame)
     contentView.backgroundColor = .clear
+    tabStrip.fadeColor = .lodyBackground
     for view in [bodyButton, conversation, openButton, tabStrip] { contentView.addSubview(view) }
     openButton.tintColor = .lodyInk
     openButton.setImage(UIImage(systemName: "arrow.up.right"), for: .normal)

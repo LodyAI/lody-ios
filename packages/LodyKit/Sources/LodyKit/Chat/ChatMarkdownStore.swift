@@ -68,14 +68,19 @@ nonisolated struct MarkdownBlockFeatures: OptionSet, Sendable {
 // NSCache is thread-safe and each parse builds its own parser, so the cache is shared
 // between the main actor and the preparation queue without a lock.
 final class ChatParseCache: @unchecked Sendable {
+  struct RewrittenDocument {
+    let nodes: [MarkdownBlockNode]
+    let features: MarkdownBlockFeatures
+  }
   struct RewrittenBlock {
+    let sourceNode: MarkdownBlockNode
     let nodes: [MarkdownBlockNode]
     let features: MarkdownBlockFeatures
   }
   struct Prepared {
     let result: MarkdownParser.ParseResult
     let documentFeatures: MarkdownBlockFeatures
-    let rewrittenAll: RewrittenBlock?
+    let rewrittenAll: RewrittenDocument?
     let rewrittenPerBlock: [RewrittenBlock]?
   }
   private final class Box {
@@ -101,7 +106,7 @@ final class ChatParseCache: @unchecked Sendable {
       let splitNodes = Self.streamingBlocks(from: result.document)
       let perBlock = splitNodes.map { node -> RewrittenBlock in
         let rewritten = FileMarkdownView.rewriteDocument([node])
-        return RewrittenBlock(nodes: rewritten, features: MarkdownBlockFeatures.scan(rewritten))
+        return RewrittenBlock(sourceNode: node, nodes: rewritten, features: MarkdownBlockFeatures.scan(rewritten))
       }
       prepared = Prepared(
         result: result,
@@ -121,7 +126,7 @@ final class ChatParseCache: @unchecked Sendable {
       prepared = Prepared(
         result: result,
         documentFeatures: documentFeatures,
-        rewrittenAll: RewrittenBlock(nodes: all, features: MarkdownBlockFeatures.scan(all)),
+        rewrittenAll: RewrittenDocument(nodes: all, features: MarkdownBlockFeatures.scan(all)),
         rewrittenPerBlock: nil
       )
     }
@@ -183,7 +188,7 @@ final class ChatMarkdownStore {
     let view: ChatMarkdownView
     var key: RenderKey?
   }
-  private static let sizingLimit = 128
+  private static let sizingLimit = 64
   private static let memoryWarningLimit = 24
 
   private(set) var updateCount = 0
@@ -231,6 +236,9 @@ final class ChatMarkdownStore {
 
   func tailLength(id: String) -> Int { pool[id]?.view.tailLength ?? 0 }
   func isAnimating(id: String) -> Bool { pool[id]?.view.isAnimating == true }
+  func animatingRowIDs() -> [String] {
+    pool.compactMap { $0.value.view.isAnimating ? $0.key : nil }
+  }
 
   func apply(traits: UITraitCollection) {
     theme = ChatMarkdownTheme.make(traits: traits, secondary: false)
@@ -265,23 +273,24 @@ final class ChatMarkdownStore {
         features = MarkdownBlockFeatures.scan(content.blocks)
       }
       blocks = [ChatMarkdownBlock(node: first, content: content, features: features)]
+    } else if let perBlock = prepared.rewrittenPerBlock {
+      blocks = perBlock.enumerated().map { index, block -> ChatMarkdownBlock in
+        if sameContext, let previous, previous.streaming == streaming,
+           index < previous.blocks.count, previous.blocks[index].node == block.sourceNode {
+          return previous.blocks[index]
+        }
+        let content = MarkdownContent(blocks: block.nodes, rendered: context.rendered, highlightMaps: context.highlightMaps, locale: context.locale)
+        return ChatMarkdownBlock(node: block.sourceNode, content: content, features: block.features)
+      }
     } else {
       let streamingNodes = ChatParseCache.streamingBlocks(from: parsed.document)
-      let perBlock = prepared.rewrittenPerBlock
       blocks = streamingNodes.enumerated().map { index, node -> ChatMarkdownBlock in
         if sameContext, let previous, previous.streaming == streaming,
            index < previous.blocks.count, previous.blocks[index].node == node {
           return previous.blocks[index]
         }
-        let rewrittenNodes: [MarkdownBlockNode]
-        let features: MarkdownBlockFeatures
-        if let perBlock, index < perBlock.count {
-          rewrittenNodes = perBlock[index].nodes
-          features = perBlock[index].features
-        } else {
-          rewrittenNodes = FileMarkdownView.rewriteDocument([node])
-          features = MarkdownBlockFeatures.scan(rewrittenNodes)
-        }
+        let rewrittenNodes = FileMarkdownView.rewriteDocument([node])
+        let features = MarkdownBlockFeatures.scan(rewrittenNodes)
         let content = MarkdownContent(blocks: rewrittenNodes, rendered: context.rendered, highlightMaps: context.highlightMaps, locale: context.locale)
         return ChatMarkdownBlock(node: node, content: content, features: features)
       }

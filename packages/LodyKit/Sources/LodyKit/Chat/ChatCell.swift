@@ -307,6 +307,20 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     contentView.addInteraction(UIContextMenuInteraction(delegate: self))
   }
 
+  private static func containsChipAttributes(in text: NSAttributedString) -> Bool {
+    guard text.length > 0 else { return false }
+    var found = false
+    let full = NSRange(location: 0, length: text.length)
+    text.enumerateAttribute(.lodyReferenceChip, in: full) { value, _, stop in
+      if value != nil { found = true; stop.pointee = true }
+    }
+    if found { return true }
+    text.enumerateAttribute(.lodyQuoteBar, in: full) { value, _, stop in
+      if value != nil { found = true; stop.pointee = true }
+    }
+    return found
+  }
+
   /// Web's user-turn header: a check once the agent picked the turn up, an open circle before.
   private func applyAuthor(_ row: ChatRow) {
     var shown = row
@@ -314,7 +328,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     accessibilityValue = author.apply(shown)
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-  func configure(_ row: ChatRow, text: NSAttributedString) {
+  func configure(_ row: ChatRow, text: NSAttributedString, hasChipDecorations: Bool? = nil) {
     if contentView.alpha != 1 { contentView.alpha = 1 }
     let clip = row.kind == "delivery"
     if clipsToBounds != clip { clipsToBounds = clip }
@@ -326,7 +340,11 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     shownText = text
     self.row = row
     if row.kind == "user" {
-      messageContent.hasChipDecorations = !row.references.isEmpty
+      if let hasChipDecorations {
+        messageContent.hasChipDecorations = hasChipDecorations
+      } else {
+        messageContent.hasChipDecorations = !row.references.isEmpty || Self.containsChipAttributes(in: text)
+      }
       ChatSendHandoff.hold(id: row.entryID, target: messageContent)
     } else {
       messageContent.hasChipDecorations = false

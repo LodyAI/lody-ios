@@ -19,6 +19,18 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   }
   let scroll = UIScrollView()
   private let fade = CAGradientLayer()
+  private var leadingOverlay: LodyEdgeFade?
+  private var trailingOverlay: LodyEdgeFade?
+  /// When set (opaque scrolling hosts like `ChatOperationCell`), paints direct horizontal
+  /// `LodyEdgeFade` overlays with zero `CALayer.mask` offscreen passes. Translucent surfaces
+  /// (e.g. Liquid Glass sheets) leave this `nil` so overflow fades remain alpha-transparent.
+  var fadeColor: UIColor? {
+    didSet {
+      guard fadeColor != oldValue else { return }
+      lastFadeState = nil
+      updateFades()
+    }
+  }
   private(set) var buttons: [UIButton] = []
   private(set) var openButtons: [UIButton] = []
   private(set) var contents: [ConversationTreeRow] = []
@@ -35,6 +47,7 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
     let bounds: CGRect
     let leading: Bool
     let trailing: Bool
+    let usesOverlay: Bool
   }
 
   private var lastFadeState: FadeState?
@@ -119,9 +132,45 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
     let nextTrailing = scroll.contentOffset.x + scroll.bounds.width < scroll.contentSize.width - 0.5
     fadesLeading = nextLeading
     fadesTrailing = nextTrailing
-    let nextState = FadeState(bounds: bounds, leading: nextLeading, trailing: nextTrailing)
+    let usesOverlay = fadeColor != nil
+    let nextState = FadeState(bounds: bounds, leading: nextLeading, trailing: nextTrailing, usesOverlay: usesOverlay)
     guard lastFadeState != nextState else { return }
     lastFadeState = nextState
+    if let fadeColor {
+      if layer.mask != nil { layer.mask = nil }
+      let fadeWidth = min(16, bounds.width * 0.15)
+      if nextLeading {
+        let overlay = leadingOverlay ?? {
+          let view = LodyEdgeFade(edge: .leading, color: fadeColor, opacity: 1, fadeHeight: 16, curve: .linear)
+          addSubview(view)
+          leadingOverlay = view
+          return view
+        }()
+        overlay.color = fadeColor
+        overlay.isHidden = false
+        overlay.frame = CGRect(x: 0, y: 0, width: fadeWidth, height: bounds.height)
+        bringSubviewToFront(overlay)
+      } else {
+        leadingOverlay?.isHidden = true
+      }
+      if nextTrailing {
+        let overlay = trailingOverlay ?? {
+          let view = LodyEdgeFade(edge: .trailing, color: fadeColor, opacity: 1, fadeHeight: 16, curve: .linear)
+          addSubview(view)
+          trailingOverlay = view
+          return view
+        }()
+        overlay.color = fadeColor
+        overlay.isHidden = false
+        overlay.frame = CGRect(x: bounds.width - fadeWidth, y: 0, width: fadeWidth, height: bounds.height)
+        bringSubviewToFront(overlay)
+      } else {
+        trailingOverlay?.isHidden = true
+      }
+      return
+    }
+    leadingOverlay?.isHidden = true
+    trailingOverlay?.isHidden = true
     CATransaction.begin(); CATransaction.setDisableActions(true)
     if !nextLeading && !nextTrailing {
       if layer.mask != nil { layer.mask = nil }

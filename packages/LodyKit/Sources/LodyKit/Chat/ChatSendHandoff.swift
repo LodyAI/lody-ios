@@ -460,6 +460,7 @@ final class ChatSendHandoff {
     handoff.content.label.setText(target.label.attributedTextValue)
     handoff.content.expandable = target.expandable
     handoff.content.expanded = target.expanded
+    handoff.content.hasChipDecorations = target.hasChipDecorations
     target.isHidden = true
     let finish = {
       handoff.sourceSnapshot?.removeFromSuperview()
