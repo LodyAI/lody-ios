@@ -68,6 +68,8 @@ final class ComposerDictator {
   }
 
   static var defaultEngine: ComposerDictating?
+  /// Posted before the microphone opens, so app-only audio such as read-aloud can stop.
+  static let willStart = Notification.Name("LodyComposerDictationWillStart")
 
   var engine: ComposerDictating? = ComposerDictator.defaultEngine
   private(set) var state = State.idle
@@ -88,6 +90,7 @@ final class ComposerDictator {
   // Dictation only starts from an empty draft, so whitespace left in it is replaced by the spoken text.
   func start() {
     guard let input, let engine, state == .idle, input.isEditable else { return }
+    NotificationCenter.default.post(name: Self.willStart, object: self)
     input.unmarkText()
     span = DictationSpan(location: 0, replacing: (input.text as NSString).length)
     session += 1

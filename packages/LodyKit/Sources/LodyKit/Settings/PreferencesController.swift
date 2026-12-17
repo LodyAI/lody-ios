@@ -89,6 +89,14 @@ final class PreferencesController: UIViewController {
     return row
   }
 
+  private func readAloudRow() -> LodyListRow {
+    let value = ReadAloudSettings.summary()
+    return .item(
+      "read-aloud-language", text("preferences.readAloudLanguage"), value: value, image: "speaker.wave.2", disclosure: true,
+      navigates: true, accessibilityValue: value
+    )
+  }
+
   private func render() {
     let language = text("preferences.languageName")
     let current = LodyPreferences.queuedMessageBehavior
@@ -108,6 +116,7 @@ final class PreferencesController: UIViewController {
       ]),
       .group("chat", header: text("preferences.chat"), [
         queued,
+        readAloudRow(),
       ]),
       .group("appearance", header: text("preferences.appearance"), [appIconRow()]),
     ]
@@ -129,6 +138,8 @@ final class PreferencesController: UIViewController {
       LodyShell.shared.pushNative("app-icon", title: text("preferences.appIcon"), from: self)
     case ("rowPress", "language", _):
       openLanguageSettings()
+    case ("rowPress", "read-aloud-language", _):
+      LodyShell.shared.pushNative(ReadAloudSettingsController(), title: text("preferences.readAloudLanguage"), from: self)
     case ("rowPress", "notifications", _):
       LodyShell.shared.openPage("notification-settings", from: self)
     default:
