@@ -1005,7 +1005,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     LodyScrollEdges.shape(pageHeader, around: chat.collection, edge: .top)
     let tint = SessionHeaderTint()
     tint.isUserInteractionEnabled = false
-    tint.backgroundColor = UIColor.lodyBackground.withAlphaComponent(0.55)
+    tint.tintBaseColor = .lodyBackground
     tint.translatesAutoresizingMaskIntoConstraints = false
     moreMenuAnchor.backgroundColor = .clear
     moreMenuAnchor.isUserInteractionEnabled = false
@@ -1401,18 +1401,47 @@ private final class SessionRootView: UIView {
 }
 
 /// Canvas tint only: UIKit retains ownership of the underlying soft-edge blur.
+/// Rendered directly via `CAGradientLayer` (zero `CALayer.mask` offscreen pass during scroll).
 @MainActor
-private final class SessionHeaderTint: UIView {
-  private let fade = CAGradientLayer()
+final class SessionHeaderTint: UIView {
+  override class var layerClass: AnyClass { CAGradientLayer.self }
+
+  private var gradientLayer: CAGradientLayer { layer as! CAGradientLayer }
+
+  var tintBaseColor: UIColor = .lodyBackground {
+    didSet { applyColors() }
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    gradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
+    gradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: SessionHeaderTint, _) in
+      view.applyColors()
+    }
+    applyColors()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  private func applyColors() {
+    let resolved = tintBaseColor.resolvedColor(with: traitCollection)
+    let top = resolved.withAlphaComponent(0.55).cgColor
+    let clear = resolved.withAlphaComponent(0).cgColor
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    gradientLayer.colors = [top, top, clear]
+    CATransaction.commit()
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    let stop = Double(max(0, bounds.height - 32) / max(1, bounds.height))
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    fade.frame = bounds
-    fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-    fade.locations = [0, NSNumber(value: Double(max(0, bounds.height - 32) / max(1, bounds.height))), 1]
-    layer.mask = fade
+    gradientLayer.locations = [0, NSNumber(value: stop), 1]
     CATransaction.commit()
   }
 }

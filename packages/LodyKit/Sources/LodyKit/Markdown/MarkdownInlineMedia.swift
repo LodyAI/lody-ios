@@ -62,9 +62,9 @@ final class MarkdownInlineMediaCache {
 
 @MainActor
 enum MarkdownInlineMedia {
-  static let imageMarker = "\u{F0000}lody-media-image:"
-  static let videoMarker = "\u{F0000}lody-media-video:"
-  private static let separator = "\u{1F}"
+  nonisolated static let imageMarker = "\u{F0000}lody-media-image:"
+  nonisolated static let videoMarker = "\u{F0000}lody-media-video:"
+  private nonisolated static let separator = "\u{1F}"
 
   struct Payload: Equatable {
     let kind: Kind
@@ -83,11 +83,11 @@ enum MarkdownInlineMedia {
     }
   }
 
-  static func imagePayload(path: String, alt: String) -> String {
+  nonisolated static func imagePayload(path: String, alt: String) -> String {
     imageMarker + path + separator + alt
   }
 
-  static func videoPayload(path: String, alt: String) -> String {
+  nonisolated static func videoPayload(path: String, alt: String) -> String {
     videoMarker + path + separator + alt
   }
 
@@ -134,6 +134,10 @@ enum MarkdownInlineMedia {
         onOpenFile: onOpenFile
       )
     }
+  }
+
+  static func isMediaView(_ view: UIView) -> Bool {
+    view is InlineMediaImageView || view is InlineMediaVideoView
   }
 
   static func resize(_ label: TextLabelView, width: CGFloat) {

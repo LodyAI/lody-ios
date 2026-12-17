@@ -1,5 +1,4 @@
 import UIKit
-import SwiftUI
 import LodyDesignSystem
 
 /// Compact conversation row geometry shared by operation receipts and the relations sheet.
@@ -13,7 +12,7 @@ final class ConversationTreeRow: UIView {
   let agentView = UIImageView()
   let glyph = LodyStatusGlyphView(kind: .none)
   private let branch = CAShapeLayer()
-  private var working: UIView?
+  private var working: LodyWorkingGridView?
   var depth = 0
   var continues = false
   var ancestorRails: [Int] = []
@@ -80,7 +79,8 @@ final class ConversationTreeRow: UIView {
     glyph.isHidden = glyph.kind == .live
     if glyph.kind == .live {
       if working == nil {
-        let grid = UIHostingConfiguration { LodyWorkingGrid(size: 16, color: LodyColor.accentDefault) }.margins(.all, 0).makeContentView()
+        let grid = LodyWorkingGridView(frame: .zero)
+        grid.update(color: LodyUIColor.accentDefault)
         grid.isUserInteractionEnabled = false
         addSubview(grid)
         working = grid

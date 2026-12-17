@@ -49,12 +49,22 @@ enum RepositoryImages {
     size: mutedSize,
     rasterScale: 3
   )
+  private static var fastMemoryCache: [URL: UIImage] = [:]
+  private static var urlCache: [String: URL] = [:]
+
+  static func clearMemoryCache() {
+    fastMemoryCache.removeAll()
+  }
 
   static func url(_ repository: String) -> URL? {
+    if let cached = urlCache[repository] { return cached }
     let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
     guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
-          let owner = String(parts[0]).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
-    return URL(string: "https://avatars.githubusercontent.com/\(owner)?size=96")
+          let owner = String(parts[0]).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+          let built = URL(string: "https://avatars.githubusercontent.com/\(owner)?size=96") else { return nil }
+    if urlCache.count >= 256 { urlCache.removeAll(keepingCapacity: true) }
+    urlCache[repository] = built
+    return built
   }
 
   static func image(_ repository: String, ready: @escaping (UIImage) -> Void) -> UIImage? {
@@ -63,11 +73,14 @@ enum RepositoryImages {
   }
 
   static func image(for url: URL, ready: @escaping (UIImage) -> Void) -> UIImage? {
+    if let fast = fastMemoryCache[url] { return fast }
     let key = url.cacheKey
     if let cached = LodyImagePipeline.publicCache.retrieveImageInMemoryCache(
       forKey: key,
       options: [.processor(mutedProcessor)]
     ) {
+      if fastMemoryCache.count >= 128 { fastMemoryCache.removeAll(keepingCapacity: true) }
+      fastMemoryCache[url] = cached
       return cached
     }
     // If an original avatar was already primed in memory (for example in offline fixtures),
@@ -80,6 +93,8 @@ enum RepositoryImages {
         processorIdentifier: mutedProcessor.identifier,
         toDisk: false
       )
+      if fastMemoryCache.count >= 128 { fastMemoryCache.removeAll(keepingCapacity: true) }
+      fastMemoryCache[url] = muted
       return muted
     }
     if url.isFileURL || url.scheme?.lowercased() == "data" {
@@ -91,6 +106,8 @@ enum RepositoryImages {
         processorIdentifier: mutedProcessor.identifier,
         toDisk: false
       )
+      if fastMemoryCache.count >= 128 { fastMemoryCache.removeAll(keepingCapacity: true) }
+      fastMemoryCache[url] = muted
       return muted
     }
     let options = LodyImagePipeline.publicOptions(
@@ -105,7 +122,10 @@ enum RepositoryImages {
       ) else {
         return
       }
-      ready(value.image.withRenderingMode(.alwaysOriginal))
+      let img = value.image.withRenderingMode(.alwaysOriginal)
+      if fastMemoryCache.count >= 128 { fastMemoryCache.removeAll(keepingCapacity: true) }
+      fastMemoryCache[url] = img
+      ready(img)
     }
     return nil
   }

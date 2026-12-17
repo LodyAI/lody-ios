@@ -46,22 +46,30 @@ final class ChatMessageActionsCell: UICollectionViewCell {
     }, for: .touchUpInside)
     contentView.addSubview(actions)
   }
+  private static var renderedIcons: [LodyIcon: UIImage] = [:]
+
   private static func image(_ icon: LodyIcon) -> UIImage? {
+    if let cached = renderedIcons[icon] { return cached }
     guard let source = icon.uiImage else { return nil }
     let size = CGSize(width: LodyIconSize.sm, height: LodyIconSize.sm)
-    return UIGraphicsImageRenderer(size: size).image { _ in
+    let rendered = UIGraphicsImageRenderer(size: size).image { _ in
       source.draw(in: CGRect(origin: .zero, size: size))
     }.withRenderingMode(.alwaysTemplate)
+    renderedIcons[icon] = rendered
+    return rendered
   }
   required init?(coder: NSCoder) { fatalError() }
   func configure(_ row: ChatRow, copyable: Bool) {
     identity = row.entryID
-    label.text = row.text
+    if label.text != row.text { label.text = row.text }
     copyButton.isEnabled = copyable
-    copyButton.setImage(Self.image(.copy), for: .normal)
-    for (button, suffix) in [(copyButton,"copy"), (detailsButton,"details"), (forkButton,"fork")] {
-      button.accessibilityIdentifier = row.id + ":" + suffix
+    let copyImg = Self.image(.copy)
+    if copyButton.image(for: .normal) !== copyImg {
+      copyButton.setImage(copyImg, for: .normal)
     }
+    copyButton.accessibilityIdentifier = row.id + ":copy"
+    detailsButton.accessibilityIdentifier = row.id + ":details"
+    forkButton.accessibilityIdentifier = row.id + ":fork"
     setNeedsLayout()
   }
   override func layoutSubviews() {

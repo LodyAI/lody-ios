@@ -5,9 +5,14 @@ import UIKit
 // NSCache is thread-safe and each parse builds its own parser, so the cache is shared
 // between the main actor and the preparation queue without a lock.
 final class ChatParseCache: @unchecked Sendable {
-  private final class Box {
+  struct Prepared {
     let result: MarkdownParser.ParseResult
-    init(_ result: MarkdownParser.ParseResult) { self.result = result }
+    let rewrittenAll: [MarkdownBlockNode]?
+    let rewrittenPerBlock: [[MarkdownBlockNode]]?
+  }
+  private final class Box {
+    let prepared: Prepared
+    init(_ prepared: Prepared) { self.prepared = prepared }
   }
   private let cache = NSCache<NSString, Box>()
   init() {
@@ -15,15 +20,68 @@ final class ChatParseCache: @unchecked Sendable {
     cache.totalCostLimit = 8 * 1024 * 1024
   }
 
-  func parse(_ text: String, streaming: Bool = false) -> MarkdownParser.ParseResult {
+  func prepare(_ text: String, streaming: Bool = false) -> Prepared {
     let key = "\(streaming)\u{0}\(text)" as NSString
-    if let cached = cache.object(forKey: key) { return cached.result }
+    if let cached = cache.object(forKey: key) { return cached.prepared }
     // ponytail: full background parsing preserves late reference/math changes;
     // incremental source parsing needs parser-owned invalidation if it dominates.
     let source = streaming ? ChatMarkdownRepair.shared.repair(text) : text
     let result = MarkdownParser().parse(source)
-    cache.setObject(Box(result), forKey: key, cost: text.utf8.count)
+    let prepared: Prepared
+    if streaming {
+      let splitNodes = Self.streamingBlocks(from: result.document)
+      let perBlock = splitNodes.map { FileMarkdownView.rewriteDocument([$0]) }
+      prepared = Prepared(result: result, rewrittenAll: nil, rewrittenPerBlock: perBlock)
+    } else if Self.containsMermaid(result.document) {
+      prepared = Prepared(result: result, rewrittenAll: nil, rewrittenPerBlock: nil)
+    } else {
+      let all = FileMarkdownView.rewriteDocument(result.document)
+      prepared = Prepared(result: result, rewrittenAll: all, rewrittenPerBlock: nil)
+    }
+    cache.setObject(Box(prepared), forKey: key, cost: text.utf8.count)
+    return prepared
+  }
+
+  /// Splits multi-item top-level lists into per-item blocks while streaming so completed
+  /// list items retain their immutable `ChatMarkdownBlock` identity and CoreText layout
+  /// instead of re-laying out the entire list on every incoming token.
+  nonisolated static func streamingBlocks(from document: [MarkdownBlockNode]) -> [MarkdownBlockNode] {
+    var result: [MarkdownBlockNode] = []
+    result.reserveCapacity(document.count)
+    for node in document {
+      switch node {
+      case let .bulletedList(isTight, items) where items.count > 1:
+        for item in items {
+          result.append(.bulletedList(isTight: isTight, items: [item]))
+        }
+      case let .numberedList(isTight, start, items) where items.count > 1:
+        for (offset, item) in items.enumerated() {
+          result.append(.numberedList(isTight: isTight, start: start + offset, items: [item]))
+        }
+      case let .taskList(isTight, items) where items.count > 1:
+        for item in items {
+          result.append(.taskList(isTight: isTight, items: [item]))
+        }
+      default:
+        result.append(node)
+      }
+    }
     return result
+  }
+
+  private static func containsMermaid(_ nodes: [MarkdownBlockNode]) -> Bool {
+    for node in nodes {
+      if case let .codeBlock(language, _) = node,
+         language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
+        return true
+      }
+      if !node.children.isEmpty, containsMermaid(node.children) { return true }
+    }
+    return false
+  }
+
+  func parse(_ text: String, streaming: Bool = false) -> MarkdownParser.ParseResult {
+    prepare(text, streaming: streaming).result
   }
 }
 
@@ -46,7 +104,14 @@ final class ChatMarkdownStore {
     let width: CGFloat
     let height: CGFloat
   }
-  private static let sizingLimit = 24
+  private struct ViewKey: Equatable {
+    let text: String
+    let secondary: Bool
+    let streaming: Bool
+    let width: CGFloat
+  }
+  private static let sizingLimit = 128
+  private static let memoryWarningLimit = 24
 
   private(set) var updateCount = 0
   var nonAnimatedRows: Set<String> = []
@@ -55,6 +120,7 @@ final class ChatMarkdownStore {
       guard sessionId != oldValue else { return }
       heights.removeAll()
       views.removeAll()
+      viewKeys.removeAll()
       recent.removeAll()
     }
   }
@@ -62,14 +128,27 @@ final class ChatMarkdownStore {
   let parser = ChatParseCache()
   private var entries: [String: Entry] = [:]
   private var views: [String: ChatMarkdownView] = [:]
+  private var viewKeys: [String: ViewKey] = [:]
   private var heights: [String: Height] = [:]
   private var recent: [String] = []
+  private var memoryWarningObserver: NSObjectProtocol?
   private(set) var theme: MarkdownTheme
   private(set) var secondaryTheme: MarkdownTheme
 
   init(traits: UITraitCollection) {
     theme = ChatMarkdownTheme.make(traits: traits, secondary: false)
     secondaryTheme = ChatMarkdownTheme.make(traits: traits, secondary: true)
+    memoryWarningObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.trimOffscreenViews(limit: Self.memoryWarningLimit, keeping: nil) }
+    }
+  }
+
+  isolated deinit {
+    if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
   }
 
   func theme(secondary: Bool) -> MarkdownTheme { secondary ? secondaryTheme : theme }
@@ -88,30 +167,52 @@ final class ChatMarkdownStore {
     entries.removeAll()
     heights.removeAll()
     views.removeAll()
+    viewKeys.removeAll()
     recent.removeAll()
+  }
+
+  private static func documentContainsCodeBlock(_ nodes: [MarkdownBlockNode]) -> Bool {
+    for node in nodes {
+      if case .codeBlock = node { return true }
+      if !node.children.isEmpty, documentContainsCodeBlock(node.children) { return true }
+    }
+    return false
   }
 
   private func blocks(id: String, text: String, secondary: Bool, streaming: Bool) -> [ChatMarkdownBlock] {
     let previous = entries[id]
     if let previous, previous.text == text, previous.secondary == secondary, previous.streaming == streaming { return previous.blocks }
     updateCount += 1
-    let parsed = parser.parse(text, streaming: streaming)
+    let prepared = parser.prepare(text, streaming: streaming)
+    let parsed = prepared.result
     let sameContext = previous?.secondary == secondary && previous?.math == parsed.mathContext
-    let rendered = sameContext ? previous!.context.rendered : parsed.renderedContent(theme: theme(secondary: secondary))
-    let context = MarkdownContent(blocks: parsed.document, rendered: rendered,
-      highlightMaps: parsed.highlightMaps(theme: theme(secondary: secondary)))
+    let activeTheme = theme(secondary: secondary)
+    let rendered = sameContext ? previous!.context.rendered : parsed.renderedContent(theme: activeTheme)
+    let highlightMaps = Self.documentContainsCodeBlock(parsed.document) ? parsed.highlightMaps(theme: activeTheme) : [:]
+    let context = MarkdownContent(blocks: parsed.document, rendered: rendered, highlightMaps: highlightMaps)
     let blocks: [ChatMarkdownBlock]
     if !streaming, let first = parsed.document.first {
       // Completed messages keep one native selection range across paragraphs.
-      blocks = [ChatMarkdownBlock(node: first, content: FileMarkdownView.content(context))]
+      let content: MarkdownContent
+      if let rewritten = prepared.rewrittenAll {
+        content = MarkdownContent(blocks: rewritten, rendered: context.rendered, highlightMaps: context.highlightMaps, locale: context.locale)
+      } else {
+        content = FileMarkdownView.content(context, streaming: false)
+      }
+      blocks = [ChatMarkdownBlock(node: first, content: content)]
     } else {
-      blocks = parsed.document.enumerated().map { index, node -> ChatMarkdownBlock in
+      let streamingNodes = ChatParseCache.streamingBlocks(from: parsed.document)
+      let perBlock = prepared.rewrittenPerBlock
+      blocks = streamingNodes.enumerated().map { index, node -> ChatMarkdownBlock in
         if sameContext, let previous, previous.streaming == streaming,
            index < previous.blocks.count, previous.blocks[index].node == node {
           return previous.blocks[index]
         }
-        let content = MarkdownContent(blocks: [node], rendered: context.rendered, highlightMaps: context.highlightMaps)
-        return ChatMarkdownBlock(node: node, content: FileMarkdownView.content(content, streaming: streaming))
+        let rewritten = (perBlock != nil && index < perBlock!.count)
+          ? perBlock![index]
+          : FileMarkdownView.rewriteDocument([node])
+        let content = MarkdownContent(blocks: rewritten, rendered: context.rendered, highlightMaps: context.highlightMaps, locale: context.locale)
+        return ChatMarkdownBlock(node: node, content: content)
       }
     }
     entries[id] = Entry(text: text, secondary: secondary, streaming: streaming, context: context, math: parsed.mathContext, blocks: blocks)
@@ -119,24 +220,45 @@ final class ChatMarkdownStore {
   }
 
   func view(id: String, text: String, secondary: Bool, streaming: Bool, width: CGFloat) -> ChatMarkdownView {
+    let clampedWidth = max(1, width)
+    let nextKey = ViewKey(text: text, secondary: secondary, streaming: streaming, width: clampedWidth)
+    if let existing = views[id], viewKeys[id] == nextKey {
+      existing.sessionId = sessionId
+      if recent.last != id {
+        if let idx = recent.firstIndex(of: id) { recent.remove(at: idx) }
+        recent.append(id)
+      }
+      return existing
+    }
     let view = views[id] ?? ChatMarkdownView()
     view.sessionId = sessionId
-    view.onLayoutChange = { [weak self] in
-      self?.invalidateHeight(id: id)
-      self?.onRowLayoutChange?(id)
+    if view.onLayoutChange == nil {
+      view.onLayoutChange = { [weak self] in
+        self?.invalidateHeight(id: id)
+        self?.onRowLayoutChange?(id)
+      }
     }
     views[id] = view
-    view.update(blocks(id: id, text: text, secondary: secondary, streaming: streaming), theme: theme(secondary: secondary), streaming: streaming, width: width, animateChanges: !nonAnimatedRows.contains(id))
-    heights[id] = Height(text: text, secondary: secondary, streaming: streaming, width: max(1, width), height: view.measuredHeight)
-    recent.removeAll { $0 == id }
-    recent.append(id)
+    view.update(blocks(id: id, text: text, secondary: secondary, streaming: streaming), theme: theme(secondary: secondary), streaming: streaming, width: clampedWidth, animateChanges: !nonAnimatedRows.contains(id))
+    viewKeys[id] = nextKey
+    heights[id] = Height(text: text, secondary: secondary, streaming: streaming, width: clampedWidth, height: view.measuredHeight)
+    if recent.last != id {
+      if let idx = recent.firstIndex(of: id) { recent.remove(at: idx) }
+      recent.append(id)
+    }
+    trimOffscreenViews(limit: Self.sizingLimit, keeping: id)
+    return view
+  }
+
+  private func trimOffscreenViews(limit: Int, keeping keptID: String?) {
     // Do not evict a view still attached to a cell: sizing must not create a
     // second copy of that row. Offscreen views remain bounded by the pool.
-    while recent.count > Self.sizingLimit,
-          let index = recent.firstIndex(where: { $0 != id && views[$0]?.superview == nil }) {
-      views[recent.remove(at: index)] = nil
+    while recent.count > limit,
+          let index = recent.firstIndex(where: { $0 != keptID && views[$0]?.superview == nil }) {
+      let evicted = recent.remove(at: index)
+      views[evicted] = nil
+      viewKeys[evicted] = nil
     }
-    return view
   }
 
   // Flow layout asks every row for its size on each invalidation; only a
@@ -151,6 +273,7 @@ final class ChatMarkdownStore {
 
   func invalidateHeight(id: String) {
     heights[id] = nil
+    viewKeys[id] = nil
   }
 
   func retain(_ ids: Set<String>) {
@@ -160,6 +283,7 @@ final class ChatMarkdownStore {
     entries = entries.filter { ids.contains($0.key) }
     heights = heights.filter { ids.contains($0.key) }
     views = views.filter { ids.contains($0.key) }
+    viewKeys = viewKeys.filter { ids.contains($0.key) }
     recent.removeAll { !ids.contains($0) }
   }
 }

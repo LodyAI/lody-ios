@@ -23,7 +23,10 @@ final class ChatCollectionLayout: UICollectionViewFlowLayout {
 
   override func invalidationContext(forBoundsChange newBounds: CGRect) -> UICollectionViewLayoutInvalidationContext {
     let context = super.invalidationContext(forBoundsChange: newBounds)
-    (context as? UICollectionViewFlowLayoutInvalidationContext)?.invalidateFlowLayoutDelegateMetrics = true
+    let sizeChanged = collectionView.map { $0.bounds.size != newBounds.size } ?? true
+    if sizeChanged {
+      (context as? UICollectionViewFlowLayoutInvalidationContext)?.invalidateFlowLayoutDelegateMetrics = true
+    }
     return context
   }
 
@@ -223,43 +226,52 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     get { author.onOpenSourceSession }
     set { author.onOpenSourceSession = newValue }
   }
+  private var editAccessibilityDirty = true
+
   func updateEditAccessibility() {
-    var actions = label.linkActions
-    if let row, row.kind == "user" {
-      actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.copy", bundle: .lody)) { _ in
-        UIPasteboard.general.setMessageMarkdown(row.copiedText)
-        return true
-      })
-      if let agentAuthor = row.agentAuthor {
-        let viewSenderTitle = ChatAuthorHeader.formatLocalizedField(
-          String(localized: "native.chat.messageAuthor.details", bundle: .lody),
-          key: "native.chat.messageAuthor.details",
-          fallbackPrefix: "View sender",
-          value: agentAuthor.displayName
-        )
-        actions.append(UIAccessibilityCustomAction(name: viewSenderTitle) { [weak self] _ in
-          self?.author.inspectAuthor() == true
+    editAccessibilityDirty = true
+  }
+
+  override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+    get {
+      var actions = row?.kind == "duration" ? [] : label.linkActions
+      if let row, row.kind == "user" {
+        actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.copy", bundle: .lody)) { _ in
+          UIPasteboard.general.setMessageMarkdown(row.copiedText)
+          return true
         })
-        if row.authorSourceNavigable {
-          let rawOpenSource = String(localized: "native.chat.messageAuthor.source", bundle: .lody)
-          let openSourceBase = rawOpenSource == "native.chat.messageAuthor.source" ? "Open source conversation" : rawOpenSource
-          let openSourceTitle = row.authorSourceTitle.isEmpty
-            ? openSourceBase
-            : openSourceBase + ": " + row.authorSourceTitle
-          actions.append(UIAccessibilityCustomAction(name: openSourceTitle) { [weak self] _ in
-            self?.author.openSourceSession() == true
+        if let agentAuthor = row.agentAuthor {
+          let viewSenderTitle = ChatAuthorHeader.formatLocalizedField(
+            String(localized: "native.chat.messageAuthor.details", bundle: .lody),
+            key: "native.chat.messageAuthor.details",
+            fallbackPrefix: "View sender",
+            value: agentAuthor.displayName
+          )
+          actions.append(UIAccessibilityCustomAction(name: viewSenderTitle) { [weak self] _ in
+            self?.author.inspectAuthor() == true
           })
+          if row.authorSourceNavigable {
+            let rawOpenSource = String(localized: "native.chat.messageAuthor.source", bundle: .lody)
+            let openSourceBase = rawOpenSource == "native.chat.messageAuthor.source" ? "Open source conversation" : rawOpenSource
+            let openSourceTitle = row.authorSourceTitle.isEmpty
+              ? openSourceBase
+              : openSourceBase + ": " + row.authorSourceTitle
+            actions.append(UIAccessibilityCustomAction(name: openSourceTitle) { [weak self] _ in
+              self?.author.openSourceSession() == true
+            })
+          }
         }
       }
+      if canEdit?() == true {
+        actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.editAction", bundle: .lody)) { [weak self] _ in
+          guard self?.canEdit?() == true else { return false }
+          self?.onEdit?()
+          return true
+        })
+      }
+      return actions.isEmpty ? nil : actions
     }
-    if canEdit?() == true {
-      actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.editAction", bundle: .lody)) { [weak self] _ in
-        guard self?.canEdit?() == true else { return false }
-        self?.onEdit?()
-        return true
-      })
-    }
-    accessibilityCustomActions = actions
+    set {}
   }
   var onToggle: (() -> Void)?
   var onActivate: (() -> Void)?
@@ -308,16 +320,25 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
   func configure(_ row: ChatRow, text: NSAttributedString) {
-    contentView.alpha = 1
-    clipsToBounds = row.kind == "delivery"
+    if contentView.alpha != 1 { contentView.alpha = 1 }
+    let clip = row.kind == "delivery"
+    if clipsToBounds != clip { clipsToBounds = clip }
     let sameRow = self.row?.id == row.id
     let previousSymbol = self.row?.symbol ?? ""
-    label.setText(text, animate: row.streaming, reset: !sameRow)
+    if row.kind != "duration" {
+      label.setText(text, animate: row.streaming, reset: !sameRow)
+    }
     shownText = text
     self.row = row
-    if row.kind == "user" { ChatSendHandoff.hold(id: row.entryID, target: messageContent) }
-    else { messageContent.isHidden = false }
-    bubble.isHidden = row.kind != "user"
+    if row.kind == "user" {
+      messageContent.hasChipDecorations = !row.references.isEmpty
+      ChatSendHandoff.hold(id: row.entryID, target: messageContent)
+    } else {
+      messageContent.hasChipDecorations = false
+      if messageContent.isHidden { messageContent.isHidden = false }
+    }
+    let hideBubble = row.kind != "user"
+    if bubble.isHidden != hideBubble { bubble.isHidden = hideBubble }
     applyLeadingMark(for: row, previousSymbol: previousSymbol, sameRow: sameRow)
     applyProcess(row)
     applyAuthor(row)
@@ -329,15 +350,22 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     accessibilityTraits = row.actionable ? .button : .staticText
     accessibilityHint = hint(for: row)
     let process = row.kind == "summary"
-    numericText.isHidden = !process
-    label.isHidden = process || row.kind == "duration"
+    let hideLabel = process || row.kind == "duration"
+    if label.isHidden != hideLabel { label.isHidden = hideLabel }
     if process {
-      numericText.setDisplayActive(displayActive)
-      numericText.apply(text: text, animated: sameRow, shines: row.shines)
+      let host = numericText
+      host.isHidden = false
+      host.setDisplayActive(displayActive)
+      host.apply(text: text, animated: sameRow, shines: row.shines)
       label.setShine(false)
     } else {
-      numericText.reset()
-      label.setShine(displayActive && row.shines)
+      if let host = messageContent.numericTextIfLoaded {
+        host.isHidden = true
+        host.reset()
+      }
+      if !hideLabel {
+        label.setShine(displayActive && row.shines)
+      }
     }
     setNeedsLayout()
   }
@@ -345,7 +373,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   func setDisplayActive(_ active: Bool) {
     guard displayActive != active else { return }
     displayActive = active
-    numericText.setDisplayActive(active)
+    messageContent.numericTextIfLoaded?.setDisplayActive(active)
     if let row, row.kind != "summary" {
       label.setShine(active && row.shines)
     } else {
@@ -379,10 +407,12 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     icon.cancelMarkEffects()
     label.setShine(false)
     label.isHidden = false
-    numericText.setDisplayActive(true)
-    numericText.reset()
-    numericText.isHidden = true
-    processTree.path = nil
+    if let host = messageContent.numericTextIfLoaded {
+      host.setDisplayActive(true)
+      host.reset()
+      host.isHidden = true
+    }
+    if processTree.path != nil { processTree.path = nil }
     processChevron.transform = .identity
     label.onLink = nil
     author.onInspectAuthor = nil
@@ -474,17 +504,22 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     ).width ?? textWidth
     processChevron.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
     processChevron.center = CGPoint(x: min(width - 16, x + ceil(titleUsed) + 2) + 8, y: processTitle.frame.midY)
-    let path = UIBezierPath()
     if row.treeDown && !processGlyph.isHidden {
+      let path = UIBezierPath()
       path.move(to: CGPoint(x: Self.railCenter, y: processGlyph.frame.maxY + 3))
       path.addLine(to: CGPoint(x: Self.railCenter, y: height))
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      processTree.frame = contentView.bounds
+      processTree.strokeColor = UIColor.lodyRail.resolvedColor(with: traitCollection).cgColor
+      processTree.path = path.cgPath
+      CATransaction.commit()
+    } else if processTree.path != nil {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      processTree.path = nil
+      CATransaction.commit()
     }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    processTree.frame = contentView.bounds
-    processTree.strokeColor = UIColor.lodyRail.resolvedColor(with: traitCollection).cgColor
-    processTree.path = path.isEmpty ? nil : path.cgPath
-    CATransaction.commit()
   }
 
   private func applyLeadingMark(for row: ChatRow, previousSymbol: String, sameRow: Bool) {
@@ -641,9 +676,11 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
       return
     }
     if row.kind == "user" {
-      let size = label.sizeThatFits(CGSize(width: width - 26 - Self.avatarSlot, height: .greatestFiniteMagnitude))
-      let collapsedHeight = ChatMessageContent.collapsedHeight(label: label, width: width - 26 - Self.avatarSlot)
-      expandable = label.lineAdvances(width: width - 26 - Self.avatarSlot).count > ChatMessageContent.collapsedLineCount
+      let textW = width - 26 - Self.avatarSlot
+      let size = label.sizeThatFits(CGSize(width: textW, height: .greatestFiniteMagnitude))
+      let metrics = ChatMessageContent.collapsedMetrics(label: label, width: textW)
+      let collapsedHeight = metrics.limit
+      expandable = metrics.expandable
       messageContent.expandable = expandable
       messageContent.expanded = expanded
       isAccessibilityElement = true
@@ -653,8 +690,10 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
       messageContent.disclosure.isUserInteractionEnabled = expanded
       messageContent.disclosure.isAccessibilityElement = false
       accessibilityTraits = expandable ? .button : .staticText
-      let disclosureKey = expanded ? "native.chat.message.collapse" : "native.chat.message.expand"
-      if expandable { accessibilityValue = String(localized: String.LocalizationValue(disclosureKey), bundle: .lody) }
+      if expandable {
+        let disclosureKey = expanded ? "native.chat.message.collapse" : "native.chat.message.expand"
+        accessibilityValue = String(localized: String.LocalizationValue(disclosureKey), bundle: .lody)
+      }
       let height = ChatMessageContent.height(textHeight: size.height, limit: collapsedHeight, expanded: expanded)
       let bubbleWidth = expandable ? width - Self.avatarSlot : size.width + 26
       // Every bubble of a turn leaves the avatar column free; the first also has the header.
@@ -669,7 +708,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
       expandable = false
       messageContent.expandable = false
       messageContent.disclosure.isHidden = true
-      label.layer.mask = nil
+      if label.layer.mask != nil { label.layer.mask = nil }
       accessibilityValue = nil
       messageContent.frame = contentView.bounds
       messageContent.layoutIfNeeded()
@@ -691,7 +730,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
         y = max(ChatRowPadding.content, (bounds.height - height) / 2)
       }
       label.frame = CGRect(x: inset, y: y, width: textWidth, height: height)
-      numericText.frame = label.frame
+      messageContent.numericTextIfLoaded?.frame = label.frame
       let markHeight = row.kind == "summary"
         ? (label.lineAdvances(width: textWidth).first ?? height)
         : height

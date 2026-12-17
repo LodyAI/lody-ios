@@ -31,6 +31,10 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   var onSelect: ((String) -> Void)?
   var onOpen: ((String) -> Void)?
 
+  private var lastFadeBounds: CGRect = .zero
+  private var lastFadeLeading: Bool?
+  private var lastFadeTrailing: Bool?
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     scroll.showsHorizontalScrollIndicator = false
@@ -41,7 +45,6 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
     addSubview(scroll)
     fade.startPoint = CGPoint(x: 0, y: 0.5)
     fade.endPoint = CGPoint(x: 1, y: 0.5)
-    layer.mask = fade
   }
   required init?(coder: NSCoder) { fatalError() }
 
@@ -108,13 +111,26 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   func scrollViewDidScroll(_ scrollView: UIScrollView) { updateFades() }
 
   private func updateFades() {
-    fadesLeading = scroll.contentOffset.x > 0.5
-    fadesTrailing = scroll.contentOffset.x + scroll.bounds.width < scroll.contentSize.width - 0.5
-    let edge = min(0.15, 16 / max(1, bounds.width))
+    let nextLeading = scroll.contentOffset.x > 0.5
+    let nextTrailing = scroll.contentOffset.x + scroll.bounds.width < scroll.contentSize.width - 0.5
+    fadesLeading = nextLeading
+    fadesTrailing = nextTrailing
+    if lastFadeBounds == bounds && lastFadeLeading == nextLeading && lastFadeTrailing == nextTrailing {
+      return
+    }
+    lastFadeBounds = bounds
+    lastFadeLeading = nextLeading
+    lastFadeTrailing = nextTrailing
     CATransaction.begin(); CATransaction.setDisableActions(true)
-    fade.frame = bounds
-    fade.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
-    fade.colors = [fadesLeading ? UIColor.clear.cgColor : UIColor.black.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, fadesTrailing ? UIColor.clear.cgColor : UIColor.black.cgColor]
+    if !nextLeading && !nextTrailing {
+      if layer.mask != nil { layer.mask = nil }
+    } else {
+      let edge = min(0.15, 16 / max(1, bounds.width))
+      fade.frame = bounds
+      fade.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
+      fade.colors = [nextLeading ? UIColor.clear.cgColor : UIColor.black.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, nextTrailing ? UIColor.clear.cgColor : UIColor.black.cgColor]
+      if layer.mask !== fade { layer.mask = fade }
+    }
     CATransaction.commit()
   }
 }

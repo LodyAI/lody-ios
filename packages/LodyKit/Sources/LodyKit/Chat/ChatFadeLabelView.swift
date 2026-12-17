@@ -126,7 +126,9 @@ final class ChatFadeLabelView: TextLabelView {
   func setDisplayActive(_ active: Bool) {
     guard displayActive != active else { return }
     displayActive = active
-    setNeedsDisplay()
+    if shineEnabled {
+      setNeedsDisplay()
+    }
     pokeTimer()
   }
 
@@ -153,13 +155,22 @@ final class ChatFadeLabelView: TextLabelView {
   }
 
   func finishAnimation() {
-    fade = CKTextFade()
+    let hadFade = wasAnimating || !fade.active.isEmpty
+    let hadTimer = timer != nil
+    if hadFade { fade = CKTextFade() }
     wasAnimating = false
     resetNext = false
-    timer?.invalidate()
-    timer = nil
-    setNeedsDisplay()
-    pokeTimer()
+    if hadTimer {
+      timer?.invalidate()
+      timer = nil
+      timerInterval = 0
+    }
+    if hadFade {
+      setNeedsDisplay()
+    }
+    if shineEnabled {
+      pokeTimer()
+    }
   }
 
   override func makeTextLayout(_ attributedText: NSAttributedString) -> TextLabel.Layout {

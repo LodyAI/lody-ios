@@ -94,6 +94,10 @@ enum MarkdownMermaid {
     return actions
   }
 
+  static func isDiagramView(_ view: UIView) -> Bool {
+    view is DiagramView
+  }
+
   static func resize(_ label: TextLabelView, width: CGFloat) {
     guard width > 0, label.preferredMaxLayoutWidth != width else { return }
     var hasDiagram = false

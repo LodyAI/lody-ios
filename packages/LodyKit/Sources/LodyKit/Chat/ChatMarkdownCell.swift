@@ -44,9 +44,13 @@ final class ChatMarkdownCell: UICollectionViewCell {
     icon.tintColor = .secondaryLabel  // No warning orange in a conversation.
     accessibilityIdentifier = row.id
     accessibilityLabel = row.text
-    accessibilityCustomActions = markdown.fileActions
     accessibilityTraits = row.actionable ? .button : .staticText
     setNeedsLayout()
+  }
+
+  override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+    get { markdown?.fileActions }
+    set {}
   }
 
   func setDisplayActive(_ active: Bool) {
@@ -81,18 +85,23 @@ final class ChatMarkdownCell: UICollectionViewCell {
     let width = contentView.bounds.width
     let inset = ChatCell.leading(row)
     let textWidth = ChatCell.textWidth(row, width: width)
-    markdown.measure(width: textWidth)
+    if markdown.measuredWidth != textWidth {
+      markdown.measure(width: textWidth)
+    }
     let height = markdown.measuredHeight
-    markdown.frame = CGRect(x: inset, y: topInset, width: textWidth, height: height)
-    icon.frame = ChatCell.iconFrame(for: row, textY: topInset, textHeight: height)
-    var view: UIView? = superview
-    while let current = view, !(current is UIScrollView) { view = current.superview }
-    markdown.trackedScrollView = view as? UIScrollView
-    clipsToBounds = false
-    contentView.clipsToBounds = false
-    layer.masksToBounds = false
-    contentView.layer.masksToBounds = false
-    ChatTableViewport.apply(to: markdown)
+    let nextFrame = CGRect(x: inset, y: topInset, width: textWidth, height: height)
+    if markdown.frame != nextFrame {
+      markdown.frame = nextFrame
+    }
+    let nextIconFrame = ChatCell.iconFrame(for: row, textY: topInset, textHeight: height)
+    if icon.frame != nextIconFrame {
+      icon.frame = nextIconFrame
+    }
+    if markdown.trackedScrollView == nil {
+      var view: UIView? = superview
+      while let current = view, !(current is UIScrollView) { view = current.superview }
+      markdown.trackedScrollView = view as? UIScrollView
+    }
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -151,8 +160,12 @@ final class ChatTableSelectionDelegate: TextSelectionGroupDelegate {
 // (for Copy as Markdown and horizontal drag-scroll), proxied here to add Quote.
 extension LodyChatView: TextSelectionGroupDelegate {
   func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-    (cell as? ChatMarkdownCell)?.setDisplayActive(true)
-    if let chatCell = cell as? ChatCell {
+    if let markdownCell = cell as? ChatMarkdownCell {
+      markdownCell.setDisplayActive(true)
+      markdownSelectionsDirty = true
+    } else if cell is ChatPlanCell {
+      markdownSelectionsDirty = true
+    } else if let chatCell = cell as? ChatCell {
       if let id = dataSource.itemIdentifier(for: indexPath), let row = rows[id], row.kind == "duration", chatCell.row?.text != row.text {
         chatCell.updateDuration(row)
       }
@@ -162,14 +175,22 @@ extension LodyChatView: TextSelectionGroupDelegate {
 
   func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     if !collectionView.visibleCells.contains(where: { $0 === cell }) {
-      (cell as? ChatMarkdownCell)?.clearSelection()
-      (cell as? ChatPlanCell)?.clearSelection()
-      (cell as? ChatMarkdownCell)?.setDisplayActive(false)
-      (cell as? ChatCell)?.setDisplayActive(false)
+      if let markdownCell = cell as? ChatMarkdownCell {
+        markdownCell.clearSelection()
+        markdownCell.setDisplayActive(false)
+        markdownSelectionsDirty = true
+      } else if let planCell = cell as? ChatPlanCell {
+        planCell.clearSelection()
+        markdownSelectionsDirty = true
+      } else {
+        (cell as? ChatCell)?.setDisplayActive(false)
+      }
     }
   }
 
   func refreshMarkdownSelections() {
+    guard markdownSelectionsDirty else { return }
+    markdownSelectionsDirty = false
     var runs: [String: [TextLabelView]] = [:]
     var visibleTables: [ObjectIdentifier: TextSelectionGroup] = [:]
     var previous: IndexPath?

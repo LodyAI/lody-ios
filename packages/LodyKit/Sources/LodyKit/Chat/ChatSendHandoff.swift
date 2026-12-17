@@ -6,12 +6,29 @@ final class ChatMessageContent: UIView {
   let label = CKTextView()
   /// Rounded chips behind the label's references (`.lodyReferenceChip`), as in the composer.
   private let chips = ChatReferenceChipsView()
-  let numericText = ChatNumericTextHost()
+  private var numericTextStorage: ChatNumericTextHost?
+  /// Lazily initialized so user bubbles, duration rows, and tool rows never instantiate
+  /// a SwiftUI `UIHostingController` or mutate `@Published` state during cell reuse.
+  var numericTextIfLoaded: ChatNumericTextHost? { numericTextStorage }
+  var numericText: ChatNumericTextHost {
+    if let existing = numericTextStorage { return existing }
+    let host = ChatNumericTextHost()
+    host.isHidden = true
+    insertSubview(host, aboveSubview: label)
+    numericTextStorage = host
+    return host
+  }
   static let maximumCollapsedHeight: CGFloat = 140
   static let collapsedLineCount = 6
 
   static func collapsedHeight(label: CKTextView, width: CGFloat) -> CGFloat {
     ceil(label.lineAdvances(width: width).prefix(collapsedLineCount).reduce(0, +)) + 20
+  }
+
+  static func collapsedMetrics(label: CKTextView, width: CGFloat) -> (limit: CGFloat, expandable: Bool) {
+    let advances = label.lineAdvances(width: width)
+    let limit = ceil(advances.prefix(collapsedLineCount).reduce(0, +)) + 20
+    return (limit, advances.count > collapsedLineCount)
   }
 
   static let bubbleRadius: CGFloat = 19
@@ -20,6 +37,8 @@ final class ChatMessageContent: UIView {
   var folded: Bool { expandable && !expanded }
   var expandable = false
   var expanded = false
+  /// True when the current user message contains reference chips or quote bars.
+  var hasChipDecorations = false
 
   static func height(textHeight: CGFloat, limit: CGFloat, expanded: Bool) -> CGFloat {
     let full = textHeight + 20
@@ -41,8 +60,6 @@ final class ChatMessageContent: UIView {
     addSubview(bubble)
     addSubview(chips)
     addSubview(label)
-    numericText.isHidden = true
-    addSubview(numericText)
     disclosure.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
     disclosure.setTitleColor(.secondaryLabel, for: .normal)
     disclosure.contentHorizontalAlignment = .right
@@ -59,19 +76,30 @@ final class ChatMessageContent: UIView {
     // Bubble insets are only for the user send handoff.
     guard !bubble.isHidden else { return }
     UIView.performWithoutAnimation {
-      let title = expanded ? "native.chat.message.collapse" : "native.chat.message.expand"
-      disclosure.setTitle(String(localized: String.LocalizationValue(title), bundle: .lody), for: .normal)
-      disclosure.isHidden = !expandable
-      disclosure.frame = CGRect(x: 13, y: bounds.height - 44, width: bounds.width - 26, height: 44)
-      label.frame = bounds.insetBy(dx: 13, dy: 10)
-      if expandable { label.frame.size.height -= 44 }
-      numericText.isHidden = true
+      if expandable {
+        let title = expanded ? "native.chat.message.collapse" : "native.chat.message.expand"
+        let localized = String(localized: String.LocalizationValue(title), bundle: .lody)
+        if disclosure.title(for: .normal) != localized {
+          disclosure.setTitle(localized, for: .normal)
+        }
+        disclosure.isHidden = false
+        disclosure.frame = CGRect(x: 13, y: bounds.height - 44, width: bounds.width - 26, height: 44)
+      } else {
+        disclosure.isHidden = true
+      }
+      var labelFrame = bounds.insetBy(dx: 13, dy: 10)
+      if expandable { labelFrame.size.height -= 44 }
+      label.frame = labelFrame
+      numericTextStorage?.isHidden = true
       label.isHidden = false
-      label.layer.mask = nil
+      if label.layer.mask != nil { label.layer.mask = nil }
       label.linkHitHeight = label.bounds.height
-      label.layer.displayIfNeeded()
       chips.frame = bounds
-      chips.update(label: label)
+      if hasChipDecorations {
+        chips.update(label: label)
+      } else {
+        chips.clearIfNeeded()
+      }
     }
   }
 }
@@ -93,6 +121,12 @@ final class ChatReferenceChipsView: UIView {
     lodyObserveTraitChanges([.userInterfaceStyle]) { (view: ChatReferenceChipsView, _: UITraitCollection) in view.setNeedsDisplay() }
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func clearIfNeeded() {
+    guard !runs.isEmpty else { return }
+    runs.removeAll()
+    setNeedsDisplay()
+  }
 
   func update(label: CKTextView) {
     var next: [(rect: CGRect, fill: UIColor)] = []
@@ -227,6 +261,8 @@ final class ChatSendHandoff {
   static func sourceHeight(id: String) -> CGFloat? { active[id]?.content.bounds.height }
 
   static var onSettled: ((String) -> Void)?
+
+  static var hasAnyActive: Bool { !active.isEmpty }
 
   static func isWaiting(id: String) -> Bool {
     guard let handoff = active[id] else { return false }

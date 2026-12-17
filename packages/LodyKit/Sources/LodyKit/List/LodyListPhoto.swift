@@ -155,13 +155,24 @@ enum LodyListPhoto {
     content.imageProperties.tintColor = placeholder ? .tertiaryLabel : nil
   }
 
+  private static var monogramCache: [String: UIImage] = [:]
+
+  static func clearMemoryCache() {
+    monogramCache.removeAll()
+  }
+
   static func monogram(_ text: String, side: CGFloat) -> UIImage {
+    let key = "\(text)#\(Int(round(side * 10)))"
+    if let cached = monogramCache[key] { return cached }
     let asset = UIImageAsset()
     for style in [UIUserInterfaceStyle.light, .dark] {
       let traits = UITraitCollection(userInterfaceStyle: style)
       asset.register(draw(text, in: CGRect(x: 0, y: 0, width: side, height: side), traits: traits), with: traits)
     }
-    return asset.image(with: .current)
+    let image = asset.image(with: .current)
+    if monogramCache.count >= 128 { monogramCache.removeAll(keepingCapacity: true) }
+    monogramCache[key] = image
+    return image
   }
 
   /// An emoji as an untinted image, sized to sit where a row's symbol would.

@@ -9,7 +9,7 @@ final class ChatPlanCell: UICollectionViewCell {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let copy = UIButton(type: .system)
   private let viewport = UIView()
-  private let previewMask = CAGradientLayer()
+  private let previewFade = CAGradientLayer()
   private let toggle = UIButton(type: .system)
   private let review = UIButton(type: .system)
   private let execute = UIButton(type: .system)
@@ -45,7 +45,11 @@ final class ChatPlanCell: UICollectionViewCell {
     title.font = .preferredFont(forTextStyle: .subheadline)
     title.textColor = .secondaryLabel
     viewport.clipsToBounds = true
-    previewMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+    previewFade.startPoint = CGPoint(x: 0.5, y: 0)
+    previewFade.endPoint = CGPoint(x: 0.5, y: 1)
+    previewFade.isHidden = true
+    viewport.layer.addSublayer(previewFade)
+    updatePreviewFadeColors()
     viewport.isAccessibilityElement = true
     viewport.accessibilityTraits = .staticText
     copy.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
@@ -88,7 +92,16 @@ final class ChatPlanCell: UICollectionViewCell {
     decisionMessage.numberOfLines = 0
     lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (self: ChatPlanCell, _) in
       self.card.layer.borderColor = UIColor.separator.cgColor
+      self.updatePreviewFadeColors()
     }
+  }
+
+  private func updatePreviewFadeColors() {
+    let base = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traitCollection)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    previewFade.colors = [base.withAlphaComponent(0).cgColor, base.cgColor]
+    CATransaction.commit()
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -157,9 +170,18 @@ final class ChatPlanCell: UICollectionViewCell {
     copy.frame = CGRect(x: width - 52, y: 0, width: 44, height: 44)
     viewport.frame = CGRect(x: 16, y: 44, width: width - 32, height: visibleBody)
     markdown.frame = CGRect(x: 0, y: 0, width: width - 32, height: body)
-    previewMask.frame = viewport.bounds
-    previewMask.locations = [0, NSNumber(value: Double(max(0, 1 - 24 / max(1, visibleBody)))), 1]
-    viewport.layer.mask = !expanded && body > Self.previewHeight ? previewMask : nil
+    let showFade = !expanded && body > Self.previewHeight
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    previewFade.isHidden = !showFade
+    if showFade {
+      let fadeHeight: CGFloat = min(24, visibleBody)
+      previewFade.frame = CGRect(x: 0, y: max(0, visibleBody - fadeHeight), width: viewport.bounds.width, height: fadeHeight)
+      if viewport.layer.sublayers?.last !== previewFade {
+        viewport.layer.addSublayer(previewFade)
+      }
+    }
+    CATransaction.commit()
     var y = 44 + visibleBody
     let hasDecision = row?.planDecision != nil
     toggle.isHidden = body <= Self.previewHeight || (hasDecision && expanded)

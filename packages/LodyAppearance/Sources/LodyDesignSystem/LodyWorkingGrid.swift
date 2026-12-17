@@ -66,13 +66,13 @@ private struct LodyWorkingGridRepresentable: UIViewRepresentable {
     let color: UIColor
     let reduceMotion: Bool
 
-    func makeUIView(context: Context) -> LodyWorkingGridLayerView {
-        let view = LodyWorkingGridLayerView()
+    func makeUIView(context: Context) -> LodyWorkingGridView {
+        let view = LodyWorkingGridView()
         view.update(color: color, reduceMotion: reduceMotion)
         return view
     }
 
-    func updateUIView(_ uiView: LodyWorkingGridLayerView, context: Context) {
+    func updateUIView(_ uiView: LodyWorkingGridView, context: Context) {
         uiView.update(color: color, reduceMotion: reduceMotion)
     }
 }
@@ -80,7 +80,7 @@ private struct LodyWorkingGridRepresentable: UIViewRepresentable {
 /// Render-server-driven 3×3 pulse grid backed by CoreAnimation layers so idle working rows
 /// incur zero SwiftUI TimelineView ticks and zero app-thread wakeups.
 @MainActor
-private final class LodyWorkingGridLayerView: UIView {
+public final class LodyWorkingGridView: UIView {
     private static let animationKey = "lody.workingGrid.pulse"
     private static let sampleCount = 16
     private static let scaleValues: [NSNumber] = (0...sampleCount).map { index in
@@ -101,7 +101,7 @@ private final class LodyWorkingGridLayerView: UIView {
     private var appActive = UIApplication.shared.applicationState == .active
     private var isAnimating = false
 
-    override init(frame: CGRect) {
+    public override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
@@ -135,27 +135,27 @@ private final class LodyWorkingGridLayerView: UIView {
         syncAnimation()
     }
 
-    override var isHidden: Bool {
+    public override var isHidden: Bool {
         didSet {
             guard isHidden != oldValue else { return }
             syncAnimation()
         }
     }
 
-    override func didMoveToWindow() {
+    public override func didMoveToWindow() {
         super.didMoveToWindow()
         applyColor()
         syncAnimation()
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
             applyColor()
         }
     }
 
-    override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         let side = min(bounds.width, bounds.height)
         guard side > 0 else { return }
@@ -178,11 +178,13 @@ private final class LodyWorkingGridLayerView: UIView {
         CATransaction.commit()
     }
 
-    func update(color: UIColor, reduceMotion: Bool) {
+    public func update(color: UIColor, reduceMotion: Bool = false) {
+        let colorChanged = tileColor != color
+        let motionChanged = envReduceMotion != reduceMotion
         tileColor = color
         envReduceMotion = reduceMotion
-        applyColor()
-        syncAnimation()
+        if colorChanged { applyColor() }
+        if motionChanged || !isAnimating { syncAnimation() }
     }
 
     private func applyColor() {

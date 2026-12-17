@@ -190,6 +190,13 @@ extension LodyChatView {
   }
 
   func text(for row: ChatRow) -> NSAttributedString {
+    if let cached = attributedTextCache[row.id],
+       cached.rowText == row.text,
+       cached.kind == row.kind,
+       cached.running == row.running,
+       cached.references == row.references {
+      return cached.attributed
+    }
     let scale = UIFont.dynamicScale(compatibleWith: traitCollection)
     let paragraph = NSMutableParagraphStyle()
     if row.kind == "delivery" { paragraph.alignment = .right }
@@ -200,14 +207,23 @@ extension LodyChatView {
     if row.kind == "tool_call" { paragraph.lineBreakMode = .byTruncatingTail }
     let displayText = row.kind == "tool_call"
       ? row.text.components(separatedBy: .newlines).joined(separator: " ") : row.text
-    let text = NSAttributedString(string: displayText, attributes: [
+    let base = NSAttributedString(string: displayText, attributes: [
       .font: font,
       .foregroundColor: textColor(for: row),
       .paragraphStyle: paragraph,
       .baselineOffset: (lineHeight - font.lineHeight) / 2,
     ])
-    if row.kind == "user" { return ChatUserMentions.decorate(text, references: row.references, repository: mentionRepository, traits: traitCollection) }
-    return text
+    let result = row.kind == "user"
+      ? ChatUserMentions.decorate(base, references: row.references, repository: mentionRepository, traits: traitCollection)
+      : base
+    attributedTextCache[row.id] = CachedAttributedText(
+      rowText: row.text,
+      kind: row.kind,
+      references: row.references,
+      running: row.running,
+      attributed: result
+    )
+    return result
   }
 
   func applyOverlay() {
@@ -396,31 +412,45 @@ extension LodyChatView {
         }
       }
     }
-    localAttachments = localAttachments.filter { key, _ in projected.contains { $0.entryID == key } }
-    projected = ChatPendingSend.hidingStatus(
-      projected,
-      inFlight: Set(projected.map(\.entryID).filter { ChatSendHandoff.isInFlight(id: $0) })
-    )
+    if !localAttachments.isEmpty {
+      let projectedEntryIDs = Set(projected.map(\.entryID))
+      localAttachments = localAttachments.filter { projectedEntryIDs.contains($0.key) }
+    }
+    if ChatSendHandoff.hasAnyActive {
+      projected = ChatPendingSend.hidingStatus(
+        projected,
+        inFlight: Set(projected.map(\.entryID).filter { ChatSendHandoff.isInFlight(id: $0) })
+      )
+    }
     // Keep a confirmed status in the layout while its height and opacity shrink.
     // Remove it only after the adjacent bubble has reached its final position.
-    let activeIDs = Set(projected.map(\.id))
-    for id in deliveryExits.keys where activeIDs.contains(id) {
-      deliveryExits[id] = nil
-      rowHeights[id] = nil
-    }
-    if hasPositionedContent && window != nil && !UIAccessibility.isReduceMotionEnabled {
-      for row in rows.values where row.kind == "delivery" && !activeIDs.contains(row.id) {
-        guard let index = projected.lastIndex(where: { $0.entryID == row.entryID }) else { continue }
-        if deliveryExits[row.id] == nil {
-          let width = transcriptItemWidth
-          let height = rowHeight(row, width: width)
-          deliveryExits[row.id] = height
-          rowHeights[row.id] = (height, 0, width)
-        }
-        if rowHeights[row.id] != nil { projected.insert(row, at: index + 1) }
+    if !deliveryExits.isEmpty {
+      let activeIDs = Set(projected.map(\.id))
+      for id in deliveryExits.keys where activeIDs.contains(id) {
+        deliveryExits[id] = nil
+        rowHeights[id] = nil
       }
     }
-    deliveryExits = deliveryExits.filter { id, _ in projected.contains { $0.id == id } }
+    if hasPositionedContent && window != nil && !UIAccessibility.isReduceMotionEnabled {
+      let hasOldDelivery = rows.values.contains { $0.kind == "delivery" }
+      if hasOldDelivery {
+        let activeIDs = Set(projected.map(\.id))
+        for row in rows.values where row.kind == "delivery" && !activeIDs.contains(row.id) {
+          guard let index = projected.lastIndex(where: { $0.entryID == row.entryID }) else { continue }
+          if deliveryExits[row.id] == nil {
+            let width = transcriptItemWidth
+            let height = rowHeight(row, width: width)
+            deliveryExits[row.id] = height
+            rowHeights[row.id] = (height, 0, width)
+          }
+          if rowHeights[row.id] != nil { projected.insert(row, at: index + 1) }
+        }
+      }
+    }
+    if !deliveryExits.isEmpty {
+      let projectedIDs = Set(projected.map(\.id))
+      deliveryExits = deliveryExits.filter { projectedIDs.contains($0.key) }
+    }
     let signedInUser = AuthSession.shared.snapshot.account?.user
     for index in projected.indices where !projected[index].author.isEmpty {
       if let agentAuthor = projected[index].agentAuthor {
@@ -448,21 +478,16 @@ extension LodyChatView {
         projected[index].authorImage = user.image ?? ""
       }
     }
-    workDurationBaselines = Dictionary(
-      projected.compactMap { row -> (String, (projectedAt: Double, durationMs: Int))? in
-        guard row.kind == "duration", row.running, let ms = row.workDurationMs else { return nil }
-        return (row.id, (projectedAt: now, durationMs: ms))
-      },
-      uniquingKeysWith: { _, last in last }
-    )
+    var nextBaselines: [String: (projectedAt: Double, durationMs: Int)] = [:]
+    for row in projected where row.kind == "duration" && row.running {
+      if let ms = row.workDurationMs {
+        nextBaselines[row.id] = (projectedAt: now, durationMs: ms)
+      }
+    }
+    workDurationBaselines = nextBaselines
     updateWorkDurationTimer(rows: projected)
-    let entryIDsToRetain = Set(projected.map(\.entryID))
-    expandedMessages.formIntersection(entryIDsToRetain)
-    expandedAttachments.formIntersection(entryIDsToRetain)
     if tabClosed { projected = [] }
-    let retainedIDs = Set(projected.map(\.id))
-    expandedPlans.formIntersection(retainedIDs)
-    awaitingPlansOpened.formIntersection(retainedIDs)
+    let preHistoryCount = projected.count
     projected = prepareHistory(projected)
     if !tabClosed, processEntryID.isEmpty, !automationNotes.isEmpty {
       for note in automationNotes {
@@ -474,6 +499,31 @@ extension LodyChatView {
           detail: note.detail,
           automationNote: note
         ))
+      }
+    }
+    let previous = rows
+    let previousSectionIDs = committedSectionIDs
+    let previousItemIDs = committedItemIDs
+    let previousSectionByItemID = committedSectionByItemID
+    let previousCachedHeights = cachedRowHeights
+    let sameExactItemOrder = pendingSend == nil
+      && !previousItemIDs.isEmpty
+      && projected.count == previousItemIDs.count
+      && zip(projected, previousItemIDs).allSatisfy { $0.id == $1 }
+    let finalRetainedIDs: Set<String>? = sameExactItemOrder ? nil : Set(projected.map(\.id))
+    if !sameExactItemOrder {
+      if !expandedMessages.isEmpty || !expandedAttachments.isEmpty {
+        let entryIDsToRetain = Set(projected.map(\.entryID))
+        expandedMessages.formIntersection(entryIDsToRetain)
+        expandedAttachments.formIntersection(entryIDsToRetain)
+      }
+      if let ids = finalRetainedIDs, preHistoryCount == projected.count {
+        if !expandedPlans.isEmpty { expandedPlans.formIntersection(ids) }
+        if !awaitingPlansOpened.isEmpty { awaitingPlansOpened.formIntersection(ids) }
+      } else if !expandedPlans.isEmpty || !awaitingPlansOpened.isEmpty {
+        let ids = finalRetainedIDs ?? Set(projected.map(\.id))
+        expandedPlans.formIntersection(ids)
+        awaitingPlansOpened.formIntersection(ids)
       }
     }
     let insertingHistory = previousHistoryStart != nil && previousHistoryStart != historyStartID
@@ -505,9 +555,9 @@ extension LodyChatView {
     // Queue-promoted turns (native steer, interrupt-and-send, or FIFO drain)
     // land inline below the previous reply without jumping the viewport to a
     // blank reserved space.
-    let delivered = projected.last {
-      $0.kind == "user" && $0.entryID != handoffID && ChatSendHandoff.isWaiting(id: $0.entryID)
-    }
+    let delivered = ChatSendHandoff.hasAnyActive
+      ? projected.last { $0.kind == "user" && $0.entryID != handoffID && ChatSendHandoff.isWaiting(id: $0.entryID) }
+      : nil
     if delivered != nil {
       anchoredUserID = nil
     }
@@ -517,16 +567,20 @@ extension LodyChatView {
     let folding = completing && hasPositionedContent && !insertingHistory && catchingUpEntries.isEmpty
       && deferredRows[previousLive ?? ""] == nil && processEntryID.isEmpty && window != nil
       && projected.last(where: { $0.entryID != "__automation__" })?.entryID == previousLive
-    let toggled = toggleAnchor.flatMap { id in projected.contains { $0.id == id } ? id : nil }
+    let containsRowID: (String) -> Bool = { id in
+      if let finalRetainedIDs { return finalRetainedIDs.contains(id) }
+      return previousSectionByItemID[id] != nil
+    }
+    let toggled = toggleAnchor.flatMap { id in containsRowID(id) ? id : nil }
     toggleAnchor = nil
     let anchorID = toggled ?? (folding && following
       ? projected.last(where: { $0.entryID == previousLive && $0.kind == "text" })?.id
-      : collection.indexPathsForVisibleItems.sorted().compactMap { dataSource.itemIdentifier(for: $0) }.first(where: { id in projected.contains { $0.id == id } }))
+      : collection.indexPathsForVisibleItems.sorted().compactMap { dataSource.itemIdentifier(for: $0) }.first(where: containsRowID))
     let anchor = anchorID.flatMap { id -> (String, CGFloat)? in
       guard let index = dataSource.indexPath(for: id), let frame = collection.layoutAttributesForItem(at: index)?.frame else { return nil }
       return (id, frame.minY - previousOffset)
     }
-    guard Set(projected.map(\.id)).count == projected.count else {
+    if let finalRetainedIDs, finalRetainedIDs.count != projected.count {
       applying = false
       recordDuplicateRowError(in: projected)
       displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
@@ -552,62 +606,160 @@ extension LodyChatView {
       replyText = nil
     }
     self.liveEntryID = liveEntryID
-    let previous = rows
-    let previousSnapshot = dataSource.snapshot()
-    if !deferredRows.isEmpty, previousSnapshot.itemIdentifiers == projected.map(\.id),
+    if !deferredRows.isEmpty, sameExactItemOrder,
        projected.allSatisfy({ previous[$0.id] == $0 }) {
       applying = false
       updateBottomButton()
       return
     }
-    store.nonAnimatedRows = Set(projected.filter { catchingUpEntries.contains($0.entryID) }.map(\.id))
-    prepareRowHeights(projected, previous: previous, animate: !folding && delivered == nil)
+    if catchingUpEntries.isEmpty {
+      if !store.nonAnimatedRows.isEmpty { store.nonAnimatedRows.removeAll() }
+    } else {
+      store.nonAnimatedRows = Set(projected.filter { catchingUpEntries.contains($0.entryID) }.map(\.id))
+    }
+    var changedRows: [ChatRow] = []
+    var changedRowIDs = Set<String>()
+    var anyKindChanged = false
+    if sameExactItemOrder {
+      for row in projected {
+        if let old = previous[row.id], old == row { continue }
+        rowVersionCounter += 1
+        rowVersions[row.id] = rowVersionCounter
+        changedRows.append(row)
+        changedRowIDs.insert(row.id)
+        if previous[row.id]?.kind != row.kind { anyKindChanged = true }
+      }
+    } else {
+      var nextRowVersions: [String: Int] = [:]
+      nextRowVersions.reserveCapacity(projected.count)
+      for row in projected {
+        if let old = previous[row.id], old == row, let existingVersion = rowVersions[row.id] {
+          nextRowVersions[row.id] = existingVersion
+        } else {
+          rowVersionCounter += 1
+          nextRowVersions[row.id] = rowVersionCounter
+          changedRows.append(row)
+          if previous[row.id] != nil { changedRowIDs.insert(row.id) }
+        }
+      }
+      rowVersions = nextRowVersions
+      anyKindChanged = true
+    }
+    prepareRowHeights(changedRows, retainedIDs: finalRetainedIDs, previous: previous, animate: !folding && delivered == nil)
     for (id, height) in deliveryExits where rowHeights[id] == nil {
       rowHeights[id] = (height, 0, transcriptItemWidth)
     }
-    retiringRows = previous
-    rows = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-    let settlingDelivery = hasPositionedContent && window != nil && !insertingHistory && catchingUpEntries.isEmpty
-      && previous.values.contains { row in row.kind == "delivery" && rows[row.id] == nil && entryIDsToRetain.contains(row.entryID) }
-    measurements = measurements.filter { retainedIDs.contains($0.key) }
-    store.retain(retainedIDs)
-    var snapshot = NSDiffableDataSourceSnapshot<String, String>()
-    let grouped = Dictionary(grouping: projected, by: \.entryID)
-    var seenEntryIDs = Set<String>()
-    var entryIDs = projected.map(\.entryID).filter { seenEntryIDs.insert($0).inserted }
-    if let pendingSend, !entryIDs.contains(pendingSend.id) { entryIDs.append(pendingSend.id) }
-    for id in entryIDs {
-      guard let entryRows = grouped[id], !entryRows.isEmpty else { continue }
-      if let duration = entryRows.firstIndex(where: { $0.kind == "duration" }) {
-        // The local timer already occupies the reply section. Server takeover
-        // replaces its contents without moving the timer across section insets.
-        if duration > 0 {
-          snapshot.appendSections([id])
-          snapshot.appendItems(entryRows[..<duration].map(\.id), toSection: id)
-        }
-        let replySection = entryRows[duration].id
-        snapshot.appendSections([replySection])
-        snapshot.appendItems(entryRows[duration...].map(\.id), toSection: replySection)
-      } else {
-        snapshot.appendSections([id])
-        snapshot.appendItems(entryRows.map(\.id), toSection: id)
-      }
+    if sameExactItemOrder {
+      retiringRows = [:]
+      for row in changedRows { rows[row.id] = row }
+    } else {
+      retiringRows = previous
+      rows = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     }
-    let previousIDs = Set(previousSnapshot.itemIdentifiers)
+    hasStreamingRows = liveEntryID != nil || projected.contains(where: \.streaming)
+    if !sameExactItemOrder || anyKindChanged {
+      var nextPreviousKinds: [String: String] = [:]
+      nextPreviousKinds.reserveCapacity(projected.count)
+      var prevRowKind: String?
+      for row in projected {
+        if let prevRowKind { nextPreviousKinds[row.id] = prevRowKind }
+        prevRowKind = row.kind
+      }
+      previousKindByRowID = nextPreviousKinds
+    }
+    if !sameExactItemOrder || liveEntryID != previousLive {
+      var finishedAssistantIDs = Set<String>()
+      for entry in transcript.entries where entry.role == "assistant" && entry.finished && entry.holdOpen != true {
+        finishedAssistantIDs.insert(entry.id)
+      }
+      var nextCopyable = Set<String>()
+      for row in projected where row.kind == "text" && !row.text.isEmpty && finishedAssistantIDs.contains(row.entryID) {
+        nextCopyable.insert(row.entryID)
+      }
+      copyableEntryIDs = nextCopyable
+    }
+    let settlingDelivery: Bool
+    if !sameExactItemOrder && hasPositionedContent && window != nil && !insertingHistory && catchingUpEntries.isEmpty {
+      let entryIDsToRetain = Set(projected.map(\.entryID))
+      settlingDelivery = previous.values.contains { row in row.kind == "delivery" && rows[row.id] == nil && entryIDsToRetain.contains(row.entryID) }
+    } else {
+      settlingDelivery = false
+    }
+    if let finalRetainedIDs {
+      measurements = measurements.filter { finalRetainedIDs.contains($0.key) }
+      attributedTextCache = attributedTextCache.filter { finalRetainedIDs.contains($0.key) }
+      cachedRowHeights = cachedRowHeights.filter { finalRetainedIDs.contains($0.key) }
+      store.retain(finalRetainedIDs)
+    }
+    let nextSectionIDs: [String]
+    let nextSectionItems: [[String]]
+    let nextItemIDs: [String]
+    let nextSectionByItemID: [String: String]
+    if sameExactItemOrder {
+      nextSectionIDs = previousSectionIDs
+      nextSectionItems = committedSectionItems
+      nextItemIDs = previousItemIDs
+      nextSectionByItemID = previousSectionByItemID
+    } else {
+      let grouped = Dictionary(grouping: projected, by: \.entryID)
+      var seenEntryIDs = Set<String>()
+      var entryIDs = projected.map(\.entryID).filter { seenEntryIDs.insert($0).inserted }
+      if let pendingSend, !entryIDs.contains(pendingSend.id) { entryIDs.append(pendingSend.id) }
+      var builtSectionIDs: [String] = []
+      builtSectionIDs.reserveCapacity(entryIDs.count)
+      var builtSectionItems: [[String]] = []
+      builtSectionItems.reserveCapacity(entryIDs.count)
+      var builtItemIDs: [String] = []
+      builtItemIDs.reserveCapacity(projected.count)
+      var builtSectionByItemID: [String: String] = [:]
+      builtSectionByItemID.reserveCapacity(projected.count)
+      for id in entryIDs {
+        guard let entryRows = grouped[id], !entryRows.isEmpty else { continue }
+        if let duration = entryRows.firstIndex(where: { $0.kind == "duration" }) {
+          // The local timer already occupies the reply section. Server takeover
+          // replaces its contents without moving the timer across section insets.
+          if duration > 0 {
+            let beforeIDs = entryRows[..<duration].map(\.id)
+            builtSectionIDs.append(id)
+            builtSectionItems.append(beforeIDs)
+            builtItemIDs.append(contentsOf: beforeIDs)
+            for itemID in beforeIDs { builtSectionByItemID[itemID] = id }
+          }
+          let replySection = entryRows[duration].id
+          let afterIDs = entryRows[duration...].map(\.id)
+          builtSectionIDs.append(replySection)
+          builtSectionItems.append(afterIDs)
+          builtItemIDs.append(contentsOf: afterIDs)
+          for itemID in afterIDs { builtSectionByItemID[itemID] = replySection }
+        } else {
+          let allIDs = entryRows.map(\.id)
+          builtSectionIDs.append(id)
+          builtSectionItems.append(allIDs)
+          builtItemIDs.append(contentsOf: allIDs)
+          for itemID in allIDs { builtSectionByItemID[itemID] = id }
+        }
+      }
+      nextSectionIDs = builtSectionIDs
+      nextSectionItems = builtSectionItems
+      nextItemIDs = builtItemIDs
+      nextSectionByItemID = builtSectionByItemID
+    }
+    committedSectionIDs = nextSectionIDs
+    committedSectionItems = nextSectionItems
+    committedItemIDs = nextItemIDs
+    committedSectionByItemID = nextSectionByItemID
     var toReload: [String] = []
     var toReconfigure: [String] = []
-    for row in projected {
-      guard previousIDs.contains(row.id), let old = previous[row.id], old != row else { continue }
+    for row in projected where changedRowIDs.contains(row.id) {
+      guard let previousSection = previousSectionByItemID[row.id], let old = previous[row.id] else { continue }
       let changedCellKind = Self.cellKind(for: old) != Self.cellKind(for: row)
-      let changedSection = previousSnapshot.sectionIdentifier(containingItem: row.id) != snapshot.sectionIdentifier(containingItem: row.id)
+      let changedSection = previousSection != nextSectionByItemID[row.id]
       if changedCellKind || changedSection {
         toReload.append(row.id)
       } else {
         toReconfigure.append(row.id)
       }
     }
-    if !toReload.isEmpty { snapshot.reloadItems(toReload) }
-    if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
     empty.isHidden = displayError != nil || (!tabClosed && !projected.isEmpty)
     let hasTrailingCardBelowStreaming = Self.hasTrailingCardAfterStreamingRow(projected)
     let wasAtBottom = !hasPositionedContent || previousBottomOffset - previousOffset <= 2
@@ -658,6 +810,8 @@ extension LodyChatView {
         self.streamPerformanceProbe?.commit(milliseconds: (CACurrentMediaTime() - commitStart) * 1000)
         self.applying = false
         self.retiringRows.removeAll()
+        self.markdownSelectionsDirty = true
+        self.refreshMarkdownSelections()
         self.scrollToEditedMessage()
         self.catchingUpEntries.removeAll()
         self.store.nonAnimatedRows.removeAll()
@@ -678,6 +832,96 @@ extension LodyChatView {
         }
       }
     }
+    // Fast incremental path for live streaming commits where snapshot structure is unchanged and
+    // only text/thought/duration rows updated: update visible cells directly without building or
+    // diffing an NSDiffableDataSourceSnapshot, and skip invalidateLayout when height is unchanged.
+    let canFastUpdateMarkdown = hasPositionedContent
+      && !folding && !insertingHistory && catchingUpEntries.isEmpty
+      && previousSectionIDs == nextSectionIDs
+      && previousItemIDs == nextItemIDs
+      && toReload.isEmpty
+      && !toReconfigure.isEmpty
+      && toReconfigure.allSatisfy { id in
+        guard let kind = rows[id]?.kind else { return false }
+        return kind == "text" || kind == "thought" || kind == "duration"
+      }
+    if canFastUpdateMarkdown {
+      let itemWidth = transcriptItemWidth
+      var anyHeightChanged = !rowHeights.isEmpty
+      for id in toReconfigure {
+        guard let row = rows[id] else { continue }
+        if row.kind == "duration" {
+          let oldHeight = previousCachedHeights[id]?.height
+          let nextHeight = rowHeight(row, width: itemWidth)
+          if oldHeight == nil || abs(nextHeight - oldHeight!) > 0.5 {
+            anyHeightChanged = true
+          }
+          if let index = dataSource.indexPath(for: id),
+             let cell = collection.cellForItem(at: index) as? ChatCell {
+            cell.updateDuration(row)
+          }
+          continue
+        }
+        let secondary = row.kind == "thought"
+        let textWidth = ChatCell.textWidth(row, width: itemWidth)
+        let markdown = store.view(id: id, text: row.text, secondary: secondary, streaming: row.streaming, width: textWidth)
+        let nextHeight = rowHeight(row, width: itemWidth)
+        let oldHeight = previousCachedHeights[id]?.height
+        if oldHeight == nil || abs(nextHeight - oldHeight!) > 0.5 {
+          anyHeightChanged = true
+        }
+        if let index = dataSource.indexPath(for: id),
+           let cell = collection.cellForItem(at: index) as? ChatMarkdownCell {
+          cell.onLink = { [weak self] in self?.openMessageLink($0) }
+          cell.configure(row, markdown: markdown, previousKind: previousKindByRowID[id])
+          if shareSelection != nil || hasUsedShareSelection {
+            applyShareSelection(to: cell, row: row)
+          }
+          if !anyHeightChanged {
+            cell.setNeedsLayout()
+            cell.layoutIfNeeded()
+          }
+        }
+      }
+      let pinTrailingCard = self.followsBottom
+        && !folding
+        && self.sendScroll == nil
+        && !self.collection.isDragging
+        && !self.collection.isDecelerating
+        && hasTrailingCardBelowStreaming
+        && wasAtBottom
+      self.pinTrailingCardToBottom = pinTrailingCard
+      if anyHeightChanged {
+        self.collection.collectionViewLayout.invalidateLayout()
+        self.collection.layoutIfNeeded()
+        self.updateBottomInset()
+        if pinTrailingCard {
+          self.collection.setContentOffset(CGPoint(x: 0, y: self.bottomOffset), animated: false)
+        } else {
+          if !self.followsBottom { self.restoreAnchor(anchor) }
+          if self.followsBottom { self.scrollToBottom() }
+        }
+        if !self.rowHeights.isEmpty { self.startMotion() }
+        self.updateBottomButton()
+        self.deliverPendingContent()
+      } else {
+        if pinTrailingCard {
+          self.collection.setContentOffset(CGPoint(x: 0, y: self.bottomOffset), animated: false)
+        }
+        updateBottomButton()
+        deliverPendingContent()
+      }
+      finish()
+      return
+    }
+    var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+    snapshot.appendSections(nextSectionIDs)
+    for (sectionIndex, sectionID) in nextSectionIDs.enumerated() {
+      let items = nextSectionItems[sectionIndex]
+      if !items.isEmpty { snapshot.appendItems(items, toSection: sectionID) }
+    }
+    if !toReload.isEmpty { snapshot.reloadItems(toReload) }
+    if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
     if folding && !UIAccessibility.isReduceMotionEnabled {
       UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut]) {
         self.dataSource.apply(snapshot, animatingDifferences: true, completion: finish)
@@ -787,6 +1031,8 @@ extension LodyChatView {
       rows[id] = row
       if textChanged {
         updatedAny = true
+        rowVersionCounter += 1
+        rowVersions[id] = rowVersionCounter
         if let indexPath = dataSource?.indexPath(for: id),
            let cell = collection.cellForItem(at: indexPath) as? ChatCell {
           cell.updateDuration(row)

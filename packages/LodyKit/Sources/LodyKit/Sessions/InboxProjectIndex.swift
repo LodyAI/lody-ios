@@ -153,48 +153,80 @@ final class InboxProjectIndex: UIView {
     refresh(current: current)
   }
 
+  private var lastRailBounds: CGSize = .zero
+  private var lastRailInsets: UIEdgeInsets = .zero
+  private var lastRailContentHeight: CGFloat = -1
+  private var lastSelectedPosition: Int? = -2
+
   func refresh(current: String?) {
+    let previousCurrent = self.current
     if !touching { self.current = current }
     guard let scroll else { return }
     let inset = scroll.adjustedContentInset
-    let available = bounds.height - inset.top - inset.bottom - 24
-    let pitch: CGFloat = 48
-    let padding: CGFloat = 12
-    let capacity = max(0, Int((available - 2 * padding) / pitch))
-    usable = items.count > 1 && scroll.contentSize.height > scroll.bounds.height - inset.top - inset.bottom + 1 && capacity >= 2
-    guard usable else { cancel(); return }
-    let count = min(items.count, capacity)
-    let height = CGFloat(count) * pitch + 2 * padding
-    let safe = safeAreaLayoutGuide.layoutFrame
-    let trailingX = safe.width > 0 ? safe.maxX : bounds.width
-    rail = CGRect(x: trailingX - 64, y: inset.top + 12 + (available - height) / 2, width: 56, height: height)
-    surface.bounds = CGRect(origin: .zero, size: rail.size)
-    surface.center = CGPoint(x: rail.midX, y: rail.midY)
-    if needsBinding || count != cells.count {
-      needsBinding = false
-      while cells.count > count { cells.removeLast().removeFromSuperview() }
-      while cells.count < count {
-        let cell = Landmark()
-        cell.frame.origin = CGPoint(x: 4, y: padding + CGFloat(cells.count) * pitch)
-        surface.addSubview(cell)
-        cells.append(cell)
+    let contentHeight = scroll.contentSize.height
+    let geometryChanged = needsBinding
+      || lastRailBounds != bounds.size
+      || lastRailInsets != inset
+      || abs(lastRailContentHeight - contentHeight) > 0.5
+    if !geometryChanged && !usable {
+      // Fast path: index is hidden/unusable and neither items nor scroll geometry changed.
+      return
+    }
+    if geometryChanged {
+      lastRailBounds = bounds.size
+      lastRailInsets = inset
+      lastRailContentHeight = contentHeight
+      let available = bounds.height - inset.top - inset.bottom - 24
+      let pitch: CGFloat = 48
+      let padding: CGFloat = 12
+      let capacity = max(0, Int((available - 2 * padding) / pitch))
+      usable = items.count > 1 && contentHeight > scroll.bounds.height - inset.top - inset.bottom + 1 && capacity >= 2
+      guard usable else {
+        if presented || !isHidden { cancel() }
+        return
       }
-      // Keep both endpoints and distribute the remaining 48 pt landmarks evenly.
-      for (slot, cell) in cells.enumerated() {
-        let position = Int((Double(slot) * Double(items.count - 1) / Double(count - 1)).rounded())
-        cell.bind(items[position], at: position)
+      let count = min(items.count, capacity)
+      let height = CGFloat(count) * pitch + 2 * padding
+      let safe = safeAreaLayoutGuide.layoutFrame
+      let trailingX = safe.width > 0 ? safe.maxX : bounds.width
+      let nextRail = CGRect(x: trailingX - 64, y: inset.top + 12 + (available - height) / 2, width: 56, height: height)
+      if rail != nextRail {
+        rail = nextRail
+        surface.bounds = CGRect(origin: .zero, size: rail.size)
+        surface.center = CGPoint(x: rail.midX, y: rail.midY)
+        accessibilityFrame = UIAccessibility.convertToScreenCoordinates(rail, in: self)
       }
+      if needsBinding || count != cells.count {
+        needsBinding = false
+        while cells.count > count { cells.removeLast().removeFromSuperview() }
+        while cells.count < count {
+          let cell = Landmark()
+          cell.frame.origin = CGPoint(x: 4, y: padding + CGFloat(cells.count) * pitch)
+          surface.addSubview(cell)
+          cells.append(cell)
+        }
+        // Keep both endpoints and distribute the remaining 48 pt landmarks evenly.
+        for (slot, cell) in cells.enumerated() {
+          let position = Int((Double(slot) * Double(items.count - 1) / Double(count - 1)).rounded())
+          cell.bind(items[position], at: position)
+        }
+        lastSelectedPosition = -2
+      }
+    } else if previousCurrent == self.current {
+      return
     }
     let selected = self.current.flatMap { positions[$0] }
-    if let selected, let cell = cells.first(where: { $0.position == selected }) {
-      selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
-      selection.layer.cornerRadius = 20
-      selection.isHidden = false
-    } else {
-      selection.isHidden = true
+    if selected != lastSelectedPosition {
+      lastSelectedPosition = selected
+      if let selected, let cell = cells.first(where: { $0.position == selected }) {
+        selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
+        selection.layer.cornerRadius = 20
+        selection.isHidden = false
+      } else {
+        selection.isHidden = true
+      }
+      accessibilityValue = selected.map { items[$0].title }
     }
-    accessibilityValue = selected.map { items[$0].title }
-    accessibilityFrame = UIAccessibility.convertToScreenCoordinates(rail, in: self)
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {

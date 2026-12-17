@@ -46,7 +46,7 @@ private final class ChatNavigationController: UIViewController {
   }
 }
 
-final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate, ChatSendHandoffSettling {
+final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching, UIGestureRecognizerDelegate, ChatSendHandoffSettling {
   var onSend: ([String: Any]) -> Void = { _ in }
   var onForkMessage: ([String: Any]) -> Void = { _ in }
   var onEditMessage: ([String: Any]) -> Void = { _ in }
@@ -174,8 +174,40 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   private let navigation = ChatNavigationController()
   let findClip = CALayer()
   let collection: UICollectionView
+  struct CachedMeasurement {
+    let width: CGFloat
+    let text: NSAttributedString
+    let height: CGFloat
+    let collapsedLimit: CGFloat
+  }
+  struct CachedAttributedText {
+    let rowText: String
+    let kind: String
+    let references: [ChatTextReference]
+    let running: Bool
+    let attributed: NSAttributedString
+  }
+  struct CachedRowHeight {
+    let rowVersion: Int
+    let width: CGFloat
+    let previousKind: String?
+    let expanded: Bool
+    let height: CGFloat
+  }
   let measuringText = CKTextView()
-  var measurements: [String: (width: CGFloat, text: NSAttributedString, height: CGFloat)] = [:]
+  var measurements: [String: CachedMeasurement] = [:]
+  var attributedTextCache: [String: CachedAttributedText] = [:]
+  var cachedRowHeights: [String: CachedRowHeight] = [:]
+  var rowVersions: [String: Int] = [:]
+  var rowVersionCounter = 0
+  var committedSectionIDs: [String] = []
+  var committedSectionItems: [[String]] = []
+  var committedItemIDs: [String] = []
+  var committedSectionByItemID: [String: String] = [:]
+  var previousKindByRowID: [String: String] = [:]
+  var hasStreamingRows = false
+  var copyableEntryIDs: Set<String> = []
+  var markdownSelectionsDirty = true
   let store = ChatMarkdownStore(traits: .current)
   var markdownSelections: [String: TextSelectionGroup] = [:]
   var tableSelections: [ObjectIdentifier: ChatTableSelectionDelegate] = [:]
@@ -199,6 +231,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   let overlay = ChatOverlay()
   var liveStatusLabel: String?
   var shareSelection: ChatShareSelectionSession?
+  var hasUsedShareSelection = false
   let shareSelectionToolbar = ChatSelectionToolbar()
   var onPreviewShareImage: ((ChatShareSelectionSession, [RuntimeContract.ConversationShareMessage]) -> Void)?
   var overlayBottomToComposer: NSLayoutConstraint!
@@ -443,8 +476,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     let collection = ChatCollectionView(frame: .zero, collectionViewLayout: layout)
     self.collection = collection
     super.init(frame: frame)
-    store.onRowLayoutChange = { [weak self] _ in
-      guard let self, !self.applying else { return }
+    store.onRowLayoutChange = { [weak self] id in
+      guard let self else { return }
+      self.cachedRowHeights[id] = nil
+      guard !self.applying else { return }
       self.collection.collectionViewLayout.invalidateLayout()
     }
     titleButton.accessibilityIdentifier = "chat-navigation-title"
@@ -480,6 +515,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.addGestureRecognizer(selectionTap)
     collection.contentInsetAdjustmentBehavior = .automatic
     collection.delegate = self
+    collection.prefetchDataSource = self
     collection.selectionDidLayout = { [weak self] in self?.refreshMarkdownSelections() }
     collection.contentDidLayout = { [weak self] in
       guard let self, !self.applying, !self.movingLayout else { return }
@@ -498,6 +534,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.register(ChatOperationCell.self, forCellWithReuseIdentifier: "operation")
     collection.register(ChatSubagentCell.self, forCellWithReuseIdentifier: "subagent")
     collection.register(ChatCell.self, forCellWithReuseIdentifier: "message")
+    collection.register(ChatCell.self, forCellWithReuseIdentifier: "summary")
     collection.register(ChatMessageActionsCell.self, forCellWithReuseIdentifier: "meta")
     collection.register(ChatPlanCell.self, forCellWithReuseIdentifier: "proposed-plan")
     collection.register(ChatMarkdownCell.self, forCellWithReuseIdentifier: "markdown")
@@ -565,10 +602,15 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       }
       if row.kind == "meta" {
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "meta", for: index) as! ChatMessageActionsCell
-        let text = ChatMessageShare.content(in: self.transcript, entryID: row.entryID)?.text ?? ""
-        cell.configure(row, copyable: !text.isEmpty)
+        let copyable = self.copyableEntryIDs.contains(row.entryID)
+        cell.configure(row, copyable: copyable)
         cell.detailsButton.isHidden = !turnInfoEnabled
-        cell.onCopy = { UIPasteboard.general.setMessageMarkdown(text) }
+        let entryID = row.entryID
+        cell.onCopy = { [weak self] in
+          guard let self else { return }
+          let text = ChatMessageShare.content(in: self.transcript, entryID: entryID)?.text ?? ""
+          UIPasteboard.general.setMessageMarkdown(text)
+        }
         cell.forkButton.removeAction(identifiedBy: .init("fork"), for: .touchUpInside)
         cell.forkButton.addAction(UIAction(identifier: .init("fork")) { [weak self] _ in self?.onForkMessage(["entryId": row.entryID]) }, for: .touchUpInside)
         cell.detailsButton.removeAction(identifiedBy: .init("turn-info"), for: .touchUpInside)
@@ -644,7 +686,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         )
         return cell
       }
-      let cell = collection.dequeueReusableCell(withReuseIdentifier: "message", for: index) as! ChatCell
+      let cellReuseID = row.kind == "summary" ? "summary" : "message"
+      let cell = collection.dequeueReusableCell(withReuseIdentifier: cellReuseID, for: index) as! ChatCell
       cell.onInteraction = { [weak self] in self?.pauseTracking() }
       cell.canEdit = { [weak self] in self?.editableMessageID == row.entryID && row.kind == "user" }
       cell.onEdit = { [weak self] in self?.onEditMessage(["entryId": row.entryID]) }
@@ -661,10 +704,13 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         self.collectionView(self.collection, didSelectItemAt: index)
       }
       cell.expanded = self.expandedMessages.contains(row.entryID)
-      cell.configure(row, text: self.text(for: row))
+      let cellText = row.kind == "duration" ? NSAttributedString() : self.text(for: row)
+      cell.configure(row, text: cellText)
       return cell
       }()
-      self.applyShareSelection(to: builtCell, row: row)
+      if self.shareSelection != nil || self.hasUsedShareSelection {
+        self.applyShareSelection(to: builtCell, row: row)
+      }
       return builtCell
     }
     LodyScrollEdges.chat(collection)
@@ -771,7 +817,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       x: safeAreaInsets.left, y: safeAreaInsets.top + pageHeaderHeight,
       width: bounds.width - safeAreaInsets.left - safeAreaInsets.right,
       height: max(0, composer.frame.minY - safeAreaInsets.top - pageHeaderHeight - 40)))
-    bringSubviewToFront(simulatorPreview)
+    if subviews.last !== simulatorPreview {
+      bringSubviewToFront(simulatorPreview)
+    }
     composer.fitPageRoom()
     overlay.crowded = composer.frame.minY - 8 - ChatOverlay.controlSize < safeAreaInsets.top + pageHeaderHeight
     adoptComposerIfNeeded()
@@ -978,6 +1026,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     store.apply(traits: traitCollection)
     preparedHistory.removeAll()
     measurements.removeAll()
+    attributedTextCache.removeAll()
+    cachedRowHeights.removeAll()
     empty.font = .dynamic(of: 16, compatibleWith: traitCollection)
     guard dataSource != nil else { return }
     guard !applying else { needsTextRefresh = true; return }
@@ -1389,10 +1439,12 @@ extension LodyChatView {
     endEditing(true)
     pauseTracking()
     shareSelection = session
+    hasUsedShareSelection = true
     syncBottomChromeVisibility()
     syncShareSelectionToolbar()
     preparedHistory.removeAll()
     measurements.removeAll()
+    cachedRowHeights.removeAll()
     rowHeights.removeAll()
     refreshShareSelectionCellsAndLayout()
     return true
@@ -1404,6 +1456,7 @@ extension LodyChatView {
     syncBottomChromeVisibility()
     preparedHistory.removeAll()
     measurements.removeAll()
+    cachedRowHeights.removeAll()
     rowHeights.removeAll()
     refreshShareSelectionCellsAndLayout()
   }

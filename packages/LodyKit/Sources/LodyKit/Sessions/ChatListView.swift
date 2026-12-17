@@ -57,8 +57,10 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     }
   }
   private var labels: [String: Header] = [:]
+  /// Cached section order from the latest applied snapshot so scroll ticks never copy `dataSource.snapshot()`.
+  private var orderedSectionIds: [String] = []
+  private var orderedSectionIdSet: Set<String> = []
   private static let topFadeTail = LodySpacing.xxxl
-  private static let topFadeMask = LodyEdgeFade.mask(fadeHeight: topFadeTail, solidEdge: .top)
   private static var topFadeOpacity: CGFloat {
     if #available(iOS 26.0, *) { return LodyEdgeFade.opacity }
     return 1
@@ -66,14 +68,21 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private let placeholder = UILabel()
   private let topFade = LodyEdgeFade(
     edge: .top,
-    mask: ChatListView.topFadeMask,
-    opacity: ChatListView.topFadeOpacity
+    opacity: ChatListView.topFadeOpacity,
+    fadeHeight: ChatListView.topFadeTail
   )
   private let pinnedHeader = ChatPinnedHeaderHost()
   private var pinnedHeaderState: PinnedHeaderState?
   private var pinnedSlotHeight: CGFloat = 0
+  private var lastTopFadeFrame: CGRect = .null
+  private var lastPinnedHeaderFrame: CGRect = .null
+  private var lastPinnedHeaderAlpha: CGFloat = -1
+  private var lastTopFadeOffsetY: CGFloat = .nan
+  private var lastTopFadeInsetTop: CGFloat = .nan
+  private var lastTopFadeBounds: CGRect = .null
+  private var topFadeDirty = true
   private var usesPinnedTopSlot: Bool {
-    guard pinsGroupLabels, let first = dataSource?.snapshot().sectionIdentifiers.first else { return false }
+    guard pinsGroupLabels, let first = orderedSectionIds.first else { return false }
     return !(labels[first]?.title ?? "").isEmpty
   }
   private var placeholderText = ""
@@ -107,6 +116,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     didSet {
       guard pinsGroupLabels != oldValue else { return }
       groupFolds.enabled = pinsGroupLabels
+      topFadeDirty = true
       collection.collectionViewLayout.invalidateLayout()
       updateTopFade()
     }
@@ -138,6 +148,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private lazy var projectIndex = InboxProjectIndex(scroll: collection)
   private var applyingSections = false
   private var sectionGeneration = 0
+  private var committedSectionIds: [String] = []
+  private var committedItemIds: [Item] = []
   private var detailsObserver: NSObjectProtocol?
   /// Status view hooks; nil leaves rows undraggable and the context menu flat.
   var status: ChatListStatusHooks? {
@@ -173,7 +185,12 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path, leading: false) }
     config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path, leading: true) }
     let layout = UICollectionViewCompositionalLayout { [weak self] index, environment in
-      let id = self?.dataSource?.sectionIdentifier(for: index)
+      let id: String?
+      if let self, index < self.orderedSectionIds.count {
+        id = self.orderedSectionIds[index]
+      } else {
+        id = self?.dataSource?.sectionIdentifier(for: index)
+      }
       let title = id.flatMap { self?.labels[$0]?.title } ?? ""
       var sectionConfig = config
       // Untitled first sections start at the navigation safe area without a blank header.
@@ -201,6 +218,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     collection.backgroundColor = .clear
     collection.delegate = self
+    collection.selfSizingInvalidation = .disabled
     collection.allowsSelectionDuringEditing = true
     collection.allowsMultipleSelectionDuringEditing = true
     collection.accessibilityIdentifier = "home-chat-list"
@@ -233,30 +251,57 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     dropIndicatorDot.isUserInteractionEnabled = false
     dropIndicatorDot.isHidden = true
     addSubview(dropIndicatorDot)
-    let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Item> { [weak self] cell, _, item in
-      self?.configure(cell, item)
+    let sessionCell = UICollectionView.CellRegistration<ChatListSessionCell, Item> { [weak self] cell, _, item in
+      if cell.onActivateRow == nil {
+        cell.onActivateRow = { [weak self] rowId in
+          self?.openRowById(rowId)
+        }
+      }
+      self?.configureSession(cell, item)
+    }
+    let groupHeaderCell = UICollectionView.CellRegistration<ChatListGroupHeaderCell, Item> { [weak self] cell, _, item in
+      self?.configureGroupHeader(cell, item)
+    }
+    let moreCell = UICollectionView.CellRegistration<ChatListMoreCell, Item> { [weak self] cell, _, item in
+      self?.configureMore(cell, item)
     }
     let header = UICollectionView.SupplementaryRegistration<ChatSectionHeaderCell>(
       elementKind: UICollectionView.elementKindSectionHeader
     ) { [weak self] view, _, path in
-      let id = self?.dataSource.sectionIdentifier(for: path.section)
-      guard let id, let folds = self?.groupFolds, let label = self?.labels[id] else { return }
-      let hasMenu = !label.title.isEmpty && folds.enabled && !label.menu.isEmpty
+      guard let self else { return }
+      let id = self.dataSource.sectionIdentifier(for: path.section)
+      guard let id, let label = self.labels[id] else { return }
+      let hasMenu = !label.title.isEmpty && self.groupFolds.enabled && !label.menu.isEmpty
       view.sectionId = id
       view.setMenu(hasMenu ? label.menu : [], groupId: id) { [weak self] action in
         self?.forwarded?("sectionAction", ["id": id, "actionId": action])
       }
-      view.contentConfiguration = UIHostingConfiguration {
-        SectionTitle(text: label.title, repository: label.repository, count: label.count, hasMenu: hasMenu, folds: folds, groupId: id) { [weak self] in
-          self?.toggleGroup(id)
-        }
+      view.configureTitle(
+        text: label.title,
+        repository: label.repository,
+        count: label.count,
+        hasMenu: hasMenu,
+        foldsEnabled: self.groupFolds.enabled,
+        collapsed: self.groupFolds.isCollapsed(id),
+        groupId: id
+      ) { [weak self] in
+        self?.toggleGroup(id)
       }
-      .margins(.all, 0)
       view.backgroundConfiguration = .clear()
       view.layer.zPosition = 2
     }
-    dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { view, path, item in
-      view.dequeueConfiguredReusableCell(using: cell, for: path, item: item)
+    dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, item in
+      guard let kind = self?.entries[item]?.kind else {
+        return view.dequeueConfiguredReusableCell(using: sessionCell, for: path, item: item)
+      }
+      switch kind {
+      case .session:
+        return view.dequeueConfiguredReusableCell(using: sessionCell, for: path, item: item)
+      case .header, .link:
+        return view.dequeueConfiguredReusableCell(using: groupHeaderCell, for: path, item: item)
+      case .more:
+        return view.dequeueConfiguredReusableCell(using: moreCell, for: path, item: item)
+      }
     }
     dataSource.supplementaryViewProvider = { view, _, path in
       view.dequeueConfiguredReusableSupplementary(using: header, for: path)
@@ -282,6 +327,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     }
     lodyObserveTraitChanges([.preferredContentSizeCategory]) { (view: ChatListView, _: UITraitCollection) in
       view.pinnedSlotHeight = 0
+      view.topFadeDirty = true
       view.updateTopFade()
     }
   }
@@ -305,15 +351,16 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   override func layoutSubviews() {
     super.layoutSubviews()
     if projectIndex.frame.size != bounds.size { projectIndex.cancel() }
-    collection.frame = bounds
-    projectIndex.frame = bounds
+    if collection.frame != bounds { collection.frame = bounds }
+    if projectIndex.frame != bounds { projectIndex.frame = bounds }
     refreshProjectIndex()
     updateTopFade()
     let inset = LodyLayout.listEdgeX * 2
     let safe = safeAreaLayoutGuide.layoutFrame
     let safeOriginX = safe.width > 0 ? safe.minX : bounds.minX
     let safeWidth = safe.width > 0 ? safe.width : bounds.width
-    placeholder.frame = CGRect(x: safeOriginX + inset, y: bounds.midY - 60, width: max(0, safeWidth - inset * 2), height: 120)
+    let nextPlaceholder = CGRect(x: safeOriginX + inset, y: bounds.midY - 60, width: max(0, safeWidth - inset * 2), height: 120)
+    if placeholder.frame != nextPlaceholder { placeholder.frame = nextPlaceholder }
   }
 
   override func didMoveToWindow() {
@@ -342,17 +389,26 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     }
     lastSections = sections
     hasRows = sections.contains(where: \.hasContent)
-    var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
     var next: [Item: Entry] = [:]
     var nextLabels: [String: Header] = [:]
-    let displayed = sections.lazy.filter { $0.hasContent || ($0.keepsEmpty && !$0.header.isEmpty) }
-    snapshot.appendSections(displayed.map(\.id))
+    let displayed = sections.filter { $0.hasContent || ($0.keepsEmpty && !$0.header.isEmpty) }
+    var nextSectionIds: [String] = []
+    nextSectionIds.reserveCapacity(displayed.count)
+    var nextSectionItems: [(id: String, items: [Item])] = []
+    nextSectionItems.reserveCapacity(displayed.count)
+    var nextItemIds: [Item] = []
     for section in displayed {
+      nextSectionIds.append(section.id)
       let label = Header(section)
       nextLabels[section.id] = label
-      if !label.title.isEmpty && groupFolds.isCollapsed(section.id) { continue }
+      if !label.title.isEmpty && groupFolds.isCollapsed(section.id) {
+        nextSectionItems.append((section.id, []))
+        continue
+      }
       let children = section.rows.contains { !$0.parent }
       var previous: String?
+      var sectionItems: [Item] = []
+      sectionItems.reserveCapacity(section.rows.count)
       for row in section.rows {
         let item = Item(section: section.id, row: row.id)
         let entry: Entry
@@ -378,49 +434,95 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         guard next[item] == nil else { continue }
         next[item] = entry
         previous = row.id
-        snapshot.appendItems([item], toSection: section.id)
+        sectionItems.append(item)
+        nextItemIds.append(item)
+      }
+      nextSectionItems.append((section.id, sectionItems))
+    }
+    let previousEntries = entries
+    let nextMoveDirections = status?.moveDirections() ?? [:]
+    var changed: [Item] = []
+    var actionsChanged: [Item] = []
+    for (key, new) in next {
+      guard let old = previousEntries[key] else { continue }
+      if old.row.actions != new.row.actions || old.row.leadingActions != new.row.leadingActions {
+        actionsChanged.append(key)
+      } else if !Self.same(old.row, new.row, old.expanded, new.expanded)
+        || old.firstChild != new.firstChild
+        || moveDirections[key.row] != nextMoveDirections[key.row]
+      {
+        changed.append(key)
       }
     }
-    let nextMoveDirections = status?.moveDirections() ?? [:]
-    let changed = Set(next.keys).filter { key in
-      guard let old = entries[key], let new = next[key] else { return false }
-      return !Self.same(old.row, new.row, old.expanded, new.expanded) || old.firstChild != new.firstChild
-        || moveDirections[key.row] != nextMoveDirections[key.row]
+    var headersChanged = Set<String>()
+    for (sectionId, label) in nextLabels where label != labels[sectionId] {
+      headersChanged.insert(sectionId)
     }
-    // Recreate cells when commands change to discard the previous swipe presentation.
-    let actionsChanged = Set(next.keys).filter { key in
-      guard let old = entries[key], let new = next[key] else { return false }
-      return old.row.actions != new.row.actions || old.row.leadingActions != new.row.leadingActions
-    }
-    let headersChanged = Set(nextLabels.keys.filter { nextLabels[$0] != labels[$0] })
-    let currentSnapshot = dataSource.snapshot()
+    let structureUnchanged = nextSectionIds == committedSectionIds
+      && nextItemIds == committedItemIds
+      && actionsChanged.isEmpty
+      && headersChanged.isEmpty
     // Item identity includes its section. Compare the flattened order once,
-    // without querying two arrays for every empty project.
-    let unchanged = snapshot.sectionIdentifiers == currentSnapshot.sectionIdentifiers
-      && snapshot.itemIdentifiers == currentSnapshot.itemIdentifiers
-      && changed.isEmpty && actionsChanged.isEmpty && headersChanged.isEmpty
+    // without querying two arrays for every empty project or copying dataSource.snapshot().
+    let unchanged = structureUnchanged
+      && changed.isEmpty
       && moveDirections == nextMoveDirections
+    let previousSectionIdSet = orderedSectionIdSet
     entries = next
     moveDirections = nextMoveDirections
     labels = nextLabels
+    orderedSectionIds = nextSectionIds
+    orderedSectionIdSet = Set(nextSectionIds)
+    committedSectionIds = nextSectionIds
+    committedItemIds = nextItemIds
+    topFadeDirty = true
     if unchanged {
       if projectIndexEnabled && (indexChanged || projectIndex.items.isEmpty) { rebuildProjectIndex() }
       updatePlaceholder()
       return
     }
-    projectIndex.cancel()
+    // Fast path for live catalog updates that only mutate row content (timestamps, badges,
+    // unread state, PR/CI status, running state) without altering list structure or row heights:
+    // reconfigure visible cells directly in O(visible) without building a diffable snapshot.
+    if structureUnchanged && !changed.isEmpty {
+      let heightsUnchanged = changed.allSatisfy { key in
+        guard let old = previousEntries[key], let new = next[key] else { return false }
+        return Self.sameLayoutGeometry(old, new, details: details)
+      }
+      if heightsUnchanged {
+        let changedSet = Set(changed)
+        for cell in collection.visibleCells {
+          guard let listCell = cell as? UICollectionViewListCell,
+                let path = collection.indexPath(for: cell),
+                let item = dataSource.itemIdentifier(for: path),
+                changedSet.contains(item) else { continue }
+          configure(listCell, item)
+        }
+        if projectIndexEnabled && (indexChanged || projectIndex.items.isEmpty) { rebuildProjectIndex() }
+        updateTopFade()
+        updatePlaceholder()
+        return
+      }
+    }
+    var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
+    snapshot.appendSections(nextSectionIds)
+    for (sectionId, sectionItems) in nextSectionItems where !sectionItems.isEmpty {
+      snapshot.appendItems(sectionItems, toSection: sectionId)
+    }
+    if projectIndexEnabled { projectIndex.cancel() }
     applyingSections = true
     sectionGeneration += 1
     let generation = sectionGeneration
-    snapshot.reloadItems(Array(actionsChanged))
-    snapshot.reconfigureItems(Array(changed.subtracting(actionsChanged)))
-    let current = Set(currentSnapshot.sectionIdentifiers)
-    let reloadedHeaders = snapshot.sectionIdentifiers.filter { current.contains($0) && headersChanged.contains($0) }
+    if !actionsChanged.isEmpty { snapshot.reloadItems(actionsChanged) }
+    if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+    let reloadedHeaders = nextSectionIds.filter { previousSectionIdSet.contains($0) && headersChanged.contains($0) }
     if !reloadedHeaders.isEmpty { snapshot.reloadSections(reloadedHeaders) }
-    dataSource.apply(snapshot, animatingDifferences: window != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
+    let shouldAnimate = !structureUnchanged && window != nil && !UIAccessibility.isReduceMotionEnabled
+    dataSource.apply(snapshot, animatingDifferences: shouldAnimate) { [weak self] in
       guard let self, self.sectionGeneration == generation else { return }
       self.applyingSections = false
       if self.selectingArchive { self.refreshSelection() }
+      self.topFadeDirty = true
       self.updateTopFade()
       self.rebuildProjectIndex()
     }
@@ -448,12 +550,14 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   private func refreshProjectIndex() {
-    guard !applyingSections else { return }
+    guard projectIndexEnabled, !applyingSections else { return }
     let top = collection.contentOffset.y + collection.adjustedContentInset.top
-    let path = collection.indexPathsForVisibleItems.filter { path in
-      (collection.layoutAttributesForItem(at: path)?.frame.maxY ?? 0) > top
-    }.min()
-    let id = path.flatMap { dataSource.itemIdentifier(for: $0)?.section }
+    var topPath: IndexPath?
+    for cell in collection.visibleCells {
+      guard cell.frame.maxY > top, let path = collection.indexPath(for: cell) else { continue }
+      if topPath == nil || path < topPath! { topPath = path }
+    }
+    let id = topPath.flatMap { dataSource.itemIdentifier(for: $0)?.section }
     projectIndex.refresh(current: id)
   }
 
@@ -509,17 +613,114 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   /// The label's chevron turns while the group's rows animate out of or into the list.
-  private func toggleGroup(_ id: String) {
+  func toggleGroup(_ id: String) {
     groupFolds.toggle(id)
+    if let label = labels[id] {
+      let collapsed = groupFolds.isCollapsed(id)
+      let hasMenu = !label.title.isEmpty && groupFolds.enabled && !label.menu.isEmpty
+      for case let header as ChatSectionHeaderCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
+      where header.sectionId == id {
+        header.configureTitle(
+          text: label.title,
+          repository: label.repository,
+          count: label.count,
+          hasMenu: hasMenu,
+          foldsEnabled: groupFolds.enabled,
+          collapsed: collapsed,
+          groupId: id,
+          animated: true
+        ) { [weak self] in
+          self?.toggleGroup(id)
+        }
+      }
+    }
     if labels[id]?.isProject == true, let onProjectFoldChanged {
       // Only Home omits folded project rows. Expand against the latest catalog.
       onProjectFoldChanged()
+      return
+    }
+    // Targeted single-section fold/unfold using a flat `NSDiffableDataSourceSnapshot`
+    // (avoiding `NSDiffableDataSourceSectionSnapshot`'s outline tree overhead and avoiding
+    // full-list re-projection of unchanged sections).
+    if dragging == nil,
+       orderedSectionIdSet.contains(id),
+       let section = lastSections.first(where: { $0.id == id }) {
+      let collapsed = groupFolds.isCollapsed(id)
+      var removed: [Item] = []
+      var inserted: [Item] = []
+      if collapsed {
+        removed.reserveCapacity(section.rows.count)
+        for item in committedItemIds where item.section == id {
+          entries[item] = nil
+          removed.append(item)
+        }
+        committedItemIds.removeAll { $0.section == id }
+      } else {
+        let children = section.rows.contains { !$0.parent }
+        var previous: String?
+        inserted.reserveCapacity(section.rows.count)
+        for row in section.rows {
+          let item = Item(section: section.id, row: row.id)
+          let entry: Entry
+          if row.parent {
+            entry = Entry(kind: .header, row: row, expanded: section.headerExpanded, canToggle: section.headerExpanded != nil && children)
+          } else if section.headerExpanded == false {
+            continue
+          } else if row.image == "folder" {
+            entry = Entry(kind: .link, row: row, expanded: nil, canToggle: false)
+          } else if row.id.hasPrefix("project:") || row.id.hasPrefix("view:") {
+            entry = Entry(kind: .more, row: row, expanded: nil, canToggle: false)
+          } else if !row.parentId.isEmpty, foldedOpeners.contains(row.parentId) || row.parentId == liftedFamily {
+            continue
+          } else if row.treeParent {
+            let open = !foldedOpeners.contains(row.id)
+            entry = Entry(kind: .session, row: row, expanded: open, canToggle: true)
+          } else {
+            entry = Entry(
+              kind: .session, row: row, expanded: nil, canToggle: false,
+              firstChild: !row.parentId.isEmpty && row.parentId == previous)
+          }
+          guard entries[item] == nil else { continue }
+          entries[item] = entry
+          previous = row.id
+          inserted.append(item)
+        }
+        if !inserted.isEmpty {
+          if let sectionIndex = orderedSectionIds.firstIndex(of: id) {
+            let priorSections = Set(orderedSectionIds[..<sectionIndex])
+            let insertPos = committedItemIds.lastIndex(where: { priorSections.contains($0.section) }).map { $0 + 1 } ?? 0
+            committedItemIds.insert(contentsOf: inserted, at: insertPos)
+          }
+        }
+      }
+      topFadeDirty = true
+      if projectIndexEnabled { projectIndex.cancel() }
+      applyingSections = true
+      sectionGeneration += 1
+      let generation = sectionGeneration
+      var snapshot = dataSource.snapshot()
+      if collapsed {
+        if !removed.isEmpty { snapshot.deleteItems(removed) }
+      } else if !inserted.isEmpty {
+        snapshot.appendItems(inserted, toSection: id)
+      }
+      let shouldAnimate = window != nil && !UIAccessibility.isReduceMotionEnabled
+      dataSource.apply(snapshot, animatingDifferences: shouldAnimate) { [weak self] in
+        guard let self, self.sectionGeneration == generation else { return }
+        self.applyingSections = false
+        if self.selectingArchive { self.refreshSelection() }
+        self.topFadeDirty = true
+        self.updateTopFade()
+        self.rebuildProjectIndex()
+      }
+      if topFadeDirty { updateTopFade() }
       return
     }
     setSections(lastSections)
   }
 
   func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
+    topFadeDirty = true
     updateTopFade()
   }
 
@@ -534,17 +735,25 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private func measurePinnedSlotHeight() -> CGFloat {
     guard usesPinnedTopSlot else { return 0 }
     if pinnedSlotHeight > 0 { return pinnedSlotHeight }
-    let probe = UIHostingConfiguration {
-      SectionTitle(text: "A", folds: groupFolds, groupId: "", onToggle: {})
-    }
-    .margins(.all, 0)
-    .makeContentView()
-    let height = ceil(probe.sizeThatFits(CGSize(width: max(bounds.width, 320), height: .greatestFiniteMagnitude)).height)
-    pinnedSlotHeight = max(28, height)
+    pinnedSlotHeight = ChatSectionTitleView.preferredHeight(for: traitCollection, hasText: true)
     return pinnedSlotHeight
   }
 
   private func updateTopFade() {
+    let offsetY = collection.contentOffset.y
+    let adjustedTop = collection.adjustedContentInset.top
+    if !topFadeDirty
+      && offsetY == lastTopFadeOffsetY
+      && adjustedTop == lastTopFadeInsetTop
+      && bounds == lastTopFadeBounds
+    {
+      return
+    }
+    topFadeDirty = false
+    lastTopFadeOffsetY = offsetY
+    lastTopFadeInsetTop = adjustedTop
+    lastTopFadeBounds = bounds
+
     let slotHeight = measurePinnedSlotHeight()
     if abs(collection.contentInset.top - slotHeight) > 0.5 {
       let wasAtTop = collection.contentOffset.y <= -collection.adjustedContentInset.top + 0.5
@@ -554,72 +763,103 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         collection.contentOffset.y = -collection.adjustedContentInset.top
       }
     }
-    if #available(iOS 26.0, *) {
-      collection.topEdgeEffect.isHidden = false
-      collection.topEdgeEffect.style = .soft
-    }
     let insets = collection.adjustedContentInset
     let navBottom = max(0, insets.top - collection.contentInset.top)
     let top = collection.contentOffset.y + insets.top
-    let headers = collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
-      .compactMap { $0 as? ChatSectionHeaderCell }
+    let visibleSupplementary = collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
 
     guard slotHeight > 0 else {
-      for header in headers {
-        header.alpha = 1
-        header.accessibilityElementsHidden = false
+      for case let header as ChatSectionHeaderCell in visibleSupplementary {
+        if header.alpha != 1 { header.alpha = 1 }
+        if header.accessibilityElementsHidden { header.accessibilityElementsHidden = false }
       }
-      pinnedHeader.isHidden = true
+      if !pinnedHeader.isHidden { pinnedHeader.isHidden = true }
       pinnedHeader.setContentVisible(false)
       let tail = min(max(0, top), Self.topFadeTail)
       let topBottom = insets.top + tail
       let topHeight = max(100, topBottom)
-      topFade.frame = CGRect(x: 0, y: topBottom - topHeight, width: bounds.width, height: topHeight)
+      let nextFadeFrame = CGRect(x: 0, y: topBottom - topHeight, width: bounds.width, height: topHeight)
+      if nextFadeFrame != lastTopFadeFrame {
+        lastTopFadeFrame = nextFadeFrame
+        topFade.frame = nextFadeFrame
+      }
       return
     }
 
-    let snapshot = dataSource.snapshot()
-    let sectionIds = snapshot.sectionIdentifiers
+    let sectionIds = orderedSectionIds
+    let liveSections = orderedSectionIdSet
     // Slot in collection content coordinates: [slotTop, slotBottom] = [top - slotHeight, top].
     let slotTop = top - slotHeight
     let slotBottom = top
 
-    // Determine the section currently owning the pinned slot and any incoming header pushing it up.
-    // Check visible supplementary headers first so collapsed sections (0 items) remain pinned
-    // until the next section's header reaches the slot.
+    // Single-pass scan over visible supplementary headers (no array sorting or snapshot copying).
+    var passedHeader: ChatSectionHeaderCell?
+    var passedMinY: CGFloat = -.infinity
+    var incomingAfterPassed: ChatSectionHeaderCell?
+    var incomingAfterPassedMinY: CGFloat = .infinity
+    var firstBelowSlotBottom: ChatSectionHeaderCell?
+    var firstBelowSlotBottomMinY: CGFloat = .infinity
+    var firstAnyHeader: ChatSectionHeaderCell?
+    var firstAnyMinY: CGFloat = .infinity
+
+    for case let header as ChatSectionHeaderCell in visibleSupplementary {
+      guard liveSections.contains(header.sectionId) else { continue }
+      let minY = header.frame.minY
+      if minY < firstAnyMinY {
+        firstAnyMinY = minY
+        firstAnyHeader = header
+      }
+      if minY <= slotTop + 0.5 {
+        if minY >= passedMinY {
+          passedMinY = minY
+          passedHeader = header
+        }
+      } else if minY < slotBottom {
+        if minY < incomingAfterPassedMinY {
+          incomingAfterPassedMinY = minY
+          incomingAfterPassed = header
+        }
+      }
+      if minY < slotBottom && minY < firstBelowSlotBottomMinY {
+        firstBelowSlotBottomMinY = minY
+        firstBelowSlotBottom = header
+      }
+    }
+
     var activeId = sectionIds.first ?? ""
     var pushOffset: CGFloat = 0
     var hiddenHeaderCell: ChatSectionHeaderCell?
-    let liveSections = Set(sectionIds)
-    let sortedHeaders = headers
-      .filter { liveSections.contains($0.sectionId) }
-      .sorted { $0.frame.minY < $1.frame.minY }
-    if let passedHeader = sortedHeaders.last(where: { $0.frame.minY <= slotTop + 0.5 }) {
+    if let passedHeader {
       activeId = passedHeader.sectionId
       hiddenHeaderCell = passedHeader
-      if let incoming = sortedHeaders.first(where: { $0.frame.minY > slotTop + 0.5 && $0.frame.minY < slotBottom }) {
-        pushOffset = slotBottom - incoming.frame.minY
+      if let incomingAfterPassed {
+        pushOffset = slotBottom - incomingAfterPassed.frame.minY
       }
-    } else if let incoming = sortedHeaders.first(where: { $0.frame.minY < slotBottom }) {
+    } else if let incoming = firstBelowSlotBottom {
       if let incomingIndex = sectionIds.firstIndex(of: incoming.sectionId), incomingIndex > 0 {
         activeId = sectionIds[incomingIndex - 1]
       }
       pushOffset = slotBottom - incoming.frame.minY
-    } else if let nextHeader = sortedHeaders.first {
+    } else if let nextHeader = firstAnyHeader {
       if let nextIndex = sectionIds.firstIndex(of: nextHeader.sectionId), nextIndex > 0 {
         activeId = sectionIds[nextIndex - 1]
       }
-    } else if let topItemPath = collection.indexPathsForVisibleItems
-      .filter({ (collection.layoutAttributesForItem(at: $0)?.frame.maxY ?? -.infinity) > slotBottom })
-      .min(),
-       let itemSection = dataSource.itemIdentifier(for: topItemPath)?.section {
-      activeId = itemSection
+    } else {
+      var topCellPath: IndexPath?
+      for cell in collection.visibleCells {
+        guard cell.frame.maxY > slotBottom, let path = collection.indexPath(for: cell) else { continue }
+        if topCellPath == nil || path < topCellPath! { topCellPath = path }
+      }
+      if let topCellPath, topCellPath.section < sectionIds.count {
+        activeId = sectionIds[topCellPath.section]
+      }
     }
 
-    for header in headers {
+    for case let header as ChatSectionHeaderCell in visibleSupplementary {
       let hide = header === hiddenHeaderCell || header.frame.minY <= slotTop + 0.5
-      header.alpha = hide ? 0 : 1
-      header.accessibilityElementsHidden = hide
+      let targetAlpha: CGFloat = hide ? 0 : 1
+      if header.alpha != targetAlpha { header.alpha = targetAlpha }
+      if header.accessibilityElementsHidden != hide { header.accessibilityElementsHidden = hide }
     }
 
     if let label = labels[activeId], !label.title.isEmpty {
@@ -629,11 +869,11 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         id: activeId, label: label, hasMenu: hasMenu, foldsEnabled: groupFolds.enabled, collapsed: collapsed
       )
       if pinnedHeaderState != state {
+        let sameSection = pinnedHeaderState?.id == activeId
         pinnedHeaderState = state
         let headingValue: String?
         if groupFolds.enabled {
-          let stateKey: String.LocalizationValue = collapsed ? "native.list.collapsed" : "native.list.expanded"
-          let stateLabel = String(localized: stateKey, bundle: .lody)
+          let stateLabel = collapsed ? ChatListStyleCache.listCollapsed : ChatListStyleCache.listExpanded
           let countLabel = collapsed ? label.count : ""
           headingValue = [stateLabel, countLabel].filter { !$0.isEmpty }.joined(separator: ", ")
         } else {
@@ -641,40 +881,62 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         }
         pinnedHeader.configure(
           title: label.title,
+          repository: label.repository,
+          count: label.count,
           accessibilityValue: headingValue,
           menu: hasMenu ? label.menu : [],
           groupId: activeId,
+          foldsEnabled: groupFolds.enabled,
+          collapsed: collapsed,
+          animated: sameSection,
           onToggle: groupFolds.enabled ? { [weak self] in self?.toggleGroup(activeId) } : nil,
           onAction: { [weak self] action in
             self?.forwarded?("sectionAction", ["id": activeId, "actionId": action])
-          },
-          content: SectionTitle(
-            text: label.title, repository: label.repository, count: label.count,
-            hasMenu: hasMenu, folds: groupFolds, groupId: activeId
-          ) { [weak self] in
-            self?.toggleGroup(activeId)
           }
         )
       }
       let bounceOffset = max(0, -top)
-      pinnedHeader.isHidden = false
+      if pinnedHeader.isHidden { pinnedHeader.isHidden = false }
       pinnedHeader.setContentVisible(true)
-      pinnedHeader.frame = CGRect(
+      let nextPinnedFrame = CGRect(
         x: 0,
         y: navBottom + bounceOffset - pushOffset,
         width: bounds.width,
         height: slotHeight
       )
-      pinnedHeader.alpha = max(0, 1 - pushOffset / max(1, slotHeight))
+      if nextPinnedFrame != lastPinnedHeaderFrame {
+        lastPinnedHeaderFrame = nextPinnedFrame
+        pinnedHeader.frame = nextPinnedFrame
+      }
+      let nextAlpha = max(0, 1 - pushOffset / max(1, slotHeight))
+      if abs(nextAlpha - lastPinnedHeaderAlpha) > 0.002 {
+        lastPinnedHeaderAlpha = nextAlpha
+        pinnedHeader.alpha = nextAlpha
+      }
     } else {
-      pinnedHeader.isHidden = true
+      if !pinnedHeader.isHidden { pinnedHeader.isHidden = true }
       pinnedHeader.setContentVisible(false)
     }
 
     let tail = min(max(0, top), Self.topFadeTail)
     let topBottom = insets.top + tail
     let topHeight = max(100, topBottom)
-    topFade.frame = CGRect(x: 0, y: topBottom - topHeight, width: bounds.width, height: topHeight)
+    let nextFadeFrame = CGRect(x: 0, y: topBottom - topHeight, width: bounds.width, height: topHeight)
+    if nextFadeFrame != lastTopFadeFrame {
+      lastTopFadeFrame = nextFadeFrame
+      topFade.frame = nextFadeFrame
+    }
+  }
+
+  private static func sameLayoutGeometry(_ a: Entry, _ b: Entry, details: ChatRowDetails) -> Bool {
+    guard a.kind == b.kind,
+          a.expanded == b.expanded,
+          a.row.parentId.isEmpty == b.row.parentId.isEmpty,
+          a.row.subtitle.isEmpty == b.row.subtitle.isEmpty,
+          a.row.collapsedSummary.isEmpty == b.row.collapsedSummary.isEmpty else { return false }
+    let aMeta = !details.isEmpty && (!a.row.place.isEmpty || (details.contains(.branch) && !a.row.branch.isEmpty) || !a.row.prStatus.isEmpty || !a.row.prCI.isEmpty)
+    let bMeta = !details.isEmpty && (!b.row.place.isEmpty || (details.contains(.branch) && !b.row.branch.isEmpty) || !b.row.prStatus.isEmpty || !b.row.prCI.isEmpty)
+    return aMeta == bMeta
   }
 
   private static func same(_ a: LodyListRow, _ b: LodyListRow, _ ea: Bool?, _ eb: Bool?) -> Bool {
@@ -693,56 +955,68 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   // MARK: Cells
 
-  private func configure(_ cell: UICollectionViewListCell, _ item: Item) {
+  private var pressedRowColor: UIColor {
+    archivedStyle ? LodyUIColor.fillSelected : LodyUIColor.fillPressed
+  }
+
+  private func configureSession(_ cell: ChatListSessionCell, _ item: Item) {
     guard let entry = entries[item] else { return }
-    let muted = archivedStyle
-    let current = selectingArchive ? cell.isSelected : (entry.kind == .session && entry.row.id == selectedRowId)
-    let emit: (String) -> Void = { [weak self] action in
+    let current = selectingArchive ? cell.isSelected : (entry.row.id == selectedRowId)
+    let expandedState: Bool? = (entry.canToggle && !selectingArchive) ? entry.expanded : nil
+    let toggleAction: (() -> Void)? = expandedState != nil
+      ? { [weak self] in self?.toggleOpener(entry.row.id) }
+      : nil
+    let collapseAction: (() -> Void)? = (entry.firstChild && !selectingArchive)
+      ? { [weak self] in self?.toggleOpener(entry.row.parentId) }
+      : nil
+    let moveUpAction: (() -> Void)? = moveDirections[item.row]?.up == true ? move(item.row, up: true) : nil
+    let moveDownAction: (() -> Void)? = moveDirections[item.row]?.down == true ? move(item.row, up: false) : nil
+    cell.configure(
+      row: entry.row,
+      details: details,
+      owner: owners[entry.row.id],
+      muted: archivedStyle,
+      current: current,
+      pressedColor: pressedRowColor,
+      expanded: expandedState,
+      onToggle: toggleAction,
+      collapseFamily: collapseAction,
+      moveUp: moveUpAction,
+      moveDown: moveDownAction
+    )
+    let needsMultiselect = selectingArchive
+    if needsMultiselect != !cell.accessories.isEmpty {
+      cell.accessories = needsMultiselect ? [.multiselect()] : []
+    }
+  }
+
+  private func configureGroupHeader(_ cell: ChatListGroupHeaderCell, _ item: Item) {
+    guard let entry = entries[item] else { return }
+    let isHeader = entry.kind == .header
+    cell.configure(
+      row: entry.row,
+      expanded: isHeader ? entry.expanded : nil,
+      canToggle: isHeader && entry.canToggle,
+      pressedColor: pressedRowColor
+    ) { [weak self] action in
       self?.forwarded?("rowAction", ["id": entry.row.id, "actionId": action])
     }
-    cell.contentConfiguration = UIHostingConfiguration {
-      // UI Verify and VoiceOver tooling address rows by their stable row id.
-      switch entry.kind {
-      case .header:
-        GroupHeader(row: entry.row, expanded: entry.expanded, canToggle: entry.canToggle, onAction: emit)
-          .accessibilityIdentifier(entry.row.id)
-      case .link:
-        GroupHeader(row: entry.row, expanded: nil, canToggle: false, onAction: emit)
-          .accessibilityIdentifier(entry.row.id)
-      case .session:
-        ChatRowContent(
-          row: entry.row, details: details, owner: owners[entry.row.id], muted: muted,
-          expanded: entry.canToggle && !selectingArchive ? entry.expanded : nil,
-          onOpen: { [weak self] in self?.openSelecting(item, id: entry.row.id) },
-          onToggle: { [weak self] in self?.toggleOpener(entry.row.id) },
-          collapseFamily: entry.firstChild && !selectingArchive ? { [weak self] in self?.toggleOpener(entry.row.parentId) } : nil,
-          moveUp: moveDirections[item.row]?.up == true ? move(item.row, up: true) : nil,
-          moveDown: moveDirections[item.row]?.down == true ? move(item.row, up: false) : nil
-        )
-        .accessibilityAddTraits(current ? .isSelected : [])
-        .accessibilityIdentifier(entry.row.id)
-      case .more: MoreRowContent(title: entry.row.title).accessibilityIdentifier(entry.row.id)
-      }
-    }
-    .margins(.all, 0)
-    .minSize(height: entry.kind == .session && !entry.row.parentId.isEmpty ? LodySize.controlMd : LodySize.listRow)
-    cell.accessories = selectingArchive && entry.kind == .session ? [.multiselect()] : []
-    // iOS highlights rows on press; Android uses ripple.
-    // The archived page is already as grey as fill.pressed, so it highlights with a translucent fill.
-    let pressed = archivedStyle ? LodyUIColor.fillSelected : LodyUIColor.fillPressed
-    // The SwiftUI content is the row's one accessibility element (label, value, selection, actions);
-    // the cell stays a container so VoiceOver and UI checks never find a second, unlabelled button.
-    cell.isAccessibilityElement = false
-    cell.configurationUpdateHandler = { cell, state in
-      var background = UIBackgroundConfiguration.clear()
-      if state.isHighlighted || state.isSelected {
-        background.backgroundColor = pressed
-      } else if current {
-        background.backgroundColor = LodyUIColor.fillSelected
-      } else {
-        background.backgroundColor = .clear
-      }
-      cell.backgroundConfiguration = background
+    if !cell.accessories.isEmpty { cell.accessories = [] }
+  }
+
+  private func configureMore(_ cell: ChatListMoreCell, _ item: Item) {
+    guard let entry = entries[item] else { return }
+    cell.configure(id: entry.row.id, title: entry.row.title, pressedColor: pressedRowColor)
+    if !cell.accessories.isEmpty { cell.accessories = [] }
+  }
+
+  private func configure(_ cell: UICollectionViewListCell, _ item: Item) {
+    if let sessionCell = cell as? ChatListSessionCell {
+      configureSession(sessionCell, item)
+    } else if let groupCell = cell as? ChatListGroupHeaderCell {
+      configureGroupHeader(groupCell, item)
+    } else if let moreCell = cell as? ChatListMoreCell {
+      configureMore(moreCell, item)
     }
   }
 
@@ -837,6 +1111,14 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       forwarded?("rowPress", ["id": entry.row.id, "expanded": !expanded])
     } else {
       forwarded?("rowPress", ["id": entry.row.id])
+    }
+  }
+
+  private func openRowById(_ id: String) {
+    if let item = committedItemIds.first(where: { $0.row == id }) {
+      openSelecting(item, id: id)
+    } else {
+      forwarded?("rowPress", ["id": id])
     }
   }
 
@@ -1052,6 +1334,7 @@ private extension ChatListView {
     }
     guard dragScroll == nil else { return }
     let link = CADisplayLink(target: self, selector: #selector(advanceDragScroll(_:)))
+    link.preferredFrameRateRange = LodyFrameRate.high
     dragScroll = link
     link.add(to: .main, forMode: .common)
   }
@@ -1290,65 +1573,6 @@ struct AttentionGlyph: View {
   }
 }
 
-private struct GroupHeader: View {
-  let row: LodyListRow
-  let expanded: Bool?
-  let canToggle: Bool
-  let onAction: (String) -> Void
-
-  private var icon: LodyIcon {
-    switch row.image {
-    case "bubble.left": .session
-    case "pin.fill": .pin
-    default: .folder
-    }
-  }
-
-  /// The group's own new-chat action, surfaced as the trailing button.
-  private var compose: LodyListAction? {
-    row.menuActions.first { $0.id == "newSession" || $0.id == "newChat" }
-  }
-
-  var body: some View {
-    HStack(spacing: LodyLayout.listRowGap) {
-      Glyph(icon: icon)
-      Text(row.title)
-        .lodyTextStyle(.groupLabel)
-        .foregroundStyle(LodyColor.textTertiary)
-        .lineLimit(1)
-      Spacer(minLength: LodySpacing.sm)
-      if expanded == false || !canToggle, !row.badge.isEmpty, row.badge != "0" {
-        if let attention = Attention(tint: row.imageTint, unread: false) { AttentionGlyph(attention: attention) }
-        Text(row.badge)
-          .lodyTextStyle(.footnote)
-          .foregroundStyle(LodyColor.textTertiary)
-          .monospacedDigit()
-      }
-      if let compose {
-        Button { onAction(compose.id) } label: { Glyph(icon: .compose, color: LodyColor.iconSecondary) }
-          .buttonStyle(.borderless)
-          .frame(width: LodySize.touchTarget, height: LodySize.touchTarget)
-          .accessibilityLabel(compose.title)
-      } else {
-        Color.clear.frame(width: LodySpacing.xs, height: 1)
-      }
-    }
-    .padding(.leading, LodyLayout.listEdgeX)
-    .padding(.trailing, LodySpacing.xs)
-    .frame(maxWidth: .infinity, minHeight: LodySize.listRow, alignment: .leading)
-    .accessibilityElement(children: .contain)
-    .accessibilityAddTraits(.isHeader)
-    .accessibilityValue(accessibilityValue)
-  }
-
-  private var accessibilityValue: String {
-    guard canToggle, let expanded else { return row.badge }
-    if expanded { return String(localized: "native.list.expanded", bundle: .lody) }
-    let state = String(localized: "native.list.collapsed", bundle: .lody)
-    return [state, row.badge].filter { !$0.isEmpty }.joined(separator: ", ")
-  }
-}
-
 /// Which details a chat row's second line shows. Chosen from the Home view menu and persisted;
 /// with none selected (or nothing to show for a row) the row is a single title line.
 struct ChatRowDetails: OptionSet, Sendable {
@@ -1375,314 +1599,18 @@ extension Notification.Name {
   static let lodyChatRowDetailsChanged = Notification.Name("LodyChatRowDetailsChanged")
 }
 
-/// Line 1: title · status or updated time. Line 2 (aligned with the title): folder, repository or
-/// chat mark · project · branch, with the pull request mark trailing.
-private struct ChatRowContent: View {
-  let row: LodyListRow
-  let details: ChatRowDetails
-  var owner: WorkspaceMember?
-  /// Archived list: the title drops to grey ink so every row reads as archived.
-  var muted = false
-  /// Set on a row with nested chats: whether they are shown. While folded, a "› 4 opened chats"
-  /// line below the row stands for the family; once expanded that line gives way to the children,
-  /// the first of which carries the collapse chevron. Parent and child status marks stay trailing.
-  var expanded: Bool?
-  let onOpen: () -> Void
-  var onToggle: () -> Void = {}
-  /// Set on an expanded family's first child: its leading chevron folds the family.
-  var collapseFamily: (() -> Void)?
-  /// Status view reordering for VoiceOver (every drag has an accessible alternative).
-  var moveUp: (() -> Void)?
-  var moveDown: (() -> Void)?
-
-  private var project: String { details.contains(.project) ? row.place : "" }
-  private var branch: String { details.contains(.branch) ? row.branch : "" }
-  private var pullRequest: PullRequestMark? { details.contains(.pullRequest) ? PullRequestMark(row.prStatus, ci: row.prCI) : nil }
-  /// The detail line needs a project or branch; a PR mark alone stays on the title line, before the age.
-  private var hasDetailLine: Bool { !project.isEmpty || !branch.isEmpty }
-  private var inlinePullRequest: PullRequestMark? { attention == nil && (snippet != nil || !hasDetailLine) ? pullRequest : nil }
-
-  private var attention: Attention? { Attention(tint: row.imageTint, unread: row.unread) }
-  private var nested: Bool { !row.parentId.isEmpty }
-
-  /// Search results keep their match snippet in place of the detail line.
-  private var snippet: String? {
-    row.wrapSubtitle && !row.subtitle.isEmpty ? row.subtitle : nil
-  }
-
-  private var rowContent: some View {
-    // Reserve separate space for navigation and disclosure; the family target must not
-    // consume the opener's bottom padding.
-    VStack(alignment: .leading, spacing: 0) {
-      if expanded == false {
-        // Adjacent SwiftUI buttons arbitrate touch tolerance together. Leaving the
-        // opener to UIKit cell selection lets disclosure steal taps above its bounds.
-        Button(action: onOpen) {
-          content().contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        familyToggle
-      } else if let collapseFamily {
-        // The leading gutter (chevron) folds the family; the rest of the row opens the child.
-        Button(action: onOpen) {
-          content(gutter: false).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, Self.childIndent)
-        .overlay(alignment: .leading) {
-          Button(action: collapseFamily) {
-            Color.clear.frame(width: Self.childIndent).contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityHidden(true)
-        }
-      } else {
-        content()
-      }
-    }
-    // A little air between an expanded family and the next conversation; children stay tight.
-    .padding(.bottom, nested && row.lastChild ? LodySpacing.sm : 0)
-    .backgroundPreferenceValue(ChatRowTitleBounds.self) { anchor in
-      GeometryReader { geometry in
-        if nested, let anchor, collapseFamily != nil {
-          // The first child: the family's collapse chevron sits on the trunk, level with the title.
-          let turn = geometry[anchor].midY
-          ZStack(alignment: .topLeading) {
-            if !row.lastChild {
-              Path { path in
-                path.move(to: CGPoint(x: Self.railX, y: turn + Self.chevronSize / 2 + LodySpacing.xs))
-                path.addLine(to: CGPoint(x: Self.railX, y: geometry.size.height))
-              }
-              .stroke(LodyColor.borderDefault, style: StrokeStyle(lineWidth: Self.railWidth, lineCap: .round))
-            }
-            chevron(expanded: true)
-              .position(x: Self.railX, y: turn)
-          }
-        } else if nested, let anchor {
-          let turn = geometry[anchor].midY
-          Path { path in
-            let fork = max(0, turn - LodySpacing.md)
-            path.move(to: CGPoint(x: Self.railX, y: 0))
-            path.addLine(to: CGPoint(x: Self.railX, y: fork))
-            path.addCurve(to: CGPoint(x: ChatRowContent.childIndent - LodySpacing.sm, y: turn),
-              control1: CGPoint(x: Self.railX, y: turn - LodyRadius.sm),
-              control2: CGPoint(x: Self.railX + LodySpacing.xs, y: turn))
-            if !row.lastChild {
-              path.move(to: CGPoint(x: Self.railX, y: fork))
-              path.addLine(to: CGPoint(x: Self.railX, y: geometry.size.height))
-            }
-          }
-          .stroke(LodyColor.borderDefault, style: StrokeStyle(lineWidth: Self.railWidth, lineCap: .round, lineJoin: .round))
-        }
-      }
-      .allowsHitTesting(false)
-    }
-  }
-
-  @ViewBuilder private var accessibleRow: some View {
-    // Keep the full bounds without changing how the disclosure and opener handle touches.
-    if #available(iOS 17, *) {
-      rowContent.contentShape(.accessibility, Rectangle())
-    } else {
-      rowContent
-    }
-  }
-
-  var body: some View {
-    accessibleRow
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel([owner?.name, row.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
-    .accessibilityValue(
-      [row.badge, project, branch, pullRequest?.label ?? "", familyLabel, row.accessibilityValue].filter { !$0.isEmpty }.joined(separator: ", ")
-    )
-    .accessibilityAddTraits(.isButton)
-    .accessibilityAction { onOpen() }
-    .accessibilityActions {
-      if let expanded {
-        Button(String(localized: String.LocalizationValue(expanded ? "home.tree.collapse" : "home.tree.expand"), bundle: .lody), action: onToggle)
-      }
-      if let collapseFamily {
-        Button(String(localized: "home.tree.collapse", bundle: .lody), action: collapseFamily)
-      }
-      if let moveUp { Button(String(localized: "home.status.moveUp", bundle: .lody), action: moveUp) }
-      if let moveDown { Button(String(localized: "home.status.moveDown", bundle: .lody), action: moveDown) }
-    }
-  }
-
-  /// `gutter: false` drops the leading inset when the first child's collapse target owns it.
-  private func content(gutter: Bool = true) -> some View {
-    HStack(alignment: .center, spacing: 0) {
-      if nested, gutter { Color.clear.frame(width: Self.childLevel, height: 1) }
-      VStack(alignment: .leading, spacing: LodySpacing.xxs) {
-        HStack(alignment: .center, spacing: LodySpacing.sm) {
-          Text(row.title)
-            .lodyTextStyle(nested ? .callout : row.unread ? .bodyEmphasis : .body)
-            .fontWeight(nested && row.unread ? .semibold : nil)
-            .foregroundStyle(muted ? LodyColor.textTertiary : LodyColor.textPrimary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          // The text inside sets the stack's baseline, so the PR mark centres on the age.
-          if let attention {
-            AttentionGlyph(attention: attention).frame(width: LodyIconSize.md, height: LodyIconSize.md)
-          } else if inlinePullRequest != nil || !row.value.isEmpty {
-            HStack(spacing: LodySpacing.xs) {
-              inlinePullRequest?.glyph
-              if !row.valueSymbol.isEmpty {
-                // The Later countdown: a clock before the time left, in neutral ink.
-                Image(systemName: row.valueSymbol)
-                  .font(.system(size: 11, weight: .medium))
-                  .foregroundStyle(LodyColor.textTertiary)
-              }
-              if !row.value.isEmpty {
-                Text(row.value)
-                  .lodyTextStyle(.footnote)
-                  .foregroundStyle(LodyColor.textTertiary)
-                  .monospacedDigit()
-              }
-            }
-            .fixedSize()
-          }
-          if let owner { ChatOwnerAvatar(member: owner) }
-        }
-        .anchorPreference(key: ChatRowTitleBounds.self, value: .bounds) { $0 }
-        if let snippet {
-          Text(snippet).lodyTextStyle(.footnote).foregroundStyle(LodyColor.textSecondary).lineLimit(2)
-        } else if hasDetailLine {
-          detailLine
-        }
-      }
-    }
-    .padding(.leading, gutter ? LodyLayout.listEdgeX : 0)
-    .padding(.trailing, LodyLayout.listEdgeX)
-    .padding(.vertical, snippet != nil || hasDetailLine ? LodySpacing.sm : 0)
-    .frame(maxWidth: .infinity, minHeight: nested ? LodySize.controlMd : LodySize.listRow, alignment: .leading)
-  }
-
-  /// Child count and expanded state for VoiceOver; the toggle is an accessibility action.
-  private var familyLabel: String {
-    guard let expanded else { return "" }
-    let count = String.localizedStringWithFormat(String(localized: "home.tree.count", bundle: .lody), row.childCount)
-    let state = String(localized: String.LocalizationValue(expanded ? "home.tree.expanded" : "home.tree.collapsed"), bundle: .lody)
-    // Folded, the hidden children's statuses and counts (the line shows only the most urgent mark).
-    return [count, state, expanded ? "" : row.collapsedSummary].filter { !$0.isEmpty }.joined(separator: ", ")
-  }
-
-  /// The family chevron sits at the opener's title edge; the rail runs down its centre.
-  private static let chevronSize = LodyIconSize.xs
-  private static let railWidth = LodySpacing.xxs / 2
-  private static let railX = LodyLayout.listEdgeX + chevronSize / 2
-  /// One nesting level: how far a child's title steps in.
-  static let childLevel = LodyLayout.childIndent - LodyLayout.screenPaddingX
-  /// A nested title's leading edge: the list edge plus one level.
-  static let childIndent = LodyLayout.listEdgeX + childLevel
-
-  private func chevron(expanded: Bool) -> some View {
-    Image(systemName: "chevron.right")
-      .font(.system(size: 11, weight: .semibold))
-      .foregroundStyle(LodyColor.iconSecondary)
-      .frame(width: Self.chevronSize, height: Self.chevronSize)
-      .rotationEffect(.degrees(expanded ? 90 : 0))
-  }
-
-  /// A folded family's line; the whole line expands its children, the opener above opens the chat.
-  private var familyToggle: some View {
-    Button(action: onToggle) {
-      HStack(spacing: LodySpacing.xs) {
-        chevron(expanded: false)
-        Text(String.localizedStringWithFormat(String(localized: "home.tree.count", bundle: .lody), row.childCount))
-          .lodyTextStyle(.footnote)
-          .foregroundStyle(LodyColor.textSecondary)
-          .monospacedDigit()
-        Spacer(minLength: LodySpacing.sm)
-        if let status = Attention(tint: row.collapsedImageTint, unread: row.collapsedUnread) {
-          AttentionGlyph(attention: status)
-            .frame(width: LodyIconSize.md, height: LodyIconSize.md)
-        }
-      }
-      .padding(.horizontal, LodyLayout.listEdgeX)
-      .padding(.vertical, LodySpacing.xs)
-      // The child-row height: a full list row left a wide gap below the count line.
-      .frame(maxWidth: .infinity, minHeight: LodySize.controlMd, alignment: .topLeading)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityHidden(true)
-  }
-
-  private var detailLine: some View {
-    HStack(spacing: LodySpacing.xs) {
-      if !project.isEmpty {
-        if row.placeIsRepo {
-          RepositoryIcon(repository: row.repository, size: LodyIconSize.xxs)
-        } else if row.placeIsChat {
-          Glyph(icon: .session, size: LodyIconSize.xxs, color: LodyColor.iconSecondary)
-        } else {
-          Glyph(icon: .folder, size: LodyIconSize.xxs, color: LodyColor.iconSecondary)
-        }
-        Text(project).lodyTextStyle(.footnote).foregroundStyle(LodyColor.textSecondary).lineLimit(1)
-      }
-      if !branch.isEmpty {
-        Glyph(icon: .branch, size: LodyIconSize.xxs, color: LodyColor.iconTertiary)
-          .padding(.leading, project.isEmpty ? 0 : LodySpacing.xs)
-        Text(branch).lodyTextStyle(.footnote).foregroundStyle(LodyColor.textTertiary).lineLimit(1).truncationMode(.middle)
-      }
-      Spacer(minLength: LodySpacing.sm)
-      pullRequest?.glyph
-    }
-    .frame(maxWidth: .infinity)
-  }
-}
-
-private struct ChatRowTitleBounds: PreferenceKey {
-  static var defaultValue: Anchor<CGRect>? { nil }
-  static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-    value = nextValue() ?? value
-  }
-}
-
-/// The web `SessionPrIcon` states: open, merged, closed, draft.
-private struct PullRequestMark {
-  let status: String
-  let label: String
-  let ci: PullRequestCI?
-
-  var glyph: some View { LodyPullRequestIcon(status: status, ci: ci?.rawValue).fixedSize() }
-
-  init?(_ status: String, ci: String = "") {
-    guard ["open", "merged", "closed", "draft"].contains(status) else { return nil }
-    self.status = status
-    self.ci = PullRequestCI(rawValue: ci)
-    let pr = String(localized: String.LocalizationValue("home.pr." + status), bundle: .lody)
-    label = self.ci.map { pr + ", " + String(localized: String.LocalizationValue("home.ci." + $0.rawValue), bundle: .lody) } ?? pr
-  }
-}
-
-private struct MoreRowContent: View {
-  let title: String
-
-  var body: some View {
-    Text(title)
-      .lodyTextStyle(.body)
-      .foregroundStyle(LodyColor.textTertiary)
-      .padding(.leading, ChatRowContent.childIndent)
-      .frame(maxWidth: .infinity, minHeight: LodySize.listRow, alignment: .leading)
-      .accessibilityAddTraits(.isButton)
-  }
-}
-
-/// Home group labels the person collapsed, stored per device by section id. Headers observe it,
-/// so a toggle turns the chevron of the label already on screen.
+/// Home group labels the person collapsed, stored per device by section id.
 @MainActor
-private final class ChatGroupFolds: ObservableObject {
+private final class ChatGroupFolds {
   private static let key = "homeCollapsedGroups"
   /// Groups that start collapsed (Later, Settled) and the person opened.
   private static let expandedKey = "homeExpandedGroups"
-  @Published private var collapsed = Set(UserDefaults.standard.stringArray(forKey: ChatGroupFolds.key) ?? [])
-  @Published private var expanded = Set(UserDefaults.standard.stringArray(forKey: ChatGroupFolds.expandedKey) ?? [])
+  private var collapsed = Set(UserDefaults.standard.stringArray(forKey: ChatGroupFolds.key) ?? [])
+  private var expanded = Set(UserDefaults.standard.stringArray(forKey: ChatGroupFolds.expandedKey) ?? [])
   /// Home labels collapse; search labels do not.
-  @Published var enabled = true
+  var enabled = true
   /// Archived buckets reuse the activity ids, so they fold separately.
-  @Published var scope = ""
+  var scope = ""
 
   private func startsCollapsed(_ id: String) -> Bool { scope.isEmpty && InboxSections.collapsedByDefault.contains(id) }
 
@@ -1691,88 +1619,23 @@ private final class ChatGroupFolds: ObservableObject {
     return startsCollapsed(id) ? !expanded.contains(scope + id) : collapsed.contains(scope + id)
   }
 
+  private var persistScheduled = false
+
   func toggle(_ id: String) {
     let key = scope + id
     if startsCollapsed(id) {
       if expanded.remove(key) == nil { expanded.insert(key) }
-      UserDefaults.standard.set(Array(expanded).sorted(), forKey: Self.expandedKey)
     } else {
       if collapsed.remove(key) == nil { collapsed.insert(key) }
-      UserDefaults.standard.set(Array(collapsed).sorted(), forKey: Self.key)
     }
-  }
-}
-
-private struct SectionTitle: View {
-  let text: String
-  var repository = ""
-  /// Shown beside the label while the group is collapsed.
-  var count = ""
-  /// Reserves room for the header cell's ⋯ menu (pin section management).
-  var hasMenu = false
-  @ObservedObject var folds: ChatGroupFolds
-  let groupId: String
-  let onToggle: () -> Void
-
-  var body: some View {
-    if text.isEmpty {
-      Color.clear.frame(height: LodySpacing.sm)
-    } else if folds.enabled {
-      let collapsed = folds.isCollapsed(groupId)
-      HStack(spacing: 0) {
-        Button(action: onToggle) {
-          label(chevron: collapsed)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityValue(
-          [String(localized: String.LocalizationValue(collapsed ? "native.list.collapsed" : "native.list.expanded"), bundle: .lody), collapsed ? count : ""]
-            .filter { !$0.isEmpty }.joined(separator: ", ")
-        )
-        .accessibilityIdentifier("label:" + groupId)
-        // The header cell draws the menu over this space; its 44 pt target overhangs the label.
-        if hasMenu { Color.clear.frame(width: LodySize.touchTarget + LodySpacing.xs, height: 0) }
-      }
-    } else {
-      label(chevron: nil)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("label:" + groupId)
+    guard !persistScheduled else { return }
+    persistScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.persistScheduled = false
+      UserDefaults.standard.set(Array(self.expanded).sorted(), forKey: Self.expandedKey)
+      UserDefaults.standard.set(Array(self.collapsed).sorted(), forKey: Self.key)
     }
-  }
-
-  /// `chevron` is the collapsed state when the group can fold: pointing down while open, right when collapsed.
-  private func label(chevron collapsed: Bool?) -> some View {
-    HStack(spacing: LodySpacing.xs) {
-      if !repository.isEmpty {
-        // The project's logo in its original colours, unlike the muted row marks.
-        RepositoryIcon(repository: repository, muted: false)
-      }
-      Text(text)
-        .lodyTextStyle(.groupLabel)
-        .foregroundStyle(LodyColor.textTertiary)
-      if let collapsed {
-        Image(systemName: "chevron.right")
-          .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(LodyColor.textTertiary)
-          .rotationEffect(.degrees(collapsed ? 0 : 90))
-          .animation(LodySpring.snappy, value: collapsed)
-          .accessibilityHidden(true)
-        if collapsed, !count.isEmpty, count != "0" {
-          Text(count)
-            .lodyTextStyle(.footnote)
-            .foregroundStyle(LodyColor.textTertiary)
-            .monospacedDigit()
-            .accessibilityHidden(true)
-        }
-      }
-    }
-    .padding(.horizontal, LodyLayout.listEdgeX)
-    .padding(.top, LodySpacing.xs)
-    .padding(.bottom, LodySpacing.xs)
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -1819,7 +1682,7 @@ private final class ChatPinnedHeaderHost: UIView {
     }
   }
 
-  private var contentView: (UIView & UIContentView)?
+  private let titleView = ChatSectionTitleView()
   private let headingProxy = HeadingProxy()
   private let menuButton = UIButton(type: .system)
   private var hasMenu = false
@@ -1828,6 +1691,10 @@ private final class ChatPinnedHeaderHost: UIView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
+    titleView.backgroundColor = .clear
+    titleView.accessibilityElementsHidden = true
+    titleView.isHidden = true
+    addSubview(titleView)
     headingProxy.backgroundColor = .clear
     headingProxy.isUserInteractionEnabled = false
     headingProxy.isAccessibilityElement = true
@@ -1849,24 +1716,29 @@ private final class ChatPinnedHeaderHost: UIView {
 
   func configure(
     title: String,
+    repository: String,
+    count: String,
     accessibilityValue: String?,
     menu: [LodyListAction],
     groupId: String,
+    foldsEnabled: Bool,
+    collapsed: Bool,
+    animated: Bool,
     onToggle: (() -> Void)?,
-    onAction: @escaping (String) -> Void,
-    content: SectionTitle
+    onAction: @escaping (String) -> Void
   ) {
-    let configuration = UIHostingConfiguration { content }.margins(.all, 0)
-    if let contentView {
-      contentView.configuration = configuration
-    } else {
-      let view = configuration.makeContentView()
-      view.backgroundColor = .clear
-      view.accessibilityElementsHidden = true
-      view.isHidden = !contentVisible
-      insertSubview(view, belowSubview: headingProxy)
-      contentView = view
-    }
+    titleView.configure(
+      text: title,
+      repository: repository,
+      count: count,
+      hasMenu: !menu.isEmpty,
+      foldsEnabled: foldsEnabled,
+      collapsed: collapsed,
+      groupId: groupId,
+      animated: animated,
+      onToggle: onToggle ?? {}
+    )
+    titleView.isHidden = !contentVisible
     headingProxy.accessibilityLabel = title
     headingProxy.accessibilityValue = accessibilityValue
     headingProxy.accessibilityIdentifier = "label:" + groupId
@@ -1884,9 +1756,9 @@ private final class ChatPinnedHeaderHost: UIView {
   }
 
   func setContentVisible(_ visible: Bool) {
-    guard contentVisible != visible || contentView?.isHidden == visible else { return }
+    guard contentVisible != visible || titleView.isHidden == visible else { return }
     contentVisible = visible
-    contentView?.isHidden = !visible
+    titleView.isHidden = !visible
     headingProxy.isHidden = !visible
     menuButton.isHidden = !visible || !hasMenu
     accessibilityElementsHidden = !visible
@@ -1899,7 +1771,7 @@ private final class ChatPinnedHeaderHost: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    contentView?.frame = bounds
+    titleView.frame = bounds
     let safe = safeAreaLayoutGuide.layoutFrame
     let leadingX = safe.width > 0 ? safe.minX : bounds.minX
     let trailingX = safe.width > 0 ? safe.maxX : bounds.maxX

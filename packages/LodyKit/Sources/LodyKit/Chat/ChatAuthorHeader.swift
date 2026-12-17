@@ -168,6 +168,21 @@ final class ChatAuthorHeader {
     return true
   }
 
+  private static let readMarkConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+  private static let readMarkImages: [String: UIImage?] = [
+    "seen": UIImage(systemName: "checkmark.circle", withConfiguration: readMarkConfig),
+    "queued": UIImage(systemName: "clock", withConfiguration: readMarkConfig),
+    "sending": UIImage(systemName: "circle.dotted", withConfiguration: readMarkConfig),
+    "sent": UIImage(systemName: "circle", withConfiguration: readMarkConfig),
+  ]
+  private static let fallbackMemberLabel = String(localized: "native.chat.member", bundle: .lody)
+  private static let readStateLabels: [String: String] = [
+    "seen": String(localized: "native.chat.read.seen", bundle: .lody),
+    "queued": String(localized: "native.chat.read.queued", bundle: .lody),
+    "sending": String(localized: "native.chat.read.sending", bundle: .lody),
+    "sent": String(localized: "native.chat.read.sent", bundle: .lody),
+  ]
+
   /// Applies the row's sender and returns its spoken summary, or nil when the row has no header.
   @discardableResult
   func apply(_ row: ChatRow) -> String? {
@@ -176,17 +191,15 @@ final class ChatAuthorHeader {
       currentAgentAuthor = nil
       currentSourceSessionID = nil
       currentAgentVisual = nil
-      for view in views { view.isHidden = true }
+      for view in views where !view.isHidden { view.isHidden = true }
       return nil
     }
 
     mark.isHidden = false
     label.isHidden = false
-    let marks = ["seen": "checkmark.circle", "queued": "clock", "sending": "circle.dotted", "sent": "circle"]
-    let symbol = marks[row.readState] ?? marks["sent"]!
-    mark.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+    mark.image = Self.readMarkImages[row.readState] ?? Self.readMarkImages["sent"] ?? nil
 
-    let fallbackMember = String(localized: "native.chat.member", bundle: .lody)
+    let fallbackMember = Self.fallbackMemberLabel
     let senderName: String
     if let agentAuthor = row.agentAuthor {
       currentAgentAuthor = agentAuthor
@@ -251,19 +264,22 @@ final class ChatAuthorHeader {
         senderName = row.authorName
       }
       label.text = [row.authorTime, senderName].filter { !$0.isEmpty }.joined(separator: "  ")
-      let monogram = LodyListPhoto.monogram(String(senderName.prefix(1)).uppercased(), side: Self.avatarSize)
       let url = LodyListPhoto.url(row.authorImage)
       photo = url
-      avatar.image = monogram
-      if let url {
-        if let cached = LodyListPhoto.image(for: url, ready: { [weak self] image in
-          guard let self, self.photo == url else { return }
-          self.avatar.image = image
-        }) { avatar.image = cached }
+      if let url, let cached = LodyListPhoto.cached(url) {
+        avatar.image = cached
+      } else {
+        avatar.image = LodyListPhoto.monogram(String(senderName.prefix(1)).uppercased(), side: Self.avatarSize)
+        if let url {
+          if let cached = LodyListPhoto.image(for: url, ready: { [weak self] image in
+            guard let self, self.photo == url else { return }
+            self.avatar.image = image
+          }) { avatar.image = cached }
+        }
       }
     }
 
-    let state = String(localized: String.LocalizationValue("native.chat.read." + row.readState), bundle: .lody)
+    let state = Self.readStateLabels[row.readState] ?? String(localized: String.LocalizationValue("native.chat.read." + row.readState), bundle: .lody)
     return [senderName, row.authorTime, state].filter { !$0.isEmpty }.joined(separator: ", ")
   }
 

@@ -29,7 +29,7 @@ final class ChatMarkdownView: UIView {
     var topSpacing: CGFloat = 0
     var bottomSpacing: CGFloat = 0
     var settle = false
-    var fileActions: [UIAccessibilityCustomAction] = []
+    var cachedFileActions: [UIAccessibilityCustomAction]?
 
     init() {
       view = FileMarkdownView(textLabelView: label)
@@ -38,21 +38,40 @@ final class ChatMarkdownView: UIView {
   }
 
   var selectionLabels: [TextLabelView] { blocks.map(\.label) }
-  var codeSelectionLabels: [TextLabelView] { ChatTableViewport.codeLabels(in: self) }
-  var tableSelectionGroups: [TextSelectionGroup] { ChatTableViewport.selectionGroups(in: self) }
+  var codeSelectionLabels: [TextLabelView] {
+    var result: [TextLabelView] = []
+    for block in blocks {
+      let cached = block.view.cachedCodeLabels
+      if !cached.isEmpty { result.append(contentsOf: cached) }
+    }
+    return result
+  }
+  var tableSelectionGroups: [TextSelectionGroup] {
+    var result: [TextSelectionGroup] = []
+    for block in blocks {
+      let cached = block.view.cachedTableSelectionGroups
+      if !cached.isEmpty { result.append(contentsOf: cached) }
+    }
+    return result
+  }
 
   func clearSelection() {
-    func clear(_ view: UIView) {
-      (view as? TextLabelView)?.clearSelection()
-      for child in view.subviews { clear(child) }
+    for block in blocks {
+      if block.label.selectionRange != nil { block.label.clearSelection() }
+      for codeLabel in block.view.cachedCodeLabels where codeLabel.selectionRange != nil {
+        codeLabel.clearSelection()
+      }
+      for group in block.view.cachedTableSelectionGroups where group.hasSelection {
+        group.clearSelection()
+      }
     }
-    clear(self)
   }
 
   private var blocks: [Block] = []
   private var theme: MarkdownTheme?
-  private var measuredWidth: CGFloat = 0
+  private(set) var measuredWidth: CGFloat = 0
   private(set) var measuredHeight: CGFloat = 0
+  private var hasUnsettledBlock = false
   private var shineEnabled = false
   private var displayActive = true
   var isAnimating: Bool {
@@ -79,6 +98,7 @@ final class ChatMarkdownView: UIView {
   var tailFrame: CGRect? { blocks.last?.view.frame }
 
   func setShine(_ on: Bool) {
+    guard shineEnabled != on else { return }
     shineEnabled = on
     for block in blocks { block.label.setShine(on) }
   }
@@ -147,11 +167,13 @@ final class ChatMarkdownView: UIView {
         fade.fromValue = 0
         fade.toValue = 1
         fade.duration = 0.18
+        fade.preferredFrameRateRange = LodyFrameRate.high
         block.view.layer.add(fade, forKey: "stream-block")
       }
       block.source = source
       block.settle = true
-      block.fileActions = block.view.fileActions(source.content)
+      hasUnsettledBlock = true
+      block.cachedFileActions = nil
       block.width = 0
       // CoreText's natural height excludes the final paragraph's spacing.
       // Preserve that spacing between independently measured blocks.
@@ -172,7 +194,11 @@ final class ChatMarkdownView: UIView {
   }
 
   func invalidateMeasuredWidths() {
-    for block in blocks { block.width = 0 }
+    for block in blocks {
+      block.width = 0
+      block.view.markContentLayoutDirty()
+    }
+    hasUnsettledBlock = true
     if measuredWidth > 0 {
       measure(width: measuredWidth)
     }
@@ -180,6 +206,7 @@ final class ChatMarkdownView: UIView {
 
   func measure(width: CGFloat) {
     let width = max(1, width)
+    if width == measuredWidth && !hasUnsettledBlock { return }
     var y: CGFloat = 0
     for (index, block) in blocks.enumerated() {
       if index > 0 { y += block.topSpacing }
@@ -200,14 +227,17 @@ final class ChatMarkdownView: UIView {
       y += block.height
       if index < blocks.count - 1 { y += block.bottomSpacing }
     }
+    hasUnsettledBlock = false
     measuredWidth = width
     measuredHeight = ceil(y)
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if bounds.width != measuredWidth { measure(width: bounds.width) }
-    ChatTableViewport.apply(to: self)
+    if bounds.width != measuredWidth || hasUnsettledBlock { measure(width: bounds.width) }
+    for block in blocks {
+      block.view.configureTablesIfNeeded()
+    }
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -224,7 +254,17 @@ final class ChatMarkdownView: UIView {
   }
 
   var fileActions: [UIAccessibilityCustomAction] {
-    blocks.flatMap(\.fileActions)
+    var result: [UIAccessibilityCustomAction] = []
+    for block in blocks {
+      if let cached = block.cachedFileActions {
+        result.append(contentsOf: cached)
+      } else if let content = block.source?.content {
+        let computed = block.view.fileActions(content)
+        block.cachedFileActions = computed
+        result.append(contentsOf: computed)
+      }
+    }
+    return result
   }
 
   var tailLength: Int {

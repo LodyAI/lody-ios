@@ -132,6 +132,17 @@ enum LodyImagePipeline {
   static func clearAllMemoryCaches() {
     authenticatedCache.clearMemoryCache()
     publicCache.clearMemoryCache()
+    if Thread.isMainThread {
+      MainActor.assumeIsolated {
+        LodyListPhoto.clearMemoryCache()
+        RepositoryImages.clearMemoryCache()
+      }
+    } else {
+      Task { @MainActor in
+        LodyListPhoto.clearMemoryCache()
+        RepositoryImages.clearMemoryCache()
+      }
+    }
   }
 
   static func clearAuthenticatedCache() async {
