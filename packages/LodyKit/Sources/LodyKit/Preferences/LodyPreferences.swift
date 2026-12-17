@@ -12,6 +12,9 @@ enum LodyPreferences {
   private static let rustRuntimeKey = "rustRuntimeBackendExperimentEnabled"
   private static let legacyWebViewFallbackKey = "legacyWebViewRuntimeFallbackEnabled"
   private static let liveActivitiesKey = "liveActivitiesEnabled"
+  private static let readAloudLanguageKey = "readAloudLanguage"
+  private static let readAloudVoiceKey = "readAloudVoice"
+  private static let readAloudRateKey = "readAloudRate"
 
   static var developerModeEnabled: Bool { UserDefaults.standard.bool(forKey: developerKey) }
   static var roostHistoryEnabled: Bool { developerModeEnabled && UserDefaults.standard.bool(forKey: roostKey) }
@@ -31,6 +34,28 @@ enum LodyPreferences {
   static func saveLiveActivities(_ enabled: Bool) {
     guard enabled != liveActivitiesEnabled else { return }
     UserDefaults.standard.set(enabled, forKey: liveActivitiesKey); changed()
+  }
+  /// A fixed read-aloud language, or nil to follow each message's language.
+  static var readAloudLanguage: String? { UserDefaults.standard.string(forKey: readAloudLanguageKey) }
+  /// A system voice identifier chosen for `readAloudLanguage`, or nil for the best installed voice.
+  static var readAloudVoice: String? { UserDefaults.standard.string(forKey: readAloudVoiceKey) }
+
+  /// Changing the language drops a voice chosen for the previous one.
+  static func saveReadAloudLanguage(_ language: String?) {
+    guard language != readAloudLanguage else { return }
+    UserDefaults.standard.set(language, forKey: readAloudLanguageKey)
+    UserDefaults.standard.removeObject(forKey: readAloudVoiceKey)
+    changed()
+  }
+  /// A speaking rate key from `MessageSpeech.rates`, or nil to follow the system rate.
+  static var readAloudRate: String? { UserDefaults.standard.string(forKey: readAloudRateKey) }
+  static func saveReadAloudRate(_ rate: String?) {
+    guard rate != readAloudRate else { return }
+    UserDefaults.standard.set(rate, forKey: readAloudRateKey); changed()
+  }
+  static func saveReadAloudVoice(_ voice: String?) {
+    guard voice != readAloudVoice else { return }
+    UserDefaults.standard.set(voice, forKey: readAloudVoiceKey); changed()
   }
   static func saveDeveloperMode(_ enabled: Bool) {
     UserDefaults.standard.set(enabled, forKey: developerKey); changed()

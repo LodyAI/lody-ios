@@ -886,13 +886,19 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       if row.kind == "meta" {
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "meta", for: index) as! ChatMessageActionsCell
         let copyable = self.copyableEntryIDs.contains(row.entryID)
-        cell.configure(row, copyable: copyable)
-        cell.detailsButton.isHidden = !turnInfoEnabled
         let entryID = row.entryID
+        cell.configure(row, copyable: copyable, speaking: MessageSpeaker.shared.entryID == entryID)
+        cell.detailsButton.isHidden = !turnInfoEnabled
         cell.onCopy = { [weak self] in
           guard let self else { return }
           let text = ChatMessageShare.content(in: self.transcript, entryID: entryID)?.text ?? ""
           UIPasteboard.general.setMessageMarkdown(text)
+        }
+        // Read aloud speaks only the final answer, resolved when tapped like Copy.
+        cell.onSpeak = { [weak self] in
+          guard let self else { return }
+          let spoken = ChatMessageShare.content(in: self.transcript, entryID: entryID)?.spokenText ?? ""
+          MessageSpeaker.shared.toggle(entryID: entryID, text: MarkdownSpeechText.string(spoken))
         }
         cell.forkButton.removeAction(identifiedBy: .init("fork"), for: .touchUpInside)
         cell.forkButton.addAction(UIAction(identifier: .init("fork")) { [weak self] _ in self?.onForkMessage(["entryId": row.entryID]) }, for: .touchUpInside)
@@ -1095,6 +1101,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     center.addObserver(self, selector: #selector(pauseWorkDurationTimerForBackground), name: UIApplication.willResignActiveNotification, object: nil)
     center.addObserver(self, selector: #selector(pauseWorkDurationTimerForBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(resumeWorkDurationTimerIfNeeded), name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(updateSpeakingFooters), name: MessageSpeaker.didChange, object: nil)
   }
 
   override func layoutSubviews() {
@@ -1398,6 +1405,11 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       renderFrame()
       updateWorkDurationTimer(rows: Array(rows.values))
     }
+  }
+
+  @objc private func updateSpeakingFooters() {
+    let speaking = MessageSpeaker.shared.entryID
+    for case let cell as ChatMessageActionsCell in collection.visibleCells { cell.setSpeaking(cell.entryID == speaking) }
   }
 
   @objc private func pauseWorkDurationTimerForBackground() {

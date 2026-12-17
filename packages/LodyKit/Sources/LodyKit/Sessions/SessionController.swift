@@ -398,6 +398,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     #endif
     browsingVisible = false
+    MessageSpeaker.shared.stop()
     stopQueueEditLeaseRenewal()
     feed?.setAutoReconnectActive(false)
     displayErrorScheduler.cancel()

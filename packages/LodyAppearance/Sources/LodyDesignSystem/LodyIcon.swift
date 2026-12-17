@@ -34,6 +34,7 @@ public enum LodyIcon: String, CaseIterable, Sendable {
     case mic = "lody.icon.mic"
     case atSign = "lody.icon.atSign"
     case copy = "lody.icon.copy"
+    case volume = "lody.icon.volume"
     case edit = "lody.icon.edit"
     case trash = "lody.icon.trash"
     case share = "lody.icon.share"
