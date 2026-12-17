@@ -101862,49 +101862,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Install and sign in with the same account to connect automatically. For encrypted workspaces, confirm pairing below."
+            "value": "Install and sign in with the same account to connect automatically."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安装后登录同一账号即可自动接入。加密工作区需在下方确认配对。"
+            "value": "安装后登录同一账号即可自动接入。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "安裝後登入同一帳號即可自動連線。加密工作區需在下方確認配對。"
+            "value": "安裝後登入同一帳號即可自動連線。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "インストール後、同じアカウントでログインすると自動接続します。暗号化されたワークスペースでは下でペアリングを承認してください。"
+            "value": "インストール後、同じアカウントでログインすると自動接続します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "설치 후 같은 계정으로 로그인하면 자동으로 연결됩니다. 암호화된 워크스페이스는 아래에서 페어링을 승인하세요."
+            "value": "설치 후 같은 계정으로 로그인하면 자동으로 연결됩니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instala la aplicación e inicia sesión con la misma cuenta para conectarte automáticamente. En espacios cifrados, confirma el enlace abajo."
+            "value": "Instala la aplicación e inicia sesión con la misma cuenta para conectarte automáticamente."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installez l’application et connectez-vous au même compte pour une connexion automatique. Pour un espace chiffré, confirmez le jumelage ci-dessous."
+            "value": "Installez l’application et connectez-vous au même compte pour une connexion automatique."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "После установки войдите в тот же аккаунт для автоматического подключения. Для зашифрованного пространства подтвердите сопряжение ниже."
+            "value": "После установки войдите в тот же аккаунт для автоматического подключения."
           }
         }
       }
@@ -158529,6 +158529,165 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отмечено как завершённое"
+          }
+        }
+      }
+    },
+    "home.onboarding.desktopEncryptedHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Lody Desktop and sign in, then pair it as a personal device (QR code or pairing code in Settings → Encryption & Devices) to unlock this encrypted workspace. Only the CLI uses the command below."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装并登录 Lody 桌面端后，需在“设置 → 加密与设备”中通过二维码或配对码将其配对为个人设备，才能解锁此加密工作区。只有 CLI 使用下方的命令。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝並登入 Lody 桌面版後，需在「設定 → 加密與裝置」中透過 QR 碼或配對碼將其配對為個人裝置，才能解鎖此加密工作區。只有 CLI 使用下方的指令。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody デスクトップ版をインストールしてサインインした後、「設定 → 暗号化とデバイス」の QR コードまたはペアリングコードで個人デバイスとしてペアリングすると、この暗号化ワークスペースを解除できます。下のコマンドを使うのは CLI のみです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 데스크톱을 설치하고 로그인한 뒤, 설정 → 암호화 및 기기에서 QR 코드나 페어링 코드로 개인 기기로 페어링해야 이 암호화된 워크스페이스를 잠금 해제할 수 있습니다. 아래 명령은 CLI 전용입니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala Lody Desktop e inicia sesión, luego vincúlalo como dispositivo personal (con código QR o código de vinculación en Ajustes → Cifrado y dispositivos) para desbloquear este espacio cifrado. Solo la CLI usa el comando de abajo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installez Lody Desktop et connectez-vous, puis jumelez-le en tant qu’appareil personnel (code QR ou code de jumelage dans Réglages → Chiffrement et appareils) pour déverrouiller cet espace chiffré. Seule la CLI utilise la commande ci-dessous."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установите Lody Desktop и войдите в аккаунт, затем подключите его как личное устройство (по QR-коду или коду сопряжения в Настройки → Шифрование и устройства), чтобы разблокировать зашифрованное пространство. Команда ниже предназначена только для CLI."
+          }
+        }
+      }
+    },
+    "home.onboarding.commandEncryptedHeading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pair CLI machine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对 CLI 电脑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配對 CLI 電腦"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI マシンをペアリング"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI 머신 페어링"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vincular equipo por CLI"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jumeler une machine CLI"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сопряжение машины через CLI"
+          }
+        }
+      }
+    },
+    "home.onboarding.commandEncryptedHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run this private CLI machine-offer command (--e2ee-offer) in Terminal or Windows PowerShell within 30 minutes. Check the machine here before tapping Approve."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 30 分钟内于终端或 Windows PowerShell 中运行此私密 CLI 机器配对命令（--e2ee-offer）。核对下方机器信息后再点按批准。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在 30 分鐘內於終端機或 Windows PowerShell 中執行此私密 CLI 機器配對指令（--e2ee-offer）。核對電腦資訊後再點選批准。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30 分以内にターミナルまたは Windows PowerShell でこの非公開 CLI マシンオファーコマンド（--e2ee-offer）を実行し、ここで端末を確認してから承認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30분 안에 터미널이나 Windows PowerShell에서 이 비공개 CLI 머신 오퍼 명령(--e2ee-offer)을 실행하고 여기서 컴퓨터를 확인한 후 승인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecuta este comando privado de CLI (--e2ee-offer) en Terminal o Windows PowerShell en un plazo de 30 minutos. Verifica el equipo aquí antes de tocar Aprobar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exécutez cette commande CLI privée (--e2ee-offer) dans le terminal ou Windows PowerShell sous 30 minutes. Vérifiez la machine ici avant d’appuyer sur Approuver."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполните эту приватную команду CLI (--e2ee-offer) в терминале или Windows PowerShell в течение 30 минут. Проверьте устройство здесь перед нажатием «Подтвердить»."
           }
         }
       }

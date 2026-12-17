@@ -24,7 +24,7 @@ private struct E2EERecoveryView: View {
             .accessibilityIdentifier("e2ee-recovery-manage-elsewhere")
         }
       }
-      if model.canOpenWorkspace { workspaceSection } else if model.canManageVault { restoreSection }
+      if model.canOpenWorkspace { workspaceSection } else { restoreSection }
       if let plan = model.plan {
         if model.canManageVault && plan.replacing { replacingSection }
         methodsSection(plan)

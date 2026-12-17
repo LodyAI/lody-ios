@@ -37,11 +37,9 @@ options:
 fileGroups:
   - App
   - Extensions
-  - runtime
   - .generated
   - project.yml
   - package.json
-  - tsconfig.json
   - PUSH_NOTIFICATIONS.md
 settings:
   base:

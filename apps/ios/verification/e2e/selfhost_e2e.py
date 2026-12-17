@@ -224,7 +224,7 @@ def _needs_prebuild(backend_env):
                     return True, False
 
     asset_mtime = runtime_html.stat().st_mtime
-    for asset_src_dir in (ROOT / 'packages/cloud-runtime/src', ios_root / 'runtime'):
+    for asset_src_dir in (ROOT / 'packages/cloud-runtime/src',):
         if asset_src_dir.is_dir():
             for item in asset_src_dir.rglob('*'):
                 if item.is_file() and item.stat().st_mtime > asset_mtime:

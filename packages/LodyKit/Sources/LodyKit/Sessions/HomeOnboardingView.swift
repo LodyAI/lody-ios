@@ -152,7 +152,12 @@ final class HomeOnboardingView: UIView {
     let content = UIStackView(arrangedSubviews: [platform, commandRow, pairingStatus, approve, expiry, signInHint, generate, dismiss])
     content.axis = .vertical
     content.spacing = LodySpacing.xs
-    return card(icon: .terminal, heading: "home.onboarding.commandHeading", control: content, hint: pairing.encrypted ? "e2ee.machineOffer.bannerBody" : "home.onboarding.commandHint")
+    return card(
+      icon: .terminal,
+      heading: pairing.encrypted ? "home.onboarding.commandEncryptedHeading" : "home.onboarding.commandHeading",
+      control: content,
+      hint: pairing.encrypted ? "home.onboarding.commandEncryptedHint" : "home.onboarding.commandHint"
+    )
   }
 
   private func desktopCard() -> UIView {
@@ -182,7 +187,12 @@ final class HomeOnboardingView: UIView {
     row.spacing = LodySpacing.sm
     row.alignment = .fill
     send.heightAnchor.constraint(greaterThanOrEqualToConstant: LodySize.touchTarget).isActive = true
-    return card(icon: .desktop, heading: "home.onboarding.desktopHeading", control: row, hint: "home.onboarding.desktopHint")
+    return card(
+      icon: .desktop,
+      heading: "home.onboarding.desktopHeading",
+      control: row,
+      hint: pairing.encrypted ? "home.onboarding.desktopEncryptedHint" : "home.onboarding.desktopHint"
+    )
   }
 
   private func nextSteps() -> UIView {

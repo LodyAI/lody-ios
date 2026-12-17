@@ -43,6 +43,9 @@ extension DataRuntime {
   </script>
   """#
   }
-  func debugHang() { webView?.evaluateJavaScript("while (true) {}", completionHandler: nil) }
+  func debugHang() {
+    guard backendKind == .webview else { return }
+    webView?.evaluateJavaScript("while (true) {}", completionHandler: nil)
+  }
   func debugRestart() { recover("debug_process_loss") }
 }

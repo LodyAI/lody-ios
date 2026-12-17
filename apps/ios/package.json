@@ -8,7 +8,7 @@
     "ios": "pnpm prebuild && open Lody.xcodeproj",
     "prebuild": "pnpm native:assets && python3 scripts/prebuild-native.py",
     "bundle": "pnpm native:assets",
-    "typecheck": "tsc --noEmit && pnpm --filter @lody/cloud-runtime typecheck",
+    "typecheck": "pnpm --filter @lody/cloud-runtime typecheck",
     "native:assets": "node scripts/build-decoder.mjs",
     "licenses:build": "node scripts/build-licenses.mjs",
     "licenses:check": "node scripts/build-licenses.mjs --check"

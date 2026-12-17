@@ -3,22 +3,49 @@ import LodyCore
 import UIKit
 
 extension DataRuntimeBackendKind {
-  // Only WebView implements the save-and-read-back handshake for recovery files.
-  var canManageRecoveryVault: Bool { self == .webview }
+  var canManageRecoveryVault: Bool {
+    switch self {
+    case .webview, .rust: true
+    }
+  }
 }
 
 extension DataRuntime {
   /// Recovery work gets its full contract deadline. Passkey work adds up to three system
   /// prompts (unlock, register, prove), each of which waits for a person for up to 120 s, and a
   /// new recovery file adds the time to save it.
-  func performRecovery(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
+  func performRecovery(
+    _ params: RuntimeContract.E2eeRecoveryParams,
+    saveRecoveryFile: @MainActor (RuntimeContract.E2eeSaveFileParams) async -> RuntimeContract.E2eeSaveFileResult = {
+      await E2EERecoveryFileSaver.shared.execute($0)
+    }
+  ) async throws -> RuntimeContract.E2eeRecoveryResult {
     typealias Call = RuntimeContract.Calls.E2eeRecovery
     let usesPasskey = params.method == .passkey || params.operation == .vaultAddPasskey
     let prompts = usesPasskey ? 3 * RuntimeContract.HostCalls.E2eePasskey.timeout : 0
     let createsBackup = params.operation == .vaultSetup || params.operation == .vaultReplace
     let makesFile = params.operation == .vaultSaveFile || (createsBackup && params.method == .file && params.fileBase64 == nil)
     let saving = makesFile ? RuntimeContract.HostCalls.E2eeSaveFile.timeout : 0
-    return try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving)
+    let result = try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving)
+    if result.ok, let dataBase64 = result.recoveryFileB64, !dataBase64.isEmpty {
+      let fileName = result.fileName.flatMap { $0.isEmpty ? nil : $0 } ?? "lody-recovery.lodyrecovery"
+      let saved = await saveRecoveryFile(.init(fileName: fileName, dataBase64: dataBase64))
+      if !saved.ok {
+        return RuntimeContract.E2eeRecoveryResult(
+          ok: false,
+          workspaceId: result.workspaceId,
+          genesisHash: result.genesisHash,
+          vaultId: result.vaultId,
+          recoveryFileB64: dataBase64,
+          fileName: fileName,
+          errorCode: saved.errorCode ?? "e2ee_recovery_file_failed",
+          vaultPlan: result.vaultPlan,
+          restoredWorkspaceIds: result.restoredWorkspaceIds,
+          backedUpWorkspaceIds: result.backedUpWorkspaceIds
+        )
+      }
+    }
+    return result
   }
 }
 
@@ -121,7 +148,7 @@ final class E2EERecoveryModel: ObservableObject {
       } catch {
         loadError = E2EERecoveryMessage.text(for: error)
       }
-      if let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
+      if loadError == nil, let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
     }
     reading = nil
   }
