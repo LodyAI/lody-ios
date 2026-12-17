@@ -32,6 +32,7 @@ final class ConversationActivities {
   }
 
   private var pending = false
+  private var pendingRedraw = false
   private var pendingBackgroundFlush = false
   private var backgroundLease: ActivityBackgroundLease?
   private var worker: Task<Void, Never>?
@@ -47,6 +48,13 @@ final class ConversationActivities {
   private var lastSkippedKey: FastSkipKey?
 
   func refresh() {
+    scheduleReconcile(flushingForBackground: false)
+  }
+
+  /// Re-renders live activities with their current content so the mark follows the app icon.
+  /// Runs on the serialized worker after reconcile so it never replays content over a newer write.
+  func redrawMark() {
+    pendingRedraw = true
     scheduleReconcile(flushingForBackground: false)
   }
 
@@ -100,6 +108,18 @@ final class ConversationActivities {
         let flush = self.pendingBackgroundFlush
         self.pendingBackgroundFlush = false
         await self.reconcile(flushingForBackground: flush)
+        if self.pendingRedraw {
+          self.pendingRedraw = false
+          for activity in Activity<Attributes>.activities where activity.activityState == .active || activity.activityState == .stale {
+            // ActivityKit may drop an update whose content is unchanged, so nudge the stale date.
+            let content = activity.content
+            await activity.update(ActivityContent(
+              state: content.state,
+              staleDate: content.staleDate?.addingTimeInterval(1),
+              relevanceScore: content.relevanceScore
+            ))
+          }
+        }
         if self.pending && !self.pendingBackgroundFlush {
           let sleeper = Task<Void, Never> {
             _ = try? await Task.sleep(nanoseconds: 1_000_000_000)
