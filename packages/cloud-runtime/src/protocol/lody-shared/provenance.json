@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/LodyAI/Lody",
   "branch": "main",
-  "commit": "266d50695d9492415f17c609cf27def5348c9723",
+  "commit": "30b3d7d372bf8ac19252414b8af428d81c95d25a",
   "license": "AGPL-3.0-only (fractional index: MIT, see its header)",
   "files": [
     {
@@ -70,7 +70,7 @@
     {
       "path": "status-view/layout.ts",
       "upstream": "packages/shared/src/status-view/layout.ts",
-      "sha256": "b6ecd560f6718b5f6ca3990f1ad88d54d2c2d8bb414c284c8e28045600def3d5",
+      "sha256": "6272f5c1dee483f2ff927f3a82e703683a48b8661dde9b93d838597f937bb39f",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -89,7 +89,7 @@
     {
       "path": "status-view/command.ts",
       "upstream": "packages/shared/src/status-view/command.ts",
-      "sha256": "253fd82b640e48759e893808df69ddb07ede615f75001008d9689e7616c2bacd",
+      "sha256": "a03ff0bbc807b8ae2faf461875156f544cd59654801e87d5cc9a4fe3ba2b7065",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -118,7 +118,7 @@
     {
       "path": "status-view/vectors/commands.json",
       "upstream": "packages/shared/src/status-view/vectors/commands.json",
-      "sha256": "b7ac7616d2ea453e9fc2ffb5c89b2ca3b2d21e3dcd3bd8f1528e3b1f84175b76",
+      "sha256": "77bf7710da3e0da3d175d74ac7500f013d32be72ff475fac2d5b0323d65f4fbf",
       "adapt": []
     }
   ]

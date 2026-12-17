@@ -143,7 +143,7 @@ final class HomeHoldStore {
     ) else {
       return Task { [performStatus] in await performStatus(command) }
     }
-    let openedIds = Self.openedIds(for: command, in: state.catalog)
+    let openedIds = Self.openedIds(for: command, in: published, catalog: state.catalog)
     guard var hold = StatusViewHold(command, base: published, openedIds: openedIds) else {
       return Task { [performStatus] in await performStatus(command) }
     }
@@ -271,9 +271,15 @@ final class HomeHoldStore {
     }
   }
 
-  private static func openedIds(for command: StatusViewCommand, in catalog: SessionCatalog) -> [String] {
+  private static func openedIds(
+    for command: StatusViewCommand,
+    in layout: StatusViewLayout,
+    catalog: SessionCatalog
+  ) -> [String] {
     switch command {
-    case let .settle(sessionId, true), let .snooze(sessionId, _, true), let .moveToFocus(sessionId, true):
+    case let .settle(sessionId, true), let .snooze(sessionId, _, true):
+      return layout.index[sessionId]?.children.map(\.id) ?? []
+    case let .moveToFocus(sessionId, true):
       return catalog.activeOpenedDescendants(of: sessionId)
     default:
       return []
