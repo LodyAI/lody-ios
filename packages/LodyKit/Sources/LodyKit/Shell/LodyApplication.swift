@@ -31,7 +31,7 @@ public final class LodyApplication {
     push.applicationDidBecomeActive(.shared)
     let auth = AuthSession.shared.snapshot
     shares.requestWake(ready: auth.localReady && !auth.busy)
-    if !LodyUIVerify.enabled { activities.handleDidBecomeActive(); presentEncryptionLink() }
+    if !LodyUIVerify.enabled { LodyAppIcon.publishMark(); activities.handleDidBecomeActive(); presentEncryptionLink() }
   }
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
   public func pushRegistrationFailed() { DiagnosticsStore.shared.record("notification", "apns_registration_failed") }
@@ -142,6 +142,12 @@ public final class LodyApplication {
         guard !LodyUIVerify.enabled else { return }
         self?.runtime.applyBackendPreference()
         self?.activities.refresh()
+      }
+    })
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyAppIconDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard !LodyUIVerify.enabled else { return }
+        self?.activities.redrawMark()
       }
     })
     PushNotifications.shared.onClickAvailable = { [weak self] in self?.reconcile() }

@@ -146,6 +146,7 @@ targets:
           - Notifications/LodyConversationLiveActivityAttributes.swift
           - Auth/AuthKeychain.swift
           - Cloud/BackendEnvironment.swift
+          - Appearance/LodyAppIconMark.swift
     info:
       path: '.generated/LodyLiveActivityWidget/Info.plist'
       properties:
@@ -154,6 +155,11 @@ targets:
         CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: '.generated/LodyLiveActivityWidget/LodyLiveActivityWidget.entitlements'
+      properties:
+        com.apple.security.application-groups:
+          - group.ai.lody.mobile
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.lody.mobile.LodyLiveActivityWidget
