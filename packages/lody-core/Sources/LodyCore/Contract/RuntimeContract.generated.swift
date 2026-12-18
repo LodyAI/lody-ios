@@ -3582,13 +3582,17 @@ extension RuntimeContract {
     public var new: DiffSide
     public var add: Int?
     public var del: Int?
-    public init(base: DiffBase, path: String, old: DiffSide, new: DiffSide, add: Int? = nil, del: Int? = nil) {
+    public var nextCursor: String?
+    public var coverage: PageCoverage?
+    public init(base: DiffBase, path: String, old: DiffSide, new: DiffSide, add: Int? = nil, del: Int? = nil, nextCursor: String? = nil, coverage: PageCoverage? = nil) {
       self.base = base
       self.path = path
       self.old = old
       self.new = new
       self.add = add
       self.del = del
+      self.nextCursor = nextCursor
+      self.coverage = coverage
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -3598,6 +3602,8 @@ extension RuntimeContract {
       self.new = try c.decode(DiffSide.self, forKey: Key("new"))
       self.add = try c.decodeIfPresent(Int.self, forKey: Key("add"))
       self.del = try c.decodeIfPresent(Int.self, forKey: Key("del"))
+      self.nextCursor = try c.decodeIfPresent(String.self, forKey: Key("nextCursor"))
+      self.coverage = try c.decodeIfPresent(PageCoverage.self, forKey: Key("coverage"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -3607,6 +3613,8 @@ extension RuntimeContract {
       try c.encode(self.new, forKey: Key("new"))
       try c.encodeIfPresent(self.add, forKey: Key("add"))
       try c.encodeIfPresent(self.del, forKey: Key("del"))
+      try c.encodeIfPresent(self.nextCursor, forKey: Key("nextCursor"))
+      try c.encodeIfPresent(self.coverage, forKey: Key("coverage"))
     }
   }
 
@@ -3720,19 +3728,27 @@ extension RuntimeContract {
   public struct DirectoryListing: Codable, Sendable, Equatable {
     public var entries: [DirectoryListingEntriesItem]
     public var truncated: Bool
-    public init(entries: [DirectoryListingEntriesItem], truncated: Bool) {
+    public var nextCursor: String?
+    public var coverage: PageCoverage?
+    public init(entries: [DirectoryListingEntriesItem], truncated: Bool, nextCursor: String? = nil, coverage: PageCoverage? = nil) {
       self.entries = entries
       self.truncated = truncated
+      self.nextCursor = nextCursor
+      self.coverage = coverage
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.entries = try c.decode([DirectoryListingEntriesItem].self, forKey: Key("entries"))
       self.truncated = try c.decode(Bool.self, forKey: Key("truncated"))
+      self.nextCursor = try c.decodeIfPresent(String.self, forKey: Key("nextCursor"))
+      self.coverage = try c.decodeIfPresent(PageCoverage.self, forKey: Key("coverage"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.entries, forKey: Key("entries"))
       try c.encode(self.truncated, forKey: Key("truncated"))
+      try c.encodeIfPresent(self.nextCursor, forKey: Key("nextCursor"))
+      try c.encodeIfPresent(self.coverage, forKey: Key("coverage"))
     }
   }
 
@@ -6663,22 +6679,26 @@ extension RuntimeContract {
     public var sessionId: String
     public var path: String
     public var scope: DiffScope?
-    public init(sessionId: String, path: String, scope: DiffScope? = nil) {
+    public var cursor: String?
+    public init(sessionId: String, path: String, scope: DiffScope? = nil, cursor: String? = nil) {
       self.sessionId = sessionId
       self.path = path
       self.scope = scope
+      self.cursor = cursor
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.path = try c.decode(String.self, forKey: Key("path"))
       self.scope = try c.decodeIfPresent(DiffScope.self, forKey: Key("scope"))
+      self.cursor = try c.decodeIfPresent(String.self, forKey: Key("cursor"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encode(self.path, forKey: Key("path"))
       try c.encodeIfPresent(self.scope, forKey: Key("scope"))
+      try c.encodeIfPresent(self.cursor, forKey: Key("cursor"))
     }
   }
 
@@ -8161,11 +8181,15 @@ extension RuntimeContract {
     public var sessionId: String
     public var relativePath: String
     public var userId: String
-    public init(workspaceId: String, sessionId: String, relativePath: String, userId: String) {
+    public var cursor: String?
+    public var limit: Int?
+    public init(workspaceId: String, sessionId: String, relativePath: String, userId: String, cursor: String? = nil, limit: Int? = nil) {
       self.workspaceId = workspaceId
       self.sessionId = sessionId
       self.relativePath = relativePath
       self.userId = userId
+      self.cursor = cursor
+      self.limit = limit
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -8173,6 +8197,8 @@ extension RuntimeContract {
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.relativePath = try c.decode(String.self, forKey: Key("relativePath"))
       self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.cursor = try c.decodeIfPresent(String.self, forKey: Key("cursor"))
+      self.limit = try c.decodeIfPresent(Int.self, forKey: Key("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -8180,6 +8206,8 @@ extension RuntimeContract {
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encode(self.relativePath, forKey: Key("relativePath"))
       try c.encode(self.userId, forKey: Key("userId"))
+      try c.encodeIfPresent(self.cursor, forKey: Key("cursor"))
+      try c.encodeIfPresent(self.limit, forKey: Key("limit"))
     }
   }
 
@@ -9543,6 +9571,12 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.historyStart, forKey: Key("historyStart"))
       try c.encodeIfPresent(self.historyAnchorId, forKey: Key("historyAnchorId"))
     }
+  }
+
+  public enum PageCoverage: String, Codable, Sendable, Equatable, CaseIterable {
+    case complete = "complete"
+    case partial = "partial"
+    case limited = "limited"
   }
 
   public struct ParentConversationCandidatesParams: Codable, Sendable, Equatable {
@@ -17171,22 +17205,26 @@ extension RuntimeContract {
     public var sessionId: String
     public var entryId: String
     public var path: String
-    public init(sessionId: String, entryId: String, path: String) {
+    public var cursor: String?
+    public init(sessionId: String, entryId: String, path: String, cursor: String? = nil) {
       self.sessionId = sessionId
       self.entryId = entryId
       self.path = path
+      self.cursor = cursor
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.entryId = try c.decode(String.self, forKey: Key("entryId"))
       self.path = try c.decode(String.self, forKey: Key("path"))
+      self.cursor = try c.decodeIfPresent(String.self, forKey: Key("cursor"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encode(self.entryId, forKey: Key("entryId"))
       try c.encode(self.path, forKey: Key("path"))
+      try c.encodeIfPresent(self.cursor, forKey: Key("cursor"))
     }
   }
 
@@ -17249,19 +17287,27 @@ extension RuntimeContract {
   public struct WorkspaceChangesOk: Codable, Sendable, Equatable {
     public var base: String
     public var files: [WorkspaceChangesOkFilesItem]
-    public init(base: String, files: [WorkspaceChangesOkFilesItem]) {
+    public var nextCursor: String?
+    public var coverage: PageCoverage?
+    public init(base: String, files: [WorkspaceChangesOkFilesItem], nextCursor: String? = nil, coverage: PageCoverage? = nil) {
       self.base = base
       self.files = files
+      self.nextCursor = nextCursor
+      self.coverage = coverage
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.base = try c.decode(String.self, forKey: Key("base"))
       self.files = try c.decode([WorkspaceChangesOkFilesItem].self, forKey: Key("files"))
+      self.nextCursor = try c.decodeIfPresent(String.self, forKey: Key("nextCursor"))
+      self.coverage = try c.decodeIfPresent(PageCoverage.self, forKey: Key("coverage"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.base, forKey: Key("base"))
       try c.encode(self.files, forKey: Key("files"))
+      try c.encodeIfPresent(self.nextCursor, forKey: Key("nextCursor"))
+      try c.encodeIfPresent(self.coverage, forKey: Key("coverage"))
     }
   }
 
@@ -17312,19 +17358,27 @@ extension RuntimeContract {
   public struct WorkspaceChangesParams: Codable, Sendable, Equatable {
     public var sessionId: String
     public var scope: DiffScope?
-    public init(sessionId: String, scope: DiffScope? = nil) {
+    public var cursor: String?
+    public var limit: Int?
+    public init(sessionId: String, scope: DiffScope? = nil, cursor: String? = nil, limit: Int? = nil) {
       self.sessionId = sessionId
       self.scope = scope
+      self.cursor = cursor
+      self.limit = limit
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.scope = try c.decodeIfPresent(DiffScope.self, forKey: Key("scope"))
+      self.cursor = try c.decodeIfPresent(String.self, forKey: Key("cursor"))
+      self.limit = try c.decodeIfPresent(Int.self, forKey: Key("limit"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encodeIfPresent(self.scope, forKey: Key("scope"))
+      try c.encodeIfPresent(self.cursor, forKey: Key("cursor"))
+      try c.encodeIfPresent(self.limit, forKey: Key("limit"))
     }
   }
 

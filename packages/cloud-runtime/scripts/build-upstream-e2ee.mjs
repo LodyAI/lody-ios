@@ -115,6 +115,8 @@ const SUBPATH_MAP = new Map([
     'packages/loro-streams-rpc/src/e2ee-client.ts',
   ],
   ['@lody/shared', 'shared-entry.ts'],
+  ['@lody/shared/code-collab', 'packages/shared/src/code-collab.ts'],
+  ['@lody/shared/code-collab-v3', 'packages/shared/src/code-collab-v3.ts'],
   [
     '@lody/shared/encrypted-attachment',
     'packages/shared/src/encrypted-attachment.ts',

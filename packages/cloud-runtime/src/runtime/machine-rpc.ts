@@ -16,6 +16,7 @@ type Grant = () => Promise<{
 
 export type E2eeMachineRpcHandler = {
   isWorkspaceEncrypted: (workspaceId: string) => boolean;
+  supportsMethod?: (method: string) => Promise<boolean> | boolean;
   send: (options: {
     workspaceId: string;
     machineId: string;
@@ -33,6 +34,18 @@ export function registerE2eeRpcHandler(
   handler: E2eeMachineRpcHandler | undefined,
 ): void {
   e2eeRpcHandler = handler;
+}
+
+/** Whether the active E2EE feature RPC transport actually admits `method`. */
+export async function e2eeTransportSupportsMethod(
+  method: string,
+): Promise<boolean> {
+  if (!e2eeRpcHandler?.supportsMethod) return false;
+  try {
+    return (await e2eeRpcHandler.supportsMethod(method)) === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether requests to this workspace's machines go through the encrypted feature channel. */
@@ -872,6 +885,24 @@ export async function sealedRpc(
   getGrant: Grant,
   signal: AbortSignal,
 ): Promise<unknown> {
+  if (await isEncryptedWorkspace(workspaceId, getGrant)) {
+    const reply = await machineRpc(
+      workspaceId,
+      machineId,
+      method,
+      params,
+      getGrant,
+      signal,
+    );
+    if (reply.error) {
+      const error = new Error(
+        reply.error.message ?? reply.error.code ?? 'rpc_failed',
+      );
+      Object.assign(error, { code: reply.error.code, data: reply.error.data });
+      throw error;
+    }
+    return reply.result;
+  }
   const reply = await machineRpc(
     workspaceId,
     machineId,

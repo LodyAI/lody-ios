@@ -5,12 +5,13 @@ struct FileDiffRequest: Equatable {
   var sessionId: String
   var entryId: String?
   var path: String
+  var cursor: String?
 }
 
 @MainActor
 struct FileDiffService {
   var diff: @MainActor (FileDiffRequest) async throws -> RuntimeContract.DiffResult
-  var changes: @MainActor (_ sessionId: String) async throws -> RuntimeContract.WorkspaceChanges
+  var changes: @MainActor (_ sessionId: String, _ cursor: String?, _ limit: Int?) async throws -> RuntimeContract.WorkspaceChanges
   var preview: @MainActor (_ sessionId: String, _ path: String, _ from: UIViewController) async throws -> Void
   var readStyle: @MainActor () async -> DiffDocumentStyle?
   var writeStyle: @MainActor (DiffDocumentStyle) -> Void
@@ -22,13 +23,20 @@ struct FileDiffService {
       let runtime = try runtime(request.sessionId)
       if let entryId = request.entryId {
         return try await runtime.perform(
-          RuntimeContract.Calls.TurnDiff.self, .init(sessionId: request.sessionId, entryId: entryId, path: request.path)
+          RuntimeContract.Calls.TurnDiff.self,
+          .init(sessionId: request.sessionId, entryId: entryId, path: request.path, cursor: request.cursor)
         )
       }
-      return try await runtime.perform(RuntimeContract.Calls.FileDiff.self, .init(sessionId: request.sessionId, path: request.path))
+      return try await runtime.perform(
+        RuntimeContract.Calls.FileDiff.self,
+        .init(sessionId: request.sessionId, path: request.path, cursor: request.cursor)
+      )
     },
-    changes: { sessionId in
-      try await runtime(sessionId).perform(RuntimeContract.Calls.WorkspaceChanges.self, .init(sessionId: sessionId))
+    changes: { sessionId, cursor, limit in
+      try await runtime(sessionId).perform(
+        RuntimeContract.Calls.WorkspaceChanges.self,
+        .init(sessionId: sessionId, cursor: cursor, limit: limit)
+      )
     },
     preview: { sessionId, path, controller in
       let json = try await FilePreview.read(sessionId: sessionId, path: path, runtime: try runtime(sessionId))
@@ -75,6 +83,8 @@ private enum DiffRetryPolicy {
     "no_commits",
     "not_tracked",
     "permission_denied",
+    "forbidden",
+    "stale",
     "not_found",
     "too_large",
   ]

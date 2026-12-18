@@ -22,12 +22,21 @@ class FileDiffController: UIViewController {
   private let files: FileContentService
   private let document = DiffDocumentView()
   private let toolbar = LodyDiffToolbar(frame: .zero)
+  private let coverageBanner = UIVisualEffectView(effect: LodyGlass.effect())
+  private let coverageLabel = UILabel()
   private let notice = LodyEmptyStateView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let renderProbe = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
   private let loader = AutoRefreshLoader(policy: .transientRead)
   private var body = Body.loading
   private var result: RuntimeContract.DiffResultOk?
+  private var oldText = ""
+  private var newText = ""
+  private var nextCursor: String?
+  private var coverage: RuntimeContract.PageCoverage?
+  private var seenCursors = Set<String>()
+  private var loadingMore = false
+  private var generation = 0
   private var style = DiffDocumentStyle.unified
   private var readyAt: CFTimeInterval = 0
 
@@ -64,11 +73,30 @@ class FileDiffController: UIViewController {
     toolbar.translatesAutoresizingMaskIntoConstraints = false
     toolbar.styleChanged = { [weak self] value in self?.changeStyle(DiffDocumentStyle(rawValue: value) ?? .unified) }
     view.addSubview(toolbar)
+    coverageBanner.lodySetCorners(.capsule())
+    coverageBanner.translatesAutoresizingMaskIntoConstraints = false
+    coverageBanner.isHidden = true
+    coverageLabel.translatesAutoresizingMaskIntoConstraints = false
+    coverageLabel.font = .preferredFont(forTextStyle: .footnote)
+    coverageLabel.adjustsFontForContentSizeCategory = true
+    coverageLabel.textColor = .secondaryLabel
+    coverageLabel.textAlignment = .center
+    coverageLabel.numberOfLines = 2
+    coverageBanner.contentView.addSubview(coverageLabel)
+    view.addSubview(coverageBanner)
     NSLayoutConstraint.activate([
       toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       toolbar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       toolbar.heightAnchor.constraint(equalToConstant: 56),
+      coverageBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      coverageBanner.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+      coverageBanner.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+      coverageBanner.bottomAnchor.constraint(equalTo: toolbar.topAnchor, constant: -8),
+      coverageLabel.leadingAnchor.constraint(equalTo: coverageBanner.contentView.leadingAnchor, constant: 14),
+      coverageLabel.trailingAnchor.constraint(equalTo: coverageBanner.contentView.trailingAnchor, constant: -14),
+      coverageLabel.topAnchor.constraint(equalTo: coverageBanner.contentView.topAnchor, constant: 8),
+      coverageLabel.bottomAnchor.constraint(equalTo: coverageBanner.contentView.bottomAnchor, constant: -8),
     ])
     renderProbe.isAccessibilityElement = true
     renderProbe.accessibilityIdentifier = "diff-render-ms"
@@ -97,30 +125,120 @@ class FileDiffController: UIViewController {
   }
 
   private func reload() {
-    let request = request
+    generation += 1
+    let gen = generation
+    loadingMore = false
+    seenCursors.removeAll()
+    var initialRequest = request
+    initialRequest.cursor = nil
     let service = service
     loader.load(
       run: {
-        try await service.diff(request).autoRefreshOutcome
+        try await service.diff(initialRequest).autoRefreshOutcome
       },
       onLoading: { [weak self] in
-        guard let self else { return }
+        guard let self, gen == self.generation else { return }
         self.result = nil
+        self.oldText = ""
+        self.newText = ""
+        self.nextCursor = nil
+        self.coverage = nil
         self.renderProbe.isHidden = true
         self.show(.loading)
       },
       onComplete: { [weak self] result, _ in
-        guard let self else { return }
+        guard let self, gen == self.generation else { return }
         switch result {
         case .success(let value):
           self.loaded(value)
         case .failure(let error):
-          let archived = AutoRefreshClassifier.containsToken("permission_denied", in: "\(error.localizedDescription) \(String(describing: error))".lowercased())
+          let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+          let archived = AutoRefreshClassifier.containsToken("permission_denied", in: text)
+            || AutoRefreshClassifier.containsToken("forbidden", in: text)
           let key = archived ? "files.error.archived" : "diff.error.offline"
           self.show(.notice(String(localized: String.LocalizationValue(key), bundle: .lody), allowsPreview: false))
         }
       }
     )
+  }
+
+  private func loadMore() {
+    guard !loadingMore, let current = result, let cursor = nextCursor else { return }
+    guard seenCursors.insert(cursor).inserted else { return }
+    let gen = generation
+    loadingMore = true
+    renderHeader()
+    var nextRequest = request
+    nextRequest.cursor = cursor
+    Task { [weak self, service] in
+      guard let self else { return }
+      do {
+        let page = try await service.diff(nextRequest)
+        guard gen == self.generation else { return }
+        switch page {
+        case .ok(let ok):
+          guard ok.path == current.path, ok.base == current.base else {
+            self.loadingMore = false
+            self.seenCursors.remove(cursor)
+            LodyToastOverlay.shared.show(message: String(localized: "diff.toast.loadMoreFailed", bundle: .lody), kind: .error)
+            self.renderHeader()
+            return
+          }
+          self.oldText += ok.old.text ?? ""
+          self.newText += ok.new.text ?? ""
+          self.nextCursor = ok.nextCursor
+          if self.coverage == .limited || ok.coverage == .limited {
+            self.coverage = .limited
+          } else {
+            self.coverage = ok.coverage
+          }
+          self.result = RuntimeContract.DiffResultOk(
+            base: ok.base,
+            path: ok.path,
+            old: RuntimeContract.DiffSide(kind: current.old.kind == .text || ok.old.kind == .text ? .text : ok.old.kind, text: self.oldText),
+            new: RuntimeContract.DiffSide(kind: current.new.kind == .text || ok.new.kind == .text ? .text : ok.new.kind, text: self.newText),
+            add: ok.add ?? current.add,
+            del: ok.del ?? current.del,
+            nextCursor: ok.nextCursor,
+            coverage: self.coverage
+          )
+          self.loadingMore = false
+          self.show(.document(old: self.oldText, new: self.newText))
+        case .unavailable(let unavailable):
+          self.loadingMore = false
+          self.seenCursors.remove(cursor)
+          if unavailable.reason == "permission_denied" || unavailable.reason == "forbidden" {
+            self.result = nil
+            self.oldText = ""
+            self.newText = ""
+            self.nextCursor = nil
+            self.coverage = nil
+            self.show(.notice(String(localized: "files.error.archived", bundle: .lody), allowsPreview: false))
+          } else {
+            LodyToastOverlay.shared.show(message: String(localized: "diff.toast.loadMoreFailed", bundle: .lody), kind: .error)
+            self.renderHeader()
+          }
+        }
+      } catch {
+        guard gen == self.generation else { return }
+        self.loadingMore = false
+        self.seenCursors.remove(cursor)
+        let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+        let denied = AutoRefreshClassifier.containsToken("permission_denied", in: text)
+          || AutoRefreshClassifier.containsToken("forbidden", in: text)
+        if denied {
+          self.result = nil
+          self.oldText = ""
+          self.newText = ""
+          self.nextCursor = nil
+          self.coverage = nil
+          self.show(.notice(String(localized: "files.error.archived", bundle: .lody), allowsPreview: false))
+        } else {
+          LodyToastOverlay.shared.show(message: String(localized: "diff.toast.loadMoreFailed", bundle: .lody), kind: .error)
+          self.renderHeader()
+        }
+      }
+    }
   }
 
   private func loaded(_ value: RuntimeContract.DiffResult) {
@@ -130,13 +248,17 @@ class FileDiffController: UIViewController {
       show(.notice(text, allowsPreview: unavailable.reason == "unsupported_binary"))
     case .ok(let ok):
       result = ok
+      nextCursor = ok.nextCursor
+      coverage = ok.coverage
       if ok.new.kind == .binary || ok.old.kind == .binary {
         show(.notice(String(localized: "diff.reason.unsupportedBinary", bundle: .lody), allowsPreview: true))
       } else if ok.new.kind == .tooLarge || ok.old.kind == .tooLarge {
         show(.notice(String(localized: "diff.error.tooLarge", bundle: .lody), allowsPreview: false))
       } else {
+        oldText = ok.old.text ?? ""
+        newText = ok.new.text ?? ""
         readyAt = CACurrentMediaTime()
-        show(.document(old: ok.old.text ?? "", new: ok.new.text ?? ""))
+        show(.document(old: oldText, new: newText))
       }
     }
   }
@@ -166,7 +288,28 @@ class FileDiffController: UIViewController {
     if let result {
       toolbar.setStats(add: result.add ?? 0, del: result.del ?? 0, base: String(localized: String.LocalizationValue(result.base == .turn ? "diff.base.turn" : "diff.base.current"), bundle: .lody))
     }
+    updateCoverageBanner()
     renderHeader()
+  }
+
+  private func updateCoverageBanner() {
+    guard case .document = body else {
+      coverageBanner.isHidden = true
+      document.collectionView.contentInset.bottom = 72
+      return
+    }
+    if coverage == .limited {
+      coverageLabel.text = String(localized: "diff.notice.limited", bundle: .lody)
+      coverageBanner.isHidden = false
+      document.collectionView.contentInset.bottom = 120
+    } else if nextCursor != nil || coverage == .partial {
+      coverageLabel.text = String(localized: "diff.notice.partial", bundle: .lody)
+      coverageBanner.isHidden = false
+      document.collectionView.contentInset.bottom = 120
+    } else {
+      coverageBanner.isHidden = true
+      document.collectionView.contentInset.bottom = 72
+    }
   }
 
   private func rendered() {
@@ -199,9 +342,22 @@ class FileDiffController: UIViewController {
       },
     ]
     if !html { actions.append(action("diff.action.previewFile", "eye") { $0.preview() }) }
+    if nextCursor != nil {
+      actions.append(action("diff.action.loadMore", "arrow.down.circle", disabled: loadingMore) { $0.loadMore() })
+    }
     let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: actions))
     more.accessibilityLabel = String(localized: "common.more", bundle: .lody)
     var items = [more]
+    if nextCursor != nil {
+      let loadMoreItem = UIBarButtonItem(
+        title: loadingMore
+          ? String(localized: "common.reading", bundle: .lody)
+          : String(localized: "diff.action.loadMore", bundle: .lody),
+        primaryAction: UIAction { [weak self] _ in self?.loadMore() }
+      )
+      loadMoreItem.isEnabled = !loadingMore
+      items.append(loadMoreItem)
+    }
     if html {
       let eye = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: "eye")) { [weak self] _ in self?.preview() })
       eye.accessibilityLabel = String(localized: "file.preview", bundle: .lody)

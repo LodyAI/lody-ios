@@ -15,7 +15,8 @@ test('vendored E2EE 0.21 files match provenance.json SHA-256 digests', async () 
   const provenance = JSON.parse(
     await readFile(path.join(vendorDir, 'provenance.json'), 'utf8'),
   );
-  assert.equal(provenance.commit, '0108e8abd39d063f2d9319a8faee754ea518c310');
+  assert.equal(provenance.commit, '7f428f1517cfa1093865af7a4ec35f2d50ee2010');
+  assert.equal(provenance.branch, 'arch/code-collab-v3');
   assert.ok(provenance.files.length > 200);
   for (const entry of provenance.files) {
     const buf = await readFile(path.join(vendorDir, entry.path));
@@ -72,6 +73,30 @@ test('upstream-e2ee.js loads without instantiating PQ WASM eagerly', async () =>
     assert.equal(
       typeof mod.e2eeExecutionIntent.stripPermissionOutcomeE2eeIntent,
       'function',
+    );
+    assert.equal(
+      mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-query'),
+      true,
+    );
+    assert.equal(
+      mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-read'),
+      true,
+    );
+    assert.equal(
+      mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-diff'),
+      true,
+    );
+    assert.equal(
+      mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-diff-read'),
+      true,
+    );
+    assert.equal(
+      mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-save'),
+      false,
+    );
+    assert.equal(
+      mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-context'),
+      false,
     );
   } finally {
     WebAssembly.instantiate = originalInstantiate;

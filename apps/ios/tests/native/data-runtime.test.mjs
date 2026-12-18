@@ -205,6 +205,11 @@ test('persistent runtime applies live increments to the existing replica and adv
                 entries: [{ name: ctx.ownerSessionId + ':' + args.sessionId, type: 'file' }],
                 truncated: false,
               });
+              export const listDirectory = (ctx, args) =>
+                Number(ctx.capabilities?.sessionDirectoryListing ?? 0) >= 1
+                  ? listSessionDir(ctx, args)
+                  : listDir(ctx, args);
+              export const clearDiffCursors = () => {};
             `,
           }));
           build.onResolve({ filter: /^@loro-dev\/streams-client$/ }, () => ({

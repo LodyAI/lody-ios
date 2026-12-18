@@ -25,6 +25,7 @@ import {
   streamsWebSocketEnabled,
 } from '../live-read.ts';
 import { clearMachineControlNonceCaches } from '../machine-control';
+import { clearDiffCursors } from '../files';
 import { resetSharedRpcReplies } from '../machine-rpc';
 import { sessionActionMeta } from '../fork-session';
 import {
@@ -278,6 +279,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
         ctx.stopPresence();
         stopSessions();
         resetSharedRpcReplies();
+        clearDiffCursors();
         clearMachineControlNonceCaches();
         ctx.closeTodayPages?.();
         ctx.cancelLocalProjectBrowsers?.();

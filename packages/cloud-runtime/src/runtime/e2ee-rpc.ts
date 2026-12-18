@@ -198,6 +198,16 @@ type E2eeResponseChannel = {
 };
 
 const E2EE_RPC_STREAM_TTL_SECONDS = 24 * 60 * 60;
+const E2EE_V3_MAX_MESSAGE_BYTES = 262_144;
+const v3Utf8Encoder = new TextEncoder();
+
+function isCodeCollabV3Method(method: string): boolean {
+  return method.startsWith('code-collab/v3-');
+}
+
+function e2eeEnvelopeJsonBytes(id: string, frame: string): number {
+  return v3Utf8Encoder.encode(JSON.stringify({ id, frame })).byteLength;
+}
 const RESPONSE_TAIL_TIMEOUT_MS = 5000;
 const SLOW_RPC_MS = 1000;
 const TRANSIENT_READ_RETRY_MS = [500, 1000, 2000];
@@ -760,6 +770,13 @@ function sanitizeFeatureParams(method: string, params: unknown): unknown {
   return params;
 }
 
+export async function supportsE2eeFeatureMethod(
+  method: string,
+): Promise<boolean> {
+  const upstream = await loadUpstreamE2ee();
+  return Boolean(upstream.e2eeRpcShared?.isE2eeFeatureMethod?.(method));
+}
+
 /**
  * Sends a `machineRpc` call over the upstream-compatible E2EE RPC protocol
  * (`e2ee-rpc:req:<base64url(machineId)>` / `e2ee-rpc:res:<requesterDevice>`).
@@ -897,7 +914,35 @@ async function runE2eeMachineRpc(
     )) as { requestId: string; frameHex: string; frames?: string[] };
     requestId = prepared.requestId;
     frames = prepared.frames ?? [prepared.frameHex];
+    if (isCodeCollabV3Method(method)) {
+      if (frames.length !== 1) {
+        throw new ContractError(
+          'budget_too_small',
+          false,
+          'Code Collab v3 E2EE request must fit in a single frame',
+        );
+      }
+      if (
+        e2eeEnvelopeJsonBytes(requestId, frames[0]!) > E2EE_V3_MAX_MESSAGE_BYTES
+      ) {
+        throw new ContractError(
+          'budget_too_small',
+          false,
+          'Code Collab v3 E2EE request exceeds 262,144-byte limit',
+        );
+      }
+    }
     acceptFrame = async (frameHex: string) => {
+      if (
+        isCodeCollabV3Method(method) &&
+        e2eeEnvelopeJsonBytes(requestId, frameHex) > E2EE_V3_MAX_MESSAGE_BYTES
+      ) {
+        throw new ContractError(
+          'too_large',
+          false,
+          'Code Collab v3 E2EE response exceeds 262,144-byte limit',
+        );
+      }
       const outcome = (await runWithLedgerRefreshRetry((current) =>
         Effect.runPromise(
           current.client.acceptFeatureResponse(featureInput, frameHex),
@@ -912,7 +957,16 @@ async function runE2eeMachineRpc(
           }
         | null
         | undefined;
-      if (outcome === null || outcome === undefined) return null;
+      if (outcome === null || outcome === undefined) {
+        if (isCodeCollabV3Method(method)) {
+          throw new ContractError(
+            'invalid_rpc_response',
+            false,
+            'Code Collab v3 E2EE response must be a single final frame',
+          );
+        }
+        return null;
+      }
       if (outcome.ok) {
         return { result: outcome.result };
       }

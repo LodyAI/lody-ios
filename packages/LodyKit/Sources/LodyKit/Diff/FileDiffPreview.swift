@@ -52,7 +52,7 @@ final class FileDiffFixture {
   var service: FileDiffService {
     FileDiffService(
       diff: { request in Self.diff(request) },
-      changes: { [self] _ in try await changes() },
+      changes: { [self] _, _, _ in try await changes() },
       preview: { _, _, _ in throw FilePreviewFailure(message: String(localized: "diff.toast.previewFailed", bundle: .lody)) },
       readStyle: { nil },
       writeStyle: { _ in }

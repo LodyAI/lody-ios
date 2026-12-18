@@ -1,8 +1,7 @@
 import { machineMeta } from '../create-session';
 import {
   fileDiff,
-  listDir,
-  listSessionDir,
+  listDirectory,
   readFile,
   readFileChunk,
   turnDiff,
@@ -39,7 +38,9 @@ export function registerContent(ctx: RuntimeContext) {
   );
   channel.handle('readFileChunk', (args) => {
     const files = machineFor(ctx, args.sessionId, args.path);
-    if (!supportsFileDownload(state, files.machineId))
+    const hasV3Files =
+      files.e2eeV3Context?.capabilities.codeCollabV3E2eeFiles === 1;
+    if (!supportsFileDownload(state, files.machineId) && !hasV3Files)
       return {
         status: 'error' as const,
         path: args.path,
@@ -51,20 +52,12 @@ export function registerContent(ctx: RuntimeContext) {
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
     const files = machineFor(ctx, args.sessionId, args.relativePath);
-    // The session's own folder (its worktree) when the machine can list it, so the
-    // list matches what readFile opens; older machines list the project folder.
-    if (listsSessionFolders(state, files.machineId)) {
-      const listing = await listSessionDir(files, {
-        sessionId: args.sessionId,
-        relativePath: args.relativePath,
-      });
-      if (listing) return listing;
-    }
-    if (!files.localProjectId) throw new Error('project_unavailable');
-    return listDir(files, {
-      localProjectId: files.localProjectId,
+    return listDirectory(files, {
+      sessionId: args.sessionId,
       relativePath: args.relativePath,
       userId: args.userId,
+      cursor: args.cursor,
+      limit: args.limit,
     });
   });
 }

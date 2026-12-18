@@ -2326,7 +2326,9 @@
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
-            }
+            },
+            "nextCursor": { "type": "string", "minLength": 1 },
+            "coverage": { "$ref": "PageCoverage" }
           },
           "required": ["status", "base", "path", "old", "new"]
         },
@@ -2369,7 +2371,9 @@
             "required": ["name", "type"]
           }
         },
-        "truncated": { "type": "boolean" }
+        "truncated": { "type": "boolean" },
+        "nextCursor": { "type": "string", "minLength": 1 },
+        "coverage": { "$ref": "PageCoverage" }
       },
       "required": ["entries", "truncated"]
     },
@@ -3711,7 +3715,8 @@
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "path": { "type": "string" },
-        "scope": { "$ref": "DiffScope" }
+        "scope": { "$ref": "DiffScope" },
+        "cursor": { "type": "string", "minLength": 1 }
       },
       "required": ["sessionId", "path"]
     },
@@ -4352,7 +4357,9 @@
         "workspaceId": { "type": "string", "minLength": 1 },
         "sessionId": { "type": "string", "minLength": 1 },
         "relativePath": { "type": "string" },
-        "userId": { "type": "string" }
+        "userId": { "type": "string" },
+        "cursor": { "type": "string", "minLength": 1 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 128 }
       },
       "required": ["workspaceId", "sessionId", "relativePath", "userId"]
     },
@@ -4935,6 +4942,10 @@
         "historyAnchorId": { "type": "string", "minLength": 1 }
       },
       "required": ["sessionId"]
+    },
+    "PageCoverage": {
+      "type": "string",
+      "enum": ["complete", "partial", "limited"]
     },
     "ParentConversationCandidatesParams": {
       "type": "object",
@@ -8504,7 +8515,8 @@
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "entryId": { "type": "string", "minLength": 1 },
-        "path": { "type": "string" }
+        "path": { "type": "string" },
+        "cursor": { "type": "string", "minLength": 1 }
       },
       "required": ["sessionId", "entryId", "path"]
     },
@@ -8547,7 +8559,9 @@
                 },
                 "required": ["path"]
               }
-            }
+            },
+            "nextCursor": { "type": "string", "minLength": 1 },
+            "coverage": { "$ref": "PageCoverage" }
           },
           "required": ["status", "base", "files"]
         },
@@ -8566,7 +8580,9 @@
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
-        "scope": { "$ref": "DiffScope" }
+        "scope": { "$ref": "DiffScope" },
+        "cursor": { "type": "string", "minLength": 1 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 128 }
       },
       "required": ["sessionId"]
     },
