@@ -169,6 +169,14 @@ extension SessionItem {
     guard failed == lastHandledUserMsgId else { return false }
     return lastSeenFailedUserMsgId != failed && localSeenFailedUserMsgId != failed
   }
+
+  var outboxWatermarks: CatalogSessionWatermarks {
+    CatalogSessionWatermarks(
+      latestUserMsgId: latestUserMsgId,
+      lastHandledUserMsgId: lastHandledUserMsgId,
+      lastFailedUserMsgId: lastFailedUserMsgId
+    )
+  }
 }
 
 extension SessionItem {
@@ -323,20 +331,8 @@ struct SessionCatalog: Equatable, Sendable {
 
   func session(_ id: String) -> SessionItem? { sessions.first { $0.id == id } }
 
-  var latestUserMessages: [String: String] {
-    Dictionary(sessions.map { ($0.id, $0.latestUserMsgId ?? "") },
-               uniquingKeysWith: { first, _ in first })
-  }
-
-  var settledUserMessages: [String: Set<String>] {
-    var result: [String: Set<String>] = [:]
-    for session in sessions {
-      var settled: Set<String> = []
-      if let handled = session.lastHandledUserMsgId, !handled.isEmpty { settled.insert(handled) }
-      if let failed = session.lastFailedUserMsgId, !failed.isEmpty { settled.insert(failed) }
-      if !settled.isEmpty { result[session.id] = settled }
-    }
-    return result
+  var sessionWatermarks: [String: CatalogSessionWatermarks] {
+    Dictionary(sessions.map { ($0.id, $0.outboxWatermarks) }, uniquingKeysWith: { first, _ in first })
   }
 
   var repos: [String: String] {

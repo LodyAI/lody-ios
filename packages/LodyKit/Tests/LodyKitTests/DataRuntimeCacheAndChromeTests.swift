@@ -205,7 +205,10 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let decoded = try XCTUnwrap(SessionCatalog.decode(saved: Data(saved.utf8)))
     XCTAssertEqual(decoded.machineIds, ["m1", "m2"])
     XCTAssertEqual(decoded.repos, ["p1": "LodyAI/Lody"])
-    XCTAssertEqual(decoded.latestUserMessages, ["s1": "msg-42", "s2": ""])
+    XCTAssertEqual(decoded.sessionWatermarks, [
+      "s1": CatalogSessionWatermarks(latestUserMsgId: "msg-42"),
+      "s2": CatalogSessionWatermarks(),
+    ])
   }
 
   func testLocalStoreWriteSessionProseOptimizationAndCorrectness() throws {

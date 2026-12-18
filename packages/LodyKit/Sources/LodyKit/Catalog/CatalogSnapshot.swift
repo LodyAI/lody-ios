@@ -40,6 +40,21 @@ struct CatalogSnapshot: Encodable, Sendable {
   }
 }
 
+/// Per-session message watermarks projected from `:meta` for Outbox creation and settlement checks.
+struct CatalogSessionWatermarks: Equatable, Sendable {
+  var latestUserMsgId: String?
+  var lastHandledUserMsgId: String?
+  var lastFailedUserMsgId: String?
+
+  func matchesLatest(_ sendId: String) -> Bool {
+    !sendId.isEmpty && latestUserMsgId == sendId
+  }
+
+  func isSettled(_ sendId: String) -> Bool {
+    !sendId.isEmpty && (lastHandledUserMsgId == sendId || lastFailedUserMsgId == sendId)
+  }
+}
+
 struct CatalogDigest: Decodable, Sendable {
   struct Project: Decodable, Sendable {
     let id: String?
@@ -71,21 +86,19 @@ struct CatalogDigest: Decodable, Sendable {
   let sessions: [Session]
   let machineIds: [Opaque]
 
-  var latestUserMessages: [String: String] {
-    Dictionary(sessions.compactMap { session in session.id.map { ($0, session.latestUserMsgId ?? "") } },
-               uniquingKeysWith: { first, _ in first })
-  }
-
-  var settledUserMessages: [String: Set<String>] {
-    var result: [String: Set<String>] = [:]
-    for session in sessions {
-      guard let id = session.id else { continue }
-      var settled: Set<String> = []
-      if let handled = session.lastHandledUserMsgId, !handled.isEmpty { settled.insert(handled) }
-      if let failed = session.lastFailedUserMsgId, !failed.isEmpty { settled.insert(failed) }
-      if !settled.isEmpty { result[id] = settled }
-    }
-    return result
+  var sessionWatermarks: [String: CatalogSessionWatermarks] {
+    Dictionary(sessions.compactMap { session in
+      session.id.map {
+        (
+          $0,
+          CatalogSessionWatermarks(
+            latestUserMsgId: session.latestUserMsgId,
+            lastHandledUserMsgId: session.lastHandledUserMsgId,
+            lastFailedUserMsgId: session.lastFailedUserMsgId
+          )
+        )
+      }
+    }, uniquingKeysWith: { first, _ in first })
   }
 
   var repos: [String: String] {

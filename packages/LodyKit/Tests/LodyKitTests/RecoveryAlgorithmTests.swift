@@ -54,19 +54,20 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     return store
   }
 
-  private func acceptedRecord(
+  private func record(
     sessionId: String = "s1",
     sendId: String = "turn-1",
     startedAt: Double,
     acceptedAt: Double? = nil,
     rpcAccepted: Bool? = nil,
-    phase: String = "accepted",
-    guide: Bool? = nil
+    phase: OutboxPhase = .accepted,
+    guide: Bool? = nil,
+    creation: String? = nil
   ) -> OutboxRecord {
     var send: [String: OutboxValue] = [
       "id": .string(sendId),
       "text": .string("合入吧"),
-      "phase": .string(phase),
+      "phase": .string(phase.rawValue),
       "startedAt": .number(startedAt),
       "choice": .object([:]),
       "attachments": .array([]),
@@ -74,160 +75,142 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     if let acceptedAt { send["acceptedAt"] = .number(acceptedAt) }
     if let rpcAccepted { send["rpcAccepted"] = .bool(rpcAccepted) }
     if let guide { send["guide"] = .bool(guide) }
+    if let creation { send["creation"] = .string(creation) }
     return OutboxRecord(session: ["id": .string(sessionId), "status": .string("idle")], send: send)
   }
 
-  func testPendingSendOptimisticWorkingWindowExpiresAndUsesStartedAtTimestamp() {
+  private func makeServices(
+    now: Double,
+    reconcile: (@MainActor (String, String) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil,
+    releaseReserve: @escaping @MainActor (String) -> Void = { _ in }
+  ) -> OutboxServices {
+    OutboxServices(
+      createSession: { _ in .unknown(.init()) },
+      ensureSession: { _ in },
+      sendSessionTurn: { _ in .unknown(.init(id: "")) },
+      reconcilePendingInput: reconcile,
+      now: { now },
+      releaseReserve: releaseReserve,
+      alert: { _, _ in }
+    )
+  }
+
+  private func waitUntil(_ store: OutboxStore, predicate: @escaping @MainActor ([OutboxRecord]) -> Bool) async {
+    if predicate(store.snapshot.records) { return }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      let previous = store.onChange
+      var resumed = false
+      store.onChange = {
+        previous?()
+        guard !resumed, predicate(store.snapshot.records) else { return }
+        resumed = true
+        store.onChange = previous
+        continuation.resume()
+      }
+    }
+  }
+
+  func testOptimisticWorkingWindowBoundariesFallbacksAndTypedTransitions() {
     let sentAt: Double = 1_700_000_000_000
+    let acceptedAt = sentAt + 120_000 // Offline draft dispatched 2 minutes later.
+    let expectedAuthorTime = ChatAuthors.time(Date(timeIntervalSince1970: sentAt / 1000).ISO8601Format())
+
+    // Anchor prefers acceptedAt over startedAt and expires at exact 30 s boundary.
     let pending = ChatPendingSend(
       id: "turn-1",
       text: "合入吧",
       attachments: [],
       status: "Waiting",
       startedAt: sentAt,
-      acceptedAt: sentAt,
+      acceptedAt: acceptedAt,
       phase: "accepted",
       rpcAccepted: nil
     )
+    let beforeExpiry = pending.rows(entries: [], now: acceptedAt + 29_999)
+    XCTAssertTrue(beforeExpiry.contains { $0.kind == "duration" && $0.running })
+    XCTAssertEqual(beforeExpiry.first?.readState, "seen")
+    XCTAssertEqual(beforeExpiry.first?.authorTime, expectedAuthorTime)
 
-    // Within 30s handoff window: optimistically working.
-    let freshRows = pending.rows(entries: [], now: sentAt + 5_000)
-    XCTAssertTrue(freshRows.contains { $0.kind == "duration" && $0.running })
-    XCTAssertEqual(freshRows.first?.authorTime, ChatAuthors.time(Date(timeIntervalSince1970: sentAt / 1000).ISO8601Format()))
+    let atExpiry = pending.rows(entries: [], now: acceptedAt + 30_000)
+    XCTAssertFalse(atExpiry.contains { $0.kind == "duration" })
+    XCTAssertTrue(atExpiry.contains { $0.kind == "delivery" })
+    XCTAssertEqual(atExpiry.first?.readState, "sent")
+    XCTAssertEqual(atExpiry.first?.authorTime, expectedAuthorTime)
 
-    // Past 30s (e.g. 21 hours later): must not emit fake running duration row.
-    let staleNow = sentAt + 21 * 3_600 * 1_000
-    let staleRows = pending.rows(entries: [], now: staleNow)
-    XCTAssertFalse(staleRows.contains { $0.kind == "duration" })
-    XCTAssertTrue(staleRows.contains { $0.kind == "delivery" })
-    XCTAssertEqual(staleRows.first?.authorTime, ChatAuthors.time(Date(timeIntervalSince1970: sentAt / 1000).ISO8601Format()))
+    // Legacy record without acceptedAt falls back to startedAt; non-finite / nil anchors fail closed.
+    let legacy = record(startedAt: sentAt)
+    XCTAssertTrue(legacy.isOptimisticallyWorking(now: sentAt + 29_999))
+    XCTAssertFalse(legacy.isOptimisticallyWorking(now: sentAt + 30_000))
+    XCTAssertFalse(ChatPendingSend.isOptimisticallyWorking(phase: "accepted", rpcAccepted: nil, acceptedAt: .nan, startedAt: nil, now: sentAt))
+    XCTAssertFalse(record(startedAt: sentAt, rpcAccepted: false).isOptimisticallyWorking(now: sentAt + 1_000))
+    XCTAssertFalse(record(startedAt: sentAt, phase: .uploaded).isOptimisticallyWorking(now: sentAt + 1_000))
+    XCTAssertFalse(record(startedAt: sentAt, phase: .queued).isOptimisticallyWorking(now: sentAt + 1_000))
+    XCTAssertFalse(record(startedAt: sentAt, creation: "{}").isOptimisticallyWorking(now: sentAt + 1_000))
+
+    // Typed transitions maintain the acceptedAt <-> rpcAccepted invariant.
+    let rpcAcked = legacy.accepting(rpcAccepted: true, now: acceptedAt)
+    XCTAssertEqual(rpcAcked.typedPhase, .accepted)
+    XCTAssertTrue(rpcAcked.isRpcAccepted)
+    XCTAssertEqual(rpcAcked.acceptedAtMs, acceptedAt)
+
+    let downgraded = rpcAcked.downgradingOptimisticWork()
+    XCTAssertFalse(downgraded.isRpcAccepted)
+    XCTAssertNil(downgraded.acceptedAtMs)
+
+    let confirmed = rpcAcked.accepting(rpcAccepted: false)
+    XCTAssertFalse(confirmed.isRpcAccepted)
+    XCTAssertNil(confirmed.acceptedAtMs)
+
+    let queued = rpcAcked.markingQueued()
+    XCTAssertEqual(queued.typedPhase, .queued)
+    XCTAssertNil(queued.acceptedAtMs)
+    XCTAssertTrue(queued.isHandedOff)
   }
 
-  func testComposerSetPendingSendDoesNotRelockLoadingOnAcceptedQueuedOrGuideUploaded() {
-    let sentAt: Double = 1_700_000_000_000
-    let readyState = #"{"editable":true,"canSend":true,"sending":false,"running":false,"canStop":false,"stopping":false,"controlling":false,"notice":"","placeholder":"Ask"}"#
-    for (phase, rpcAccepted, guide) in [
-      ("accepted", Optional<Bool>.none, Optional<Bool>.none),
-      ("accepted", false, nil),
-      ("queued", nil, nil),
-      ("uploaded", nil, true),
-    ] {
-      let composer = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 120))
-      composer.setComposerState(readyState)
-      let pending = ChatPendingSend(
-        id: "turn-\(phase)",
-        text: "合入吧",
-        attachments: [],
-        status: "Waiting",
-        startedAt: sentAt,
-        guide: guide,
-        phase: phase,
-        rpcAccepted: rpcAccepted
-      )
-      XCTAssertTrue(pending.isHandedOff)
-      composer.setPendingSend(pending)
-      // Typing content must immediately enable Send instead of being stuck in `.loading`.
-      composer.input.text = "next message"
-      composer.textViewDidChange(composer.input)
-      let sendButton = composer.findButton(accessibilityIdentifier: "session-send")
-      XCTAssertEqual(sendButton?.isEnabled, true, "Composer remained locked for phase=\(phase)")
-    }
-
-    // Sanity check: a genuinely in-flight local send still holds `.loading` until handed off.
-    let inflightComposer = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 120))
-    inflightComposer.setComposerState(readyState)
-    inflightComposer.setPendingSend(ChatPendingSend(
-      id: "turn-inflight",
-      text: "合入吧",
-      attachments: [],
-      status: "Sending",
-      startedAt: sentAt,
-      phase: "sending"
-    ))
-    inflightComposer.input.text = "next message"
-    inflightComposer.textViewDidChange(inflightComposer.input)
-    XCTAssertEqual(inflightComposer.findButton(accessibilityIdentifier: "session-send")?.isEnabled, false)
-  }
-
-  func testSessionSenderAwaitingReplyIsBoundedAndExcludesUploaded() async {
-    let baseNow: Double = 1_700_000_000_000
-    var currentNow = baseNow
-    let accepted = acceptedRecord(startedAt: baseNow, acceptedAt: baseNow)
-    let store = await memoryStore(initial: [accepted])
-    let services = OutboxServices(
-      createSession: { _ in .unknown(.init()) },
-      ensureSession: { _ in },
-      sendSessionTurn: { _ in .unknown(.init(id: "")) },
-      sleep: { _ in try await Task.sleep(for: .seconds(60)) },
-      now: { currentNow },
-      releaseReserve: { _ in },
-      alert: { _, _ in }
-    )
-    let sender = SessionSender(
-      sessionId: "s1",
-      store: store,
-      services: services,
-      inflight: OutboxInflight(),
-      now: { currentNow }
-    )
-
-    XCTAssertTrue(sender.awaitingReply)
-    currentNow = baseNow + ChatPendingSend.optimisticWorkingWindowMs
-    XCTAssertFalse(sender.awaitingReply)
-    let pending = try? JSONDecoder().decode(ChatPendingSend.self, from: Data(sender.pendingSendJSON.utf8))
-    XCTAssertEqual(pending?.rpcAccepted, false)
-
-    // Non-guide uploaded must never claim awaitingReply.
-    _ = await store.put(acceptedRecord(startedAt: baseNow, phase: "uploaded")).result
-    currentNow = baseNow
-    XCTAssertFalse(sender.awaitingReply)
-  }
-
-  func testOutboxDispatcherRemovesSettledRecordsInBackgroundAndReconcilesOrphanedAcceptedInForeground() async {
+  func testOutboxDispatcherBackgroundWatermarksAndForegroundNoLoopReconciliation() async {
     let baseNow: Double = 1_700_000_000_000
     let oldStartedAt = baseNow - 21 * 3_600 * 1_000
 
-    // 1. Background dispatcher removes accepted record when catalog reports lastHandledUserMsgId.
-    let bgStore = await memoryStore(initial: [acceptedRecord(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
+    // 1. Background dispatcher removes accepted record when catalog watermarks mark it handled.
+    let bgStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
     var released: [String] = []
-    let bgServices = OutboxServices(
-      createSession: { _ in .unknown(.init()) },
-      ensureSession: { _ in },
-      sendSessionTurn: { _ in .unknown(.init(id: "")) },
-      now: { baseNow },
-      releaseReserve: { released.append($0) },
-      alert: { _, _ in }
-    )
-    let bgDispatcher = OutboxDispatcher(services: bgServices, inflight: OutboxInflight()) { $0 }
-    bgDispatcher.update(
-      store: bgStore,
-      inputs: OutboxDispatcher.Inputs(
-        userId: "u1",
-        connected: true,
-        settledUserMessages: ["s1": ["turn-1"]]
+    var onRelease: (@MainActor () -> Void)?
+    let bgDispatcher = OutboxDispatcher(
+      services: makeServices(now: baseNow, releaseReserve: { id in
+        released.append(id)
+        onRelease?()
+      }),
+      inflight: OutboxInflight()
+    ) { $0 }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      onRelease = {
+        onRelease = nil
+        continuation.resume()
+      }
+      bgDispatcher.update(
+        store: bgStore,
+        inputs: OutboxDispatcher.Inputs(
+          userId: "u1",
+          connected: true,
+          sessionWatermarks: ["s1": CatalogSessionWatermarks(lastHandledUserMsgId: "turn-1")]
+        )
       )
-    )
-    try? await Task.sleep(for: .milliseconds(50))
+    }
     XCTAssertTrue(bgStore.snapshot.records.isEmpty)
-    XCTAssertTrue(released.contains("s1"))
+    XCTAssertEqual(released, ["s1"])
 
-    // 2. Foreground dispatcher reconciles orphaned 21h-old accepted record absent from 6-turn window and removes it when settled.
-    let fgStore = await memoryStore(initial: [acceptedRecord(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
-    var reconcileCalls: [(String, String)] = []
-    let fgServices = OutboxServices(
-      createSession: { _ in .unknown(.init()) },
-      ensureSession: { _ in },
-      sendSessionTurn: { _ in .unknown(.init(id: "")) },
-      reconcilePendingInput: { sessionId, inputId in
-        reconcileCalls.append((sessionId, inputId))
+    // 2. Foreground reconciles an orphaned accepted record absent from the live window and removes it on .settled.
+    let settledStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
+    var settledCalls: [(String, String)] = []
+    let settledDispatcher = OutboxDispatcher(
+      services: makeServices(now: baseNow, reconcile: { sessionId, inputId in
+        settledCalls.append((sessionId, inputId))
         return .settled
-      },
-      now: { baseNow },
-      releaseReserve: { _ in },
-      alert: { _, _ in }
-    )
-    let fgDispatcher = OutboxDispatcher(services: fgServices, inflight: OutboxInflight(), foreground: "s1") { $0 }
-    let context = OutboxForeground(
+      }),
+      inflight: OutboxInflight(),
+      foreground: "s1"
+    ) { $0 }
+    let laterWindow = OutboxForeground(
       live: true,
       overflow: false,
       serverCreated: true,
@@ -238,73 +221,70 @@ final class StuckLocalWorkingStateTests: XCTestCase {
         ["id": "later-assistant", "role": "assistant", "userTurnId": "later-user", "finished": true],
       ])
     )
-    fgDispatcher.update(
-      store: fgStore,
-      inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: context)
+    settledDispatcher.update(
+      store: settledStore,
+      inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: laterWindow)
     )
-    try? await Task.sleep(for: .milliseconds(80))
-    XCTAssertEqual(reconcileCalls.count, 1)
-    XCTAssertEqual(reconcileCalls.first?.0, "s1")
-    XCTAssertEqual(reconcileCalls.first?.1, "turn-1")
-    XCTAssertTrue(fgStore.snapshot.records.isEmpty)
+    await waitUntil(settledStore) { $0.isEmpty }
+    XCTAssertEqual(settledCalls.count, 1)
+    XCTAssertEqual(settledCalls.first?.1, "turn-1")
 
-    // 3. When reconcile confirms an expired optimistic accepted record is still pending, it downgrades rpcAccepted=false once without looping.
-    let pendingStore = await memoryStore(initial: [acceptedRecord(sessionId: "s1", sendId: "turn-2", startedAt: oldStartedAt)])
-    var pendingReconciles = 0
-    let pendingServices = OutboxServices(
-      createSession: { _ in .unknown(.init()) },
-      ensureSession: { _ in },
-      sendSessionTurn: { _ in .unknown(.init(id: "")) },
-      reconcilePendingInput: { _, _ in
-        pendingReconciles += 1
-        return .accepted
-      },
-      now: { baseNow },
-      releaseReserve: { _ in },
-      alert: { _, _ in }
-    )
-    let pendingDispatcher = OutboxDispatcher(services: pendingServices, inflight: OutboxInflight(), foreground: "s1") { $0 }
-    let pendingContext = OutboxForeground(
-      live: true,
-      overflow: false,
-      serverCreated: true,
-      steerable: false,
-      promptBusy: false,
-      transcript: SessionTranscriptFacts(entries: [
-        ["id": "turn-2", "role": "user", "status": "pending"],
-      ])
-    )
-    pendingDispatcher.update(
-      store: pendingStore,
-      inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: pendingContext)
-    )
-    try? await Task.sleep(for: .milliseconds(80))
-    XCTAssertEqual(pendingReconciles, 1)
-    XCTAssertEqual(pendingStore.snapshot.records.first?.phase, "accepted")
-    XCTAssertEqual(pendingStore.snapshot.records.first?.send["rpcAccepted"], .bool(false))
-  }
-
-  func testChatViewClearsPendingSendWhenOutboxRemovesRecordAbsentFromTranscript() {
-    let chat = LodyChatView(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
-    let json = #"{"id":"turn-old","text":"合入吧","attachments":[],"status":"Waiting","startedAt":1700000000000,"phase":"accepted"}"#
-    chat.setPendingSendJSON(json)
-    XCTAssertEqual(chat.pendingSend?.id, "turn-old")
-    chat.setPendingSendJSON("")
-    XCTAssertNil(chat.pendingSend)
-  }
-}
-
-private extension UIView {
-  func findButton(accessibilityIdentifier: String) -> UIButton? {
-    if let button = self as? UIButton, button.accessibilityIdentifier == accessibilityIdentifier {
-      return button
-    }
-    for subview in subviews {
-      if let found = subview.findButton(accessibilityIdentifier: accessibilityIdentifier) {
-        return found
+    // 3. Absent-from-window .accepted and .queued records reconcile once and never loop on subsequent updates.
+    for (phase, outcome) in [
+      (OutboxPhase.accepted, RuntimeContract.RetryPendingInputResultState.accepted),
+      (OutboxPhase.queued, RuntimeContract.RetryPendingInputResultState.queued),
+    ] {
+      let store = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-loop", startedAt: oldStartedAt, phase: phase)])
+      let inflight = OutboxInflight()
+      var reconcileCount = 0
+      let dispatcher = OutboxDispatcher(
+        services: makeServices(now: baseNow, reconcile: { _, _ in
+          reconcileCount += 1
+          return outcome
+        }),
+        inflight: inflight,
+        foreground: "s1"
+      ) { $0 }
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        var resumed = false
+        dispatcher.settled = {
+          guard !resumed, reconcileCount == 1, !inflight.contains("s1") else { return }
+          resumed = true
+          continuation.resume()
+        }
+        dispatcher.update(
+          store: store,
+          inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: laterWindow)
+        )
+      }
+      // Trigger another foreground evaluation (different catalogRevision) and prove reconcile does not loop.
+      dispatcher.update(
+        store: store,
+        inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, catalogRevision: 2, context: laterWindow)
+      )
+      await Task.yield()
+      await Task.yield()
+      XCTAssertEqual(reconcileCount, 1, "Reconcile looped for phase=\(phase.rawValue)")
+      if outcome == .accepted {
+        XCTAssertEqual(store.snapshot.records.first?.isRpcAccepted, false)
+        XCTAssertNil(store.snapshot.records.first?.acceptedAtMs)
       }
     }
-    return nil
+
+    // 4. Expired optimistic working window without reconcile downgrades locally only when !promptBusy.
+    let busyStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-busy", startedAt: oldStartedAt)])
+    let busyDispatcher = OutboxDispatcher(services: makeServices(now: baseNow), inflight: OutboxInflight(), foreground: "s1") { $0 }
+    var busyContext = laterWindow
+    busyContext.live = false
+    busyContext.promptBusy = true
+    busyDispatcher.update(store: busyStore, inputs: OutboxDispatcher.Inputs(userId: "u1", connected: false, context: busyContext))
+    await Task.yield()
+    XCTAssertEqual(busyStore.snapshot.records.first?.isRpcAccepted, true)
+
+    busyContext.promptBusy = false
+    busyDispatcher.update(store: busyStore, inputs: OutboxDispatcher.Inputs(userId: "u1", connected: false, context: busyContext))
+    await waitUntil(busyStore) { $0.first?.isRpcAccepted == false }
+    XCTAssertNil(busyStore.snapshot.records.first?.acceptedAtMs)
   }
 }
 

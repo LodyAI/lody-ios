@@ -283,8 +283,7 @@ enum SessionCatalogPreview {
   }
   private static func pendingSessions() -> [OutboxValue] {
     guard let base else { return [] }
-    let existing = Dictionary(uniqueKeysWithValues: base.catalog.sessions.map { ($0.id, "") })
-    return OutboxSession.shared.pendingSessions(user: base.userId, workspace: base.workspaceId, excluding: existing)
+    return OutboxSession.shared.pendingSessions(user: base.userId, workspace: base.workspaceId, excluding: Set(base.catalog.sessions.map(\.id)))
   }
   private(set) static var catalogJSON = ""
   private static var sessions: [Any] = []

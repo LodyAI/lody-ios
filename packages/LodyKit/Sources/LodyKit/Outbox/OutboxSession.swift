@@ -106,14 +106,12 @@ final class OutboxSession {
 
   func catalogChanged(
     _ snapshot: CatalogSnapshot,
-    latestUserMessages: [String: String],
-    settledUserMessages: [String: Set<String>] = [:]
+    sessionWatermarks: [String: CatalogSessionWatermarks]
   ) {
     scope = (snapshot.userId, snapshot.workspaceId)
     inputs.userId = snapshot.userId
     inputs.connected = snapshot.connected && !snapshot.loading
-    inputs.latestUserMessages = latestUserMessages
-    inputs.settledUserMessages = settledUserMessages
+    inputs.sessionWatermarks = sessionWatermarks
     inputs.catalogRevision = snapshot.catalogRevision
     dispatcher.update(store: store(user: scope.user, workspace: scope.workspace), inputs: inputs)
   }
@@ -128,7 +126,7 @@ final class OutboxSession {
     if inputs.foregroundSessionId == id { setForeground("") }
   }
 
-  func serverCreated(_ sessionId: String) -> Bool { inputs.latestUserMessages[sessionId] != nil }
+  func serverCreated(_ sessionId: String) -> Bool { inputs.sessionWatermarks[sessionId] != nil }
 
   func outboxStore(user: String, workspace: String) -> OutboxStore? { store(user: user, workspace: workspace) }
 
@@ -138,9 +136,9 @@ final class OutboxSession {
     return await store.existingRecord(sessionId: sessionId, sendId: sendId)
   }
 
-  func pendingSessions(user: String, workspace: String, excluding server: [String: String]) -> [OutboxValue] {
+  func pendingSessions(user: String, workspace: String, excluding serverIds: Set<String>) -> [OutboxValue] {
     guard let store = store(user: user, workspace: workspace) else { return [] }
-    return store.snapshot.records.filter { server[$0.sessionId] == nil }.map { .object($0.session) }
+    return store.snapshot.records.filter { !serverIds.contains($0.sessionId) }.map { .object($0.session) }
   }
 
   func allowsDeletion(_ payload: String) -> Bool {

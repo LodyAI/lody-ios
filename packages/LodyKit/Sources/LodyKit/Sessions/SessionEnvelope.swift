@@ -272,6 +272,12 @@ struct SessionItemTarget: Equatable, Sendable {
 }
 
 struct SessionTranscriptFacts: Equatable, Sendable {
+  /// User-turn statuses that hand ownership cleanly from the local Outbox to the live transcript
+  /// (superset of `cloud-runtime` `SETTLED_USER_TURN_STATUSES`, adding `"seen"` and `"processing"`).
+  static let settledUserStatuses: Set<String> = [
+    "seen", "processing", "handled", "failed", "canceled", "completed", "done", "delivery_unknown",
+  ]
+
   static let recoverable: Set<String> = [
     "acp_provider_overloaded", "acp_upstream_api_error", "acp_internal_error", "acp_unknown_error",
     "agent_disconnected", "agent_no_output", "acp_not_ready",
@@ -327,7 +333,7 @@ struct SessionTranscriptFacts: Equatable, Sendable {
         if let status = entry["status"] as? String {
           if status == "queued" {
             queued.insert(id)
-          } else if ["seen", "processing", "handled", "failed", "canceled", "completed", "done", "delivery_unknown"].contains(status) {
+          } else if Self.settledUserStatuses.contains(status) {
             settled.insert(id)
           }
         }

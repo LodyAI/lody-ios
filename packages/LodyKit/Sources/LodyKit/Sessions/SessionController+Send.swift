@@ -105,7 +105,7 @@ extension SessionController {
       else if body["forget"] as? Bool == true { self?.confirmForgetPendingInput(body["id"] as? String) }
       else if let id = body["id"] as? String {
         guard let self else { return }
-        if let record = self.sender?.record, record.sendId == id, record.phase == "failed", record.creation != nil {
+        if let record = self.sender?.record, record.sendId == id, record.typedPhase == .failed, record.creation != nil {
           self.presentFailedCreationActions(record)
         } else {
           self.sender?.retry(id)
@@ -288,7 +288,7 @@ extension SessionController {
   }
 
   private func presentPendingActions(_ selectedId: String?) {
-    guard let record = sender?.record, record.sendId == selectedId, ["unknown", "uploaded"].contains(record.phase) else { return }
+    guard let record = sender?.record, record.sendId == selectedId, record.typedPhase?.isUncertain == true else { return }
     let workspace = source.state.workspaceId, user = source.state.userId, inputId = record.sendId
     let alert = UIAlertController(title: String(localized: "send.recover.title", bundle: .lody),
       message: String(localized: "send.recover.message", bundle: .lody), preferredStyle: .alert)
@@ -451,13 +451,10 @@ extension SessionController {
     chat.composer.showSwitchWarning(switching)
     let steerable = composerModel.steerable
     let behavior = queuedMessageBehavior
-    var settledUserIds: Set<String> = []
-    if let handled = session.lastHandledUserMsgId, !handled.isEmpty { settledUserIds.insert(handled) }
-    if let failed = session.lastFailedUserMsgId, !failed.isEmpty { settledUserIds.insert(failed) }
     let context = OutboxForeground(
       live: feed.sendReady, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,
       promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior,
-      settledUserIds: settledUserIds, transcript: feed.transcript
+      watermarks: session.outboxWatermarks, transcript: feed.transcript
     )
     let inputs = SessionSender.Inputs(
       userId: state.userId, connected: state.connected && !state.loading, session: session, context: context

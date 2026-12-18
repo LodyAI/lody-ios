@@ -196,31 +196,12 @@ final class OutboxDispatcher {
     var userId = ""
     var connected = false
     var foregroundSessionId = ""
-    var latestUserMessages: [String: String] = [:]
-    var settledUserMessages: [String: Set<String>] = [:]
+    var sessionWatermarks: [String: CatalogSessionWatermarks] = [:]
     var catalogRevision = 0
     var context = OutboxForeground()
   }
 
   private typealias Plan = (queue: Bool, guide: Bool)
-
-  private enum Phase: String {
-    case waiting, creating, sending, accepted, uploaded, queued, unknown, failed
-
-    var isOccupying: Bool {
-      switch self {
-      case .creating, .sending, .unknown, .uploaded: return true
-      case .waiting, .accepted, .queued, .failed: return false
-      }
-    }
-
-    var isSettled: Bool {
-      switch self {
-      case .accepted, .queued, .failed: return true
-      case .waiting, .creating, .sending, .unknown, .uploaded: return false
-      }
-    }
-  }
 
   private struct Trigger: Equatable {
     let store: ObjectIdentifier?
@@ -230,9 +211,8 @@ final class OutboxDispatcher {
     let foregroundSessionId: String
     let catalogRevision: Int
     let context: OutboxForeground
-    /// Only compared when `catalogRevision == 0` (e.g. unit tests); live catalogs version `latestUserMessages` by `catalogRevision`.
-    let latestUserMessages: [String: String]?
-    let settledUserMessages: [String: Set<String>]?
+    /// Only compared when `catalogRevision == 0` (e.g. unit tests); live catalogs version `sessionWatermarks` by `catalogRevision`.
+    let sessionWatermarks: [String: CatalogSessionWatermarks]?
 
     init(store: ObjectIdentifier?, revision: Int, inputs: Inputs) {
       self.store = store
@@ -242,8 +222,7 @@ final class OutboxDispatcher {
       self.foregroundSessionId = inputs.foregroundSessionId
       self.catalogRevision = inputs.catalogRevision
       self.context = inputs.context
-      self.latestUserMessages = inputs.catalogRevision == 0 ? inputs.latestUserMessages : nil
-      self.settledUserMessages = inputs.catalogRevision == 0 ? inputs.settledUserMessages : nil
+      self.sessionWatermarks = inputs.catalogRevision == 0 ? inputs.sessionWatermarks : nil
     }
   }
 
@@ -353,11 +332,6 @@ final class OutboxDispatcher {
     schedule()
   }
 
-  func wake() {
-    trigger = nil
-    schedule()
-  }
-
   private func clearHandedOffWake() {
     handedOffWakeTask?.cancel()
     handedOffWakeTask = nil
@@ -378,6 +352,7 @@ final class OutboxDispatcher {
       self.handedOffWakeKey = ""
       self.trigger = nil
       self.schedule()
+      self.settled?()
     }
   }
 
@@ -412,21 +387,21 @@ final class OutboxDispatcher {
     }
     guard !inputs.userId.isEmpty else { return }
     var slots = records.filter {
-      $0.sessionId != inputs.foregroundSessionId && Phase(rawValue: $0.phase)?.isOccupying == true
+      $0.sessionId != inputs.foregroundSessionId && $0.typedPhase?.isOccupying == true
     }.count
     for record in records { consider(record, store: store, slots: &slots) }
   }
 
   private func consider(_ record: OutboxRecord, store: OutboxStore, slots: inout Int) {
     let id = record.sessionId
-    guard let phase = Phase(rawValue: record.phase) else { return }
+    guard let phase = record.typedPhase else { return }
     if record.creation == nil { creationRetries.clear(id) }
     else { sendSyncRetries.clear(id) }
 
-    let settledIds = inputs.settledUserMessages[id] ?? []
+    let watermarks = inputs.sessionWatermarks[id]
     if record.creation == nil,
-       [.accepted, .queued, .uploaded, .unknown].contains(phase),
-       settledIds.contains(record.sendId) {
+       (phase.isHandedOff || phase.isUncertain),
+       watermarks?.isSettled(record.sendId) == true {
       reconcileRetries.clear(id)
       sendSyncRetries.clear(id)
       reconciledHandedOff.removeValue(forKey: id)
@@ -451,8 +426,7 @@ final class OutboxDispatcher {
     }
     released[id] = nil
 
-    let latest = inputs.latestUserMessages[id]
-    if (phase == .unknown || phase == .uploaded), latest == record.sendId {
+    if phase.isUncertain, watermarks?.matchesLatest(record.sendId) == true {
       reconcileRetries.clear(id)
       sendSyncRetries.clear(id)
       let removal = store.remove(id)
@@ -463,9 +437,9 @@ final class OutboxDispatcher {
       }
       return
     }
-    if record.creation != nil, latest != nil, phase == .unknown {
+    if record.creation != nil, watermarks != nil, phase == .unknown {
       creationRetries.clear(id)
-      store.put(record.with(phase: "waiting", dropCreation: true))
+      store.put(record.with(phase: .waiting, dropCreation: true))
       return
     }
     if id == inputs.foregroundSessionId {
@@ -482,7 +456,7 @@ final class OutboxDispatcher {
       sendSyncRetries.clear(id)
       guard record.creation == nil, !inflight.contains(id),
             inputs.connected, services.reconcilePendingInput != nil,
-            phase == .unknown || record.send["guide"]?.truthy != true,
+            phase == .unknown || !record.isGuide,
             reconcileRetries.canAttempt(record) else { return }
       startReconcile(record, store: store)
     case .waiting:
@@ -498,7 +472,7 @@ final class OutboxDispatcher {
 
   private func considerForeground(_ record: OutboxRecord, store: OutboxStore) {
     let id = record.sessionId, context = inputs.context
-    guard let phase = Phase(rawValue: record.phase) else { return }
+    guard let phase = record.typedPhase else { return }
     if record.creation == nil { creationRetries.clear(id) }
     else { sendSyncRetries.clear(id) }
     guard !inflight.contains(id) else { return }
@@ -507,7 +481,7 @@ final class OutboxDispatcher {
        context.transcript.replied.contains(record.sendId)
        || context.transcript.settled.contains(record.sendId)
        || context.transcript.answered.contains(record.sendId)
-       || context.settledUserIds.contains(record.sendId)
+       || context.watermarks.isSettled(record.sendId)
        || (phase == .queued && context.transcript.queued.contains(record.sendId)) {
       reconcileRetries.clear(id)
       sendSyncRetries.clear(id)
@@ -519,13 +493,13 @@ final class OutboxDispatcher {
     if record.creation != nil, context.serverCreated, phase == .unknown {
       creationRetries.clear(id)
       clearHandedOffWake()
-      store.put(record.with(phase: "waiting", dropCreation: true))
+      store.put(record.with(phase: .waiting, dropCreation: true))
       return
     }
 
     let waitingLanded = phase == .waiting && record.creation == nil && context.transcript.entryIds.contains(record.sendId)
     let uncertain = record.creation == nil
-      && (phase == .unknown || (phase == .uploaded && record.send["guide"]?.truthy != true) || waitingLanded)
+      && (phase == .unknown || (phase == .uploaded && !record.isGuide) || waitingLanded)
     if uncertain {
       clearHandedOffWake()
       sendSyncRetries.clear(id)
@@ -536,21 +510,13 @@ final class OutboxDispatcher {
       return
     }
 
-    if record.creation == nil, phase == .accepted || phase == .queued {
+    if record.creation == nil, phase.isHandedOff {
       sendSyncRetries.clear(id)
       let nowMs = services.now()
-      let anchor = SessionSender.optimisticWorkingAnchor(record)
-      let optimisticAccepted = phase == .accepted && record.send["rpcAccepted"] != .bool(false)
-      let optimisticExpired: Bool
-      if optimisticAccepted && !context.promptBusy {
-        if let anchor {
-          optimisticExpired = nowMs - anchor >= ChatPendingSend.optimisticWorkingWindowMs
-        } else {
-          optimisticExpired = true
-        }
-      } else {
-        optimisticExpired = false
-      }
+      let anchor = record.optimisticWorkingAnchorMs
+      let optimisticAccepted = phase == .accepted && record.isRpcAccepted
+      let optimisticWorking = record.isOptimisticallyWorking(now: nowMs)
+      let optimisticExpired = optimisticAccepted && !context.promptBusy && !optimisticWorking
       let absentFromWindow = context.live && !context.overflow
         && !context.transcript.entryIds.contains(record.sendId)
         && !context.transcript.queued.contains(record.sendId)
@@ -571,16 +537,13 @@ final class OutboxDispatcher {
         if canStartReconcile, reconcileRetries.canAttempt(record) {
           startReconcile(record, store: store)
         } else if optimisticExpired && (!canStartReconcile || reconcileRetries.isExhausted(record)) {
-          var downgraded = record
-          downgraded.send["rpcAccepted"] = .bool(false)
-          downgraded.send["acceptedAt"] = nil
-          store.put(downgraded)
+          store.put(record.downgradingOptimisticWork())
         }
         return
       }
       var nextDeadline: Double?
-      if optimisticAccepted && !context.promptBusy, let anchor {
-        nextDeadline = anchor + ChatPendingSend.optimisticWorkingWindowMs
+      if optimisticWorking, let deadline = record.optimisticWorkingDeadlineMs() {
+        nextDeadline = deadline
       }
       if canReconcileAbsent, let anchor {
         let absenceDeadline = anchor + Self.handedOffAbsenceGraceMs
@@ -656,13 +619,10 @@ final class OutboxDispatcher {
       } else if self.reconcileRetries.isExhausted(record),
                 let current = store.snapshot.records.first(where: { $0.sessionId == id }),
                 current.sendId == sendId {
-        if current.phase == "waiting" {
-          store.put(current.with(phase: "unknown"))
-        } else if current.phase == "accepted", current.send["rpcAccepted"] != .bool(false) {
-          var downgraded = current
-          downgraded.send["rpcAccepted"] = .bool(false)
-          downgraded.send["acceptedAt"] = nil
-          store.put(downgraded)
+        if current.typedPhase == .waiting {
+          store.put(current.with(phase: .unknown))
+        } else if current.typedPhase == .accepted, current.isRpcAccepted {
+          store.put(current.downgradingOptimisticWork())
         }
       }
       if self.foreground != nil {
@@ -682,7 +642,7 @@ final class OutboxDispatcher {
     let stillMatches = { () -> OutboxRecord? in
       guard let current = store.snapshot.records.first(where: { $0.sessionId == id }),
             current.sendId == sendId, current.creation == nil,
-            ["unknown", "uploaded", "waiting", "accepted", "queued"].contains(current.phase) else { return nil }
+            current.typedPhase?.isReconcilable == true else { return nil }
       return current
     }
     guard stillMatches() != nil else { return true }
@@ -699,27 +659,23 @@ final class OutboxDispatcher {
         if foreground == nil { services.releaseReserve(id) }
         return true
       case .accepted:
-        if current.phase == "accepted" || current.phase == "queued" {
+        if current.typedPhase?.isHandedOff == true {
           reconciledHandedOff[id] = sendId
         }
-        var next = current.with(phase: "accepted")
-        next.send["reason"] = nil
-        next.send["rpcAccepted"] = .bool(false)
-        next.send["acceptedAt"] = nil
-        _ = await store.put(next).result
+        _ = await store.put(current.accepting(rpcAccepted: false)).result
         return true
       case .queued:
-        var next = current.with(phase: "queued")
-        next.send["reason"] = nil
-        next.send["queue"] = .bool(true)
-        _ = await store.put(next).result
+        if current.typedPhase?.isHandedOff == true {
+          reconciledHandedOff[id] = sendId
+        }
+        _ = await store.put(current.markingQueued()).result
         return true
       case .notSaved:
-        let next = current.with(phase: "failed", reason: "not_saved")
+        let next = current.with(phase: .failed, reason: "not_saved")
         _ = await store.put(next).result
         return true
       case .terminal:
-        var next = current.with(phase: "failed", reason: "input_already_terminal")
+        var next = current.with(phase: .failed, reason: "input_already_terminal")
         next.send["id"] = .string(UUID().uuidString.lowercased())
         _ = await store.put(next).result
         return true
@@ -873,30 +829,24 @@ final class OutboxDispatcher {
       sendSyncRetries.clear(id)
       await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.notSent"))
       return
-    case .accepted: next = record.with(phase: "accepted")
-    case .uploaded: next = record.with(phase: "uploaded")
+    case .accepted(let receipt):
+      next = record.accepting(rpcAccepted: receipt.rpcAccepted != false, now: services.now())
+    case .uploaded:
+      next = record.with(phase: .uploaded)
+      next.send["rpcAccepted"] = nil
+      next.send["acceptedAt"] = nil
     case .queued:
-      next = record.with(phase: "queued")
-      next.send["queue"] = .bool(true)
-    case .unknown: next = record.with(phase: "unknown")
-    }
-    sendSyncRetries.clear(id)
-    reconciledHandedOff.removeValue(forKey: id)
-    if case .accepted(let receipt) = result {
-      if receipt.rpcAccepted == false {
-        next.send["rpcAccepted"] = .bool(false)
-        next.send["acceptedAt"] = nil
-      } else {
-        next.send["rpcAccepted"] = nil
-        next.send["acceptedAt"] = .number(services.now())
-      }
-    } else {
+      next = record.markingQueued()
+    case .unknown:
+      next = record.with(phase: .unknown)
       next.send["rpcAccepted"] = nil
       next.send["acceptedAt"] = nil
     }
+    sendSyncRetries.clear(id)
+    reconciledHandedOff.removeValue(forKey: id)
     if let plan { next.send["guide"] = .bool(plan.guide) }
     if case .failure = await store.put(next).result {
-      _ = await store.put(record.with(phase: "unknown")).result
+      _ = await store.put(record.with(phase: .unknown)).result
     }
   }
 
@@ -914,10 +864,7 @@ final class OutboxDispatcher {
       tracker.clear(id)
       return true
     }
-    var waiting = record.with(phase: "waiting")
-    waiting.send["reason"] = nil
-    waiting.send["rpcAccepted"] = nil
-    waiting.send["acceptedAt"] = nil
+    let waiting = record.resettingToWaiting()
     if foreground == nil && inputs.foregroundSessionId == id {
       tracker.clear(id)
       try await store.put(waiting).value

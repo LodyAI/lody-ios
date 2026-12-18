@@ -1470,6 +1470,29 @@ function mergeConfirmedRemote(state: SessionState, remote: LoroDoc) {
   }
 }
 
+/**
+ * Terminal user-turn statuses treated as already settled during pending-input recovery.
+ * Native transcript handoff (`SessionTranscriptFacts.settledUserStatuses`) additionally
+ * includes `'seen'` and `'processing'` once the live stream has acknowledged execution.
+ */
+const SETTLED_USER_TURN_STATUSES = new Set([
+  'handled',
+  'failed',
+  'canceled',
+  'completed',
+  'done',
+  'delivery_unknown',
+]);
+
+function isAssistantReplyForTurn(
+  targetUserTurnId: string | undefined,
+  precedingUserId: string,
+  inputId: string,
+): boolean {
+  if (targetUserTurnId) return targetUserTurnId === inputId;
+  return precedingUserId === inputId;
+}
+
 async function recoverRoostInput(
   state: SessionState,
   inputId: string,
@@ -1509,14 +1532,6 @@ async function recoverRoostInput(
       check();
     }
   };
-  const settledStatuses = [
-    'handled',
-    'failed',
-    'canceled',
-    'completed',
-    'done',
-    'delivery_unknown',
-  ];
   const classifyLookup = async (
     lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
     current: PendingInputRecoveryTarget,
@@ -1538,11 +1553,9 @@ async function recoverRoostInput(
       } else if (item.role === 'assistant') {
         if (typeof item.id === 'string' && item.id) lastAssistantId = item.id;
         const targetUserTurnId =
-          typeof item.userTurnId === 'string' ? item.userTurnId : '';
-        const matchesReply = targetUserTurnId
-          ? targetUserTurnId === inputId
-          : precedingUserId === inputId;
-        if (matchesReply) hasAssistantReply = true;
+          typeof item.userTurnId === 'string' ? item.userTurnId : undefined;
+        if (isAssistantReplyForTurn(targetUserTurnId, precedingUserId, inputId))
+          hasAssistantReply = true;
       }
     }
     let hasAssistantAfterTurn = false;
@@ -1553,7 +1566,7 @@ async function recoverRoostInput(
       if (order !== null && order > 0) hasAssistantAfterTurn = true;
     }
     if (
-      settledStatuses.includes(turn.status) ||
+      SETTLED_USER_TURN_STATUSES.has(turn.status) ||
       hasAssistantReply ||
       hasAssistantAfterTurn
     ) {
@@ -1698,12 +1711,15 @@ async function recoverLoroInput(
           if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
         } else if (role === 'assistant') {
           if (entryIndex >= 0 && i > entryIndex) hasAssistantAfterEntry = true;
-          if (!hasAssistantReply) {
-            const targetUserTurnId = readString(readField(raw, 'userTurnId'));
-            const matchesReply = targetUserTurnId
-              ? targetUserTurnId === inputId
-              : precedingUserId === inputId;
-            if (matchesReply) hasAssistantReply = true;
+          if (
+            !hasAssistantReply &&
+            isAssistantReplyForTurn(
+              readString(readField(raw, 'userTurnId')),
+              precedingUserId,
+              inputId,
+            )
+          ) {
+            hasAssistantReply = true;
           }
         }
       }
@@ -1739,14 +1755,7 @@ async function recoverLoroInput(
         throw new Error('input_owner_changed');
       mergeConfirmedRemote(state, remote);
       if (
-        [
-          'handled',
-          'failed',
-          'canceled',
-          'completed',
-          'done',
-          'delivery_unknown',
-        ].includes(entry!.status) ||
+        SETTLED_USER_TURN_STATUSES.has(entry!.status) ||
         hasAssistantReply ||
         hasAssistantAfterEntry
       ) {

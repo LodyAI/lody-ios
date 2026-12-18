@@ -18,7 +18,6 @@ final class SessionSender {
   private let dispatcher: OutboxDispatcher
   private let inflight: OutboxInflight
   private let now: @MainActor () -> Double
-  private let sleep: @MainActor (Int) async throws -> Void
   private(set) var inputs = Inputs()
   private var observers: [NSObjectProtocol] = []
   private var clearToken = 0
@@ -27,21 +26,17 @@ final class SessionSender {
   private var previous: OutboxRecord?
   private var progress: [String: OutboxValue] = [:]
   private var progressKey = ""
-  private var optimisticExpiryTask: Task<Void, Never>?
-  private var optimisticExpiryKey = ""
 
   init(
     sessionId: String,
     store: OutboxStore?,
     services: OutboxServices,
-    inflight: OutboxInflight,
-    now: @MainActor @escaping () -> Double = { Date().timeIntervalSince1970 * 1000 }
+    inflight: OutboxInflight
   ) {
     self.sessionId = sessionId
     self.store = store
     self.inflight = inflight
-    self.now = now
-    self.sleep = services.sleep
+    self.now = services.now
     dispatcher = OutboxDispatcher(services: services, inflight: inflight, foreground: sessionId) { String(localized: String.LocalizationValue($0), bundle: .lody) }
     previous = record
     dispatcher.settled = { [weak self] in self?.changed?() }
@@ -54,11 +49,9 @@ final class SessionSender {
         MainActor.assumeIsolated { self?.received(event) }
       },
     ]
-    scheduleOptimisticExpiry(for: previous)
   }
 
   isolated deinit {
-    optimisticExpiryTask?.cancel()
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
     dispatcher.update(store: nil, inputs: .init())
   }
@@ -69,29 +62,12 @@ final class SessionSender {
 
   var sending: Bool {
     guard let record else { return false }
-    let guideUploaded = record.send["guide"]?.truthy == true && record.phase == "uploaded"
-    return !["failed", "accepted", "queued"].contains(record.phase) && !guideUploaded
-  }
-
-  static func optimisticWorkingAnchor(_ record: OutboxRecord) -> Double? {
-    if case .number(let acceptedAt)? = record.send["acceptedAt"], acceptedAt.isFinite {
-      return acceptedAt
-    }
-    if case .number(let startedAt)? = record.send["startedAt"], startedAt.isFinite {
-      return startedAt
-    }
-    return nil
-  }
-
-  static func isOptimisticallyWorking(_ record: OutboxRecord, now: Double) -> Bool {
-    guard record.creation == nil, record.phase == "accepted", record.send["rpcAccepted"] != .bool(false),
-          let anchor = optimisticWorkingAnchor(record), now.isFinite else { return false }
-    return now - anchor < ChatPendingSend.optimisticWorkingWindowMs
+    return record.typedPhase != .failed && !record.isHandedOff
   }
 
   var awaitingReply: Bool {
     guard let record else { return false }
-    return Self.isOptimisticallyWorking(record, now: now())
+    return record.isOptimisticallyWorking(now: now())
   }
 
   var canSend: Bool {
@@ -101,16 +77,17 @@ final class SessionSender {
 
   var pendingSendJSON: String {
     guard let record else { return "" }
-    let phase = record.phase, live = inputs.context.live
+    let phase = record.typedPhase, live = inputs.context.live
     var send = record.send
-    if phase == "sending" { send["uploadProgress"] = .object(progress) }
-    if phase == "accepted", send["rpcAccepted"] != .bool(false), !Self.isOptimisticallyWorking(record, now: now()) {
+    if phase == .sending { send["uploadProgress"] = .object(progress) }
+    if phase == .accepted, record.isRpcAccepted, !record.isOptimisticallyWorking(now: now()) {
       send["rpcAccepted"] = .bool(false)
+      send["acceptedAt"] = nil
     }
-    let queued = phase == "queued" || !["accepted", "uploaded", "failed"].contains(phase)
+    let queued = phase == .queued || (phase != .accepted && phase != .uploaded && phase != .failed)
     send["queue"] = .bool(record.send["queue"] == .bool(true) && queued)
     let status: String
-    if phase == "failed", record.creation != nil,
+    if phase == .failed, record.creation != nil,
        let reason = record.send["reason"]?.string, !reason.isEmpty {
       status = String.localizedStringWithFormat(
         String(localized: "send.status.creationFailedEdit", bundle: .lody), reason)
@@ -118,8 +95,8 @@ final class SessionSender {
       status = String(localized: String.LocalizationValue(OutboxForeground.statusKey(record.send, live: live)), bundle: .lody)
     }
     send["status"] = .string(status)
-    send["reconnect"] = .bool(phase == "waiting" && !live)
-    send["failed"] = .bool(phase == "failed")
+    send["reconnect"] = .bool(phase == .waiting && !live)
+    send["failed"] = .bool(phase == .failed)
     send["reconciling"] = .bool(inflight.isReconciling(sessionId))
     return Self.encode(.object(send))
   }
@@ -164,10 +141,18 @@ final class SessionSender {
     }
   }
 
-  func discardPending(_ inputId: String) async throws {
+  private func mutateUncertain(_ inputId: String, transform: (OutboxRecord) -> OutboxRecord?) async throws {
     guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
-    try await store.remove(sessionId).value
+    guard record.typedPhase?.isUncertain == true, !dispatching else { throw OutboxError.scopeExpired }
+    if let next = transform(record) {
+      try await store.put(next).value
+    } else {
+      try await store.remove(sessionId).value
+    }
+  }
+
+  func discardPending(_ inputId: String) async throws {
+    try await mutateUncertain(inputId) { _ in nil }
   }
 
   func discardMatching(_ inputId: String) {
@@ -176,51 +161,35 @@ final class SessionSender {
   }
 
   func confirmPending(_ inputId: String) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
     // Durable handoff is confirmed; unlock the composer without inferring an active running timer.
-    var next = record.with(phase: "accepted")
-    next.send["reason"] = nil
-    next.send["rpcAccepted"] = .bool(false)
-    try await store.put(next).value
+    try await mutateUncertain(inputId) { $0.accepting(rpcAccepted: false) }
   }
 
   func markQueued(_ inputId: String) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
-    var next = record.with(phase: "queued")
-    next.send["reason"] = nil
-    next.send["queue"] = .bool(true)
-    try await store.put(next).value
+    try await mutateUncertain(inputId) { $0.markingQueued() }
   }
 
   func markNotSaved(_ inputId: String) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
     // Authoritative server check proved the write never landed; unlock and keep payload retryable.
-    let next = record.with(phase: "failed", reason: "not_saved")
-    try await store.put(next).value
+    try await mutateUncertain(inputId) { $0.with(phase: .failed, reason: "not_saved") }
   }
 
   func markTerminal(_ inputId: String, replacementId: String = UUID().uuidString) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
     // Never replay a tombstoned input ID; mint a fresh UUID while preserving draft content.
-    var next = record.with(phase: "failed", reason: "input_already_terminal")
-    next.send["id"] = .string(replacementId)
-    try await store.put(next).value
+    try await mutateUncertain(inputId) {
+      var next = $0.with(phase: .failed, reason: "input_already_terminal")
+      next.send["id"] = .string(replacementId)
+      return next
+    }
   }
 
   func retry(_ id: String) {
-    guard let store, let record, record.sendId == id, record.phase == "failed", canSend else { return }
-    var next = record.with(phase: "waiting")
-    next.send["reason"] = nil
-    next.send["reasonCode"] = nil
-    store.put(next)
+    guard let store, let record, record.sendId == id, record.typedPhase == .failed, canSend else { return }
+    store.put(record.resettingToWaiting())
   }
 
   func discardFailedCreation(_ id: String) {
-    guard let store, let record, record.sendId == id, record.phase == "failed", record.creation != nil, !dispatching else { return }
+    guard let store, let record, record.sendId == id, record.typedPhase == .failed, record.creation != nil, !dispatching else { return }
     store.remove(sessionId)
   }
 
@@ -243,38 +212,11 @@ final class SessionSender {
       clear(previous)
     }
     if let record {
-      let guideUploaded = record.send["guide"]?.truthy == true && record.phase == "uploaded"
-      let uploaded = guideUploaded || (record.phase == "uploaded" && previous?.sendId == record.sendId && previous?.phase == "sending")
-      if ["accepted", "queued"].contains(record.phase) || uploaded { clear(record) }
+      let uploadedFromSending = record.typedPhase == .uploaded && previous?.sendId == record.sendId && previous?.typedPhase == .sending
+      if record.isHandedOff || uploadedFromSending { clear(record) }
     }
-    scheduleOptimisticExpiry(for: record)
     previous = record
     changed?()
-  }
-
-  private func scheduleOptimisticExpiry(for record: OutboxRecord?) {
-    let current = now()
-    guard let record, Self.isOptimisticallyWorking(record, now: current),
-          let anchor = Self.optimisticWorkingAnchor(record) else {
-      optimisticExpiryTask?.cancel()
-      optimisticExpiryTask = nil
-      optimisticExpiryKey = ""
-      return
-    }
-    let key = "\(record.sendId):\(anchor)"
-    if optimisticExpiryKey == key, optimisticExpiryTask != nil { return }
-    optimisticExpiryTask?.cancel()
-    optimisticExpiryKey = key
-    let remainingMs = max(1, Int(ceil(anchor + ChatPendingSend.optimisticWorkingWindowMs - current)))
-    let sleep = sleep
-    optimisticExpiryTask = Task { @MainActor [weak self] in
-      do { try await sleep(remainingMs) } catch { return }
-      guard let self, !Task.isCancelled, self.optimisticExpiryKey == key else { return }
-      self.optimisticExpiryTask = nil
-      self.optimisticExpiryKey = ""
-      self.dispatcher.wake()
-      self.changed?()
-    }
   }
 
   private func clear(_ record: OutboxRecord) {

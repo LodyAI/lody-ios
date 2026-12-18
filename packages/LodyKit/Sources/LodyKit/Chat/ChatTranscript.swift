@@ -1632,6 +1632,7 @@ extension ChatPendingSend {
   func rows(entries: [ChatEntry], now: Double = Date().timeIntervalSince1970 * 1000) -> [ChatRow] {
     let recoverable = ["unknown", "uploaded"].contains(phase ?? "") && guide != true
     let hasQueuedEntry = entries.contains { $0.id == id && $0.isQueued }
+    let acknowledged = isOptimisticallyWorking(now: now)
     guard queue != true || failed == true || recoverable else { return [] }
     guard recoverable || failed == true || !hasQueuedEntry else { return [] }
     var result: [ChatRow] = []
@@ -1684,7 +1685,7 @@ extension ChatPendingSend {
         result[0].authorTime = ChatAuthors.time(timestampDate.ISO8601Format())
         if phase == "queued" {
           result[0].readState = "queued"
-        } else if phase == "accepted" && rpcAccepted != false {
+        } else if acknowledged {
           result[0].readState = "seen"
         } else if phase == "accepted" {
           result[0].readState = "sent"
@@ -1706,7 +1707,6 @@ extension ChatPendingSend {
     let hasDelivery = entries.contains {
       $0.id == id && $0.delivery != nil
     }
-    let acknowledged = isOptimisticallyWorking(now: now)
     if !hasReply && !acknowledged && !hasDelivery {
       let delivery = status.isEmpty ? String(localized: "send.status.awaitingConnection", bundle: .lody) : status
       let label: String
