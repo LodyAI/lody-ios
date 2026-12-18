@@ -1201,6 +1201,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     hint.textColor = .placeholderText
     hint.isUserInteractionEnabled = false
     hint.isAccessibilityElement = false
+    hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     suggestionOverlay.isHidden = true
     suggestionOverlay.accessibilityIdentifier = "composer-prompt-suggestion"
     suggestionOverlay.applyButton = suggestionApplyButton
@@ -1273,6 +1274,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     modelButton.addTarget(self, action: #selector(presentComposerOptions), for: .touchUpInside)
     collapsedMark.accessibilityIdentifier = "session-model-collapsed"
     collapsedMark.addTarget(self, action: #selector(openFromCollapsedMark), for: .touchUpInside)
+    collapsedMark.setContentHuggingPriority(.required, for: .horizontal)
+    collapsedMark.setContentCompressionResistancePriority(.required, for: .horizontal)
     modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     filePicker.onPick = { [weak self] picked in self?.addAttachments(picked) }
     libraryPicker.onPick = { [weak self] picked in self?.addAttachments(picked) }
@@ -2589,6 +2592,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private func renderCollapsedMark() {
     guard let asset = composerOptions.agentAsset else {
       memo.collapsedMark.reset()
+      if collapsedMark.configuration != nil { collapsedMark.configuration = nil }
       return
     }
     let key = ComposerMemoState.CollapsedMarkKey(
