@@ -20,6 +20,15 @@ final class InboxChrome {
     }
   }
 
+  struct FilterMenuState: Equatable {
+    var showsMachines = false
+    var showsOwners = false
+    var selectedMachineCount = 0
+    var selectedOwnerCount = 0
+
+    var active: Bool { selectedMachineCount > 0 || selectedOwnerCount > 0 }
+  }
+
   var selectWorkspace: ((String) -> Void)?
   var createWorkspace: (() -> Void)? {
     didSet { workspace.createWorkspace = createWorkspace }
@@ -28,6 +37,15 @@ final class InboxChrome {
   var openDebug: (() -> Void)?
   var newSession: (() -> Void)?
   var searchChanged: ((String) -> Void)?
+  var openFilter: ((HomeFilterTab) -> Void)?
+  var clearFilters: (() -> Void)?
+  var selectScope: ((HomeScope) -> Void)?
+  var filterState = FilterMenuState() {
+    didSet {
+      guard filterState != oldValue else { return }
+      applyFilterButtonAppearance()
+    }
+  }
   /// Regular width: the Home destination this page is, and how to switch to another (`InboxPadBar`).
   var destination: HomeTab = .chats { didSet { padBar.destination = destination } }
   var selectDestination: ((HomeTab) -> Void)?
@@ -145,12 +163,13 @@ final class InboxChrome {
     }
     let left = [workspaceItem ?? UIBarButtonItem(customView: workspaceSlot)]
     let filter = filterItem ?? UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal.decrease"), menu: nil)
-    filter.tintColor = .label
     filter.accessibilityLabel = String(localized: "inbox.settings.section.view", bundle: .lody)
-    // Every size class shares the Chats view menu (grouping, scope, row details, archive).
+    // Every size class shares the Chats view menu (grouping, scope, filters, row details, archive).
     if filterItem == nil || pageMenu != nil || compactMenu != nil {
       filter.menu = pageMenu?() ?? compactMenu?() ?? viewMenu()
     }
+    filterItem = filter
+    applyFilterButtonAppearance()
     if selection != nil {
       if header.search != nil { header.search = nil }
     } else if header.search !== search {
@@ -360,25 +379,66 @@ final class InboxChrome {
         ) { _ in HomeGrouping.store(grouping) }
       })
     }
-    let scopes = UIDeferredMenuElement.uncached { completion in
+    let scopes = UIDeferredMenuElement.uncached { [weak self] completion in
       let current = HomeScope.stored
       completion([(HomeScope.mine, "person"), (.team, "person.2")].map { scope, symbol in
         UIAction(
           title: String(localized: String.LocalizationValue("home.scope." + scope.rawValue), bundle: .lody),
           image: UIImage(systemName: symbol), state: current == scope ? .on : .off
-        ) { _ in HomeScope.store(scope) }
+        ) { [weak self] _ in
+          if let selectScope = self?.selectScope {
+            selectScope(scope)
+          } else {
+            HomeScope.store(scope)
+          }
+        }
       })
     }
-    // UIKit caps a menu's height and gives no API to raise it, so the single-choice sections lay
-    // their options side by side (.medium) to keep every row on screen without scrolling.
+    let filters = UIDeferredMenuElement.uncached { [weak self] completion in
+      guard let self else { completion([]); return }
+      let state = self.filterState
+      var items: [UIMenuElement] = []
+      if state.showsMachines {
+        let title = state.selectedMachineCount == 0
+          ? String(localized: "home.filter.machines", bundle: .lody)
+          : String.localizedStringWithFormat(
+            String(localized: "home.filter.machinesCount", bundle: .lody),
+            state.selectedMachineCount
+          )
+        items.append(UIAction(
+          title: title,
+          image: UIImage(systemName: "desktopcomputer"),
+          state: state.selectedMachineCount > 0 ? .on : .off
+        ) { [weak self] _ in self?.openFilter?(.machines) })
+      }
+      if state.showsOwners {
+        let title = state.selectedOwnerCount == 0
+          ? String(localized: "home.filter.owners", bundle: .lody)
+          : String.localizedStringWithFormat(
+            String(localized: "home.filter.ownersCount", bundle: .lody),
+            state.selectedOwnerCount
+          )
+        items.append(UIAction(
+          title: title,
+          image: UIImage(systemName: "person.crop.circle"),
+          state: state.selectedOwnerCount > 0 ? .on : .off
+        ) { [weak self] _ in self?.openFilter?(.owners) })
+      }
+      completion(items)
+    }
+    // UIKit caps a menu's height and gives no API to raise it, so the single-choice and filter
+    // sections lay their options side by side (.medium) to keep every row on screen without scrolling.
     let scopeMenu = UIMenu(title: String(localized: "home.view.scope", bundle: .lody), options: [.displayInline, .singleSelection], children: [scopes])
     scopeMenu.preferredElementSize = .medium
     let groupingMenu = UIMenu(title: String(localized: "home.view.grouping", bundle: .lody), options: [.displayInline, .singleSelection], children: [groupings])
     groupingMenu.preferredElementSize = .medium
+    let filterMenu = UIMenu(title: String(localized: "home.filter.menuTitle", bundle: .lody), options: .displayInline, children: [filters])
+    filterMenu.preferredElementSize = .medium
     return UIMenu(
       children: [
         scopeMenu,
         groupingMenu,
+        filterMenu,
         UIMenu(title: String(localized: "home.view.details", bundle: .lody), options: .displayInline, children: toggles),
         Self.archiveToggle(),
         UIDeferredMenuElement.uncached { [weak self] completion in
@@ -387,6 +447,19 @@ final class InboxChrome {
         },
       ]
     )
+  }
+
+  private func applyFilterButtonAppearance() {
+    guard let filterItem else { return }
+    let showActive = pageMenu == nil && compactMenu == nil && filterState.active
+    if showActive {
+      filterItem.image = UIImage(systemName: "line.3.horizontal.decrease.circle.fill")?
+        .withTintColor(LodyUIColor.accentFg, renderingMode: .alwaysOriginal)
+      filterItem.tintColor = LodyUIColor.accentFg
+    } else {
+      filterItem.image = UIImage(systemName: "line.3.horizontal.decrease")
+      filterItem.tintColor = .label
+    }
   }
 
   /// Centre pill, as on the web mobile header: syncing / connecting, plus a brief "connected" flash on recovery.
