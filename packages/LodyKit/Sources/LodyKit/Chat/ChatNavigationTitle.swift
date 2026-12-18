@@ -313,6 +313,10 @@ enum ChatNavigationTitle {
       let color: UIColor
       let displayName: String
       switch machineState {
+      case "cloud":
+        symbol = "cloud"
+        color = secondaryColor
+        displayName = machine
       case "online":
         symbol = "checkmark.circle"
         color = secondaryColor

@@ -245,6 +245,8 @@ public struct Capability: Codable, Equatable, Sendable {
 }
 
 public struct CreationOptions: Codable, Equatable, Sendable {
+  /// Chat availability only. Hardware operations still require actual presence.
+  public var cloudMachineIds: [String]? = nil
   public var availability: String? = nil
   public var sessionId: String
   public var project: CreateProject?

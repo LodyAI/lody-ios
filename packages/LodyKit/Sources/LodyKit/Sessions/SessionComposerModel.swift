@@ -17,17 +17,13 @@ struct SessionComposerService {
   /// new-chat page's `creationOptions` with `agentConfigId`); the result arrives as changed options.
   var probe: @MainActor (_ workspaceId: String, _ projectId: String?, _ agentConfigId: String) async -> Void = { _, _, _ in }
   /// The agent config's configured name from the computer's synced configs, whether or not it is
-  /// online (creation options list only online agents).
+  /// online.
   var configName: @MainActor (_ machineId: String, _ agentConfigId: String) -> String? = { _, _ in nil }
 
   static let live = SessionComposerService(
     options: { workspaceId, projectId in
-      guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-      let result = try await runtime.creationOptions(.init(workspaceId: workspaceId, projectId: projectId))
-      guard let options = try? JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result)) else {
-        throw OutboxError.invalidRecord
-      }
-      return options
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
+      return try await runtime.chatOptions(workspace: workspaceId, projectId: projectId)
     },
     tier: { workspaceId, userId in
       guard let runtime = DataRuntime.current, runtime.workspace == workspaceId, runtime.userId == userId else { return nil }
@@ -130,6 +126,10 @@ final class SessionComposerModel {
   /// The active provider's request, shared by option refreshes and capability probes.
   private var lastRead: OptionsRead?
   private var latestOptions: CreationOptions?
+
+  func navigationStatus(machine: String, presence: String) -> String {
+    latestOptions?.cloudMachineIds?.contains(machine) == true ? "cloud" : presence
+  }
   /// The conversation's agent config was probed once for a missing capability (per load key).
   private var probed = false
   private(set) var probeTask: Task<Void, Never>?
@@ -181,7 +181,7 @@ final class SessionComposerModel {
   private var agentConfigId: String?
   /// Resolved agent config id (from session metadata, or matched from options for legacy sessions).
   private(set) var matchedAgentConfigId: String?
-  /// Agent configs online on the conversation's computer, from the creation options.
+  /// Agent configs usable on this computer, including those on a sleeping cloud machine.
   private var machineAgents: [CreationAgent] = []
   private var online: Set<String> = []
   /// Readable Roles; nil until listed, and then no Role is claimed either way.

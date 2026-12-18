@@ -31,6 +31,17 @@ final class CreateMachineOverviewTests: XCTestCase {
     XCTAssertEqual(noDisk.map(\.kind), [.cpu, .memory])
   }
 
+  func testSleepingCloudIsAvailableForChatWithoutLiveHardwareMetrics() throws {
+    let presence = SettingsMachinePresence(state: "live", onlineMachineIds: [],
+      machineResources: ["vm": RuntimeContract.MachineResources(cp: 100, cc: 4, mu: 20, mt: 80)])
+    let overview = try XCTUnwrap(CreateMachineOverview.make(machineId: "vm", machineName: "VM",
+      os: "linux", presence: presence, agentUsage: nil, activeAgentConfigId: nil, cloud: true))
+    XCTAssertEqual(overview.status, .online)
+    XCTAssertEqual(overview.symbol, "cloud")
+    XCTAssertTrue(overview.metrics.isEmpty)
+    XCTAssertEqual(presence.status(of: "vm"), "offline")
+  }
+
   func testOfflineMachineOmitsStaleResourcesButKeepsStatusAndUsedQuotas() {
     let presence = SettingsMachinePresence(
       state: "live",

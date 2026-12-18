@@ -194,6 +194,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private var workspaceGenesisHash: String?
   var owner = ""
   var generation = 0
+  var chatCloudMachines: ChatCloudMachines?
   var backgrounded = false
   private(set) var phase = "stopped"
   private var reason = ""
@@ -655,6 +656,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       )
     }
   }
+  func cloudChatOptionsChanged() {
+    emitStatus(["creationOptionsChanged": true])
+  }
+
   private func emitStatus(_ extra: [String: Any] = [:]) {
     let event = (status() as [String: Any]).merging(extra, uniquingKeysWith: { _, new in new })
     if sessionSnapshot?.generation != generation || ["starting", "background", "failed", "stopped"].contains(phase) {
