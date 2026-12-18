@@ -91,7 +91,7 @@ struct ScheduleService {
         let result = try await ScheduleService.runtime(workspaceId).workspaceCall(RuntimeContract.Calls.CreationOptions.self) { workspace, _ in
           RuntimeContract.CreationOptionsParams(workspaceId: workspace, includeOffline: true)
         }
-        return try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
+        return CreationOptions(result)
       },
       cachedList: { userId, workspaceId in
         guard !userId.isEmpty, !workspaceId.isEmpty else { return nil }
@@ -104,8 +104,10 @@ struct ScheduleService {
       persistList: { userId, workspaceId, result, generation in
         guard !userId.isEmpty, !workspaceId.isEmpty else { return }
         let key = cacheKey(userId: userId, workspaceId: workspaceId)
-        let raw = CreateJSON.encode(result)
-        LocalStore.queue.async { try? LocalStore.shared.write(key, raw, generation: generation) }
+        LocalStore.queue.async {
+          let raw = CreateJSON.encode(result)
+          try? LocalStore.shared.write(key, raw, generation: generation)
+        }
       }
     )
   }

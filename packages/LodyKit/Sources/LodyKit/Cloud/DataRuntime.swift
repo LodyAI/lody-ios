@@ -171,6 +171,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   // One diagnostic per opened session: every later projection of an oversized session repeats the same outcome.
   private var overflowReported: String?
   private var timer: Timer?
+  private let envelopeDecodeQueue = DispatchQueue(label: "ai.lody.mobile.runtime-envelope-decode", qos: .userInitiated)
   var isTimerArmed: Bool { timer != nil }
   var pendingSessionWriteCount: Int { pendingSessionWrites.count }
   var attachmentTasks: [String: Task<AttachmentBlocks, Error>] = [:]
@@ -799,7 +800,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case "envelope":
       guard let envelope = body["envelope"] as? String else { return }
       if health.ready { health.acknowledged(at: now) }
-      channel?.receive(envelope)
+      guard let channel else { return }
+      envelopeDecodeQueue.async {
+        let decoded = RuntimeChannel.decode(envelope)
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated { [weak channel] in
+            channel?.receive(decoded)
+          }
+        }
+      }
     case "backgroundProbe":
       guard backgroundProbe else { return }
       probeUpdates += 1
@@ -1216,9 +1225,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           if let update { self.onCatalogUpdate?(self.owner, self.phase, update) }
           return
         }
-        if self.phase != "live" || update != nil {
+        let becameLive = self.phase != "live"
+        if becameLive || update != nil {
           self.publish("live", reason: "synced", update: update)
-          self.emitStatus(["creationOptionsChanged": true])
+          if becameLive || update?.creationOptionsRelevant == true {
+            self.emitStatus(["creationOptionsChanged": true])
+          }
         }
       }
     }

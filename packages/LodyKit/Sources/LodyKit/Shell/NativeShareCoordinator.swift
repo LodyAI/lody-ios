@@ -16,7 +16,17 @@ final class NativeShareCoordinator {
   private var inFlightOptionsKey = ""
   private var refreshedBranches: Set<String> = []
   private var snapshotVersion = 0
-  private var snapshotCache: (scope: String, catalog: SessionCatalog, sort: InboxSort, projects: [CreateProject], json: String)?
+  private var snapshotCache: (
+    scope: String,
+    catalogRevision: Int?,
+    sort: InboxSort,
+    projects: [SessionProject],
+    machineIds: [String],
+    machineNames: [String: String],
+    machineOs: [String: String],
+    encodedProjects: [CreateProject],
+    json: String
+  )?
 
   /// Requests an inbox drain. When local auth is still settling (cold launch from `lody://share`),
   /// remembers the request until the next `reconcile()` rather than wiping or missing the handoff.
@@ -150,7 +160,22 @@ final class NativeShareCoordinator {
     let sort = InboxSort.allCases.indices.contains(index) ? InboxSort.allCases[index] : .name
     // Presence and connection deliveries do not change the extension's catalog.
     // Retain only the latest projection; persistence failures still retry below.
-    if snapshotCache?.scope != state.key || snapshotCache?.catalog != state.catalog || snapshotCache?.sort != sort {
+    let cacheMatches: Bool
+    if let cached = snapshotCache, cached.scope == state.key, cached.sort == sort {
+      if cached.catalogRevision != nil, cached.catalogRevision == state.catalogRevision {
+        cacheMatches = true
+      } else if sort == .name {
+        cacheMatches = cached.projects == state.catalog.projects
+          && cached.machineIds == state.catalog.machineIds
+          && cached.machineNames == state.catalog.machineNames
+          && cached.machineOs == state.catalog.machineOs
+      } else {
+        cacheMatches = false
+      }
+    } else {
+      cacheMatches = false
+    }
+    if !cacheMatches {
       let projects = InboxSections.sortProjects(state.catalog.projects, sessions: state.catalog.sessions, sort: sort)
         .filter { !SessionRows.isChat($0.id) }
         .map { CreateProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath) }
@@ -158,10 +183,20 @@ final class NativeShareCoordinator {
         userId: state.userId, workspaceId: state.workspaceId, projects: projects,
         machineIds: state.catalog.machineIds, machineNames: state.catalog.machineNames,
         machineOs: state.catalog.machineOs)
-      snapshotCache = (state.key, state.catalog, sort, projects, CreateJSON.encode(catalog))
+      snapshotCache = (
+        state.key,
+        state.catalogRevision,
+        sort,
+        state.catalog.projects,
+        state.catalog.machineIds,
+        state.catalog.machineNames,
+        state.catalog.machineOs,
+        projects,
+        CreateJSON.encode(catalog)
+      )
     }
     guard let cached = snapshotCache else { return }
-    let projects = cached.projects
+    let projects = cached.encodedProjects
     let json = cached.json
     if json != catalogJSON {
       do { try ShareStore.writeCatalog(json); catalogJSON = json }

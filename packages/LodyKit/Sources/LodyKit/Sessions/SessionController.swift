@@ -460,6 +460,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       tabSeenFailures = [:]
       loadTabViews()
     }
+    let tabsProjection = resolvedDirectoryTabs(for: session, state: state, draft: draft)
     if !draft {
       if !capturedEntryUnread {
         capturedEntryUnread = true
@@ -468,7 +469,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
           chat.anchorUnreadLastUser = true
         }
       }
-      markViewed()
+      markViewed(state: state, session: session, tabs: tabsProjection)
       prepareSimulator(state, session)
       startFeed(state)
     }
@@ -481,8 +482,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       chat.applyRows()
     }
     chat.setNavigationTitle(session.title)
-    let tabSessions = draft ? state.catalog.sessions + [session] : state.catalog.sessions
-    let tabs = DirectoryTabs.sessions(current: session, all: tabSessions)
+    let tabs = tabsProjection.open
     chat.setDirectoryTabs("", symbol: "")
     chat.setNavigationMachine(state.catalog.machineNames[session.machineId] ?? "")
     chat.setNavigationMachineState(state.presence.status(of: session.machineId))
@@ -496,7 +496,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     tabsButton.accessibilityLabel = String(format: String(localized: "session.tabs.count", bundle: .lody), tabs.count)
     // The trailing directory button opens the panel below the header.
     directoryTabs = tabs
-    closedDirectoryTabs = DirectoryTabs.closed(current: session, all: tabSessions)
+    closedDirectoryTabs = tabsProjection.closed
     if let panel = ChatTabsOverlay.shown(in: (parent ?? self).view) {
       panel.state.tabs = tabItems(directoryTabs)
       panel.state.closed = tabItems(closedDirectoryTabs)
@@ -629,6 +629,41 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var directoryTabs: [SessionItem] = []
   private var closedDirectoryTabs: [SessionItem] = []
   private var changingTab = false
+
+  private struct DirectoryTabsCacheKey: Equatable {
+    let scope: String
+    let revision: Int
+    let sessionId: String
+    let pendingIds: [String]
+    let draftSession: SessionItem?
+  }
+
+  private var cachedDirectoryTabs: (key: DirectoryTabsCacheKey, projection: DirectoryTabs.Projection)?
+
+  private func resolvedDirectoryTabs(
+    for session: SessionItem,
+    state: SessionListState,
+    draft: Bool
+  ) -> DirectoryTabs.Projection {
+    let cacheKey = state.catalogRevision.map {
+      DirectoryTabsCacheKey(
+        scope: state.key,
+        revision: $0,
+        sessionId: session.id,
+        pendingIds: state.pendingSessionIds,
+        draftSession: draft ? session : nil
+      )
+    }
+    if let cacheKey, let cached = cachedDirectoryTabs, cached.key == cacheKey {
+      return cached.projection
+    }
+    let tabSessions = draft ? state.catalog.sessions + [session] : state.catalog.sessions
+    let projection = DirectoryTabs.project(current: session, all: tabSessions)
+    if let cacheKey {
+      cachedDirectoryTabs = (cacheKey, projection)
+    }
+    return projection
+  }
 
   private func tabItems(_ tabs: [SessionItem]) -> [ChatTabItem] {
     tabs.map { session in
@@ -1247,14 +1282,19 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
   }
 
-  private func markViewed() {
+  private func markViewed(
+    state providedState: SessionListState? = nil,
+    session providedSession: SessionItem? = nil,
+    tabs providedTabs: DirectoryTabs.Projection? = nil
+  ) {
     guard browsingVisible, UIApplication.shared.applicationState == .active, view.window != nil else { return }
-    let state = source.state
-    guard let session = state.catalog.session(sessionId), !session.isTabClosed else { return }
+    let state = providedState ?? source.state
+    guard let session = providedSession ?? state.catalog.session(sessionId), !session.isTabClosed else { return }
+    let tabs = providedTabs ?? resolvedDirectoryTabs(for: session, state: state, draft: false)
     if persistsDraft {
-      SessionTabSelection().remember(session, all: state.catalog.sessions, user: state.userId, workspace: state.workspaceId)
+      SessionTabSelection().remember(session, tabs: tabs, user: state.userId, workspace: state.workspaceId)
     }
-    sendReadReceipts(state, session)
+    sendReadReceipts(state, session, rootId: tabs.rootId)
     var updated = false
     if session.latestTurnFailed, let failed = session.lastFailedUserMsgId, tabSeenFailures[sessionId] != failed {
       tabSeenFailures[sessionId] = failed
@@ -1275,8 +1315,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   /// snooze on its root conversation, which only a receipt past the wake-up time clears
   /// (`StatusViewRead`), and acknowledges an unseen failed latest turn (`lastSeenFailedUserMsgId`).
   /// Each receipt is sent once per value; a failed one is retried on a later visit.
-  private func sendReadReceipts(_ state: SessionListState, _ session: SessionItem) {
-    let rootId = DirectoryTabs.root(session, all: state.catalog.sessions)
+  private func sendReadReceipts(_ state: SessionListState, _ session: SessionItem, rootId providedRootId: String? = nil) {
+    let rootId = providedRootId ?? DirectoryTabs.root(session, all: state.catalog.sessions)
     guard let root = state.catalog.session(rootId) else { return }
     let receipts = StatusViewRead.receipts(
       page: session, root: root, rootRow: statusActions.row(rootId), now: StatusViewActions.now

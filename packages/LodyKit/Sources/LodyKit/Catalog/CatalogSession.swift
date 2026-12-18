@@ -63,6 +63,8 @@ final class CatalogSession {
   private var raw: @Sendable () -> String = { "null" }
   private var sessionRaw: (@Sendable (String) -> String?)?
   private var sessionWatermarks: [String: CatalogSessionWatermarks] = [:]
+  private var settingsCatalog = SettingsCatalog()
+  private var agentUsage: [String: AgentUsage] = [:]
 
   func attach(_ runtime: DataRuntime) {
     if self.runtime !== runtime {
@@ -185,7 +187,12 @@ final class CatalogSession {
     runtime.knownRepos = seed?.catalog.repos ?? [:]
     if snapshot.key != key || !allowsCache {
       let initialRaw = seed == nil ? "null" : (scope.initialCatalog ?? "null")
-      setCatalog(initialRaw, watermarks: seed?.catalog.sessionWatermarks ?? [:])
+      setCatalog(
+        initialRaw,
+        watermarks: seed?.catalog.sessionWatermarks ?? [:],
+        settingsCatalog: seed?.settingsCatalog ?? SettingsCatalog(),
+        agentUsage: seed?.agentUsage ?? [:]
+      )
       snapshot.syncedAt = watch.syncedAt
     }
     snapshot.key = key
@@ -248,7 +255,12 @@ final class CatalogSession {
     watch.machines = saved.catalog.machineIds.count
     let newer = saved.syncedAt.map { (snapshot.syncedAt ?? 0) > $0 } ?? false
     if snapshot.key != watch.key || !newer {
-      setCatalog(raw, watermarks: saved.catalog.sessionWatermarks)
+      setCatalog(
+        raw,
+        watermarks: saved.catalog.sessionWatermarks,
+        settingsCatalog: saved.settingsCatalog,
+        agentUsage: saved.agentUsage
+      )
       snapshot.syncedAt = saved.syncedAt
       snapshot.loading = watch.state == "syncing"
       snapshot.connected = watch.state != "offline"
@@ -266,7 +278,13 @@ final class CatalogSession {
       watch.syncedAt = update.syncedAt
       watch.machines = catalog.machineIds.count
       let rawById = update.sessionRawById
-      setCatalog(update.saved, watermarks: catalog.sessionWatermarks, sessionRaw: { rawById[$0] })
+      setCatalog(
+        update.saved,
+        watermarks: catalog.sessionWatermarks,
+        sessionRaw: { rawById[$0] },
+        settingsCatalog: update.settingsCatalog,
+        agentUsage: update.agentUsage
+      )
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
         revision: snapshot.catalogRevision, catalog: catalog
@@ -336,19 +354,31 @@ final class CatalogSession {
 
   private func setCatalog(
     _ value: String,
-    watermarks: [String: CatalogSessionWatermarks]
+    watermarks: [String: CatalogSessionWatermarks],
+    settingsCatalog: SettingsCatalog = SettingsCatalog(),
+    agentUsage: [String: AgentUsage] = [:]
   ) {
-    setCatalog({ value }, watermarks: watermarks, sessionRaw: nil)
+    setCatalog(
+      { value },
+      watermarks: watermarks,
+      sessionRaw: nil,
+      settingsCatalog: settingsCatalog,
+      agentUsage: agentUsage
+    )
   }
 
   private func setCatalog(
     _ value: @escaping @Sendable () -> String,
     watermarks: [String: CatalogSessionWatermarks],
-    sessionRaw: (@Sendable (String) -> String?)? = nil
+    sessionRaw: (@Sendable (String) -> String?)? = nil,
+    settingsCatalog: SettingsCatalog = SettingsCatalog(),
+    agentUsage: [String: AgentUsage] = [:]
   ) {
     raw = value
     self.sessionRaw = sessionRaw
     sessionWatermarks = watermarks
+    self.settingsCatalog = settingsCatalog
+    self.agentUsage = agentUsage
     snapshot.catalogRevision += 1
   }
 
@@ -360,7 +390,20 @@ final class CatalogSession {
     let outbox = OutboxSession.shared
     let allowPending = OutboxSession.allowsSend(snapshot.workspaceId)
     snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: Set(sessionWatermarks.keys)) : []
-    guard Self.published.set(snapshot.json, catalog: raw, sessionRaw: sessionRaw) else { return }
+    let workspacePresence: SettingsMachinePresence = snapshot.presence.workspaceId == snapshot.workspaceId
+      ? SettingsMachinePresence(snapshot.presence.presence)
+      : .unknown
+    let publishedSettings = CatalogPublished.SettingsProjection(
+      workspace: SettingsWorkspace(
+        userId: snapshot.userId,
+        workspaceId: snapshot.workspaceId,
+        connected: snapshot.connected,
+        presence: workspacePresence,
+        catalog: settingsCatalog
+      ),
+      agentUsage: agentUsage
+    )
+    guard Self.published.set(snapshot.json, catalog: raw, sessionRaw: sessionRaw, settings: publishedSettings) else { return }
     NotificationCenter.default.post(name: .lodyCatalogDidChange, object: nil)
     outbox.catalogChanged(snapshot, sessionWatermarks: sessionWatermarks)
   }

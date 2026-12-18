@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 import LodyDesignSystem
 import UIKit
 import XCTest
@@ -787,5 +788,142 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(published.lookupRawSession("s1"), .some(#"{"id":"s1","title":"Fast"}"#))
     XCTAssertEqual(published.lookupRawSession("missing"), .some(nil))
     XCTAssertEqual(rawInvocations.value, 0)
+  }
+
+  func testCatalogPublishedSettingsProjectionAvoidsRawSerialization() {
+    final class Counter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var count = 0
+      func increment() { lock.withLock { count += 1 } }
+      var value: Int { lock.withLock { count } }
+    }
+    let published = CatalogPublished()
+    let rawInvocations = Counter()
+    let usage = AgentUsage(
+      configs: [AgentUsageConfig(id: "cfg-1", name: "Claude", provider: "claude", eligible: true)],
+      quotas: []
+    )
+    let projection = CatalogPublished.SettingsProjection(
+      workspace: SettingsWorkspace(
+        userId: "u1",
+        workspaceId: "ws1",
+        connected: true,
+        presence: SettingsMachinePresence(state: "live", onlineMachineIds: ["m1"]),
+        catalog: SettingsCatalog(
+          projects: [SettingsProject(id: "m1:local:/repo", machineId: "m1", name: "repo", rootPath: "/repo")],
+          machineNames: ["m1": "Mac"],
+          machineOs: ["m1": "darwin"],
+          machineOwners: ["m1": "u1"],
+          sessionCounts: ["m1:local:/repo": 3]
+        )
+      ),
+      agentUsage: ["m1": usage]
+    )
+    _ = published.set(
+      #"{"userId":"u1","workspaceId":"ws1","connected":true}"#,
+      catalog: {
+        rawInvocations.increment()
+        return #"{"catalog":{"projects":[],"sessions":[],"machineIds":[]}}"#
+      },
+      settings: projection
+    )
+    for _ in 0..<5 {
+      let current = published.settings
+      XCTAssertEqual(current.workspace.userId, "u1")
+      XCTAssertEqual(current.workspace.workspaceId, "ws1")
+      XCTAssertEqual(current.workspace.catalog.sessionCounts["m1:local:/repo"], 3)
+      XCTAssertEqual(current.agentUsage["m1"]?.configs.first?.name, "Claude")
+    }
+    XCTAssertEqual(rawInvocations.value, 0)
+
+    // Without pre-seeded settings, CatalogPublished decodes once lazily and caches across reads.
+    let fallbackInvocations = Counter()
+    _ = published.set(
+      #"{"userId":"u2","workspaceId":"ws2","connected":true}"#,
+      catalog: {
+        fallbackInvocations.increment()
+        return #"{"catalog":{"projects":[],"sessions":[],"machineIds":["m2"],"machineNames":{"m2":"Box"},"agentUsage":{"m2":{"configs":[{"id":"c2","name":"Codex","provider":"codex","eligible":true}],"quotas":[]}}}}"#
+      }
+    )
+    XCTAssertEqual(published.settings.workspace.catalog.machineNames["m2"], "Box")
+    XCTAssertEqual(published.settings.agentUsage["m2"]?.configs.first?.name, "Codex")
+    XCTAssertEqual(fallbackInvocations.value, 1)
+  }
+
+  func testCatalogDeltaProjectsSettingsAndFlagsSessionOnlyUpdates() {
+    var delta = CatalogDelta()
+    let metadataRow = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}}}"#
+    let projectRow = #"{"id":"m1:local:/app","machineId":"m1","name":"app","rootPath":"/app"}"#
+    let session1 = #"{"id":"s1","title":"One","projectId":"m1:local:/app","archived":false}"#
+    let session2 = #"{"id":"s2","title":"Archived","projectId":"m1:local:/app","archived":true}"#
+
+    let baselineFrames: [(RuntimeContract.CatalogDeltaEventTable, [String])] = [
+      (.metadata, [metadataRow]),
+      (.projects, [projectRow]),
+      (.sessions, [session1, session2]),
+    ]
+    for (index, entry) in baselineFrames.enumerated() {
+      _ = delta.receive(.frame(.init(
+        revision: 1,
+        baseRevision: 0,
+        index: index,
+        total: baselineFrames.count,
+        table: entry.0,
+        runs: [.insert(.init(rows: entry.1))]
+      )), at: 1_000)
+    }
+    guard case .committed(let first?) = delta.receive(.synced(1), at: 1_000) else {
+      return XCTFail("Expected baseline commit")
+    }
+    XCTAssertTrue(first.creationOptionsRelevant)
+    XCTAssertEqual(first.settingsCatalog.machineNames["m1"], "Mac")
+    XCTAssertEqual(first.settingsCatalog.machineOwners["m1"], "u1")
+    XCTAssertEqual(first.settingsCatalog.projects.map(\.id), ["m1:local:/app"])
+    XCTAssertEqual(first.settingsCatalog.sessionCounts["m1:local:/app"], 1)
+    XCTAssertEqual(first.agentUsage["m1"]?.configs.first?.name, "Claude")
+
+    // Session-only incremental update keeps metadata/agentUsage, updates sessionCounts, and does not trigger creationOptionsChanged.
+    let session3 = #"{"id":"s3","title":"Two","projectId":"m1:local:/app","archived":false}"#
+    _ = delta.receive(.frame(.init(
+      revision: 2,
+      baseRevision: 1,
+      index: 0,
+      total: 1,
+      table: .sessions,
+      runs: [
+        .copy(.init(source: 0, count: 2)),
+        .insert(.init(rows: [session3])),
+      ]
+    )), at: 2_000)
+    guard case .committed(let second?) = delta.receive(.synced(2), at: 2_000) else {
+      return XCTFail("Expected session-only commit")
+    }
+    XCTAssertFalse(second.creationOptionsRelevant)
+    XCTAssertEqual(second.settingsCatalog.sessionCounts["m1:local:/app"], 2)
+    XCTAssertEqual(second.settingsCatalog.machineOwners["m1"], "u1")
+    XCTAssertEqual(second.agentUsage["m1"]?.configs.first?.name, "Claude")
+  }
+
+  func testDirectoryTabsProjectionMatchesRootOpenClosedAndGuardsCycles() {
+    let root = SessionItem(id: "root", title: "Root", createdAt: "2026-01-01T00:00:00Z", machineId: "m1")
+    let tabOpen = SessionItem(id: "t1", title: "Tab 1", createdAt: "2026-01-02T00:00:00Z", parentSessionId: "root", machineId: "m1")
+    let tabNested = SessionItem(id: "t2", title: "Tab 2", createdAt: "2026-01-03T00:00:00Z", parentSessionId: "t1", machineId: "m1")
+    let tabClosed = SessionItem(id: "t3", title: "Closed", isTabClosed: true, createdAt: "2026-01-04T00:00:00Z", parentSessionId: "root", machineId: "m1")
+    let tabArchived = SessionItem(id: "t4", title: "Archived", archived: true, createdAt: "2026-01-05T00:00:00Z", parentSessionId: "root", machineId: "m1")
+    let tabSidePanel = SessionItem(id: "t5", title: "Side", createdAt: "2026-01-06T00:00:00Z", childSessionPlacement: "side-panel", parentSessionId: "root", machineId: "m1")
+    let tabOtherMachine = SessionItem(id: "t6", title: "Other", createdAt: "2026-01-07T00:00:00Z", parentSessionId: "root", machineId: "m2")
+    let cycleA = SessionItem(id: "ca", title: "Cycle A", parentSessionId: "cb", machineId: "m1")
+    let cycleB = SessionItem(id: "cb", title: "Cycle B", parentSessionId: "ca", machineId: "m1")
+
+    let all = [tabNested, tabClosed, tabArchived, tabSidePanel, tabOtherMachine, root, tabOpen, cycleA, cycleB]
+    let projection = DirectoryTabs.project(current: tabNested, all: all)
+    XCTAssertEqual(projection.rootId, "root")
+    XCTAssertEqual(projection.open.map(\.id), ["root", "t1", "t2"])
+    XCTAssertEqual(projection.closed.map(\.id), ["t3"])
+    XCTAssertEqual(DirectoryTabs.root(tabNested, all: all), "root")
+    XCTAssertEqual(DirectoryTabs.root(root, all: all), "root")
+    XCTAssertEqual(DirectoryTabs.sessions(current: tabNested, all: all), projection.open)
+    XCTAssertEqual(DirectoryTabs.closed(current: tabNested, all: all), projection.closed)
+    XCTAssertEqual(DirectoryTabs.root(cycleA, all: all), "ca")
   }
 }

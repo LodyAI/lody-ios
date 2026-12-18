@@ -264,9 +264,17 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       let kek = HostKekCustodyBridge(accountId: userId, custody: kekCustody)
       let passkey = HostPasskeyBridge()
       let listener = HostEventListener { [weak self] event in
+        let decodedRuntime: Result<RuntimeEventEnvelope, any Error>?
+        if case .runtime(let eventJson) = event.kind {
+          decodedRuntime = Result {
+            try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
+          }
+        } else {
+          decodedRuntime = nil
+        }
         DispatchQueue.main.async { [weak self] in
           guard let self, self.generation == scope, self.client != nil else { return }
-          self.handleClientEvent(event)
+          self.handleClientEvent(event, decodedRuntime: decodedRuntime)
         }
       }
       nextClient.setTodayEventListener { [weak self] event in
@@ -666,7 +674,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   // Rust owns its wire generation. The scoped listener fences replaced clients.
-  private struct RuntimeEventEnvelope: Decodable {
+  private struct RuntimeEventEnvelope: Decodable, Sendable {
     let workspaceId: String?
     let event: RuntimeContract.Event
 
@@ -740,11 +748,19 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
   }
 
-  private func handleClientEvent(_ event: MobileClientEvent) {
+  private func handleClientEvent(
+    _ event: MobileClientEvent,
+    decodedRuntime: Result<RuntimeEventEnvelope, any Error>? = nil
+  ) {
     switch event.kind {
     case .runtime(let eventJson):
       do {
-        let envelope = try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
+        let envelope: RuntimeEventEnvelope
+        if let decodedRuntime {
+          envelope = try decodedRuntime.get()
+        } else {
+          envelope = try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
+        }
         if case .e2eeStateChanged(let value) = envelope.event {
           guard !value.workspaceId.isEmpty, envelope.workspaceId == nil || envelope.workspaceId == value.workspaceId else {
             throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Conflicting workspace identities")

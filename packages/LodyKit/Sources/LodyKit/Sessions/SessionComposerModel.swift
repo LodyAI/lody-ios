@@ -24,10 +24,7 @@ struct SessionComposerService {
     options: { workspaceId, projectId in
       guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
       let result = try await runtime.creationOptions(.init(workspaceId: workspaceId, projectId: projectId))
-      guard let options = try? JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result)) else {
-        throw OutboxError.invalidRecord
-      }
-      return options
+      return CreationOptions(result)
     },
     tier: { workspaceId, userId in
       guard let runtime = DataRuntime.current, runtime.workspace == workspaceId, runtime.userId == userId else { return nil }

@@ -90,14 +90,38 @@ public final class RuntimeChannel {
     post(text)
   }
 
+  public enum DecodedEnvelope: Sendable {
+    case envelope(RuntimeContract.Envelope)
+    case malformed(data: Data, errorDescription: String)
+  }
+
+  public nonisolated static func decode(_ text: String) -> DecodedEnvelope {
+    let data = Data(text.utf8)
+    do {
+      return .envelope(try JSONDecoder().decode(RuntimeContract.Envelope.self, from: data))
+    } catch {
+      return .malformed(data: data, errorDescription: String(describing: error))
+    }
+  }
+
   public func receive(_ text: String) {
     guard closed == nil else { return }
     let data = Data(text.utf8)
-    let envelope: RuntimeContract.Envelope
     do {
-      envelope = try decoder.decode(RuntimeContract.Envelope.self, from: data)
+      receive(.envelope(try decoder.decode(RuntimeContract.Envelope.self, from: data)))
     } catch {
-      rejectMalformed(data, error)
+      receive(.malformed(data: data, errorDescription: String(describing: error)))
+    }
+  }
+
+  public func receive(_ decoded: DecodedEnvelope) {
+    guard closed == nil else { return }
+    let envelope: RuntimeContract.Envelope
+    switch decoded {
+    case .envelope(let value):
+      envelope = value
+    case .malformed(let data, let errorDescription):
+      rejectMalformed(data, errorDescription)
       return
     }
     guard envelope.gen == generation else { return }
@@ -135,7 +159,7 @@ public final class RuntimeChannel {
     for settle in waiting.values { settle(.failure(RuntimeFailure(code: code, retryable: true))) }
   }
 
-  private func rejectMalformed(_ data: Data, _ error: any Error) {
+  private func rejectMalformed(_ data: Data, _ errorDescription: String) {
     guard let header = try? decoder.decode(RuntimeContract.Header.self, from: data),
           header.gen == generation, let id = header.id else { return }
     guard header.v == RuntimeContract.version else {
@@ -143,7 +167,7 @@ public final class RuntimeChannel {
       return
     }
     switch header.kind {
-    case "request": fail(id: id, method: header.method ?? "", code: "invalid_params", detail: String(describing: error))
+    case "request": fail(id: id, method: header.method ?? "", code: "invalid_params", detail: errorDescription)
     case "result": settle(id, .failure(RuntimeFailure(code: "invalid_result", detail: header.method)))
     case "error": settle(id, .failure(RuntimeFailure(code: "invalid_error", detail: header.method)))
     default: break
