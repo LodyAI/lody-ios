@@ -111,6 +111,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     struct InputKey: Equatable {
       let offsetY: CGFloat
       let adjustedTop: CGFloat
+      let topAccessoryHeight: CGFloat
       let bounds: CGRect
     }
 
@@ -185,6 +186,14 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   var onProjectFoldChanged: (() -> Void)?
   /// Whether the projection has any row, collapsed or not (the empty-state text hides otherwise).
   private(set) var hasRows = false
+  /// Optional height reserved directly beneath the navigation bar (e.g. Home's active filter bar).
+  var topAccessoryHeight: CGFloat = 0 {
+    didSet {
+      guard abs(topAccessoryHeight - oldValue) > 0.5 else { return }
+      chrome.dirty = true
+      updateTopFade(animateInsets: window != nil)
+    }
+  }
   /// UIKit owns a single section header and its push-off at the next section.
   /// Search labels remain in the flow and never collapse.
   var pinsGroupLabels = true {
@@ -872,10 +881,11 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     isUpdatingTopFade = true
     defer { isUpdatingTopFade = false }
 
-    let shouldAnimate = animateInsets && applyingSections && window != nil && !UIAccessibility.isReduceMotionEnabled
+    let shouldAnimate = animateInsets && window != nil && !UIAccessibility.isReduceMotionEnabled
     let input = ChromeLayoutCache.InputKey(
       offsetY: collection.contentOffset.y,
       adjustedTop: collection.adjustedContentInset.top,
+      topAccessoryHeight: topAccessoryHeight,
       bounds: bounds
     )
     if !shouldAnimate && !chrome.dirty && chrome.lastInput == input {
@@ -885,12 +895,13 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     chrome.lastInput = input
 
     let slotHeight = measurePinnedSlotHeight()
-    let insetChanged = abs(collection.contentInset.top - slotHeight) > 0.5
+    let desiredTopInset = topAccessoryHeight + slotHeight
+    let insetChanged = abs(collection.contentInset.top - desiredTopInset) > 0.5
     if insetChanged {
       let wasAtTop = collection.contentOffset.y <= -collection.adjustedContentInset.top + 0.5
       let applyInset = {
-        self.collection.contentInset.top = slotHeight
-        self.collection.verticalScrollIndicatorInsets.top = slotHeight
+        self.collection.contentInset.top = desiredTopInset
+        self.collection.verticalScrollIndicatorInsets.top = desiredTopInset
         if wasAtTop {
           self.collection.contentOffset.y = -self.collection.adjustedContentInset.top
         }
@@ -903,6 +914,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     }
     let insets = collection.adjustedContentInset
     let navBottom = max(0, insets.top - collection.contentInset.top)
+    let pinnedTop = navBottom + topAccessoryHeight
     let top = collection.contentOffset.y + insets.top
     let visibleSupplementary = collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
 
@@ -1006,7 +1018,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       pinnedHeader.setContentVisible(true)
       let nextPinnedFrame = CGRect(
         x: 0,
-        y: navBottom + bounceOffset - pushOffset,
+        y: pinnedTop + bounceOffset - pushOffset,
         width: bounds.width,
         height: slotHeight
       )

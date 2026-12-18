@@ -1,0 +1,265 @@
+import Foundation
+import XCTest
+@testable import LodyKit
+
+@MainActor
+final class HomeFilterTests: XCTestCase {
+  private var suiteName = ""
+  private var defaults: UserDefaults!
+
+  override func setUp() {
+    super.setUp()
+    suiteName = "HomeFilterTests.\(UUID().uuidString)"
+    defaults = UserDefaults(suiteName: suiteName)!
+  }
+
+  override func tearDown() {
+    defaults.removePersistentDomain(forName: suiteName)
+    defaults = nil
+    super.tearDown()
+  }
+
+  func testMachineCandidatesOrderOnlineFirstAndOmitZeroSessionOffline() {
+    let catalog = SessionCatalog(
+      sessions: [
+        SessionItem(id: "s1", title: "Alpha", machineId: "m-online-b"),
+        SessionItem(id: "s2", title: "Beta", machineId: "m-offline-with-session"),
+        // Internal Tab on an otherwise 0-session offline machine must NOT keep that machine in candidates.
+        SessionItem(id: "tab-1", title: "Tab", parentSessionId: "s1", machineId: "m-offline-tab-only"),
+        // Archived session does not count for open mode.
+        SessionItem(id: "arch-1", title: "Archived", archived: true, machineId: "m-offline-archived-only"),
+      ],
+      machineIds: [
+        "m-online-b",
+        "m-online-a",
+        "m-offline-with-session",
+        "m-offline-zero",
+        "m-offline-tab-only",
+        "m-offline-archived-only",
+      ],
+      machineNames: [
+        "m-online-b": "Zeta Studio",
+        "m-online-a": "Alpha MacBook",
+        "m-offline-with-session": "Home mini",
+        "m-offline-zero": "Old iMac",
+        "m-offline-tab-only": "Tab Box",
+        "m-offline-archived-only": "Archive Box",
+      ],
+      machineOs: [
+        "m-online-b": "darwin",
+        "m-online-a": "darwin",
+        "m-offline-with-session": "darwin",
+      ]
+    )
+    let presence = SettingsMachinePresence(
+      state: "live",
+      onlineMachineIds: ["m-online-b", "m-online-a"]
+    )
+
+    let openCandidates = HomeMachineCandidate.list(from: catalog, presence: presence, archived: false)
+    XCTAssertEqual(openCandidates.map(\.id), ["m-online-a", "m-online-b", "m-offline-with-session"])
+    XCTAssertEqual(openCandidates.map(\.online), [true, true, false])
+    XCTAssertEqual(openCandidates.map(\.sessionCount), [0, 1, 1])
+
+    let archivedCandidates = HomeMachineCandidate.list(from: catalog, presence: presence, archived: true)
+    XCTAssertEqual(archivedCandidates.map(\.id), ["m-online-a", "m-online-b", "m-offline-archived-only"])
+
+    // Unknown presence keeps machines sorted alphabetically without claiming online/offline state.
+    let unknownCandidates = HomeMachineCandidate.list(from: catalog, presence: .unknown, archived: false)
+    XCTAssertTrue(unknownCandidates.allSatisfy { $0.online == nil })
+    XCTAssertEqual(unknownCandidates.count, 6)
+  }
+
+  func testPerWorkspacePersistenceAndAutoPrune() {
+    let wsA = "u1:ws-a"
+    let wsB = "u1:ws-b"
+
+    HomeFilterStore.setMachineIds(["m1", "m2", "m-removed"], for: wsA, defaults: defaults, notify: false)
+    HomeFilterStore.setMachineIds(["m9"], for: wsB, defaults: defaults, notify: false)
+
+    XCTAssertEqual(HomeFilterStore.machineIds(for: wsA, defaults: defaults), ["m1", "m2", "m-removed"])
+    XCTAssertEqual(HomeFilterStore.machineIds(for: wsB, defaults: defaults), ["m9"])
+
+    let twoCandidates = [
+      HomeMachineCandidate(id: "m1", name: "Mac Studio", os: "darwin", online: true, sessionCount: 3),
+      HomeMachineCandidate(id: "m2", name: "Linux Dev", os: "linux", online: true, sessionCount: 2),
+    ]
+
+    // While loading / presence not live (`canPrune: false`), keep persisted ids intact.
+    let unpruned = HomeFilterStore.pruneMachines(for: wsA, candidates: twoCandidates, canPrune: false, defaults: defaults)
+    XCTAssertEqual(unpruned, ["m1", "m2", "m-removed"])
+
+    // Once loaded + live (`canPrune: true`), auto-prune removed machines without touching workspace B.
+    let pruned = HomeFilterStore.pruneMachines(for: wsA, candidates: twoCandidates, canPrune: true, defaults: defaults)
+    XCTAssertEqual(pruned, ["m1", "m2"])
+    XCTAssertEqual(HomeFilterStore.machineIds(for: wsA, defaults: defaults), ["m1", "m2"])
+    XCTAssertEqual(HomeFilterStore.machineIds(for: wsB, defaults: defaults), ["m9"])
+
+    // When workspace drops to <= 1 candidate machine, auto-prune clears selection so user is never trapped.
+    let singleCandidate = [twoCandidates[0]]
+    let cleared = HomeFilterStore.pruneMachines(for: wsA, candidates: singleCandidate, canPrune: true, defaults: defaults)
+    XCTAssertTrue(cleared.isEmpty)
+    XCTAssertTrue(HomeFilterStore.machineIds(for: wsA, defaults: defaults).isEmpty)
+  }
+
+  func testOrthogonalFilteringAcrossStatusTimeProjectAndPinnedHiddenCount() {
+    let now = 1_700_000_000_000.0
+    let catalog = SessionCatalog(
+      projects: [
+        SessionProject(id: "p-ios", name: "lody-ios"),
+        SessionProject(id: "p-core", name: "lody-core"),
+      ],
+      sessions: [
+        // Pinned: pin-keep matches (m1, alice); pin-hide filtered out (m2, bob).
+        SessionItem(id: "pin-keep", title: "Pinned Match", pinned: true, userId: "alice", projectId: "p-ios", lastMessageAt: now - 1_000, machineId: "m1"),
+        SessionItem(id: "pin-hide", title: "Pinned Other", pinned: true, userId: "bob", projectId: "p-ios", lastMessageAt: now - 2_000, machineId: "m2"),
+        // Focus family 1: parent matches (m1, alice); child-same matches; child-other-machine filtered out.
+        SessionItem(id: "f-parent", title: "Parent Match", userId: "alice", projectId: "p-core", lastMessageAt: now - 3_000, machineId: "m1"),
+        SessionItem(id: "f-child-match", title: "Child Match", userId: "alice", projectId: "p-core", openedBySessionId: "f-parent", lastMessageAt: now - 4_000, machineId: "m1"),
+        SessionItem(id: "f-child-other", title: "Child Other Machine", userId: "alice", projectId: "p-core", openedBySessionId: "f-parent", lastMessageAt: now - 5_000, machineId: "m2"),
+        // Focus family 2: parent filtered out (m2, bob); child matches (m1, alice) -> promoted standalone!
+        SessionItem(id: "f-hidden-parent", title: "Hidden Parent", userId: "bob", projectId: "p-ios", lastMessageAt: now - 6_000, machineId: "m2"),
+        SessionItem(id: "f-promoted-child", title: "Promoted Child", userId: "alice", projectId: "p-ios", openedBySessionId: "f-hidden-parent", lastMessageAt: now - 7_000, machineId: "m1"),
+        // Settled
+        SessionItem(id: "settled-keep", title: "Settled Match", userId: "alice", projectId: "p-ios", lastMessageAt: now - 8_000, machineId: "m1"),
+        SessionItem(id: "settled-hide", title: "Settled Other", userId: "bob", projectId: "p-ios", lastMessageAt: now - 9_000, machineId: "m2"),
+      ],
+      machineIds: ["m1", "m2"],
+      machineNames: ["m1": "Mac Studio", "m2": "MacBook"]
+    )
+
+    let layout = StatusViewLayout(
+      pinned: [
+        StatusViewPinnedSection(
+          sectionId: nil,
+          name: nil,
+          rows: [
+            StatusViewRow(id: "pin-keep", tier: .pinned, activityAt: now - 1_000),
+            StatusViewRow(id: "pin-hide", tier: .pinned, activityAt: now - 2_000),
+          ],
+          hiddenCount: 1 // Existing scope hidden count should accumulate with filter hidden count (= 2).
+        ),
+      ],
+      focus: [
+        StatusViewRow(
+          id: "f-parent",
+          tier: .focus,
+          children: [
+            StatusViewRow(id: "f-child-match", tier: .focus, activityAt: now - 4_000),
+            StatusViewRow(id: "f-child-other", tier: .focus, activityAt: now - 5_000),
+          ],
+          activityAt: now - 3_000
+        ),
+        StatusViewRow(
+          id: "f-hidden-parent",
+          tier: .focus,
+          children: [
+            StatusViewRow(id: "f-promoted-child", tier: .focus, activityAt: now - 7_000),
+          ],
+          activityAt: now - 6_000
+        ),
+      ],
+      later: [],
+      settled: [
+        StatusViewRow(id: "settled-keep", tier: .settled, activityAt: now - 8_000),
+        StatusViewRow(id: "settled-hide", tier: .settled, activityAt: now - 9_000),
+      ]
+    )
+
+    let filter = HomeChatFilter(machineIds: ["m1"], ownerIds: ["alice"])
+
+    // 1. Status view
+    let statusSections = InboxSections.home(catalog, grouping: .status, layout: layout, now: now, filter: filter)
+    let pinnedSection = statusSections.first { $0.id == InboxSections.pinnedId }
+    XCTAssertEqual(pinnedSection?.rows.map(\.id), ["pin-keep", InboxSections.hiddenRowPrefix + InboxSections.pinnedId])
+    XCTAssertTrue(pinnedSection?.rows.last?.title.contains("2") == true)
+
+    let focusSection = statusSections.first { $0.id == InboxSections.focusId }
+    XCTAssertEqual(focusSection?.rows.map(\.id), ["f-parent", "f-child-match", "f-promoted-child"])
+    // f-promoted-child must render as a standalone row (empty parentId) because its parent was filtered out.
+    XCTAssertEqual(focusSection?.rows.first(where: { $0.id == "f-promoted-child" })?.parentId, "")
+    XCTAssertEqual(focusSection?.rows.first(where: { $0.id == "f-child-match" })?.parentId, "f-parent")
+
+    let settledSection = statusSections.first { $0.id == InboxSections.settledId }
+    XCTAssertEqual(settledSection?.rows.map(\.id), ["settled-keep"])
+
+    // 2. Time view
+    let timeSections = InboxSections.home(catalog, grouping: .time, layout: layout, now: now, filter: filter)
+    let todayRows = timeSections.first { $0.id == "today" }?.rows ?? []
+    XCTAssertEqual(todayRows.map(\.id), ["f-parent", "f-child-match", "f-promoted-child"])
+    XCTAssertEqual(todayRows.first(where: { $0.id == "f-promoted-child" })?.parentId, "")
+
+    // 3. Project view
+    let projectSections = InboxSections.home(catalog, grouping: .project, layout: layout, now: now, filter: filter)
+    let coreRows = projectSections.first { $0.id == "group:p-core" }?.rows ?? []
+    let iosRows = projectSections.first { $0.id == "group:p-ios" }?.rows ?? []
+    XCTAssertEqual(coreRows.map(\.id), ["f-parent", "f-child-match"])
+    XCTAssertEqual(iosRows.map(\.id), ["f-promoted-child"])
+  }
+
+  func testInternalTabAttentionSurvivesMachineAndOwnerFilters() {
+    let now = 1_700_000_000_000.0
+    let parent = SessionItem(
+      id: "conv-1",
+      title: "Main conversation",
+      status: "idle",
+      userId: "alice",
+      projectId: "p1",
+      lastMessageAt: now - 5_000,
+      lastReadAt: now - 5_000,
+      machineId: "m1"
+    )
+    // Internal Tab on the same machine has waiting status and a different/missing userId;
+    // its attention must still propagate to `conv-1` under active filters.
+    let tab = SessionItem(
+      id: "tab-1",
+      title: "Worker Tab",
+      status: "waiting",
+      userId: "bob",
+      projectId: "p1",
+      parentSessionId: "conv-1",
+      lastMessageAt: now - 1_000,
+      machineId: "m1"
+    )
+    let catalog = SessionCatalog(
+      projects: [SessionProject(id: "p1", name: "Repo")],
+      sessions: [parent, tab],
+      machineIds: ["m1", "m2"]
+    )
+    let filter = HomeChatFilter(machineIds: ["m1"], ownerIds: ["alice"])
+    let sections = InboxSections.home(catalog, grouping: .time, now: now, filter: filter)
+    let rows = sections.flatMap(\.rows)
+    XCTAssertEqual(rows.map(\.id), ["conv-1"])
+    XCTAssertEqual(rows.first?.imageTint, "warning")
+  }
+
+  func testOwnerCandidatesCurrentUserFirstAndArchivedFiltering() {
+    let now = 1_700_000_000_000.0
+    let catalog = SessionCatalog(
+      sessions: [
+        SessionItem(id: "s1", title: "Mine", userId: "u-me", lastMessageAt: now, machineId: "m1"),
+        SessionItem(id: "s2", title: "Alice", userId: "u-alice", lastMessageAt: now, machineId: "m2"),
+        SessionItem(id: "a1", title: "Archived m1", archived: true, userId: "u-alice", lastMessageAt: now, machineId: "m1"),
+        SessionItem(id: "a2", title: "Archived m2", archived: true, userId: "u-bob", lastMessageAt: now, machineId: "m2"),
+      ],
+      machineIds: ["m1", "m2"]
+    )
+    let members: [String: WorkspaceMember] = [
+      "u-me": WorkspaceMember(id: "u-me", name: "Zixuan", image: nil),
+      "u-alice": WorkspaceMember(id: "u-alice", name: "Alice Chen", image: nil),
+      "u-bob": WorkspaceMember(id: "u-bob", name: "Bob Lee", image: nil),
+    ]
+
+    let candidates = HomeOwnerCandidate.list(from: catalog, members: members, currentUserId: "u-me", archived: false)
+    XCTAssertEqual(candidates.map(\.id), ["u-me", "u-alice", "u-bob"])
+    XCTAssertEqual(candidates.first?.isMe, true)
+    XCTAssertEqual(candidates.map(\.sessionCount), [1, 1, 0])
+
+    let archivedFiltered = InboxSections.archived(
+      catalog,
+      now: now,
+      filter: HomeChatFilter(machineIds: ["m1"], ownerIds: ["u-alice"])
+    )
+    XCTAssertEqual(archivedFiltered.flatMap(\.rows).map(\.id), ["a1"])
+  }
+}
