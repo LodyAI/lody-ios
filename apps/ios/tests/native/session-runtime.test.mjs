@@ -6624,8 +6624,8 @@ test('Roost recovery respects causal userTurnId for out-of-order replies and gua
     assert.deepEqual(result, { state: 'accepted' });
     assert.deepEqual(marked, [['s1', turnB, false]]);
 
-    // 2. If another device advances latestUserMsgId to newer turn C while compareTurnOrder is in flight,
-    // recovery rechecks the live pointer and does NOT overwrite C with B.
+    // 2. Another device writes newer turn C on :sh: and advances :meta latestUserMsgId to C BEFORE
+    // this device's Roost replica has synced C (broadcast: false). Recovery forward-syncs C and does NOT overwrite C with B.
     roostServer.appendItems(
       await producer.acceptTurn({
         id: turnC,
@@ -6634,20 +6634,7 @@ test('Roost recovery respects causal userTurnId for out-of-order replies and gua
         timestamp: '2026-12-18T00:00:04.000Z',
         items: [{ itemId: 'uc', type: 'text', text: 'C' }],
       }),
-      { broadcast: true },
-    );
-    // Sync turnC into the local Roost replica before simulating a concurrent :meta pointer advance.
-    await fixture.runtime.actOnPendingInput(
-      's1',
-      turnC,
-      'retry',
-      () => ({
-        userId: 'u1',
-        machineId: 'm1',
-        latestUserMsgId: turnC,
-        historyBackend: 'roost',
-      }),
-      { readOnly: true },
+      { broadcast: false },
     );
     marked.length = 0;
     liveLatest = turnA;
@@ -6671,7 +6658,8 @@ test('Roost recovery respects causal userTurnId for out-of-order replies and gua
     assert.deepEqual(raced, { state: 'accepted' });
     assert.deepEqual(marked, []);
 
-    // 3. Read-only inspection never writes markDispatch even when pointer is behind.
+    // 3. Read-only inspection never writes markDispatch even when pointer is behind,
+    // and never drops an in-flight pendingRoostDispatches retry entry.
     liveLatest = turnA;
     const inspected = await fixture.runtime.actOnPendingInput(
       's1',
@@ -6687,6 +6675,115 @@ test('Roost recovery respects causal userTurnId for out-of-order replies and gua
     );
     assert.deepEqual(inspected, { state: 'accepted' });
     assert.deepEqual(marked, []);
+
+    // 4. Pointer changing on every attempt returns pending instead of falsely reporting accepted.
+    let churn = 0;
+    const contended = await fixture.runtime.actOnPendingInput(
+      's1',
+      turnB,
+      'retry',
+      () => {
+        churn += 1;
+        return {
+          userId: 'u1',
+          machineId: 'm1',
+          latestUserMsgId: churn % 2 === 0 ? turnA : turnC,
+          historyBackend: 'roost',
+        };
+      },
+    );
+    assert.deepEqual(contended, { state: 'pending' });
+    assert.deepEqual(marked, []);
+  } finally {
+    await fixture.close();
+    await producer.close();
+  }
+});
+
+test('Roost readOnly inspection preserves pendingRoostDispatches so resumeSessions still completes deferred dispatch', async () => {
+  const turnD = '00000000-0000-4000-8000-000000000821';
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 26);
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: 'base-turn-d',
+      role: 'user',
+      status: 'handled',
+      timestamp: '2026-12-18T00:00:01.000Z',
+      items: [{ itemId: 'bd1', type: 'text', text: 'Base' }],
+    }),
+  );
+  let failMark = true;
+  const marked = [];
+  const rpcTurnIds = [];
+  const markSeen = Promise.withResolvers();
+  const rpcSeen = Promise.withResolvers();
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+    async markDispatch(sessionId, turnId, queued) {
+      if (turnId === turnD && !queued) {
+        if (failMark) throw new Error('meta_offline');
+        marked.push([sessionId, turnId, Boolean(queued)]);
+        markSeen.resolve();
+      }
+    },
+    onRpc: async (request) => {
+      if (
+        request.method === 'session/dispatch-turn' &&
+        request.params?.userTurnId === turnD
+      ) {
+        rpcTurnIds.push(request.params.userTurnId);
+        rpcSeen.resolve();
+        return { result: { accepted: true } };
+      }
+      return { result: {} };
+    },
+  });
+  try {
+    // 1. Queue message, then promote via manageMessageQueue(send) while :meta markDispatch fails -> queued in pendingRoostDispatches.
+    const queued = await fixture.runtime.sendTurn({
+      id: turnD,
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Deferred dispatch',
+      queue: true,
+    });
+    assert.equal(queued.state, 'queued');
+
+    const promoted = await fixture.runtime.manageMessageQueue({
+      sessionId: 's1',
+      action: 'send',
+      itemId: turnD,
+      machineId: 'm1',
+      userId: 'u1',
+    });
+    assert.deepEqual(promoted, { state: 'ok' });
+    assert.equal(marked.length, 0);
+
+    // 2. Read-only inspection sees the turn in :sh: and returns accepted WITHOUT erasing pendingRoostDispatches.
+    const inspected = await fixture.runtime.actOnPendingInput(
+      's1',
+      turnD,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        historyBackend: 'roost',
+      }),
+      { readOnly: true },
+    );
+    assert.deepEqual(inspected, { state: 'accepted' });
+
+    // 3. When network recovers and resumeSessions() drains pendingRoostDispatches, dispatch still completes.
+    failMark = false;
+    fixture.runtime.resumeSessions();
+    await Promise.all([markSeen.promise, rpcSeen.promise]);
+    assert.deepEqual(marked, [['s1', turnD, false]]);
+    assert.ok(rpcTurnIds.includes(turnD));
   } finally {
     await fixture.close();
     await producer.close();

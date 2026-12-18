@@ -1542,27 +1542,76 @@ async function recoverRoostInput(
   check();
   if (!state.roostReader) throw new Error('session_not_ready');
   const repairRoostDispatchPointer = async (): Promise<
-    'repaired' | 'terminal'
+    'repaired' | 'pending' | 'terminal'
   > => {
     let current = check();
     if (current.missingHistory) return 'terminal';
     if (current.latestUserMsgId === inputId) return 'repaired';
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const observedLatest = current.latestUserMsgId;
-      const newer = await raceWithAbort(
-        signal,
-        isNewerRoostPointer(state, observedLatest, inputId),
-      );
-      current = check();
-      if (current.missingHistory) return 'terminal';
-      if (current.latestUserMsgId === inputId) return 'repaired';
-      if (current.latestUserMsgId !== observedLatest) continue;
-      if (newer) return 'repaired';
+      let order: 'newer' | 'older' | 'unknown' = 'older';
+      if (observedLatest) {
+        let rawOrder = await raceWithAbort(
+          signal,
+          state
+            .roostReader!.compareTurnOrder(observedLatest, inputId)
+            .catch(() => null),
+        );
+        current = check();
+        if (current.missingHistory) return 'terminal';
+        if (current.latestUserMsgId === inputId) return 'repaired';
+        if (current.latestUserMsgId !== observedLatest) continue;
+        if (rawOrder === null) {
+          // :meta can arrive before :sh: syncs another device's newer turn; forward-sync it before deciding.
+          const pointerLookup = await raceWithAbort(
+            signal,
+            state
+              .roostReader!.lookupUserTurnById(observedLatest)
+              .catch(() => null),
+          );
+          current = check();
+          if (current.missingHistory) return 'terminal';
+          if (current.latestUserMsgId === inputId) return 'repaired';
+          if (current.latestUserMsgId !== observedLatest) continue;
+          if (pointerLookup?.status === 'pending_upload') {
+            order = 'newer';
+          } else if (pointerLookup?.status === 'confirmed') {
+            rawOrder = await raceWithAbort(
+              signal,
+              state
+                .roostReader!.compareTurnOrder(observedLatest, inputId)
+                .catch(() => null),
+            );
+            current = check();
+            if (current.missingHistory) return 'terminal';
+            if (current.latestUserMsgId === inputId) return 'repaired';
+            if (current.latestUserMsgId !== observedLatest) continue;
+            if (rawOrder === null) order = 'unknown';
+            else order = rawOrder > 0 ? 'newer' : 'older';
+          } else if (pointerLookup === null) {
+            order = 'unknown';
+          } else {
+            const localNewer = await raceWithAbort(
+              signal,
+              isNewerRoostPointer(state, observedLatest, inputId),
+            );
+            current = check();
+            if (current.missingHistory) return 'terminal';
+            if (current.latestUserMsgId === inputId) return 'repaired';
+            if (current.latestUserMsgId !== observedLatest) continue;
+            order = localNewer ? 'newer' : 'older';
+          }
+        } else {
+          order = rawOrder > 0 ? 'newer' : 'older';
+        }
+      }
+      if (order === 'newer') return 'repaired';
+      if (order === 'unknown') return 'pending';
       await raceWithAbort(signal, state.markDispatch(state.id, inputId));
       check();
       return 'repaired';
     }
-    return 'repaired';
+    return 'pending';
   };
   const classifyLookup = async (
     lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
@@ -1673,9 +1722,14 @@ async function recoverRoostInput(
         state.uncertainIds.delete(inputId);
         return { state: 'terminal' };
       }
+      if (outcome === 'pending') {
+        return { state: 'pending' };
+      }
     }
-    state.pendingRoostDispatches?.delete(inputId);
-    state.uncertainIds.delete(inputId);
+    if (!readOnly) {
+      state.pendingRoostDispatches?.delete(inputId);
+      state.uncertainIds.delete(inputId);
+    }
     return { state: 'accepted' };
   };
   const initialLookup = await raceWithAbort(
@@ -1724,9 +1778,9 @@ async function recoverRoostInput(
             state.markDispatch(state.id, inputId, true),
           );
           check();
+          state.pendingRoostDispatches?.delete(inputId);
+          state.uncertainIds.delete(inputId);
         }
-        state.pendingRoostDispatches?.delete(inputId);
-        state.uncertainIds.delete(inputId);
         return { state: 'queued' };
       }
     } finally {
@@ -1861,8 +1915,8 @@ async function recoverLoroInput(
         mergeConfirmedRemote(state, remote);
         if (!readOnly) {
           await state.markDispatch(state.id, inputId, true);
+          state.uncertainIds.delete(inputId);
         }
-        state.uncertainIds.delete(inputId);
         return { state: 'queued' };
       }
       if (entry!.userId !== target.userId)
@@ -1879,13 +1933,12 @@ async function recoverLoroInput(
       if (queuedItem) {
         if (!readOnly) {
           await state.markDispatch(state.id, inputId, true);
+          state.uncertainIds.delete(inputId);
         }
-        state.uncertainIds.delete(inputId);
         return { state: 'queued' };
       }
       if (readOnly) {
-        // Post-handoff read-only inspection never mutates latestUserMsgId or re-fires dispatch-turn RPC.
-        state.uncertainIds.delete(inputId);
+        // Post-handoff read-only inspection never mutates latestUserMsgId, uncertainIds, or dispatch-turn RPC.
         return { state: 'accepted' };
       }
       if (
