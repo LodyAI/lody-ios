@@ -92,6 +92,7 @@ extension DataRuntime {
           args["workspaceId"] as? String == workspace else { return .rejected(.init(reason: .connectionSwitched)) }
     guard sessionCallsReady else { return .rejected(.init(reason: .metadataNotReady)) }
     args["billingEntitlement"] = entitlement ?? NSNull()
+    chatMachines(in: workspace).wakeForSend(args["machineId"] as? String)
     args["preferRoost"] = LodyPreferences.roostHistoryEnabled
     typealias Call = RuntimeContract.Calls.CreateSession
     return try await perform(Call.self, decodeParams(Call.self, args))
@@ -346,6 +347,7 @@ extension DataRuntime {
     args["backgroundTaskId"] = background
     args["billingEntitlement"] = try entitlement.map(RuntimeJSON.object) ?? NSNull()
     if edit { args["userId"] = user } else { Self.wrapClearableFields(&args) }
+    chatMachines(in: workspace).wakeForSend(args["machineId"] as? String)
     return try await dispatch(args, blocks, &finish)
   }
 }

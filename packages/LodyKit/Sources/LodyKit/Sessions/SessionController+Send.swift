@@ -422,6 +422,8 @@ extension SessionController {
   func renderComposer(_ session: SessionItem, _ feed: SessionFeedState) {
     syncOperationRoleBadges()
     let state = source.state, live = feed.status == "live"
+    chat.setNavigationMachineState(composerModel.navigationStatus(
+      machine: session.machineId, presence: state.presence.status(of: session.machineId)))
     let projection = feed.composerJSON.flatMap { CreateJSON.decode(ComposerProjection.self, $0) }
     composerModel.configureSwitch(session: session, pendingId: projection?.pendingAgentConfigId, supported: !isDraftTab && !session.archived
       && !StatusViewActions.readOnly(state) && feed.transcript.conversational

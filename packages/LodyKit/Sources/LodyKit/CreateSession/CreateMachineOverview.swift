@@ -123,17 +123,18 @@ extension CreateMachineOverview {
     os: String?,
     presence: SettingsMachinePresence,
     agentUsage: AgentUsage?,
-    activeAgentConfigId: String?
+    activeAgentConfigId: String?,
+    cloud: Bool = false
   ) -> CreateMachineOverview? {
     guard !machineId.isEmpty else { return nil }
     let status: MachineOverviewStatus
-    switch presence.status(of: machineId) {
+    switch cloud ? "online" : presence.status(of: machineId) {
     case "online": status = .online
     case "offline": status = .offline
     default: status = .unknown
     }
     let osLabel = Self.osLabel(os)
-    let symbol = CreateSessionContext.machineSymbol(os: os, name: machineName)
+    let symbol = cloud ? "cloud" : CreateSessionContext.machineSymbol(os: os, name: machineName)
     let resources = presence.resources(of: machineId)
     let metrics = resources.map(Self.telemetryMetrics) ?? []
     let hardwareSpec = resources.map { "\($0.cc)c · \(formatTenthsGiB($0.mt))" }

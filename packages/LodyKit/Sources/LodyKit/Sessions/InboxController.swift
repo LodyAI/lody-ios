@@ -4,8 +4,11 @@ import UIKit
 final class InboxController: UIViewController {
   let list = SessionListView()
   let source: SessionSource
+  private let activeFilterBar = HomeActiveFilterBar()
   private let e2eeGateView = E2EEGateStateView()
   private let chrome = InboxChrome()
+  private weak var filterSheet: HomeFilterSheetController?
+  private var latestFilterSnapshot: HomeFilterSheetController.Snapshot?
   private lazy var actions = SessionActions(source: source)
   private lazy var status = StatusViewActions(source: source)
   private(set) lazy var holds = HomeHoldStore(
@@ -74,9 +77,10 @@ final class InboxController: UIViewController {
   private var viewsLoad = 0
   private var members: [String: WorkspaceMember] = [:]
   private var memberScope = ""
+  private var membersLoadedKey = ""
   private var memberTask: Task<Void, Never>?
   private var observers: [NSObjectProtocol] = []
-  private var renderedInput: (userId: String, workspaceId: String, catalogRevision: Int?, pendingEmpty: Bool, catalog: SessionCatalog)?
+  private var renderedInput: (userId: String, workspaceId: String, catalogRevision: Int?, pendingEmpty: Bool, catalog: SessionCatalog, filter: HomeChatFilter)?
   /// Account/workspace whose catalog has loaded empty once; later resyncs or reconnects keep the guide.
   private var onboardingSettledKey: String?
   private var leaving = false
@@ -131,12 +135,22 @@ final class InboxController: UIViewController {
     list.chats.onProjectFoldChanged = { [weak self] in self?.render() }
     list.onboardingDismissed = { [weak self] in self?.render(onlyIfContentChanged: true) }
     view.addSubview(list)
+    activeFilterBar.translatesAutoresizingMaskIntoConstraints = false
+    activeFilterBar.isHidden = true
+    view.addSubview(activeFilterBar)
+    NSLayoutConstraint.activate([
+      activeFilterBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      activeFilterBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      activeFilterBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+    ])
+    LodyScrollEdges.shape(activeFilterBar, around: list.chats.collection, edge: .top)
+    wireFilterBar()
     e2eeGateView.frame = view.bounds
     e2eeGateView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     e2eeGateView.isHidden = true
     view.addSubview(e2eeGateView)
     wireChrome()
-    observers = (source.changes + [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification, .lodyWorkspaceEncryptionObserved, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
+    observers = (source.changes + [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification, .lodyWorkspaceEncryptionObserved, .lodyHomeGroupingChanged, .lodyHomeFilterChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           if name == UIApplication.willResignActiveNotification {
@@ -221,6 +235,58 @@ final class InboxController: UIViewController {
     if source === SessionSource.live {
       ProjectGroupStore.shared.ensure(userId: state.userId, workspaceId: state.workspaceId, catalog: state.catalog)
     }
+    if memberScope != state.key {
+      memberTask?.cancel()
+      memberScope = state.key
+      membersLoadedKey = ""
+      members = [:]
+      if source === SessionSource.live, !LodyUIVerify.enabled, !state.key.isEmpty {
+        memberTask = Task { [weak self] in
+          await WorkspaceMembers.load(userId: state.userId, workspaceId: state.workspaceId) { [weak self] members in
+            guard let self, self.source.state.key == state.key else { return }
+            self.members = members
+            self.membersLoadedKey = state.key
+            self.render()
+          }
+        }
+      }
+    }
+    let archived = HomeArchive.shown
+    let identities = resolvedIdentities(for: state)
+    let machineCandidates = HomeMachineCandidate.list(from: state.catalog, presence: state.presence, archived: archived)
+    let ownerCandidates = HomeOwnerCandidate.list(from: state.catalog, members: identities, currentUserId: state.userId, archived: archived)
+    let catalogLoaded = !state.key.isEmpty && !state.loading && state.connected && (!state.catalog.machineIds.isEmpty || !state.catalog.sessions.isEmpty)
+    let selectedMachineIds = HomeFilterStore.pruneMachines(
+      for: state.key,
+      candidates: machineCandidates,
+      canPrune: catalogLoaded && state.presence.state == "live"
+    )
+    let selectedOwnerIds = HomeFilterStore.pruneOwners(
+      for: state.key,
+      candidates: ownerCandidates,
+      canPrune: catalogLoaded && membersLoadedKey == state.key
+    )
+    let effectiveMachineIds = machineCandidates.count > 1 ? selectedMachineIds : []
+    let effectiveOwnerIds = ownerCandidates.count > 1 ? selectedOwnerIds : []
+    let activeFilter = HomeChatFilter(machineIds: Set(effectiveMachineIds), ownerIds: Set(effectiveOwnerIds))
+    let filterSnapshot = HomeFilterSheetController.Snapshot(
+      workspaceKey: state.key,
+      scope: HomeScope.stored,
+      machines: machineCandidates,
+      owners: ownerCandidates,
+      selectedMachineIds: effectiveMachineIds,
+      selectedOwnerIds: effectiveOwnerIds,
+      presenceLive: state.presence.state == "live"
+    )
+    latestFilterSnapshot = filterSnapshot
+    filterSheet?.update(filterSnapshot)
+    chrome.filterState = InboxChrome.FilterMenuState(
+      showsMachines: filterSnapshot.showsMachines,
+      showsOwners: filterSnapshot.showsOwners,
+      selectedMachineCount: effectiveMachineIds.count,
+      selectedOwnerCount: effectiveOwnerIds.count
+    )
+
     if state.userId.isEmpty {
       chrome.update(nil)
       list.setPlaceholder("")
@@ -232,7 +298,7 @@ final class InboxController: UIViewController {
         devices: InboxDevices(catalog: state.catalog, presence: state.presence),
         connection: syncState(state)
       ))
-      if term.isEmpty { list.setPlaceholder(listPlaceholder(state)) }
+      if term.isEmpty { list.setPlaceholder(listPlaceholder(state, filter: activeFilter)) }
       let unknown = source === SessionSource.live && state.workspace?.resolvedMode == .unknown
       list.setRetry(unknown && term.isEmpty ? { Task { await AuthSession.shared.refreshWorkspaceModes() } } : nil)
     }
@@ -245,33 +311,20 @@ final class InboxController: UIViewController {
       LodyScrollEdges.bind(list.scrollView, to: self)
       chrome.attachScrollEdge(list.scrollView)
     }
-    // Presence and connection updates still refresh chrome, but cannot change rows.
-    // Explicit renders bypass this guard for search results, identities and watermarks.
+    updateActiveFilterBar(
+      snapshot: filterSnapshot,
+      hidden: showGuide || !term.isEmpty || list.chats.selectingArchive || state.userId.isEmpty
+    )
+    // Presence and connection updates still refresh chrome and machine presence indicators,
+    // but skip rebuilding unchanged conversation rows unless the effective filter changed.
     if onlyIfContentChanged, let renderedInput,
-      renderedInput.userId == state.userId, renderedInput.workspaceId == state.workspaceId {
+      renderedInput.userId == state.userId, renderedInput.workspaceId == state.workspaceId,
+      renderedInput.filter == activeFilter {
       let sameRevision = state.catalogRevision != nil && renderedInput.catalogRevision == state.catalogRevision
         && renderedInput.pendingEmpty && state.pendingSessionIds.isEmpty
       if sameRevision || renderedInput.catalog == state.catalog { return }
     }
-    renderedInput = (state.userId, state.workspaceId, state.catalogRevision, state.pendingSessionIds.isEmpty, state.catalog)
-    if memberScope != state.key {
-      memberTask?.cancel()
-      memberScope = state.key
-      members = [:]
-      if source === SessionSource.live, !LodyUIVerify.enabled, !state.key.isEmpty {
-        memberTask = Task { [weak self] in
-          await WorkspaceMembers.load(userId: state.userId, workspaceId: state.workspaceId) { [weak self] members in
-            guard let self, self.source.state.key == state.key else { return }
-            self.members = members
-            self.render()
-          }
-        }
-      }
-    }
-    var identities = members
-    if let me = AuthSession.shared.snapshot.account?.user, me.id == state.userId {
-      identities[me.id] = identities[me.id] ?? WorkspaceMember(id: me.id, name: me.name, image: me.image)
-    }
+    renderedInput = (state.userId, state.workspaceId, state.catalogRevision, state.pendingSessionIds.isEmpty, state.catalog, activeFilter)
     loadViews(state)
     let showE2eeGate: Bool = {
       guard source === SessionSource.live,
@@ -291,6 +344,9 @@ final class InboxController: UIViewController {
     }()
     e2eeGateView.isHidden = !showE2eeGate
     list.isHidden = showE2eeGate
+    if showE2eeGate {
+      updateActiveFilterBar(snapshot: filterSnapshot, hidden: true)
+    }
     let canSelect = HomeArchive.shown && !showE2eeGate && !state.key.isEmpty && term.isEmpty && !StatusViewActions.readOnly(state)
     list.chats.archiveScope = canSelect ? state.key : nil
     chrome.selectArchives = canSelect ? { [weak self] in self?.list.chats.beginSelection() } : nil
@@ -321,14 +377,14 @@ final class InboxController: UIViewController {
         width: width
       )
     }
-    let archived = HomeArchive.shown
     list.chats.archivedStyle = archived
     if let view = state.catalog.statusView {
       // `nowMs` belongs with the instant the catalog arrived, not with this render.
       StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: view.receivedAt ?? LodyRelativeTime.now())
     }
+    let effectiveScope: HomeScope = activeFilter.ownerIds.isEmpty ? HomeScope.stored : .team
     let publishedLayout = state.catalog.statusView?.layout(
-      team: HomeScope.stored == .team,
+      team: effectiveScope == .team,
       readOnly: StatusViewActions.readOnly(state)
     )
     var catalog = state.catalog.viewed(views, seenFailures: seenFailures)
@@ -336,16 +392,17 @@ final class InboxController: UIViewController {
       catalog: &catalog,
       publishedLayout: publishedLayout,
       workspaceKey: state.key,
-      scope: HomeScope.stored
+      scope: effectiveScope
     )
     // The Archived switch narrows every view, search included, to archived chats.
     if archived { catalog.sessions = catalog.sessions.filter(\.archived) }
-    let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(catalog.sessions.map { session in
+    let owners: [String: WorkspaceMember] = effectiveScope == .team ? Dictionary(catalog.sessions.map { session in
       (session.id, identities[session.userId ?? ""] ?? WorkspaceMember(id: session.userId ?? "", name: "", image: nil))
     }, uniquingKeysWith: { _, new in new }) : [:]
     list.chats.owners = owners
     list.chats.pinsGroupLabels = term.isEmpty
-    shownLayout = term.isEmpty && !archived ? layout : nil
+    let indexedSessions = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    shownLayout = term.isEmpty && !archived ? layout.map { activeFilter.filtered($0, sessions: indexedSessions) } : nil
     list.chats.status = shownLayout == nil ? nil : statusHooks
     scheduleCountdown(shownLayout)
     guard term.isEmpty else {
@@ -357,17 +414,22 @@ final class InboxController: UIViewController {
     searchTask = nil
     requested = nil
     if archived {
-      setSections(InboxSections.archived(catalog, owner: HomeScope.stored == .mine ? state.userId : nil), for: state)
+      setSections(InboxSections.archived(
+        catalog,
+        owner: effectiveScope == .mine ? state.userId : nil,
+        filter: activeFilter
+      ), for: state)
       onRender?()
       return
     }
     // Every size class groups by the view menu's choice (time / project / status).
-    let owner = HomeScope.stored == .mine ? state.userId : nil
+    let owner = effectiveScope == .mine ? state.userId : nil
     // Layout times are on the server clock, so its rows age and count down against it.
     setSections(InboxSections.home(
       catalog, grouping: HomeGrouping.stored, owner: owner, layout: layout, settledExpanded: settledExpanded,
       now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now,
-      projects: list.chats.projectGroups
+      projects: list.chats.projectGroups,
+      filter: activeFilter
     ), for: state)
     onRender?()
   }
@@ -425,7 +487,24 @@ final class InboxController: UIViewController {
   private func wireChrome() {
     chrome.selectWorkspace = { [weak self] id in self?.selectWorkspace(id) }
     list.chats.selectionChanged = { [weak self] count, all in
-      self?.chrome.selection = count.map { ($0, all) }
+      guard let self else { return }
+      self.chrome.selection = count.map { ($0, all) }
+      if let snapshot = self.latestFilterSnapshot {
+        let hidden = count != nil || !self.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || self.e2eeGateView.isHidden == false
+        self.updateActiveFilterBar(snapshot: snapshot, hidden: hidden)
+      }
+    }
+    chrome.openFilter = { [weak self] tab in self?.presentFilterSheet(initialTab: tab) }
+    chrome.clearFilters = { [weak self] in
+      guard let self else { return }
+      HomeFilterStore.clearAll(for: self.source.state.key)
+    }
+    chrome.selectScope = { [weak self] scope in
+      guard let self else { return }
+      if scope == .mine {
+        HomeFilterStore.setOwnerIds([], for: self.source.state.key, notify: false)
+      }
+      HomeScope.store(scope)
     }
     chrome.cancelSelection = { [weak self] in self?.list.chats.endSelection() }
     chrome.toggleAll = { [weak self] in self?.list.chats.toggleAll() }
@@ -537,7 +616,7 @@ final class InboxController: UIViewController {
     return pairing?.model.keepsGuide == true
   }
 
-  private func listPlaceholder(_ state: SessionListState) -> String {
+  private func listPlaceholder(_ state: SessionListState, filter: HomeChatFilter) -> String {
     if source === SessionSource.live, let workspace = AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == state.workspaceId }) {
       switch workspace.resolvedMode {
       case .e2ee:
@@ -550,8 +629,81 @@ final class InboxController: UIViewController {
     }
     if state.loading { return String(localized: "sessions.placeholder.loading", bundle: .lody) }
     if !state.connected { return String(localized: "sessions.placeholder.offline", bundle: .lody) }
+    if !filter.isEmpty && !state.catalog.sessions.isEmpty {
+      return String(localized: "home.filter.empty", bundle: .lody)
+    }
     let empty = HomeArchive.shown ? "home.archived.empty" : "sessions.placeholder.empty"
     return String(localized: String.LocalizationValue(empty), bundle: .lody)
+  }
+
+  // MARK: Filters
+
+  private func resolvedIdentities(for state: SessionListState) -> [String: WorkspaceMember] {
+    var identities = members
+    if let me = AuthSession.shared.snapshot.account?.user, me.id == state.userId {
+      identities[me.id] = identities[me.id] ?? WorkspaceMember(id: me.id, name: me.name, image: me.image)
+    }
+    return identities
+  }
+
+  private func wireFilterBar() {
+    activeFilterBar.onTapOwners = { [weak self] in self?.presentFilterSheet(initialTab: .owners) }
+    activeFilterBar.onTapMachines = { [weak self] in self?.presentFilterSheet(initialTab: .machines) }
+    activeFilterBar.onClearOwners = { [weak self] in
+      guard let self else { return }
+      HomeFilterStore.setOwnerIds([], for: self.source.state.key)
+    }
+    activeFilterBar.onClearMachines = { [weak self] in
+      guard let self else { return }
+      HomeFilterStore.setMachineIds([], for: self.source.state.key)
+    }
+    activeFilterBar.onClearAll = { [weak self] in
+      guard let self else { return }
+      HomeFilterStore.clearAll(for: self.source.state.key)
+    }
+  }
+
+  private func updateActiveFilterBar(snapshot: HomeFilterSheetController.Snapshot, hidden: Bool) {
+    let machineById = Dictionary(snapshot.machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let ownerById = Dictionary(snapshot.owners.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let model = HomeActiveFilterBar.DisplayModel(
+      selectedOwners: snapshot.selectedOwnerIds.compactMap { ownerById[$0] },
+      selectedMachines: snapshot.selectedMachineIds.compactMap { machineById[$0] }
+    )
+    let visible = !hidden && model.isActive
+    activeFilterBar.apply(model)
+    activeFilterBar.isHidden = !visible
+    list.chats.topAccessoryHeight = visible ? HomeActiveFilterBar.height : 0
+  }
+
+  func presentFilterSheet(initialTab: HomeFilterTab) {
+    guard let snapshot = latestFilterSnapshot, snapshot.showsMachines || snapshot.showsOwners else { return }
+    let key = snapshot.workspaceKey
+    let sheet = HomeFilterSheetController(
+      snapshot: snapshot,
+      initialTab: initialTab,
+      onToggleMachine: { id in HomeFilterStore.toggleMachine(id, for: key) },
+      onToggleOwner: { id in HomeFilterStore.toggleOwner(id, for: key) },
+      onSelectScope: { scope in
+        HomeFilterStore.setOwnerIds([], for: key, notify: false)
+        HomeScope.store(scope)
+      },
+      onResetAll: { HomeFilterStore.clearAll(for: key) }
+    )
+    filterSheet = sheet
+    let nav = UINavigationController(rootViewController: sheet)
+    if traitCollection.horizontalSizeClass == .regular {
+      nav.modalPresentationStyle = .formSheet
+      nav.preferredContentSize = CGSize(width: 440, height: 560)
+    } else if let presentation = nav.sheetPresentationController {
+      let fitDetent = UISheetPresentationController.Detent.custom(identifier: .init("homeFilterFit")) { ctx in
+        min(ctx.maximumDetentValue, 580)
+      }
+      presentation.detents = [fitDetent, .large()]
+      presentation.prefersGrabberVisible = true
+      presentation.prefersScrollingExpandsWhenScrolledToEdge = true
+    }
+    present(nav, animated: true)
   }
 
   private func loadViews(_ state: SessionListState) {

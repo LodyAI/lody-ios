@@ -474,10 +474,12 @@ enum NativeHomeFixture {
     UserDefaults.standard.removeObject(forKey: "inboxProjectSort")
     TodayPinnedPreferences.resetForTesting()
     TodayHomeFixture.shared.reset()
-    // Reset offline Home to its default folds, even after a failed interaction check.
+    // Reset offline Home to its default folds and filters, even after a failed interaction check.
     UserDefaults.standard.removeObject(forKey: "homeFoldedOpeners")
     UserDefaults.standard.removeObject(forKey: "homeCollapsedGroups")
     UserDefaults.standard.removeObject(forKey: "homeExpandedGroups")
+    HomeFilterStore.clearAll(for: "ui-home:ui-home")
+    HomeFilterStore.clearAll(for: "ui-home:ui-states")
     if LodyUIVerify.has("--ui-verify-tab-unread"), var sessions = catalog["sessions"] as? [[String: Any]],
        var unread = sessions.first(where: { $0["id"] as? String == "ui-design" }) {
       unread["id"] = "ui-unread-tab"

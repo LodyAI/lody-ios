@@ -485,7 +485,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     let tabs = tabsProjection.open
     chat.setDirectoryTabs("", symbol: "")
     chat.setNavigationMachine(state.catalog.machineNames[session.machineId] ?? "")
-    chat.setNavigationMachineState(state.presence.status(of: session.machineId))
+    chat.setNavigationMachineState(composerModel.navigationStatus(
+      machine: session.machineId, presence: state.presence.status(of: session.machineId)))
     let viewedTabs = tabs.map { session in
       var viewed = session
       if let at = tabViews[session.id] { viewed.lastViewedMessageAt = max(viewed.lastViewedMessageAt ?? -.infinity, at) }
