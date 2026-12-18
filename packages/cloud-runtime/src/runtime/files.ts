@@ -595,8 +595,10 @@ type DiffCursorEntry =
   | {
       protocol: 'v1-verified';
       workspaceId: string;
+      accessScope: string;
       machineId: string;
       sessionId: string;
+      rootId: string;
       path: string;
       displayPath: string;
       base: 'turn' | 'current';
@@ -612,6 +614,7 @@ type DiffCursorEntry =
   | {
       protocol: 'v3';
       workspaceId: string;
+      accessScope: string;
       machineId: string;
       sessionId: string;
       rootId: string;
@@ -633,6 +636,7 @@ type ListPageCursorEntry = {
   kind: 'dir' | 'changes';
   protocol: 'v3' | 'on-demand' | 'manifest';
   workspaceId: string;
+  accessScope: string;
   machineId: string;
   sessionId: string;
   rootId?: string;
@@ -675,6 +679,49 @@ export function clearDiffCursors(): void {
   v3FileHandles.clear();
 }
 
+type PageContext = FileContext & {
+  accessScope: string;
+  assertCurrent: () => void;
+};
+const inFlightCursors = new Set<string>();
+
+// A V1 continuation can deliver verified bytes without another Host check.
+// Bind every cursor to the caller and the session owner. Fence both protocols
+// before advancing or storing a page after an asynchronous read.
+function guardedPages<A extends { cursor?: string }, R>(
+  read: (ctx: PageContext, args: A) => Promise<R>,
+) {
+  return async (ctx: FileContext, args: A): Promise<R> => {
+    const epoch = cacheEpoch;
+    const { cursor } = args;
+    const assertCurrent = () => {
+      if (epoch !== cacheEpoch) throw codedError('stale');
+    };
+    if (cursor) {
+      if (inFlightCursors.has(cursor)) throw codedError('invalid_cursor');
+      inFlightCursors.add(cursor);
+    }
+    try {
+      const result = await read(
+        {
+          ...ctx,
+          accessScope: JSON.stringify([
+            ctx.userId,
+            ctx.ownerSessionId,
+            ctx.workspaceMode,
+          ]),
+          assertCurrent,
+        },
+        args,
+      );
+      assertCurrent();
+      return result;
+    } finally {
+      if (cursor) inFlightCursors.delete(cursor);
+    }
+  };
+}
+
 function putBoundedCursor<T>(
   map: Map<string, T>,
   prefix: string,
@@ -701,8 +748,10 @@ function peekDiffCursor(
   token: string,
   expected: {
     workspaceId: string;
+    accessScope: string;
     machineId: string;
     sessionId: string;
+    rootId: string;
     path: string;
     base: 'turn' | 'current';
     scope?: 'branch' | 'uncommitted';
@@ -715,9 +764,11 @@ function peekDiffCursor(
   }
   if (
     entry.workspaceId !== expected.workspaceId ||
+    entry.accessScope !== expected.accessScope ||
     entry.machineId !== expected.machineId ||
     entry.sessionId !== expected.sessionId ||
     entry.path !== expected.path ||
+    entry.rootId !== expected.rootId ||
     entry.base !== expected.base ||
     entry.scope !== expected.scope ||
     entry.turnId !== expected.turnId
@@ -736,6 +787,7 @@ function peekListPageCursor(
     kind: 'dir' | 'changes';
     protocol: 'v3' | 'on-demand' | 'manifest';
     workspaceId: string;
+    accessScope: string;
     machineId: string;
     sessionId: string;
     rootId?: string;
@@ -754,6 +806,7 @@ function peekListPageCursor(
     entry.kind !== expected.kind ||
     entry.protocol !== expected.protocol ||
     entry.workspaceId !== expected.workspaceId ||
+    entry.accessScope !== expected.accessScope ||
     entry.machineId !== expected.machineId ||
     entry.sessionId !== expected.sessionId ||
     entry.rootId !== expected.rootId ||
@@ -985,7 +1038,7 @@ function advanceV3SideWithRaw(
 }
 
 async function readV3DiffWindow(
-  ctx: FileContext,
+  ctx: PageContext,
   cursor: Extract<DiffCursorEntry, { protocol: 'v3' }>,
   consumeToken?: string,
 ): Promise<DiffResult> {
@@ -1154,6 +1207,7 @@ async function readV3DiffWindow(
         'v3 diff-read nextIndex does not match returned results',
       );
     }
+    ctx.assertCurrent();
     // Commit cursor consumption and state advancement only after full response validation.
     if (consumeToken) diffCursors.delete(consumeToken);
     for (const entry of decodedBySide) {
@@ -1225,7 +1279,7 @@ function mapManifestEntryKind(
 }
 
 async function workspaceChangesV3(
-  ctx: FileContext,
+  ctx: PageContext,
   v3Context: CodeCollabV3Context,
   args: {
     sessionId: string;
@@ -1241,6 +1295,7 @@ async function workspaceChangesV3(
           kind: 'changes',
           protocol: 'v3',
           workspaceId: ctx.workspaceId,
+          accessScope: ctx.accessScope,
           machineId: ctx.machineId,
           sessionId: args.sessionId,
           scope: args.scope,
@@ -1349,6 +1404,7 @@ async function workspaceChangesV3(
         kind,
       });
     }
+    ctx.assertCurrent();
     if (args.cursor) listPageCursors.delete(args.cursor);
     const serverNext = response.nextCursor ?? undefined;
     const nextCursor = serverNext
@@ -1356,6 +1412,7 @@ async function workspaceChangesV3(
           kind: 'changes',
           protocol: 'v3',
           workspaceId: ctx.workspaceId,
+          accessScope: ctx.accessScope,
           machineId: ctx.machineId,
           sessionId: args.sessionId,
           scope: args.scope,
@@ -1380,7 +1437,7 @@ async function workspaceChangesV3(
 }
 
 async function workspaceChangesManifest(
-  ctx: FileContext,
+  ctx: PageContext,
   args: {
     sessionId: string;
     scope?: 'branch' | 'uncommitted';
@@ -1395,6 +1452,7 @@ async function workspaceChangesManifest(
           kind: 'changes',
           protocol: 'manifest',
           workspaceId: ctx.workspaceId,
+          accessScope: ctx.accessScope,
           machineId: ctx.machineId,
           sessionId: args.sessionId,
           scope: args.scope,
@@ -1456,6 +1514,7 @@ async function workspaceChangesManifest(
       kind: mapManifestEntryKind(entry),
     });
   }
+  ctx.assertCurrent();
   if (args.cursor) listPageCursors.delete(args.cursor);
   const serverNext = response.nextCursor ?? undefined;
   const nextCursor = serverNext
@@ -1463,6 +1522,7 @@ async function workspaceChangesManifest(
         kind: 'changes',
         protocol: 'manifest',
         workspaceId: ctx.workspaceId,
+        accessScope: ctx.accessScope,
         machineId: ctx.machineId,
         sessionId: args.sessionId,
         scope: args.scope,
@@ -1482,8 +1542,10 @@ async function workspaceChangesManifest(
   };
 }
 
-export async function workspaceChanges(
-  ctx: FileContext,
+export const workspaceChanges = guardedPages(readWorkspaceChangesPage);
+
+async function readWorkspaceChangesPage(
+  ctx: PageContext,
   args: {
     sessionId: string;
     scope?: 'branch' | 'uncommitted';
@@ -1494,6 +1556,7 @@ export async function workspaceChanges(
   const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeDiffList', [
     'code-collab/v3-diff',
   ]);
+  ctx.assertCurrent();
   if (v3Context) {
     return workspaceChangesV3(ctx, v3Context, args);
   }
@@ -1577,7 +1640,7 @@ function nextVerifiedV1Window(
 }
 
 async function openBlobDiff(
-  ctx: FileContext,
+  ctx: PageContext,
   args: {
     sessionId: string;
     path: string;
@@ -1592,8 +1655,10 @@ async function openBlobDiff(
   if (args.cursor !== undefined) {
     const entry = peekDiffCursor(args.cursor, {
       workspaceId: ctx.workspaceId,
+      accessScope: ctx.accessScope,
       machineId: ctx.machineId,
       sessionId: args.sessionId,
+      rootId: target.rootId ?? 'main',
       path: target.path,
       base: args.base,
       scope: args.scope,
@@ -1731,9 +1796,12 @@ async function openBlobDiff(
       coverage: 'complete',
     };
   }
+  ctx.assertCurrent();
   return nextVerifiedV1Window({
     protocol: 'v1-verified',
+    rootId: target.rootId ?? 'main',
     workspaceId: ctx.workspaceId,
+    accessScope: ctx.accessScope,
     machineId: ctx.machineId,
     sessionId: args.sessionId,
     path: target.path,
@@ -1751,7 +1819,7 @@ async function openBlobDiff(
 }
 
 async function openV3Diff(
-  ctx: FileContext,
+  ctx: PageContext,
   v3Context: CodeCollabV3Context,
   args: {
     sessionId: string;
@@ -1768,8 +1836,10 @@ async function openV3Diff(
   if (args.cursor !== undefined) {
     const entry = peekDiffCursor(args.cursor, {
       workspaceId: ctx.workspaceId,
+      accessScope: ctx.accessScope,
       machineId: ctx.machineId,
       sessionId: args.sessionId,
+      rootId: target.rootId ?? 'main',
       path: target.path,
       base: args.base,
       scope: args.scope,
@@ -1916,6 +1986,7 @@ async function openV3Diff(
     const cursorState: Extract<DiffCursorEntry, { protocol: 'v3' }> = {
       protocol: 'v3',
       workspaceId: ctx.workspaceId,
+      accessScope: ctx.accessScope,
       machineId: ctx.machineId,
       sessionId: args.sessionId,
       rootId,
@@ -1930,6 +2001,7 @@ async function openV3Diff(
       oldSide,
       newSide,
     };
+    ctx.assertCurrent();
     return readV3DiffWindow(ctx, cursorState);
   }
   return {
@@ -1940,8 +2012,10 @@ async function openV3Diff(
   };
 }
 
-export async function fileDiff(
-  ctx: FileContext,
+export const fileDiff = guardedPages(readFileDiffPage);
+
+async function readFileDiffPage(
+  ctx: PageContext,
   args: {
     sessionId: string;
     path: string;
@@ -1953,6 +2027,7 @@ export async function fileDiff(
     'code-collab/v3-diff',
     'code-collab/v3-diff-read',
   ]);
+  ctx.assertCurrent();
   if (v3Context) {
     return openV3Diff(ctx, v3Context, {
       sessionId: args.sessionId,
@@ -1996,14 +2071,17 @@ export async function fileDiff(
   );
 }
 
-export async function turnDiff(
-  ctx: FileContext,
+export const turnDiff = guardedPages(readTurnDiffPage);
+
+async function readTurnDiffPage(
+  ctx: PageContext,
   args: { sessionId: string; entryId: string; path: string; cursor?: string },
 ): Promise<DiffResult> {
   const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeDiff', [
     'code-collab/v3-diff',
     'code-collab/v3-diff-read',
   ]);
+  ctx.assertCurrent();
   if (v3Context) {
     return openV3Diff(ctx, v3Context, {
       sessionId: args.sessionId,
@@ -2120,7 +2198,7 @@ type V3DirEntry =
   | { error: 'item_too_large'; itemId: string };
 
 async function listDirV3(
-  ctx: FileContext,
+  ctx: PageContext,
   v3Context: CodeCollabV3Context,
   args: {
     sessionId: string;
@@ -2139,6 +2217,7 @@ async function listDirV3(
           kind: 'dir',
           protocol: 'v3',
           workspaceId: ctx.workspaceId,
+          accessScope: ctx.accessScope,
           machineId: ctx.machineId,
           sessionId: args.sessionId,
           rootId,
@@ -2230,6 +2309,7 @@ async function listDirV3(
         mapped.push({ name: entry.name, type: 'file' });
       }
     }
+    ctx.assertCurrent();
     if (args.cursor) listPageCursors.delete(args.cursor);
     const serverNext = response.nextCursor ?? undefined;
     const nextCursor = serverNext
@@ -2237,6 +2317,7 @@ async function listDirV3(
           kind: 'dir',
           protocol: 'v3',
           workspaceId: ctx.workspaceId,
+          accessScope: ctx.accessScope,
           machineId: ctx.machineId,
           sessionId: args.sessionId,
           rootId,
@@ -2275,7 +2356,7 @@ type OnDemandListDirResponse =
   | { status: 'error'; code: string; message?: string };
 
 async function listDirOnDemand(
-  ctx: FileContext,
+  ctx: PageContext,
   args: {
     sessionId: string;
     relativePath: string;
@@ -2292,6 +2373,7 @@ async function listDirOnDemand(
           kind: 'dir',
           protocol: 'on-demand',
           workspaceId: ctx.workspaceId,
+          accessScope: ctx.accessScope,
           machineId: ctx.machineId,
           sessionId: args.sessionId,
           rootId: target.rootId,
@@ -2338,6 +2420,7 @@ async function listDirOnDemand(
       mapped.push({ name: entry.name, type: 'file' });
     }
   }
+  ctx.assertCurrent();
   if (args.cursor) listPageCursors.delete(args.cursor);
   const serverNext = response.nextCursor || undefined;
   const stickyLimited =
@@ -2348,6 +2431,7 @@ async function listDirOnDemand(
         kind: 'dir',
         protocol: 'on-demand',
         workspaceId: ctx.workspaceId,
+        accessScope: ctx.accessScope,
         machineId: ctx.machineId,
         sessionId: args.sessionId,
         rootId: target.rootId,
@@ -2373,8 +2457,10 @@ async function listDirOnDemand(
  * (E2EE v3 -> code-collab/list-dir -> file/list-dir -> local-project/list-dir)
  * without downgrading on errors or timeouts.
  */
-export async function listDirectory(
-  ctx: FileContext,
+export const listDirectory = guardedPages(readListDirectoryPage);
+
+async function readListDirectoryPage(
+  ctx: PageContext,
   args: {
     sessionId: string;
     relativePath: string;
@@ -2386,6 +2472,7 @@ export async function listDirectory(
   const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeBrowse', [
     'code-collab/v3-query',
   ]);
+  ctx.assertCurrent();
   if (v3Context) {
     return listDirV3(ctx, v3Context, args);
   }

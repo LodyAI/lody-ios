@@ -1352,6 +1352,16 @@ test('workspaceChanges uses open-diff-manifest pagination when codeCollabDiffBlo
     (err) => err.code === 'invalid_cursor',
   );
 
+  for (const changed of [{ userId: 'other' }, { ownerSessionId: 'other' }]) {
+    await assert.rejects(
+      runtime.workspaceChanges(
+        { ...blobCtx, ...changed },
+        { sessionId: 's1', cursor: page1.nextCursor },
+      ),
+      { code: 'invalid_cursor' },
+    );
+  }
+
   // Transient failure on page 2 keeps the cursor retryable.
   await assert.rejects(
     runtime.workspaceChanges(blobCtx, {
@@ -1559,6 +1569,26 @@ test('fileDiff with codeCollabDiffBlobs=1 paginates 64KiB windows, preserves mul
     typeof first.nextCursor === 'string' && first.nextCursor.length > 0,
   );
   assert.equal(first.new.text, 'updated\n');
+
+  // No RPC is needed to page through a verified blob. Recheck the full local
+  // binding even when two roots have a document with the same relative path.
+  for (const changed of [
+    { userId: 'other' },
+    { ownerSessionId: 'other' },
+    { mounts: [{ rootId: 'member:lib', mountPath: 'lib' }] },
+  ]) {
+    await assert.rejects(
+      runtime.fileDiff(
+        { ...blobCtx, ...changed },
+        {
+          sessionId: 's1',
+          path: changed.mounts ? 'lib/doc.txt' : 'doc.txt',
+          cursor: first.nextCursor,
+        },
+      ),
+      { code: 'invalid_cursor' },
+    );
+  }
 
   // Cross-session cursor reuse must be rejected.
   await assert.rejects(
@@ -2432,6 +2462,7 @@ test('ordinary owner reads use signed v3 on the shared stream and accept only re
   };
   let access = 'unavailable';
   const broker = async (op, { intent }) => {
+    if (access === 'denied-' + op) return { status: 403 };
     if (op === 'rpcContext') {
       if (access === 'unavailable') throw new Error('share_request_timeout');
       if (access === 'malformed')
@@ -2551,6 +2582,13 @@ test('ordinary owner reads use signed v3 on the shared stream and accept only re
   await assert.rejects(read(), /rpc_identity_unavailable/);
   access = 'malformed';
   await assert.rejects(read(), /rpc_identity_unavailable/);
+  for (const op of ['rpcContext', 'rpcIdentity']) {
+    access = 'denied-' + op;
+    await assert.rejects(list(), {
+      code: 'permission_denied',
+      message: 'permission_denied',
+    });
+  }
   access = 'owner';
   assert.deepEqual((await list()).entries, [
     { name: 'README.md', type: 'file' },
@@ -2603,10 +2641,10 @@ test('one verified owner directory serves concurrent machines for two minutes an
   ]);
   assert.equal(legacy, undefined);
   assert.equal(snapshot.capabilityGeneration, 1);
-  await assert.rejects(
-    machine('not-owned').context(),
-    /rpc_identity_unavailable/,
-  );
+  await assert.rejects(machine('not-owned').context(), {
+    code: 'permission_denied',
+    message: 'permission_denied',
+  });
   t.mock.timers.tick(119999);
   assert.equal((await fresh.context()).capabilityGeneration, 1);
   t.mock.timers.tick(1);
@@ -2615,4 +2653,64 @@ test('one verified owner directory serves concurrent machines for two minutes an
   state.userId = 'second';
   await assert.rejects(fresh.context(), /rpc_identity_unavailable/);
   assert.equal((await machine('new').context()).capabilityGeneration, 3);
+});
+
+test('a v3 continuation can only advance once, and clearing scope discards an in-flight page', async () => {
+  runtime.clearDiffCursors();
+  const files = {
+    ...ctx(),
+    workspaceId: 'w-e2ee',
+    workspaceMode: 'e2ee',
+    userId: 'u1',
+    e2eeV3Context: {
+      hostInstance: 'a'.repeat(32),
+      capabilityGeneration: 1,
+      capabilities: { codeCollabV3E2eeBrowse: 1 },
+    },
+  };
+  const enter = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let pageReads = 0;
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee',
+    supportsMethod: () => true,
+    reset: () => {},
+    send: async ({ method }) => {
+      assert.equal(method, 'code-collab/v3-query');
+      pageReads += 1;
+      if (pageReads === 2) {
+        enter.resolve();
+        await release.promise;
+      }
+      return {
+        result: {
+          status: 'ok',
+          entries: [{ kind: 'file', name: 'visible.txt' }],
+          nextCursor: 'next',
+          coverage: 'partial',
+        },
+      };
+    },
+  });
+  const list = (cursor) =>
+    runtime.listDirectory(files, {
+      sessionId: 's1',
+      relativePath: '',
+      userId: 'u1',
+      cursor,
+    });
+  try {
+    const first = await list();
+    const late = list(first.nextCursor);
+    await enter.promise;
+    await assert.rejects(list(first.nextCursor), { code: 'invalid_cursor' });
+    runtime.clearDiffCursors();
+    release.resolve();
+    await assert.rejects(late, { code: 'stale' });
+    await assert.rejects(list(first.nextCursor), { code: 'invalid_cursor' });
+    assert.equal((await list()).entries[0].name, 'visible.txt');
+  } finally {
+    release.resolve();
+    runtime.registerE2eeRpcHandler(undefined);
+  }
 });

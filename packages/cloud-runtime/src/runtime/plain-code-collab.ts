@@ -33,7 +33,19 @@ const identitySchema = z.object({
 function invalid(): never {
   throw new Error('rpc_identity_unavailable');
 }
+function denied(): never {
+  throw Object.assign(new Error('permission_denied'), {
+    code: 'permission_denied',
+  });
+}
 function parse(value: unknown, max = 8192): unknown {
+  if (
+    value &&
+    typeof value === 'object' &&
+    'status' in value &&
+    (value.status === 401 || value.status === 403)
+  )
+    denied();
   if (typeof value !== 'string' || value.length > max) invalid();
   try {
     return JSON.parse(value);
@@ -155,8 +167,10 @@ export function plainCodeCollab(
     check();
     let cached = scope.directory;
     if (!cached || cached.until <= Date.now()) {
-      const value = directory(broker, workspaceId).catch(() => {
+      const value = directory(broker, workspaceId).catch((error: unknown) => {
         if (scope.directory === cached) scope.directory = undefined;
+        if (error instanceof Error && error.message === 'permission_denied')
+          throw error;
         return invalid();
       });
       cached = { until: Date.now() + 120_000, value };
@@ -165,7 +179,7 @@ export function plainCodeCollab(
     const machines = await cached.value;
     check();
     // Only an authenticated owner row without an advertisement may use legacy reads.
-    if (!machines.has(machineId)) invalid();
+    if (!machines.has(machineId)) denied();
     return machines.get(machineId);
   }
   async function authorize(

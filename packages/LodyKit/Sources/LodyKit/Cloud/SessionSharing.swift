@@ -68,44 +68,49 @@ import Security
     }
     if operation == "rpcContext" || operation == "rpcIdentity" {
       guard let intent = args["intent"] as? [String: Any], intent["workspaceId"] as? String == workspace else { throw failure() }
-      let result: [String: Any]
-      if operation == "rpcContext" {
-        let auth = try await request("\(BackendEnvironment.site)/api/auth/convex/token", credential: credential, transport: transport)
-        try check()
-        guard let jwt = auth["token"] as? String, !jwt.isEmpty else { throw failure() }
-        let response = try await request("\(BackendEnvironment.convex)/api/query", credential: jwt, body: [
-          "path": "machines:listSessionAccess", "format": "convex_encoded_json", "args": [["workspaceId": workspace]]
-        ], transport: transport)
-        try check()
-        guard response["status"] as? String == "success", let rows = response["value"] as? [[String: Any]] else { throw failure() }
-        var seen = Set<String>()
-        var machines = [[String: Any]]()
-        for row in rows {
-          guard let machine = row["machineId"] as? String, !machine.isEmpty, seen.insert(machine).inserted,
-            let permission = row["canManage"] as? NSNumber, CFGetTypeID(permission) == CFBooleanGetTypeID() else { throw failure() }
-          guard permission.boolValue else { continue }
-          var item: [String: Any] = ["machineId": machine]
-          if let value = row["codeCollabV3StreamsContext"] {
-            guard let context = value as? [String: Any] else { throw failure() }
-            item["context"] = context
+      do {
+        let result: [String: Any]
+        if operation == "rpcContext" {
+          let auth = try await request("\(BackendEnvironment.site)/api/auth/convex/token", credential: credential, transport: transport)
+          try check()
+          guard let jwt = auth["token"] as? String, !jwt.isEmpty else { throw failure() }
+          let response = try await request("\(BackendEnvironment.convex)/api/query", credential: jwt, body: [
+            "path": "machines:listSessionAccess", "format": "convex_encoded_json", "args": [["workspaceId": workspace]]
+          ], transport: transport)
+          try check()
+          guard response["status"] as? String == "success", let rows = response["value"] as? [[String: Any]] else { throw failure() }
+          var seen = Set<String>()
+          var machines = [[String: Any]]()
+          for row in rows {
+            guard let machine = row["machineId"] as? String, !machine.isEmpty, seen.insert(machine).inserted,
+              let permission = row["canManage"] as? NSNumber, CFGetTypeID(permission) == CFBooleanGetTypeID() else { throw failure() }
+            guard permission.boolValue else { continue }
+            var item: [String: Any] = ["machineId": machine]
+            if let value = row["codeCollabV3StreamsContext"] {
+              guard let context = value as? [String: Any] else { throw failure() }
+              item["context"] = context
+            }
+            machines.append(item)
           }
-          machines.append(item)
+          result = ["machines": machines]
+        } else {
+          let response = try await request("\(BackendEnvironment.site)/api/rpc/identity", credential: credential, body: intent, transport: transport)
+          try check()
+          guard let token = response["grantToken"] as? String else { throw failure() }
+          let parts = token.split(separator: ".")
+          guard parts.count == 3, parts[0] == "rpc-identity-v1",
+            let body = E2EEPasskey.base64URLDecode(String(parts[1])),
+            let claims = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+            claims["subjectUserId"] as? String == userId, claims["workspaceId"] as? String == workspace else { throw failure() }
+          result = response.filter { ["grantToken", "replyRootKey", "callerDeviceId", "authGeneration", "expiresAt"].contains($0.key) }
         }
-        result = ["machines": machines]
-      } else {
-        let response = try await request("\(BackendEnvironment.site)/api/rpc/identity", credential: credential, body: intent, transport: transport)
+        let data = try JSONSerialization.data(withJSONObject: result)
+        guard data.count <= (operation == "rpcContext" ? 262_144 : 8192) else { throw failure() }
+        return String(decoding: data, as: UTF8.self)
+      } catch let error as HTTPStatus where error.code == 401 || error.code == 403 {
         try check()
-        guard let token = response["grantToken"] as? String else { throw failure() }
-        let parts = token.split(separator: ".")
-        guard parts.count == 3, parts[0] == "rpc-identity-v1",
-          let body = E2EEPasskey.base64URLDecode(String(parts[1])),
-          let claims = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-          claims["subjectUserId"] as? String == userId, claims["workspaceId"] as? String == workspace else { throw failure() }
-        result = response.filter { ["grantToken", "replyRootKey", "callerDeviceId", "authGeneration", "expiresAt"].contains($0.key) }
+        return ["status": error.code]
       }
-      let data = try JSONSerialization.data(withJSONObject: result)
-      guard data.count <= (operation == "rpcContext" ? 262_144 : 8192) else { throw failure() }
-      return String(decoding: data, as: UTF8.self)
     }
     let tokenPaths = [
       "previewToken": "/api/session-preview/request-token",
