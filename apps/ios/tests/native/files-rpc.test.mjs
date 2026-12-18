@@ -16,7 +16,7 @@ const bundle = await build({
   define: { LODY_MOBILE_STREAMS_WS: 'false' },
   stdin: {
     contents:
-      "export * from './files'; export * from './machine-rpc'; export * from './mentions'; export * from './upstream-roost-history'; export * from './handlers/content'; export * from './handlers/context'; export * from './handlers/sharing';",
+      "export * from './files'; export * from './machine-rpc'; export * from './plain-code-collab'; export * from './mentions'; export * from './upstream-roost-history'; export * from './handlers/content'; export * from './handlers/context'; export * from './handlers/sharing';",
     resolveDir: new URL(
       '../../../../packages/cloud-runtime/src/runtime/',
       import.meta.url,
@@ -2436,8 +2436,10 @@ test('ordinary owner reads use signed v3 on the shared stream and accept only re
       if (access === 'unavailable') throw new Error('share_request_timeout');
       if (access === 'malformed')
         return JSON.stringify({ hostInstance: snapshot.hostInstance });
-      assert.deepEqual(intent, { workspaceId: 'w', machineId: 'm' });
-      return JSON.stringify(snapshot);
+      assert.deepEqual(intent, { workspaceId: 'w' });
+      return JSON.stringify({
+        machines: [{ machineId: 'm', context: snapshot }],
+      });
     }
     assert.equal(op, 'rpcIdentity');
     assert.equal(intent.workspaceId, 'w');
@@ -2565,4 +2567,52 @@ test('ordinary owner reads use signed v3 on the shared stream and accept only re
   state.userId = 'other';
   await assert.rejects(files.plainV3.context(), /rpc_identity_unavailable/);
   runtime.resetSharedRpcReplies();
+});
+
+test('one verified owner directory serves concurrent machines for two minutes and cannot cross a login', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const state = { workspaceMode: 'plaintext', workspace: 'w', userId: 'first' };
+  let requests = 0;
+  const broker = async () => {
+    requests++;
+    return JSON.stringify({
+      machines: [
+        { machineId: 'old' },
+        {
+          machineId: 'new',
+          context: {
+            hostInstance: 'a'.repeat(32),
+            capabilityGeneration: requests,
+            capabilities: {
+              codeCollabV3StreamsBrowse: 1,
+              codeCollabV3StreamsFiles: 1,
+              codeCollabV3StreamsDiffList: 1,
+              codeCollabV3StreamsDiff: 1,
+            },
+          },
+        },
+      ],
+    });
+  };
+  const machine = (id) => runtime.plainCodeCollab(state, broker, id);
+  const old = machine('old'),
+    fresh = machine('new');
+  const [legacy, snapshot] = await Promise.all([
+    old.context(),
+    fresh.context(),
+  ]);
+  assert.equal(legacy, undefined);
+  assert.equal(snapshot.capabilityGeneration, 1);
+  await assert.rejects(
+    machine('not-owned').context(),
+    /rpc_identity_unavailable/,
+  );
+  t.mock.timers.tick(119999);
+  assert.equal((await fresh.context()).capabilityGeneration, 1);
+  t.mock.timers.tick(1);
+  assert.equal((await fresh.context()).capabilityGeneration, 2);
+  runtime.resetPlainCodeCollab(state);
+  state.userId = 'second';
+  await assert.rejects(fresh.context(), /rpc_identity_unavailable/);
+  assert.equal((await machine('new').context()).capabilityGeneration, 3);
 });

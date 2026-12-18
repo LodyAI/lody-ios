@@ -33,8 +33,8 @@ const identitySchema = z.object({
 function invalid(): never {
   throw new Error('rpc_identity_unavailable');
 }
-function parse(value: unknown): unknown {
-  if (typeof value !== 'string' || value.length > 8192) invalid();
+function parse(value: unknown, max = 8192): unknown {
+  if (typeof value !== 'string' || value.length > max) invalid();
   try {
     return JSON.parse(value);
   } catch {
@@ -94,11 +94,35 @@ type Lease = Awaited<ReturnType<typeof mint>>;
 type Scope = {
   lease?: Lease;
   pending?: Promise<Lease>;
-  machines: Map<
-    string,
-    { until: number; value: Promise<Snapshot | undefined> }
-  >;
+  workspaceId: string;
+  userId: string;
+  directory?: {
+    until: number;
+    value: Promise<Map<string, Snapshot | undefined>>;
+  };
 };
+const directorySchema = z.object({
+  machines: z.array(
+    z.object({
+      machineId: z.string().min(1),
+      context: contextSchema.optional(),
+    }),
+  ),
+});
+async function directory(
+  broker: RuntimeContext['broker'],
+  workspaceId: string,
+) {
+  const input = await broker('rpcContext', { intent: { workspaceId } });
+  const result = directorySchema.safeParse(parse(input, 262_144));
+  if (!result.success) invalid();
+  const machines = new Map<string, Snapshot | undefined>();
+  for (const item of result.data.machines) {
+    if (machines.has(item.machineId)) invalid();
+    machines.set(item.machineId, item.context);
+  }
+  return machines;
+}
 const scopes = new WeakMap<RuntimeState, Scope>();
 export const resetPlainCodeCollab = (state: RuntimeState) =>
   scopes.delete(state);
@@ -111,7 +135,11 @@ export function plainCodeCollab(
   machineId: string,
 ) {
   const { workspace: workspaceId, userId } = state;
-  const scope: Scope = scopes.get(state) ?? { machines: new Map() };
+  const current = scopes.get(state);
+  const scope: Scope =
+    current?.workspaceId === workspaceId && current.userId === userId
+      ? current
+      : { workspaceId, userId };
   scopes.set(state, scope);
   const check = () => {
     if (
@@ -125,27 +153,20 @@ export function plainCodeCollab(
   };
   async function context() {
     check();
-    let cached = scope.machines.get(machineId);
+    let cached = scope.directory;
     if (!cached || cached.until <= Date.now()) {
-      const value = broker('rpcContext', { intent: { workspaceId, machineId } })
-        .then((input) => {
-          // Only an authenticated owner row with no advertisement may use legacy reads.
-          if (input === 'null') return undefined;
-          const result = contextSchema.safeParse(parse(input));
-          if (!result.success) invalid();
-          return result.data;
-        })
-        .catch(() => {
-          if (scope.machines.get(machineId) === cached)
-            scope.machines.delete(machineId);
-          return invalid();
-        });
-      cached = { until: Date.now() + 30_000, value };
-      scope.machines.set(machineId, cached);
+      const value = directory(broker, workspaceId).catch(() => {
+        if (scope.directory === cached) scope.directory = undefined;
+        return invalid();
+      });
+      cached = { until: Date.now() + 120_000, value };
+      scope.directory = cached;
     }
-    const snapshot = await cached.value;
+    const machines = await cached.value;
     check();
-    return snapshot;
+    // Only an authenticated owner row without an advertisement may use legacy reads.
+    if (!machines.has(machineId)) invalid();
+    return machines.get(machineId);
   }
   async function authorize(
     method: string,
@@ -164,6 +185,7 @@ export function plainCodeCollab(
       invalid();
     const input = params as Record<string, unknown>;
     const snapshot = await context();
+    const signedDirectory = scope.directory;
     if (
       !snapshot ||
       input.hostInstance !== snapshot.hostInstance ||
@@ -263,8 +285,12 @@ export function plainCodeCollab(
         const value = JSON.parse(
           new TextDecoder('utf-8', { fatal: true }).decode(bytes),
         );
-        if (value?.status === 'error' && value.code === 'context_mismatch')
-          scope.machines.delete(machineId);
+        if (
+          value?.status === 'error' &&
+          value.code === 'context_mismatch' &&
+          scope.directory === signedDirectory
+        )
+          scope.directory = undefined;
         return value;
       },
     };

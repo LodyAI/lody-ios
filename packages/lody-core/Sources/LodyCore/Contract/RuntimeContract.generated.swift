@@ -15003,20 +15003,16 @@ extension RuntimeContract {
 
   public struct ShareRequestParamsRpcContextArgsIntent: Codable, Sendable, Equatable {
     public var workspaceId: String
-    public var machineId: String
-    public init(workspaceId: String, machineId: String) {
+    public init(workspaceId: String) {
       self.workspaceId = workspaceId
-      self.machineId = machineId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
-      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
-      try c.encode(self.machineId, forKey: Key("machineId"))
     }
   }
 

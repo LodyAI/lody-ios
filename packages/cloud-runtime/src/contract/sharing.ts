@@ -100,7 +100,6 @@ export const ShareRequestParams = z
       args: z.object({
         intent: z.object({
           workspaceId: z.string().min(1),
-          machineId: z.string().min(1),
         }),
       }),
     }),

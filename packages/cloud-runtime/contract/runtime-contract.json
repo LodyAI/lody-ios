@@ -7471,10 +7471,9 @@
                 "intent": {
                   "type": "object",
                   "properties": {
-                    "workspaceId": { "type": "string", "minLength": 1 },
-                    "machineId": { "type": "string", "minLength": 1 }
+                    "workspaceId": { "type": "string", "minLength": 1 }
                   },
-                  "required": ["workspaceId", "machineId"]
+                  "required": ["workspaceId"]
                 }
               },
               "required": ["intent"]
