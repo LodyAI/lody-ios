@@ -904,7 +904,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(second.agentUsage["m1"]?.configs.first?.name, "Claude")
 
     // Metadata update that only changes statusView (e.g. lastMessageAt / unread layout) must NOT trigger creationOptionsChanged.
-    let statusViewMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}},"statusView":{"all":{"pinned":[],"focus":["s3","s1"],"later":[],"settled":[]},"mine":{"pinned":[],"focus":["s3","s1"],"later":[],"settled":[]},"parents":{}}}"#
+    let statusViewMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}},"statusView":{"team":{"pinned":[],"focus":[{"id":"s3","tier":"focus"},{"id":"s1","tier":"focus"}],"later":[],"settled":[]},"mine":{"pinned":[],"focus":[{"id":"s3","tier":"focus"},{"id":"s1","tier":"focus"}],"later":[],"settled":[]},"parents":{}}}"#
     _ = delta.receive(.frame(.init(
       revision: 3,
       baseRevision: 2,
@@ -916,6 +916,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     guard case .committed(let third?) = delta.receive(.synced(3), at: 3_000) else {
       return XCTFail("Expected statusView-only metadata commit")
     }
+    XCTAssertEqual(third.catalog.statusView?.team.focus.map(\.id), ["s3", "s1"])
     XCTAssertFalse(third.creationOptionsRelevant)
 
     // Metadata update that changes machine/agentUsage fields MUST trigger creationOptionsChanged.
