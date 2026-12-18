@@ -7,14 +7,12 @@ struct RemoteSettingsContext: Equatable {
   var agentUsage: [String: AgentUsage] = [:]
 
   @MainActor static func current() -> RemoteSettingsContext {
-    struct Saved: Decodable {
-      struct Catalog: Decodable { var agentUsage: [String: AgentUsage]? }
-      var catalog: Catalog
-    }
-    let workspace = SettingsWorkspace.current
-    let raw = Data(CatalogSession.published.raw.utf8)
-    let usage = (try? JSONDecoder().decode(Saved.self, from: raw))?.catalog.agentUsage ?? [:]
-    return RemoteSettingsContext(connected: workspace.connected, presence: workspace.presence, agentUsage: usage)
+    let settings = CatalogSession.published.settings
+    return RemoteSettingsContext(
+      connected: settings.workspace.connected,
+      presence: settings.workspace.presence,
+      agentUsage: settings.agentUsage
+    )
   }
 }
 

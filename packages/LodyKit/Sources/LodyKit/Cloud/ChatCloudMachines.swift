@@ -89,14 +89,13 @@ extension DataRuntime {
     let machines = chatMachines(in: workspace)
     let names = machines.pickerNames()
     let result = try await creationOptions(.init(workspaceId: workspace, projectId: projectId))
-    var options = try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
+    var options = CreationOptions(result)
     let sleeping = Set(names.keys).subtracting(result.onlineMachineIds ?? [])
     if !sleeping.isEmpty, options.availability != "unknown", generation == scope,
        let full = try? await workspaceCall(RuntimeContract.Calls.CreationOptions.self, timeout: 5, { workspace, _ in
          RuntimeContract.CreationOptionsParams(workspaceId: workspace, projectId: projectId, includeOffline: true)
-       }),
-       let snapshot = try? JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(full)) {
-      options = options.includingCloudAgents(from: snapshot, machines: sleeping)
+       }) {
+      options = options.includingCloudAgents(from: CreationOptions(full), machines: sleeping)
     }
     guard generation == scope, DataRuntime.current === self else { throw CancellationError() }
     if !names.isEmpty { options.cloudMachineNames = names }

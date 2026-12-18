@@ -8,6 +8,24 @@ struct SettingsMachinePresence: Decodable, Equatable, Sendable {
 
   static let unknown = SettingsMachinePresence()
 
+  init(
+    state: String = "unknown",
+    onlineMachineIds: [String] = [],
+    machineResources: [String: RuntimeContract.MachineResources]? = nil
+  ) {
+    self.state = state
+    self.onlineMachineIds = onlineMachineIds
+    self.machineResources = machineResources
+  }
+
+  init(_ wire: RuntimeContract.MachinePresence) {
+    self.init(
+      state: wire.state.rawValue,
+      onlineMachineIds: wire.onlineMachineIds,
+      machineResources: wire.machineResources
+    )
+  }
+
   func status(of machine: String) -> String {
     guard state == "live" else { return "unknown" }
     return onlineMachineIds.contains(machine) ? "online" : "offline"

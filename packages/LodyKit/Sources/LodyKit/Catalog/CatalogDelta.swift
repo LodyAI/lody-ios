@@ -10,10 +10,21 @@ struct CatalogDelta {
 
   struct Update: Sendable {
     let catalog: SessionCatalog
+    let settingsCatalog: SettingsCatalog
+    let agentUsage: [String: AgentUsage]
     let rows: CatalogRows<CatalogRow>
     let sessionRawById: [String: String]
+    let creationOptionsRelevant: Bool
     var syncedAt: Int { rows.syncedAt }
     func saved() -> String { rows.saved(json: \.json) }
+  }
+
+  private struct MetadataSettingsExtras: Decodable {
+    struct Catalog: Decodable {
+      var machineOwners: Lossy<[String: String]>?
+      var agentUsage: Lossy<[String: AgentUsage]>?
+    }
+    var catalog: Catalog
   }
 
   // Keep the wire slot even for an unreadable record. Later copy offsets
@@ -34,6 +45,9 @@ struct CatalogDelta {
   private var metadata = [CatalogRow]()
   private var sessionRawById: [String: String] = [:]
   private var projection = SessionCatalog()
+  private var machineOwners: [String: String] = [:]
+  private var agentUsage: [String: AgentUsage] = [:]
+  private var sessionCounts: [String: Int] = [:]
   private var revision = 0
 
   private func apply<T>(_ runs: [Run]?, to old: [T], decode: (String) throws -> T) throws -> [T] {
@@ -114,10 +128,16 @@ struct CatalogDelta {
     let newSessions = try apply(changes[.sessions], to: reset ? [] : sessions) { try Row<SessionItem>($0, decoder: rowDecoder) }
     let newMetadata = try apply(changes[.metadata], to: reset ? [] : metadata, decode: CatalogRow.init)
     var next = projection
+    var nextMachineOwners = reset ? [:] : machineOwners
+    var nextAgentUsage = reset ? [:] : agentUsage
     if changes[.metadata] != nil {
       let fields = CatalogRows(metadata: newMetadata, projects: [], sessions: [], syncedAt: time, nowMs: nil)
-      guard let decoded = SessionCatalog.decode(saved: Data(fields.saved(json: \.json).utf8)) else { throw Failure.gap }
+      let metadataData = Data(fields.saved(json: \.json).utf8)
+      guard let decoded = SessionCatalog.decode(saved: metadataData) else { throw Failure.gap }
       next = decoded
+      let extras = try? rowDecoder.decode(MetadataSettingsExtras.self, from: metadataData).catalog
+      nextMachineOwners = extras?.machineOwners?.value ?? [:]
+      nextAgentUsage = extras?.agentUsage?.value ?? [:]
     }
     let nowMs = next.statusView == nil ? nil : first.nowMs
     if let nowMs {
@@ -126,24 +146,60 @@ struct CatalogDelta {
     }
     next.projects = changes[.projects] == nil ? projection.projects : newProjects.compactMap(\.value)
     next.sessions = changes[.sessions] == nil ? projection.sessions : newSessions.compactMap(\.value)
+    var nextSessionCounts = reset ? [:] : sessionCounts
     if reset || changes[.sessions] != nil {
       var rawById: [String: String] = [:]
       rawById.reserveCapacity(newSessions.count)
+      var counts: [String: Int] = [:]
       for row in newSessions {
-        if let id = row.value?.id, rawById[id] == nil {
-          rawById[id] = row.storage.json
+        if let value = row.value {
+          if rawById[value.id] == nil {
+            rawById[value.id] = row.storage.json
+          }
+          if !value.archived, !value.projectId.isEmpty {
+            counts[value.projectId, default: 0] += 1
+          }
         }
       }
       sessionRawById = rawById
+      nextSessionCounts = counts
     }
+    let settingsCatalog = SettingsCatalog(
+      projects: next.projects.map {
+        SettingsProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath)
+      },
+      machineNames: next.machineNames,
+      machineOs: next.machineOs,
+      machineOwners: nextMachineOwners,
+      sessionCounts: nextSessionCounts
+    )
+    let creationOptionsMetadataChanged = next.machineIds != projection.machineIds
+      || next.machineNames != projection.machineNames
+      || next.machineOs != projection.machineOs
+      || next.machineCapabilities != projection.machineCapabilities
+      || nextMachineOwners != machineOwners
+      || nextAgentUsage != agentUsage
+    let creationOptionsRelevant = reset
+      || next.projects != projection.projects
+      || creationOptionsMetadataChanged
     projects = newProjects
     sessions = newSessions
     metadata = newMetadata
     projection = next
+    machineOwners = nextMachineOwners
+    agentUsage = nextAgentUsage
+    sessionCounts = nextSessionCounts
     revision = synced
     let rows = CatalogRows(metadata: newMetadata, projects: newProjects.map(\.storage),
                            sessions: newSessions.map(\.storage), syncedAt: time, nowMs: nowMs)
-    return Update(catalog: next, rows: rows, sessionRawById: sessionRawById)
+    return Update(
+      catalog: next,
+      settingsCatalog: settingsCatalog,
+      agentUsage: nextAgentUsage,
+      rows: rows,
+      sessionRawById: sessionRawById,
+      creationOptionsRelevant: creationOptionsRelevant
+    )
   }
 }
 

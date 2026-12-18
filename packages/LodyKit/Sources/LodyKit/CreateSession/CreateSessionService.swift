@@ -63,8 +63,10 @@ struct CreateSessionService {
         let generation = LocalStore.shared.generation
         let options = try await runtime.chatOptions(workspace: workspaceId, projectId: projectId)
         guard options.availability != "unknown" else { throw DataRuntime.notReady }
-        let value = CreateJSON.encode(options)
-        LocalStore.queue.async { try? LocalStore.shared.write(cacheKey, value, generation: generation) }
+        LocalStore.queue.async {
+          let value = CreateJSON.encode(options)
+          try? LocalStore.shared.write(cacheKey, value, generation: generation)
+        }
         return options
       },
       shareOptions: { workspaceId in
@@ -72,7 +74,7 @@ struct CreateSessionService {
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.CreationOptions.self) { workspace, _ in
           RuntimeContract.CreationOptionsParams(workspaceId: workspace, projectId: nil, includeOffline: true)
         }
-        return try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
+        return CreationOptions(result)
       },
       repositories: { workspaceId in
         if workspaceId == "ui-home", LodyUIVerify.mentions { return ["LodyAI/FreshProject"] }

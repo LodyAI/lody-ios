@@ -168,4 +168,38 @@ final class CreationCapabilitiesTests: XCTestCase {
     gone.agents.removeFirst()
     XCTAssertFalse(CreateLogic.canRefreshCapabilities(gone, agent: options.agents[0]), "its computer went offline")
   }
+
+  func testCreationOptionsDirectWireInitializerMatchesJSONRoundTrip() throws {
+    let wire = RuntimeContract.CreationOptions(
+      availability: .online,
+      onlineMachineIds: ["m1"],
+      sessionId: "s-1",
+      project: .init(id: "m1:local:/app", machineId: "m1", name: "app", rootPath: "/app"),
+      agents: [
+        .init(id: "c1", name: "Claude", machineId: "m1", machineName: "Mac", cliType: "builtin", agentType: "claude", manageable: true),
+      ],
+      capabilities: [
+        .init(
+          machineId: "m1",
+          agentConfigId: "c1",
+          cliType: "builtin",
+          agentType: "claude",
+          models: [.init(id: "opus", name: "Opus", description: "Best")],
+          modes: [.init(id: "default", name: "Default")],
+          fastModes: ["opus": true],
+          reasoningEfforts: ["opus": ["low", "high"]],
+          reasoningEffortConfigId: "effort",
+          configOptions: [
+            .select(.init(id: "effort", name: "Effort", category: "thought_level", options: [.init(id: "high", name: "High")], currentValue: "high")),
+            .boolean(.init(id: "fast", name: "Fast", category: "fast", options: [], currentValue: true)),
+          ],
+          sessionDefaults: .init(modelId: "opus", modeId: "default", configOptionValues: ["effort": .string("high")]),
+          steer: true
+        ),
+      ]
+    )
+    let direct = CreationOptions(wire)
+    let roundTripped = try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(wire))
+    XCTAssertEqual(direct, roundTripped)
+  }
 }

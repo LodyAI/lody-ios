@@ -333,6 +333,6 @@ class ProjectVisibilityController: UIViewController {
 
 extension SettingsWorkspace {
   @MainActor static var current: SettingsWorkspace {
-    decode(state: CatalogSession.published.json, raw: CatalogSession.published.raw)
+    CatalogSession.published.settings.workspace
   }
 }

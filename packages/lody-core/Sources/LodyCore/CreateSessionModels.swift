@@ -15,6 +15,10 @@ public struct CreateProject: Codable, Equatable, Sendable {
     self.rootPath = rootPath
   }
 
+  public init(_ wire: RuntimeContract.Project) {
+    self.init(id: wire.id, machineId: wire.machineId, name: wire.name, rootPath: wire.rootPath)
+  }
+
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     id = try values.decode(String.self, forKey: .id)
@@ -45,6 +49,18 @@ public struct CreationAgent: Codable, Equatable, Sendable {
     self.cliType = cliType
     self.agentType = agentType
     self.manageable = manageable
+  }
+
+  public init(_ wire: RuntimeContract.CreationOptionsAgentsItem) {
+    self.init(
+      id: wire.id,
+      name: wire.name,
+      machineId: wire.machineId,
+      machineName: wire.machineName,
+      cliType: wire.cliType,
+      agentType: wire.agentType,
+      manageable: wire.manageable
+    )
   }
 }
 
@@ -259,6 +275,16 @@ public struct CreationOptions: Codable, Equatable, Sendable {
     self.project = project
     self.agents = agents
     self.capabilities = capabilities
+  }
+
+  public init(_ wire: RuntimeContract.CreationOptions) {
+    self.init(
+      availability: wire.availability?.rawValue,
+      sessionId: wire.sessionId,
+      project: wire.project.map(CreateProject.init),
+      agents: wire.agents.map(CreationAgent.init),
+      capabilities: wire.capabilities.map(Capability.init)
+    )
   }
 }
 
