@@ -19,6 +19,7 @@ final class NativeShareCoordinator {
   private var snapshotCache: (
     scope: String,
     catalogRevision: Int?,
+    pendingSessionIds: [String],
     sort: InboxSort,
     projects: [SessionProject],
     machineIds: [String],
@@ -162,15 +163,19 @@ final class NativeShareCoordinator {
     // Retain only the latest projection; persistence failures still retry below.
     let cacheMatches: Bool
     if let cached = snapshotCache, cached.scope == state.key, cached.sort == sort {
-      if cached.catalogRevision != nil, cached.catalogRevision == state.catalogRevision {
-        cacheMatches = true
-      } else if sort == .name {
-        cacheMatches = cached.projects == state.catalog.projects
-          && cached.machineIds == state.catalog.machineIds
-          && cached.machineNames == state.catalog.machineNames
-          && cached.machineOs == state.catalog.machineOs
+      if sort == .name {
+        if cached.catalogRevision != nil, cached.catalogRevision == state.catalogRevision {
+          cacheMatches = true
+        } else {
+          cacheMatches = cached.projects == state.catalog.projects
+            && cached.machineIds == state.catalog.machineIds
+            && cached.machineNames == state.catalog.machineNames
+            && cached.machineOs == state.catalog.machineOs
+        }
       } else {
-        cacheMatches = false
+        cacheMatches = cached.catalogRevision != nil
+          && cached.catalogRevision == state.catalogRevision
+          && cached.pendingSessionIds == state.pendingSessionIds
       }
     } else {
       cacheMatches = false
@@ -186,6 +191,7 @@ final class NativeShareCoordinator {
       snapshotCache = (
         state.key,
         state.catalogRevision,
+        state.pendingSessionIds,
         sort,
         state.catalog.projects,
         state.catalog.machineIds,

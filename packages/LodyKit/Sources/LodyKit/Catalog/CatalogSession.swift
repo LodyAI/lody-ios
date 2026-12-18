@@ -181,7 +181,7 @@ final class CatalogSession {
     owners += 1
     let watch = Watch(owner: "catalog-\(owners)", key: key, workspaceId: selected.id, mode: resolvedMode, generation: LocalStore.shared.generation)
     self.watch = watch
-    let seed = allowsPlaintextCache && selected.id == scope.initialWorkspace ? SavedCatalogDigest.decode(scope.initialCatalog) : nil
+    let seed = allowsPlaintextCache && selected.id == scope.initialWorkspace ? scope.initialCatalogDigest : nil
     watch.syncedAt = seed?.syncedAt
     watch.machines = seed?.catalog.machineIds.count ?? 0
     runtime.knownRepos = seed?.catalog.repos ?? [:]

@@ -173,7 +173,15 @@ struct CatalogDelta {
       machineOwners: nextMachineOwners,
       sessionCounts: nextSessionCounts
     )
-    let creationOptionsRelevant = reset || changes[.metadata] != nil || changes[.projects] != nil
+    let creationOptionsMetadataChanged = next.machineIds != projection.machineIds
+      || next.machineNames != projection.machineNames
+      || next.machineOs != projection.machineOs
+      || next.machineCapabilities != projection.machineCapabilities
+      || nextMachineOwners != machineOwners
+      || nextAgentUsage != agentUsage
+    let creationOptionsRelevant = reset
+      || next.projects != projection.projects
+      || creationOptionsMetadataChanged
     projects = newProjects
     sessions = newSessions
     metadata = newMetadata

@@ -6,6 +6,7 @@ struct AuthCatalogScope {
   let localReady: Bool
   let initialWorkspace: String
   let initialCatalog: String?
+  let initialCatalogDigest: SavedCatalogDigest?
 }
 
 struct CatalogConnection: Encodable, Equatable, Sendable {
@@ -58,20 +59,40 @@ struct CatalogSessionWatermarks: Equatable, Sendable {
 struct CatalogDigest: Decodable, Sendable {
   struct Project: Decodable, Sendable {
     let id: String?
+    let machineId: String?
+    let name: String?
+    let rootPath: String?
     let repoFullName: String?
-  }
 
-  struct Session: Decodable, Sendable {
-    let id: String?
-    let latestUserMsgId: String?
-    let lastHandledUserMsgId: String?
-    let lastFailedUserMsgId: String?
-
-    private enum CodingKeys: String, CodingKey { case id, latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId }
+    private enum CodingKeys: String, CodingKey { case id, machineId, name, rootPath, repoFullName }
 
     init(from decoder: any Decoder) throws {
       let container = try? decoder.container(keyedBy: CodingKeys.self)
       id = (try? container?.decodeIfPresent(String.self, forKey: .id)) ?? nil
+      machineId = (try? container?.decodeIfPresent(String.self, forKey: .machineId)) ?? nil
+      name = (try? container?.decodeIfPresent(String.self, forKey: .name)) ?? nil
+      rootPath = (try? container?.decodeIfPresent(String.self, forKey: .rootPath)) ?? nil
+      repoFullName = (try? container?.decodeIfPresent(String.self, forKey: .repoFullName)) ?? nil
+    }
+  }
+
+  struct Session: Decodable, Sendable {
+    let id: String?
+    let projectId: String?
+    let archived: Bool?
+    let latestUserMsgId: String?
+    let lastHandledUserMsgId: String?
+    let lastFailedUserMsgId: String?
+
+    private enum CodingKeys: String, CodingKey {
+      case id, projectId, archived, latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId
+    }
+
+    init(from decoder: any Decoder) throws {
+      let container = try? decoder.container(keyedBy: CodingKeys.self)
+      id = (try? container?.decodeIfPresent(String.self, forKey: .id)) ?? nil
+      projectId = (try? container?.decodeIfPresent(String.self, forKey: .projectId)) ?? nil
+      archived = (try? container?.decodeIfPresent(Bool.self, forKey: .archived)) ?? nil
       latestUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .latestUserMsgId)) ?? nil
       lastHandledUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .lastHandledUserMsgId)) ?? nil
       lastFailedUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .lastFailedUserMsgId)) ?? nil
@@ -85,6 +106,47 @@ struct CatalogDigest: Decodable, Sendable {
   let projects: [Project]
   let sessions: [Session]
   let machineIds: [Opaque]
+  let machineNames: [String: String]
+  let machineOs: [String: String]
+  let machineOwners: [String: String]
+  let agentUsage: [String: AgentUsage]
+
+  private enum CodingKeys: String, CodingKey {
+    case projects, sessions, machineIds, machineNames, machineOs, machineOwners, agentUsage
+  }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    projects = try container.decode([Project].self, forKey: .projects)
+    sessions = try container.decode([Session].self, forKey: .sessions)
+    machineIds = try container.decode([Opaque].self, forKey: .machineIds)
+    machineNames = (try? container.decodeIfPresent(Lossy<[String: String]>.self, forKey: .machineNames))?.value ?? [:]
+    machineOs = (try? container.decodeIfPresent(Lossy<[String: String]>.self, forKey: .machineOs))?.value ?? [:]
+    machineOwners = (try? container.decodeIfPresent(Lossy<[String: String]>.self, forKey: .machineOwners))?.value ?? [:]
+    agentUsage = (try? container.decodeIfPresent(Lossy<[String: AgentUsage]>.self, forKey: .agentUsage))?.value ?? [:]
+  }
+
+  var settingsCatalog: SettingsCatalog {
+    var counts: [String: Int] = [:]
+    for session in sessions where session.archived != true {
+      guard let projectId = session.projectId, !projectId.isEmpty else { continue }
+      counts[projectId, default: 0] += 1
+    }
+    let settingsProjects = projects.compactMap { project -> SettingsProject? in
+      guard let id = project.id,
+            let machineId = project.machineId,
+            let name = project.name,
+            let rootPath = project.rootPath else { return nil }
+      return SettingsProject(id: id, machineId: machineId, name: name, rootPath: rootPath)
+    }
+    return SettingsCatalog(
+      projects: settingsProjects,
+      machineNames: machineNames,
+      machineOs: machineOs,
+      machineOwners: machineOwners,
+      sessionCounts: counts
+    )
+  }
 
   var sessionWatermarks: [String: CatalogSessionWatermarks] {
     Dictionary(sessions.compactMap { session in
@@ -115,52 +177,20 @@ struct SavedCatalogDigest: Decodable, Sendable {
   let settingsCatalog: SettingsCatalog
   let agentUsage: [String: AgentUsage]
 
-  private struct UsageEnvelope: Decodable {
-    struct Catalog: Decodable {
-      var agentUsage: Lossy<[String: AgentUsage]>?
-    }
-    var catalog: Catalog
-  }
-
-  private struct SettingsEnvelope: Decodable {
-    var catalog: SettingsCatalog
-  }
-
   private enum CodingKeys: String, CodingKey { case catalog, syncedAt }
 
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    catalog = try container.decode(CatalogDigest.self, forKey: .catalog)
+    let digest = try container.decode(CatalogDigest.self, forKey: .catalog)
+    catalog = digest
     syncedAt = ((try? container.decodeIfPresent(Double.self, forKey: .syncedAt)) ?? nil).flatMap { Int(exactly: $0.rounded(.towardZero)) }
-    settingsCatalog = SettingsCatalog()
-    agentUsage = [:]
-  }
-
-  private init(
-    catalog: CatalogDigest,
-    syncedAt: Int?,
-    settingsCatalog: SettingsCatalog,
-    agentUsage: [String: AgentUsage]
-  ) {
-    self.catalog = catalog
-    self.syncedAt = syncedAt
-    self.settingsCatalog = settingsCatalog
-    self.agentUsage = agentUsage
+    settingsCatalog = digest.settingsCatalog
+    agentUsage = digest.agentUsage
   }
 
   static func decode(_ json: String?) -> SavedCatalogDigest? {
     guard let json else { return nil }
-    let data = Data(json.utf8)
-    let decoder = JSONDecoder()
-    guard let base = try? decoder.decode(SavedCatalogDigest.self, from: data) else { return nil }
-    let settings = (try? decoder.decode(SettingsEnvelope.self, from: data))?.catalog ?? SettingsCatalog()
-    let usage = (try? decoder.decode(UsageEnvelope.self, from: data))?.catalog.agentUsage?.value ?? [:]
-    return SavedCatalogDigest(
-      catalog: base.catalog,
-      syncedAt: base.syncedAt,
-      settingsCatalog: settings,
-      agentUsage: usage
-    )
+    return try? JSONDecoder().decode(SavedCatalogDigest.self, from: Data(json.utf8))
   }
 }
 

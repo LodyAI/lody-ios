@@ -902,6 +902,46 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(second.settingsCatalog.sessionCounts["m1:local:/app"], 2)
     XCTAssertEqual(second.settingsCatalog.machineOwners["m1"], "u1")
     XCTAssertEqual(second.agentUsage["m1"]?.configs.first?.name, "Claude")
+
+    // Metadata update that only changes statusView (e.g. lastMessageAt / unread layout) must NOT trigger creationOptionsChanged.
+    let statusViewMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}},"statusView":{"all":{"pinned":[],"focus":["s3","s1"],"later":[],"settled":[]},"mine":{"pinned":[],"focus":["s3","s1"],"later":[],"settled":[]},"parents":{}}}"#
+    _ = delta.receive(.frame(.init(
+      revision: 3,
+      baseRevision: 2,
+      index: 0,
+      total: 1,
+      table: .metadata,
+      runs: [.insert(.init(rows: [statusViewMetadata]))]
+    )), at: 3_000)
+    guard case .committed(let third?) = delta.receive(.synced(3), at: 3_000) else {
+      return XCTFail("Expected statusView-only metadata commit")
+    }
+    XCTAssertFalse(third.creationOptionsRelevant)
+
+    // Metadata update that changes machine/agentUsage fields MUST trigger creationOptionsChanged.
+    let renamedMachineMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac Studio"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}}}"#
+    _ = delta.receive(.frame(.init(
+      revision: 4,
+      baseRevision: 3,
+      index: 0,
+      total: 1,
+      table: .metadata,
+      runs: [.insert(.init(rows: [renamedMachineMetadata]))]
+    )), at: 4_000)
+    guard case .committed(let fourth?) = delta.receive(.synced(4), at: 4_000) else {
+      return XCTFail("Expected machine rename metadata commit")
+    }
+    XCTAssertTrue(fourth.creationOptionsRelevant)
+    XCTAssertEqual(fourth.settingsCatalog.machineNames["m1"], "Mac Studio")
+
+    // Single-pass SavedCatalogDigest decodes repos, watermarks, settingsCatalog, and agentUsage.
+    let digest = SavedCatalogDigest.decode(fourth.saved())
+    XCTAssertEqual(digest?.syncedAt, 4_000)
+    XCTAssertEqual(digest?.settingsCatalog.machineNames["m1"], "Mac Studio")
+    XCTAssertEqual(digest?.settingsCatalog.machineOwners["m1"], "u1")
+    XCTAssertEqual(digest?.settingsCatalog.projects.map(\.id), ["m1:local:/app"])
+    XCTAssertEqual(digest?.settingsCatalog.sessionCounts["m1:local:/app"], 2)
+    XCTAssertEqual(digest?.agentUsage["m1"]?.configs.first?.name, "Claude")
   }
 
   func testDirectoryTabsProjectionMatchesRootOpenClosedAndGuardsCycles() {
