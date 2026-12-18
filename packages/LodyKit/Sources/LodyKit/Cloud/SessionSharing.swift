@@ -66,6 +66,40 @@ import Security
       let bytes = try Data(contentsOf: file)
       return ["base64": bytes.base64EncodedString(), "mediaType": response.mimeType ?? "application/octet-stream"]
     }
+    if operation == "rpcContext" || operation == "rpcIdentity" {
+      guard let intent = args["intent"] as? [String: Any], intent["workspaceId"] as? String == workspace else { throw failure() }
+      let result: [String: Any]
+      if operation == "rpcContext" {
+        guard let machine = intent["machineId"] as? String, !machine.isEmpty else { throw failure() }
+        let auth = try await request("\(BackendEnvironment.site)/api/auth/convex/token", credential: credential, transport: transport)
+        try check()
+        guard let jwt = auth["token"] as? String, !jwt.isEmpty else { throw failure() }
+        let response = try await request("\(BackendEnvironment.convex)/api/query", credential: jwt, body: [
+          "path": "machines:listSessionAccess", "format": "convex_encoded_json", "args": [["workspaceId": workspace]]
+        ], transport: transport)
+        try check()
+        guard response["status"] as? String == "success", let rows = response["value"] as? [[String: Any]] else { throw failure() }
+        let matches = rows.filter { $0["machineId"] as? String == machine }
+        guard matches.count == 1, let row = matches.first,
+          let permission = row["canManage"] as? NSNumber, CFGetTypeID(permission) == CFBooleanGetTypeID(), permission.boolValue else { throw failure() }
+        guard let value = row["codeCollabV3StreamsContext"] else { return "null" }
+        guard let context = value as? [String: Any] else { throw failure() }
+        result = context
+      } else {
+        let response = try await request("\(BackendEnvironment.site)/api/rpc/identity", credential: credential, body: intent, transport: transport)
+        try check()
+        guard let token = response["grantToken"] as? String else { throw failure() }
+        let parts = token.split(separator: ".")
+        guard parts.count == 3, parts[0] == "rpc-identity-v1",
+          let body = E2EEPasskey.base64URLDecode(String(parts[1])),
+          let claims = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+          claims["subjectUserId"] as? String == userId, claims["workspaceId"] as? String == workspace else { throw failure() }
+        result = response.filter { ["grantToken", "replyRootKey", "callerDeviceId", "authGeneration", "expiresAt"].contains($0.key) }
+      }
+      let data = try JSONSerialization.data(withJSONObject: result)
+      guard data.count <= 8192 else { throw failure() }
+      return String(decoding: data, as: UTF8.self)
+    }
     let tokenPaths = [
       "previewToken": "/api/session-preview/request-token",
       "automationToken": "/api/session-automation/request-token",

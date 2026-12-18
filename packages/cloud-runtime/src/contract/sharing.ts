@@ -96,6 +96,27 @@ export const ShareRequestParams = z
     }),
     z.object({
       workspaceId: z.string().min(1),
+      operation: z.literal('rpcContext'),
+      args: z.object({
+        intent: z.object({
+          workspaceId: z.string().min(1),
+          machineId: z.string().min(1),
+        }),
+      }),
+    }),
+    z.object({
+      workspaceId: z.string().min(1),
+      operation: z.literal('rpcIdentity'),
+      args: z.object({
+        intent: z.object({
+          workspaceId: z.string().min(1),
+          callerDeviceId: z.string().min(1),
+          popPublicKey: z.string().min(1),
+        }),
+      }),
+    }),
+    z.object({
+      workspaceId: z.string().min(1),
       operation: z.literal('previewToken'),
       args: z.object({ intent: MachineTokenIntentBase }),
     }),

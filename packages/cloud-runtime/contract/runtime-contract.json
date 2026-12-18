@@ -7464,6 +7464,51 @@
           "type": "object",
           "properties": {
             "workspaceId": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string", "const": "rpcContext" },
+            "args": {
+              "type": "object",
+              "properties": {
+                "intent": {
+                  "type": "object",
+                  "properties": {
+                    "workspaceId": { "type": "string", "minLength": 1 },
+                    "machineId": { "type": "string", "minLength": 1 }
+                  },
+                  "required": ["workspaceId", "machineId"]
+                }
+              },
+              "required": ["intent"]
+            }
+          },
+          "required": ["workspaceId", "operation", "args"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string", "const": "rpcIdentity" },
+            "args": {
+              "type": "object",
+              "properties": {
+                "intent": {
+                  "type": "object",
+                  "properties": {
+                    "workspaceId": { "type": "string", "minLength": 1 },
+                    "callerDeviceId": { "type": "string", "minLength": 1 },
+                    "popPublicKey": { "type": "string", "minLength": 1 }
+                  },
+                  "required": ["workspaceId", "callerDeviceId", "popPublicKey"]
+                }
+              },
+              "required": ["intent"]
+            }
+          },
+          "required": ["workspaceId", "operation", "args"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
             "operation": { "type": "string", "const": "previewToken" },
             "args": {
               "type": "object",

@@ -5,6 +5,7 @@ import type { MachinePresence } from '../../models/machines.ts';
 import type { PinSection } from '../../contract/status-view.ts';
 import type { Grant, SessionRuntimeEvent } from '../../contract/methods.ts';
 import type { createChannel } from '../channel.ts';
+import { plainCodeCollab } from '../plain-code-collab';
 import type { E2eeCodeCollabV3Context, FileContext } from '../files';
 import type { E2eeSessionController } from '../e2ee-session.ts';
 import type { ExecutionIntentInput } from '../e2ee-transport.ts';
@@ -160,7 +161,7 @@ export function scopedWorkspaceGrant(
 }
 
 export function machineFor(
-  { state, getGrant }: RuntimeContext,
+  { state, getGrant, broker }: RuntimeContext,
   sessionId: string,
   path: string,
 ): FileContext & { localProjectId?: string } {
@@ -194,6 +195,10 @@ export function machineFor(
     capabilities,
     workspaceMode: state.workspaceMode,
     e2eeV3Context,
+    plainV3:
+      state.workspaceMode === 'plaintext' && state.userId && broker
+        ? plainCodeCollab(state, broker, session.machineId)
+        : undefined,
     getGrant,
     signal: AbortSignal.timeout(35000),
   };

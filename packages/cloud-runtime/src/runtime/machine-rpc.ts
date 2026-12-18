@@ -1,3 +1,4 @@
+import type { PlainCodeCollab } from './plain-code-collab';
 import { clientFor } from './session';
 import type { StreamError } from '@loro-dev/streams-client';
 import {
@@ -474,6 +475,15 @@ function scopedGrant(getGrant: Grant, signal: AbortSignal): Grant {
   };
 }
 
+// Bind the proof after the shared reply stream and exact request expiry are known.
+const V3_MAX_MESSAGE_BYTES = 262144;
+class PlainRead {
+  constructor(
+    readonly owner: string,
+    readonly params: unknown,
+    readonly auth: Awaited<ReturnType<PlainCodeCollab['authorize']>>,
+  ) {}
+}
 async function appendRequest(args: {
   workspaceId: string;
   machineId: string;
@@ -501,23 +511,35 @@ async function appendRequest(args: {
   const client = await clientFor(`${workspaceId}:rpc:req:${machineId}`, grant);
   signal.throwIfAborted();
   const now = Date.now();
+  const outbound =
+    params instanceof PlainRead
+      ? await sealPayload(params.owner, {
+          params: params.params,
+          v3Proof: params.auth.proof(id, replyTo, now + timeoutMs),
+        })
+      : params;
+  if (params instanceof PlainRead) params.auth.check();
+  signal.throwIfAborted();
+  const body = JSON.stringify({
+    jsonrpc: '2.0',
+    id,
+    rpcVersion: '1',
+    workspaceId,
+    machineId,
+    replyTo,
+    sentAt: now,
+    expiresAt: now + timeoutMs,
+    method,
+    params: outbound,
+    ...(e2eeIntent ? { e2eeIntent } : {}),
+  });
+  if (
+    params instanceof PlainRead &&
+    new TextEncoder().encode(body).byteLength > V3_MAX_MESSAGE_BYTES
+  )
+    throw new Error('item_too_large');
   const sent = await client.append({
-    part: {
-      contentType: 'application/json',
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id,
-        rpcVersion: '1',
-        workspaceId,
-        machineId,
-        replyTo,
-        sentAt: now,
-        expiresAt: now + timeoutMs,
-        method,
-        params,
-        ...(e2eeIntent ? { e2eeIntent } : {}),
-      }),
-    },
+    part: { contentType: 'application/json', body },
   });
   if (!sent.ok) throw rpcStreamError(sent.result);
 }
@@ -555,6 +577,7 @@ export async function machineRpc(
 ): Promise<RpcReply> {
   const grant = scopedGrant(getGrant, signal);
   if (e2eeRpcHandler?.isWorkspaceEncrypted(workspaceId)) {
+    if (params instanceof PlainRead) throw new Error('workspace_changed');
     return await e2eeRpcHandler.send({
       workspaceId,
       machineId,
@@ -566,6 +589,7 @@ export async function machineRpc(
   }
   const initialGrant = await grant();
   if (initialGrant?.encrypted) {
+    if (params instanceof PlainRead) throw new Error('workspace_changed');
     if (!e2eeRpcHandler) {
       const error = new Error('e2ee_workspace_locked') as Error & {
         code?: string;
@@ -884,8 +908,10 @@ export async function sealedRpc(
   params: unknown,
   getGrant: Grant,
   signal: AbortSignal,
+  plainV3?: PlainCodeCollab,
 ): Promise<unknown> {
   if (await isEncryptedWorkspace(workspaceId, getGrant)) {
+    if (plainV3) throw new Error('workspace_changed');
     const reply = await machineRpc(
       workspaceId,
       machineId,
@@ -902,6 +928,38 @@ export async function sealedRpc(
       throw error;
     }
     return reply.result;
+  }
+  if (method.startsWith('code-collab/v3-')) {
+    if (!plainV3) throw new Error('rpc_identity_unavailable');
+    const auth = await plainV3.authorize(method, ownerSessionId, params);
+    const reply = await machineRpc(
+      workspaceId,
+      machineId,
+      method,
+      new PlainRead(ownerSessionId, params, auth),
+      getGrant,
+      signal,
+    );
+    const envelope = reply.result;
+    if (
+      reply.error ||
+      new TextEncoder().encode(JSON.stringify(reply)).byteLength >
+        V3_MAX_MESSAGE_BYTES ||
+      !isEnvelope(envelope) ||
+      envelope.algorithm !== 'AES-256-GCM' ||
+      envelope.keyVersion !== 1 ||
+      envelope.ownerSessionId !== ownerSessionId ||
+      envelope.keyId !== (await contentKeyId(ownerSessionId))
+    )
+      throw new Error('invalid_rpc_response');
+    const iv = fromBase64Url(envelope.iv),
+      ciphertext = fromBase64Url(envelope.ciphertext);
+    if (
+      toBase64Url(iv) !== envelope.iv ||
+      toBase64Url(ciphertext) !== envelope.ciphertext
+    )
+      throw new Error('invalid_rpc_response');
+    return auth.open(iv, ciphertext);
   }
   const reply = await machineRpc(
     workspaceId,

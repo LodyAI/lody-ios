@@ -36,10 +36,11 @@ export function registerContent(ctx: RuntimeContext) {
   channel.handle('readFile', (args) =>
     readFile(machineFor(ctx, args.sessionId, args.path), args),
   );
-  channel.handle('readFileChunk', (args) => {
+  channel.handle('readFileChunk', async (args) => {
     const files = machineFor(ctx, args.sessionId, args.path);
     const hasV3Files =
-      files.e2eeV3Context?.capabilities.codeCollabV3E2eeFiles === 1;
+      files.e2eeV3Context?.capabilities.codeCollabV3E2eeFiles === 1 ||
+      !!(await files.plainV3?.context());
     if (args.revision?.startsWith('cc3.') && !hasV3Files)
       return {
         status: 'error' as const,

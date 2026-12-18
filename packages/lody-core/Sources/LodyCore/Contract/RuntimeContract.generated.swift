@@ -15001,6 +15001,116 @@ extension RuntimeContract {
     }
   }
 
+  public struct ShareRequestParamsRpcContextArgsIntent: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var machineId: String
+    public init(workspaceId: String, machineId: String) {
+      self.workspaceId = workspaceId
+      self.machineId = machineId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+    }
+  }
+
+  public struct ShareRequestParamsRpcContextArgs: Codable, Sendable, Equatable {
+    public var intent: ShareRequestParamsRpcContextArgsIntent
+    public init(intent: ShareRequestParamsRpcContextArgsIntent) {
+      self.intent = intent
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.intent = try c.decode(ShareRequestParamsRpcContextArgsIntent.self, forKey: Key("intent"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.intent, forKey: Key("intent"))
+    }
+  }
+
+  public struct ShareRequestParamsRpcContext: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var args: ShareRequestParamsRpcContextArgs
+    public init(workspaceId: String, args: ShareRequestParamsRpcContextArgs) {
+      self.workspaceId = workspaceId
+      self.args = args
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.args = try c.decode(ShareRequestParamsRpcContextArgs.self, forKey: Key("args"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.args, forKey: Key("args"))
+    }
+  }
+
+  public struct ShareRequestParamsRpcIdentityArgsIntent: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var callerDeviceId: String
+    public var popPublicKey: String
+    public init(workspaceId: String, callerDeviceId: String, popPublicKey: String) {
+      self.workspaceId = workspaceId
+      self.callerDeviceId = callerDeviceId
+      self.popPublicKey = popPublicKey
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.callerDeviceId = try c.decode(String.self, forKey: Key("callerDeviceId"))
+      self.popPublicKey = try c.decode(String.self, forKey: Key("popPublicKey"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.callerDeviceId, forKey: Key("callerDeviceId"))
+      try c.encode(self.popPublicKey, forKey: Key("popPublicKey"))
+    }
+  }
+
+  public struct ShareRequestParamsRpcIdentityArgs: Codable, Sendable, Equatable {
+    public var intent: ShareRequestParamsRpcIdentityArgsIntent
+    public init(intent: ShareRequestParamsRpcIdentityArgsIntent) {
+      self.intent = intent
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.intent = try c.decode(ShareRequestParamsRpcIdentityArgsIntent.self, forKey: Key("intent"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.intent, forKey: Key("intent"))
+    }
+  }
+
+  public struct ShareRequestParamsRpcIdentity: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var args: ShareRequestParamsRpcIdentityArgs
+    public init(workspaceId: String, args: ShareRequestParamsRpcIdentityArgs) {
+      self.workspaceId = workspaceId
+      self.args = args
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.args = try c.decode(ShareRequestParamsRpcIdentityArgs.self, forKey: Key("args"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.args, forKey: Key("args"))
+    }
+  }
+
   public struct ShareRequestParamsPreviewTokenArgsIntent: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var machineId: String
@@ -15175,6 +15285,8 @@ extension RuntimeContract {
     case saveSecret(ShareRequestParamsSaveSecret)
     case readSecret(ShareRequestParamsReadSecret)
     case image(ShareRequestParamsImage)
+    case rpcContext(ShareRequestParamsRpcContext)
+    case rpcIdentity(ShareRequestParamsRpcIdentity)
     case previewToken(ShareRequestParamsPreviewToken)
     case automationToken(ShareRequestParamsAutomationToken)
     public init(from decoder: any Decoder) throws {
@@ -15185,6 +15297,8 @@ extension RuntimeContract {
       case "saveSecret": self = .saveSecret(try ShareRequestParamsSaveSecret(from: decoder))
       case "readSecret": self = .readSecret(try ShareRequestParamsReadSecret(from: decoder))
       case "image": self = .image(try ShareRequestParamsImage(from: decoder))
+      case "rpcContext": self = .rpcContext(try ShareRequestParamsRpcContext(from: decoder))
+      case "rpcIdentity": self = .rpcIdentity(try ShareRequestParamsRpcIdentity(from: decoder))
       case "previewToken": self = .previewToken(try ShareRequestParamsPreviewToken(from: decoder))
       case "automationToken": self = .automationToken(try ShareRequestParamsAutomationToken(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("operation"), in: c, debugDescription: "Unknown operation \(tag)")
@@ -15204,6 +15318,12 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .image(let value):
         try c.encode("image", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .rpcContext(let value):
+        try c.encode("rpcContext", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .rpcIdentity(let value):
+        try c.encode("rpcIdentity", forKey: Key("operation"))
         try value.encode(to: encoder)
       case .previewToken(let value):
         try c.encode("previewToken", forKey: Key("operation"))

@@ -77,6 +77,13 @@ unsupported machines create Loro sessions. The resulting backend is written in
 session metadata and never changed by this preference. New Tabs use the same
 selection policy.
 
+For ordinary Code Collab v3 reads, the native host exposes only the target
+owner's read capabilities from `machines:listSessionAccess` and a short-lived
+`/api/rpc/identity` lease. The runtime signs each request with its in-memory
+Ed25519 key. Replies require a per-machine AES key and the request signature as
+authenticated data. A changed host requires a fresh native capability check.
+The existing encrypted transport and legacy hosts keep their own read paths.
+
 The session's metadata selects its history backend. A remote plaintext Roost
 session syncs bidirectionally over its Loro Streams session-history stream
 `{workspaceId}:sh:{sessionId}` in bucket `lody` through `@loro-dev/roost@0.4.0`

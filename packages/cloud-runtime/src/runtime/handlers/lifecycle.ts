@@ -26,6 +26,7 @@ import {
 } from '../live-read.ts';
 import { clearMachineControlNonceCaches } from '../machine-control';
 import { clearDiffCursors } from '../files';
+import { resetPlainCodeCollab } from '../plain-code-collab';
 import { resetSharedRpcReplies } from '../machine-rpc';
 import { sessionActionMeta } from '../fork-session';
 import {
@@ -279,6 +280,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
         ctx.stopPresence();
         stopSessions();
         resetSharedRpcReplies();
+        resetPlainCodeCollab(state);
         clearDiffCursors();
         clearMachineControlNonceCaches();
         ctx.closeTodayPages?.();

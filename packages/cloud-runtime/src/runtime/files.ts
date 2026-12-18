@@ -1,3 +1,4 @@
+import type { PlainCodeCollab } from './plain-code-collab';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { projectControl } from './local-projects';
 import {
@@ -21,7 +22,8 @@ type Grant = () => Promise<{
 
 export type PageCoverage = 'complete' | 'partial' | 'limited';
 
-export type E2eeCodeCollabV3Context = {
+export type E2eeCodeCollabV3Context = CodeCollabV3Context;
+type CodeCollabV3Context = {
   hostInstance: string;
   capabilityGeneration: number;
   capabilities: Readonly<Record<string, number>>;
@@ -46,6 +48,7 @@ export type FileContext = MachineContext & {
   workspaceMode?: 'plaintext' | 'e2ee';
   /** Trusted read-only E2EE Code Collab v3 context snapshot. */
   e2eeV3Context?: E2eeCodeCollabV3Context;
+  plainV3?: PlainCodeCollab;
   /** Optional override for tests to report E2EE v3 transport method support. */
   supportsE2eeV3Method?: (method: string) => Promise<boolean> | boolean;
   /** Optional local project ID for legacy fallback directory listing. */
@@ -362,12 +365,36 @@ function parseContextMismatchUpdate(
   return hasE2eeV3Cap(next, requiredCap) ? next : undefined;
 }
 
-async function resolveE2eeV3Context(
+async function refreshV3Context(
+  ctx: FileContext,
+  active: CodeCollabV3Context,
+  response: Record<string, unknown>,
+  cap: E2eeV3ReadCapability,
+) {
+  if (!ctx.plainV3) return parseContextMismatchUpdate(response, cap);
+  // The authenticated mismatch expired the cached snapshot. Only native session
+  // access can authorize another Host instance on ordinary Streams.
+  const next = await ctx.plainV3.context();
+  if (
+    next &&
+    (next.hostInstance !== active.hostInstance ||
+      next.capabilityGeneration !== active.capabilityGeneration)
+  )
+    return next;
+  return undefined;
+}
+
+async function resolveV3Context(
   ctx: FileContext,
   requiredCap: E2eeV3ReadCapability,
   methods: readonly string[],
-): Promise<E2eeCodeCollabV3Context | undefined> {
-  // Plain Streams v3 has no production authorization yet; never enable on plaintext.
+): Promise<CodeCollabV3Context | undefined> {
+  if (ctx.workspaceMode === 'plaintext') {
+    if (!ctx.plainV3) throw new Error('rpc_identity_unavailable');
+    if (await isEncryptedWorkspace(ctx.workspaceId, ctx.getGrant))
+      throw new Error('workspace_changed');
+    return ctx.plainV3.context();
+  }
   if (ctx.workspaceMode !== 'e2ee') return undefined;
   const snapshot = ctx.e2eeV3Context;
   if (!snapshot || !hasE2eeV3Cap(snapshot, requiredCap)) return undefined;
@@ -1005,6 +1032,7 @@ async function readV3DiffWindow(
       },
       ctx.getGrant,
       ctx.signal,
+      ctx.plainV3,
     )) as
       | {
           status: 'ok';
@@ -1196,9 +1224,9 @@ function mapManifestEntryKind(
   return undefined;
 }
 
-async function workspaceChangesV3E2ee(
+async function workspaceChangesV3(
   ctx: FileContext,
-  v3Context: E2eeCodeCollabV3Context,
+  v3Context: CodeCollabV3Context,
   args: {
     sessionId: string;
     scope?: 'branch' | 'uncommitted';
@@ -1241,6 +1269,7 @@ async function workspaceChangesV3E2ee(
       },
       ctx.getGrant,
       ctx.signal,
+      ctx.plainV3,
     )) as
       | {
           status: 'ok';
@@ -1265,7 +1294,9 @@ async function workspaceChangesV3E2ee(
         attempt === 0 &&
         args.cursor === undefined
       ) {
-        const refreshed = parseContextMismatchUpdate(
+        const refreshed = await refreshV3Context(
+          ctx,
+          activeContext,
           response as unknown as Record<string, unknown>,
           'codeCollabV3E2eeDiffList',
         );
@@ -1460,13 +1491,11 @@ export async function workspaceChanges(
     limit?: number;
   },
 ): Promise<WorkspaceChanges> {
-  const v3Context = await resolveE2eeV3Context(
-    ctx,
-    'codeCollabV3E2eeDiffList',
-    ['code-collab/v3-diff'],
-  );
+  const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeDiffList', [
+    'code-collab/v3-diff',
+  ]);
   if (v3Context) {
-    return workspaceChangesV3E2ee(ctx, v3Context, args);
+    return workspaceChangesV3(ctx, v3Context, args);
   }
   if (supportsDiffBlobs(ctx)) {
     return workspaceChangesManifest(ctx, args);
@@ -1721,9 +1750,9 @@ async function openBlobDiff(
   });
 }
 
-async function openV3E2eeDiff(
+async function openV3Diff(
   ctx: FileContext,
-  v3Context: E2eeCodeCollabV3Context,
+  v3Context: CodeCollabV3Context,
   args: {
     sessionId: string;
     path: string;
@@ -1782,6 +1811,7 @@ async function openV3E2eeDiff(
       },
       ctx.getGrant,
       ctx.signal,
+      ctx.plainV3,
     )) as
       | {
           status: 'ok';
@@ -1800,7 +1830,9 @@ async function openV3E2eeDiff(
     }
     if (response.status === 'error') {
       if (response.code === 'context_mismatch' && attempt === 0) {
-        const refreshed = parseContextMismatchUpdate(
+        const refreshed = await refreshV3Context(
+          ctx,
+          activeContext,
           response as unknown as Record<string, unknown>,
           'codeCollabV3E2eeDiff',
         );
@@ -1917,12 +1949,12 @@ export async function fileDiff(
     cursor?: string;
   },
 ): Promise<DiffResult> {
-  const v3Context = await resolveE2eeV3Context(ctx, 'codeCollabV3E2eeDiff', [
+  const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeDiff', [
     'code-collab/v3-diff',
     'code-collab/v3-diff-read',
   ]);
   if (v3Context) {
-    return openV3E2eeDiff(ctx, v3Context, {
+    return openV3Diff(ctx, v3Context, {
       sessionId: args.sessionId,
       path: args.path,
       base: 'current',
@@ -1968,12 +2000,12 @@ export async function turnDiff(
   ctx: FileContext,
   args: { sessionId: string; entryId: string; path: string; cursor?: string },
 ): Promise<DiffResult> {
-  const v3Context = await resolveE2eeV3Context(ctx, 'codeCollabV3E2eeDiff', [
+  const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeDiff', [
     'code-collab/v3-diff',
     'code-collab/v3-diff-read',
   ]);
   if (v3Context) {
-    return openV3E2eeDiff(ctx, v3Context, {
+    return openV3Diff(ctx, v3Context, {
       sessionId: args.sessionId,
       path: args.path,
       base: 'turn',
@@ -2087,9 +2119,9 @@ type V3DirEntry =
   | { name: string; kind: 'dir' | 'file' | 'symlink' | 'special' }
   | { error: 'item_too_large'; itemId: string };
 
-async function listDirV3E2ee(
+async function listDirV3(
   ctx: FileContext,
-  v3Context: E2eeCodeCollabV3Context,
+  v3Context: CodeCollabV3Context,
   args: {
     sessionId: string;
     relativePath: string;
@@ -2135,6 +2167,7 @@ async function listDirV3E2ee(
       },
       ctx.getGrant,
       ctx.signal,
+      ctx.plainV3,
     )) as
       | {
           status: 'ok';
@@ -2158,7 +2191,9 @@ async function listDirV3E2ee(
         attempt === 0 &&
         args.cursor === undefined
       ) {
-        const refreshed = parseContextMismatchUpdate(
+        const refreshed = await refreshV3Context(
+          ctx,
+          activeContext,
           response as unknown as Record<string, unknown>,
           'codeCollabV3E2eeBrowse',
         );
@@ -2348,11 +2383,11 @@ export async function listDirectory(
     limit?: number;
   },
 ): Promise<DirectoryListingResult> {
-  const v3Context = await resolveE2eeV3Context(ctx, 'codeCollabV3E2eeBrowse', [
+  const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeBrowse', [
     'code-collab/v3-query',
   ]);
   if (v3Context) {
-    return listDirV3E2ee(ctx, v3Context, args);
+    return listDirV3(ctx, v3Context, args);
   }
   if (supportsOnDemandQueries(ctx)) {
     return listDirOnDemand(ctx, args);
@@ -2466,7 +2501,7 @@ type V3ReadResponse =
 
 async function queryV3File(
   ctx: FileContext,
-  v3Context: E2eeCodeCollabV3Context,
+  v3Context: CodeCollabV3Context,
   args: {
     sessionId: string;
     rootId: string;
@@ -2477,7 +2512,7 @@ async function queryV3File(
 ): Promise<
   | {
       ok: true;
-      context: E2eeCodeCollabV3Context;
+      context: CodeCollabV3Context;
       file: V3FileDescriptor;
       inlineBlocks?: V3Block[];
       nextOffset?: number | null;
@@ -2506,13 +2541,16 @@ async function queryV3File(
       },
       ctx.getGrant,
       ctx.signal,
+      ctx.plainV3,
     )) as V3QueryFileResponse;
     if (!response) {
       throw codedError('invalid_rpc_response', 'Empty v3-query file response');
     }
     if (response.status === 'error') {
       if (response.code === 'context_mismatch' && attempt === 0) {
-        const refreshed = parseContextMismatchUpdate(
+        const refreshed = await refreshV3Context(
+          ctx,
+          activeContext,
           response as unknown as Record<string, unknown>,
           'codeCollabV3E2eeFiles',
         );
@@ -2540,9 +2578,9 @@ async function queryV3File(
   return { ok: false, code: 'context_mismatch' };
 }
 
-async function readFileV3E2ee(
+async function readFileV3(
   ctx: FileContext,
-  v3Context: E2eeCodeCollabV3Context,
+  v3Context: CodeCollabV3Context,
   args: { sessionId: string; path: string },
 ): Promise<FileContent> {
   const target = at(ctx, args.path);
@@ -2607,6 +2645,7 @@ async function readFileV3E2ee(
       },
       ctx.getGrant,
       ctx.signal,
+      ctx.plainV3,
     )) as V3ReadResponse;
     if (!readRes || readRes.status !== 'ok') {
       const code =
@@ -2662,9 +2701,9 @@ function storeV3FileHandle(entry: V3FileHandleEntry): string {
   return token;
 }
 
-async function readFileChunkV3E2ee(
+async function readFileChunkV3(
   ctx: FileContext,
-  v3Context: E2eeCodeCollabV3Context,
+  v3Context: CodeCollabV3Context,
   args: { sessionId: string; path: string; offset: number; revision?: string },
 ): Promise<FileChunk> {
   const target = at(ctx, args.path);
@@ -2762,6 +2801,7 @@ async function readFileChunkV3E2ee(
     },
     ctx.getGrant,
     ctx.signal,
+    ctx.plainV3,
   )) as V3ReadResponse;
   if (epoch !== cacheEpoch) {
     return { status: 'error', path: displayPath, code: 'stale' };
@@ -2811,12 +2851,12 @@ export async function readFile(
   ctx: FileContext,
   args: { sessionId: string; path: string },
 ): Promise<FileContent> {
-  const v3Context = await resolveE2eeV3Context(ctx, 'codeCollabV3E2eeFiles', [
+  const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeFiles', [
     'code-collab/v3-query',
     'code-collab/v3-read',
   ]);
   if (v3Context) {
-    return readFileV3E2ee(ctx, v3Context, args);
+    return readFileV3(ctx, v3Context, args);
   }
   // A link under a Project group member's directory reads that member's root,
   // as on web; the main root alone would report it outside the workspace.
@@ -2888,12 +2928,12 @@ export async function readFileChunk(
   ctx: FileContext,
   args: { sessionId: string; path: string; offset: number; revision?: string },
 ): Promise<FileChunk> {
-  const v3Context = await resolveE2eeV3Context(ctx, 'codeCollabV3E2eeFiles', [
+  const v3Context = await resolveV3Context(ctx, 'codeCollabV3E2eeFiles', [
     'code-collab/v3-query',
     'code-collab/v3-read',
   ]);
   if (v3Context) {
-    return readFileChunkV3E2ee(ctx, v3Context, args);
+    return readFileChunkV3(ctx, v3Context, args);
   }
   if (args.revision?.startsWith(V3_REVISION_PREFIX)) {
     return { status: 'error', path: args.path, code: 'stale' };

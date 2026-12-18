@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, verify, createCipheriv } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -140,12 +140,14 @@ function machine(handler, onSubscription) {
         ...(reply.error
           ? { error: reply.error }
           : {
-              result: runtime.isEnvelope(envelope.params)
-                ? await runtime.sealPayload(
-                    envelope.params.ownerSessionId,
-                    reply.result,
-                  )
-                : reply.result,
+              result:
+                reply.encryptedResult ??
+                (runtime.isEnvelope(envelope.params)
+                  ? await runtime.sealPayload(
+                      envelope.params.ownerSessionId,
+                      reply.result,
+                    )
+                  : reply.result),
             }),
       };
       return { ok: true };
@@ -2397,4 +2399,170 @@ test('readFileV3E2ee caps preview at 64KiB with requireDigest:false, rejects sho
   } finally {
     runtime.registerE2eeRpcHandler(undefined);
   }
+});
+
+test('ordinary owner reads use signed v3 on the shared stream and accept only replies bound to that request', async () => {
+  runtime.resetSharedRpcReplies();
+  const root = Buffer.alloc(32, 7);
+  const authGeneration = '3e926d93-6ba8-4509-ae25-fcc25f3ce945';
+  const snapshot = {
+    hostInstance: 'a'.repeat(32),
+    capabilityGeneration: 2,
+    capabilities: {
+      codeCollabV3StreamsBrowse: 1,
+      codeCollabV3StreamsFiles: 1,
+      codeCollabV3StreamsDiff: 1,
+      codeCollabV3StreamsDiffList: 1,
+    },
+  };
+  let issued;
+  const state = {
+    workspace: 'w',
+    userId: 'owner',
+    workspaceMode: 'plaintext',
+    metaReplica: { flock: { get: () => undefined, scan: () => [] } },
+    machineReplicas: new Map(),
+    unhealthy: new Set(),
+    catalogs: new Map([
+      [
+        'meta',
+        { sessions: [{ id: 's1', machineId: 'm', projectId: 'm:local:p' }] },
+      ],
+    ]),
+  };
+  let access = 'unavailable';
+  const broker = async (op, { intent }) => {
+    if (op === 'rpcContext') {
+      if (access === 'unavailable') throw new Error('share_request_timeout');
+      if (access === 'malformed')
+        return JSON.stringify({ hostInstance: snapshot.hostInstance });
+      assert.deepEqual(intent, { workspaceId: 'w', machineId: 'm' });
+      return JSON.stringify(snapshot);
+    }
+    assert.equal(op, 'rpcIdentity');
+    assert.equal(intent.workspaceId, 'w');
+    issued = intent;
+    return JSON.stringify({
+      authGeneration,
+      grantToken: 'rpc-identity-v1.abc.' + 'x'.repeat(43),
+      callerDeviceId: intent.callerDeviceId,
+      replyRootKey: root.toString('base64url'),
+      expiresAt: Date.now() + 900000,
+    });
+  };
+  const handlers = new Map();
+  const app = {
+    state,
+    getGrant: ctx().getGrant,
+    broker,
+    channel: { handle: (name, fn) => handlers.set(name, fn) },
+  };
+  runtime.registerContent(app);
+  const list = () =>
+    handlers.get('listDir')({
+      workspaceId: 'w',
+      sessionId: 's1',
+      relativePath: '/',
+      userId: 'owner',
+    });
+  let previous;
+  let mode = 'normal';
+  machine(async (method, { params, v3Proof: p, ...other }, request) => {
+    assert.equal(method, 'code-collab/v3-query');
+    assert.deepEqual(other, {});
+    assert.equal(params.hostInstance, snapshot.hostInstance);
+    assert.equal(params.capabilityGeneration, 2);
+    assert.equal(params.kind, 'dir');
+    assert.equal(p.kind, 'session-read-pop-v1');
+    assert.equal(p.requestId, request.id);
+    assert.equal(p.callerDeviceId, issued.callerDeviceId);
+    assert.equal(p.replyTo, request.replyTo);
+    assert.equal(p.expiresAt, request.expiresAt);
+    assert.equal(
+      JSON.stringify(request).includes(root.toString('base64url')),
+      false,
+    );
+    const digest =
+      'sha256:' +
+      createHash('sha256')
+        .update(
+          'lody.code-collab-v3.intent.v1\0' +
+            JSON.stringify(params, Object.keys(params).sort()),
+        )
+        .digest('hex');
+    assert.equal(p.intentDigest, digest);
+    const input = [
+      'lody.code-collab-v3.pop.v1',
+      p.kind,
+      p.callerDeviceId,
+      'w',
+      'm',
+      's1',
+      's1',
+      authGeneration,
+      request.id,
+      method,
+      request.replyTo,
+      request.expiresAt,
+      digest,
+    ].join('\0');
+    assert.ok(
+      verify(
+        null,
+        Buffer.from(input),
+        {
+          key: { kty: 'OKP', crv: 'Ed25519', x: issued.popPublicKey },
+          format: 'jwk',
+        },
+        Buffer.from(p.popSignature, 'base64url'),
+      ),
+    );
+    const result = {
+      status: 'ok',
+      entries: [{ kind: 'file', name: 'README.md' }],
+      nextCursor: null,
+      coverage: 'complete',
+    };
+    if (mode === 'legacy') return { result };
+    if (mode === 'replay') return { encryptedResult: previous };
+    const iv = Buffer.alloc(12, 1);
+    const cipher = createCipheriv(
+      'aes-256-gcm',
+      createHmac('sha256', root).update('lody.rpc.machine.v1\0m').digest(),
+      iv,
+    );
+    cipher.setAAD(Buffer.from('lody.rpc.reply.v1\0' + p.popSignature));
+    const ciphertext = Buffer.concat([
+      cipher.update(JSON.stringify(result)),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    previous = {
+      ...request.params,
+      iv: iv.toString('base64url'),
+      ciphertext: ciphertext.toString('base64url'),
+    };
+    return { encryptedResult: previous };
+  });
+  const read = () =>
+    handlers.get('readFile')({ sessionId: 's1', path: 'README.md' });
+  await assert.rejects(read(), /rpc_identity_unavailable/);
+  access = 'malformed';
+  await assert.rejects(read(), /rpc_identity_unavailable/);
+  access = 'owner';
+  assert.deepEqual((await list()).entries, [
+    { name: 'README.md', type: 'file' },
+  ]);
+  mode = 'replay';
+  await assert.rejects(list(), { name: 'OperationError' });
+  mode = 'legacy';
+  await assert.rejects(list(), { name: 'OperationError' });
+  const files = runtime.machineFor(app, 's1', '/');
+  await assert.rejects(
+    files.plainV3.authorize('code-collab/v3-save', 's1', {}),
+    /rpc_identity_unavailable/,
+  );
+  state.userId = 'other';
+  await assert.rejects(files.plainV3.context(), /rpc_identity_unavailable/);
+  runtime.resetSharedRpcReplies();
 });
