@@ -2216,13 +2216,183 @@ test('v3 rejects non-sha256 descriptor.digest and wires readFile / readFileChunk
       path: 'note.txt',
       offset: 0,
     });
-    assert.deepEqual(chunk, {
-      status: 'ok',
+    assert.equal(chunk.status, 'ok');
+    assert.equal(chunk.path, 'note.txt');
+    assert.ok(chunk.revision.startsWith('cc3.'));
+    assert.equal(chunk.sizeBytes, content.byteLength);
+    assert.equal(chunk.offset, 0);
+    assert.equal(chunk.data, content.toString('base64'));
+
+    // Follow-up chunk with matching scope succeeds; switching user/owner/host or dropping v3 returns stale without downgrading.
+    const eofChunk = await runtime.readFileChunk(e2eeCtx, {
+      sessionId: 's1',
       path: 'note.txt',
-      revision: 'fv-1',
-      sizeBytes: content.byteLength,
+      offset: content.byteLength,
+      revision: chunk.revision,
+    });
+    assert.equal(eofChunk.status, 'ok');
+    assert.equal(eofChunk.data, '');
+
+    assert.deepEqual(
+      await runtime.readFileChunk(
+        { ...e2eeCtx, userId: 'other-user' },
+        {
+          sessionId: 's1',
+          path: 'note.txt',
+          offset: 0,
+          revision: chunk.revision,
+        },
+      ),
+      { status: 'error', path: 'note.txt', code: 'stale' },
+    );
+    assert.deepEqual(
+      await runtime.readFileChunk(
+        { ...e2eeCtx, ownerSessionId: 'other-owner' },
+        {
+          sessionId: 's1',
+          path: 'note.txt',
+          offset: 0,
+          revision: chunk.revision,
+        },
+      ),
+      { status: 'error', path: 'note.txt', code: 'stale' },
+    );
+    assert.deepEqual(
+      await runtime.readFileChunk(
+        {
+          ...e2eeCtx,
+          e2eeV3Context: undefined,
+          capabilities: { fileDownload: 1 },
+        },
+        {
+          sessionId: 's1',
+          path: 'note.txt',
+          offset: 0,
+          revision: chunk.revision,
+        },
+      ),
+      { status: 'error', path: 'note.txt', code: 'stale' },
+    );
+  } finally {
+    runtime.registerE2eeRpcHandler(undefined);
+  }
+});
+
+test('readFileV3E2ee caps preview at 64KiB with requireDigest:false, rejects short-reads as too_large, and blocks late-response cache resurrection', async () => {
+  runtime.clearDiffCursors();
+  const hostA = 'a'.repeat(32);
+  let mode = 'over-64k';
+  let releaseQuery;
+  const seenCalls = [];
+
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee',
+    supportsMethod: () => true,
+    send: async ({ method, params }) => {
+      seenCalls.push({ method, params });
+      if (method === 'code-collab/v3-query' && params.kind === 'file') {
+        assert.equal(params.requireDigest, false);
+        if (mode === 'over-64k') {
+          return {
+            result: {
+              status: 'ok',
+              file: {
+                handle: 'fh-big',
+                version: 'v-big',
+                rawBytes: 65537,
+                kind: 'text',
+                blockBytes: 65536,
+              },
+            },
+          };
+        }
+        if (mode === 'short-read') {
+          const part = Buffer.from('partial', 'utf8');
+          return {
+            result: {
+              status: 'ok',
+              file: {
+                handle: 'fh-short',
+                version: 'v-short',
+                rawBytes: 100,
+                kind: 'text',
+                blockBytes: 65536,
+              },
+              inlineBlocks: [
+                {
+                  version: 'v-short',
+                  offset: 0,
+                  rawLength: part.byteLength,
+                  totalBytes: 100,
+                  encoding: 'raw',
+                  encodedLength: part.byteLength,
+                  blockDigest: sha256Digest(part),
+                  data: part.toString('base64'),
+                },
+              ],
+              nextOffset: part.byteLength,
+            },
+          };
+        }
+        await new Promise((resolve) => {
+          releaseQuery = resolve;
+        });
+        return {
+          result: {
+            status: 'ok',
+            file: {
+              handle: 'fh-late',
+              version: 'v-late',
+              rawBytes: 5,
+              kind: 'text',
+              blockBytes: 65536,
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    reset: () => {},
+  });
+
+  try {
+    const e2eeCtx = {
+      ...ctx(),
+      workspaceId: 'w-e2ee',
+      workspaceMode: 'e2ee',
+      userId: 'u1',
+      e2eeV3Context: {
+        hostInstance: hostA,
+        capabilityGeneration: 1,
+        capabilities: { codeCollabV3E2eeFiles: 1 },
+      },
+    };
+    assert.deepEqual(
+      await runtime.readFile(e2eeCtx, { sessionId: 's1', path: 'big.txt' }),
+      { status: 'error', path: 'big.txt', code: 'too_large' },
+    );
+    assert.ok(seenCalls.every((c) => c.method === 'code-collab/v3-query'));
+
+    mode = 'short-read';
+    assert.deepEqual(
+      await runtime.readFile(e2eeCtx, { sessionId: 's1', path: 'short.txt' }),
+      { status: 'error', path: 'short.txt', code: 'too_large' },
+    );
+
+    // Clearing cache while v3-query is in flight must return stale and never resurrect cache.
+    mode = 'late-clear';
+    const pending = runtime.readFileChunk(e2eeCtx, {
+      sessionId: 's1',
+      path: 'late.txt',
       offset: 0,
-      data: content.toString('base64'),
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    runtime.clearDiffCursors();
+    releaseQuery();
+    assert.deepEqual(await pending, {
+      status: 'error',
+      path: 'late.txt',
+      code: 'stale',
     });
   } finally {
     runtime.registerE2eeRpcHandler(undefined);

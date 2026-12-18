@@ -40,6 +40,12 @@ export function registerContent(ctx: RuntimeContext) {
     const files = machineFor(ctx, args.sessionId, args.path);
     const hasV3Files =
       files.e2eeV3Context?.capabilities.codeCollabV3E2eeFiles === 1;
+    if (args.revision?.startsWith('cc3.') && !hasV3Files)
+      return {
+        status: 'error' as const,
+        path: args.path,
+        code: 'stale',
+      };
     if (!supportsFileDownload(state, files.machineId) && !hasV3Files)
       return {
         status: 'error' as const,

@@ -36,6 +36,8 @@ export type MachineContext = {
 
 export type FileContext = MachineContext & {
   ownerSessionId: string;
+  /** Active authenticated user ID for scoping cached handles and cursors. */
+  userId?: string;
   /** Project group members used in place; empty for ordinary sessions. */
   mounts?: readonly SessionFileRootMount[];
   /** Machine protocolCapabilities from trusted workspace metadata. */
@@ -616,20 +618,31 @@ type ListPageCursorEntry = {
   stickyLimited: boolean;
 };
 
+const V3_REVISION_PREFIX = 'cc3.';
+
+type V3FileHandleEntry = {
+  epoch: number;
+  workspaceId: string;
+  machineId: string;
+  sessionId: string;
+  ownerSessionId: string;
+  userId: string;
+  rootId: string;
+  path: string;
+  hostInstance: string;
+  capabilityGeneration: number;
+  handle: string;
+  version: string;
+  rawBytes: number;
+};
+
+let cacheEpoch = 1;
 const diffCursors = new Map<string, DiffCursorEntry>();
 const listPageCursors = new Map<string, ListPageCursorEntry>();
-const v3FileHandles = new Map<
-  string,
-  {
-    handle: string;
-    version: string;
-    rawBytes: number;
-    hostInstance: string;
-    capabilityGeneration: number;
-  }
->();
+const v3FileHandles = new Map<string, V3FileHandleEntry>();
 
 export function clearDiffCursors(): void {
+  cacheEpoch += 1;
   diffCursors.clear();
   listPageCursors.clear();
   v3FileHandles.clear();
@@ -2539,41 +2552,44 @@ async function readFileV3E2ee(
     sessionId: args.sessionId,
     rootId,
     path: target.path,
-    requireDigest: true,
+    requireDigest: false,
     inlineBudgetBytes: CODE_COLLAB_DIFF_WINDOW_BYTES,
   });
   if (!queried.ok) {
     return { status: 'error', path: displayPath, code: queried.code };
   }
   const { file, context: activeContext } = queried;
+  // Preview only serves complete files fitting within a single 64 KiB window;
+  // larger files return `too_large` so the caller streams them via `readFileChunk`.
   if (
     !Number.isInteger(file.rawBytes) ||
     file.rawBytes < 0 ||
-    file.rawBytes > READ_FILE_MAX_BYTES
+    file.rawBytes > CODE_COLLAB_DIFF_WINDOW_BYTES
   ) {
     return { status: 'error', path: displayPath, code: 'too_large' };
   }
-  const fullHasher = requireV3Sha256Hasher(file.digest);
-  const assembled = new Uint8Array(file.rawBytes);
-  let offset = 0;
-  if (queried.inlineBlocks && queried.inlineBlocks.length > 0) {
+  const fullHasher =
+    file.digest !== undefined ? requireV3Sha256Hasher(file.digest) : undefined;
+  let bytes: Uint8Array;
+  if (file.rawBytes === 0) {
+    bytes = new Uint8Array(0);
+  } else if (queried.inlineBlocks && queried.inlineBlocks.length > 0) {
     const inlineDecoded = await decodeV3Blocks(
       queried.inlineBlocks,
       file.version,
       file.rawBytes,
       0,
-      CODE_COLLAB_DIFF_WINDOW_BYTES,
+      file.rawBytes,
       queried.nextOffset ?? null,
     );
-    assembled.set(inlineDecoded.raw, 0);
-    fullHasher.hasher.update(inlineDecoded.raw);
-    offset = inlineDecoded.endOffset;
-  }
-  while (offset < file.rawBytes) {
-    const length = Math.min(
-      CODE_COLLAB_DIFF_WINDOW_BYTES,
-      file.rawBytes - offset,
-    );
+    if (
+      (queried.nextOffset ?? null) !== null ||
+      inlineDecoded.endOffset !== file.rawBytes
+    ) {
+      return { status: 'error', path: displayPath, code: 'too_large' };
+    }
+    bytes = inlineDecoded.raw;
+  } else {
     const readRes = (await sealedRpc(
       ctx.workspaceId,
       ctx.machineId,
@@ -2585,8 +2601,8 @@ async function readFileV3E2ee(
         hostInstance: activeContext.hostInstance,
         capabilityGeneration: activeContext.capabilityGeneration,
         handle: file.handle,
-        offset,
-        length,
+        offset: 0,
+        length: file.rawBytes,
         acceptEncodings: ['raw', 'gzip'],
       },
       ctx.getGrant,
@@ -2603,23 +2619,27 @@ async function readFileV3E2ee(
       readRes.blocks,
       file.version,
       file.rawBytes,
-      offset,
-      length,
+      0,
+      file.rawBytes,
       readRes.nextOffset,
     );
-    assembled.set(decoded.raw, offset);
-    fullHasher.hasher.update(decoded.raw);
-    offset = decoded.endOffset;
+    if (readRes.nextOffset !== null || decoded.endOffset !== file.rawBytes) {
+      return { status: 'error', path: displayPath, code: 'too_large' };
+    }
+    bytes = decoded.raw;
   }
-  if (bytesToHex(fullHasher.hasher.digest()) !== fullHasher.expectedHex) {
-    throw codedError('digest_mismatch', 'v3 file SHA-256 digest mismatch');
+  if (fullHasher) {
+    fullHasher.hasher.update(bytes);
+    if (bytesToHex(fullHasher.hasher.digest()) !== fullHasher.expectedHex) {
+      throw codedError('digest_mismatch', 'v3 file SHA-256 digest mismatch');
+    }
   }
   if (file.kind === 'binary') {
     return {
       status: 'ok',
       path: displayPath,
       kind: 'binary',
-      base64: bytesToBase64(assembled),
+      base64: bytesToBase64(bytes),
       bytes: file.rawBytes,
     };
   }
@@ -2627,9 +2647,19 @@ async function readFileV3E2ee(
     status: 'ok',
     path: displayPath,
     kind: 'text',
-    text: new TextDecoder('utf-8', { fatal: false }).decode(assembled),
+    text: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
     bytes: file.rawBytes,
   };
+}
+
+function storeV3FileHandle(entry: V3FileHandleEntry): string {
+  const token = `${V3_REVISION_PREFIX}${bytesToHex(crypto.getRandomValues(new Uint8Array(12)))}`;
+  if (v3FileHandles.size >= MAX_SCOPED_CURSORS) {
+    const oldest = v3FileHandles.keys().next().value;
+    if (oldest !== undefined) v3FileHandles.delete(oldest);
+  }
+  v3FileHandles.set(token, entry);
+  return token;
 }
 
 async function readFileChunkV3E2ee(
@@ -2640,59 +2670,80 @@ async function readFileChunkV3E2ee(
   const target = at(ctx, args.path);
   const rootId = target.rootId ?? 'main';
   const displayPath = shown(ctx, target.path, target.rootId);
-  const cacheKey = `${ctx.workspaceId}\0${ctx.machineId}\0${args.sessionId}\0${rootId}\0${target.path}`;
-  let cached = v3FileHandles.get(cacheKey);
-  if (
-    cached &&
-    (cached.hostInstance !== v3Context.hostInstance ||
-      cached.capabilityGeneration !== v3Context.capabilityGeneration ||
-      (args.revision !== undefined && cached.version !== args.revision))
-  ) {
-    v3FileHandles.delete(cacheKey);
-    cached = undefined;
-  }
-  if (!cached || args.offset === 0) {
+  const userId = ctx.userId ?? '';
+  const epoch = cacheEpoch;
+
+  let revisionToken: string;
+  let entry: V3FileHandleEntry;
+  if (args.revision !== undefined) {
+    if (!args.revision.startsWith(V3_REVISION_PREFIX)) {
+      return { status: 'error', path: displayPath, code: 'stale' };
+    }
+    const found = v3FileHandles.get(args.revision);
+    if (
+      !found ||
+      found.epoch !== epoch ||
+      found.workspaceId !== ctx.workspaceId ||
+      found.machineId !== ctx.machineId ||
+      found.sessionId !== args.sessionId ||
+      found.ownerSessionId !== ctx.ownerSessionId ||
+      found.userId !== userId ||
+      found.rootId !== rootId ||
+      found.path !== target.path ||
+      found.hostInstance !== v3Context.hostInstance ||
+      found.capabilityGeneration !== v3Context.capabilityGeneration
+    ) {
+      return { status: 'error', path: displayPath, code: 'stale' };
+    }
+    revisionToken = args.revision;
+    entry = found;
+  } else {
     const queried = await queryV3File(ctx, v3Context, {
       sessionId: args.sessionId,
       rootId,
       path: target.path,
       requireDigest: false,
     });
+    if (epoch !== cacheEpoch) {
+      return { status: 'error', path: displayPath, code: 'stale' };
+    }
     if (!queried.ok) {
       return { status: 'error', path: displayPath, code: queried.code };
     }
-    if (args.revision !== undefined && queried.file.version !== args.revision) {
-      return { status: 'error', path: displayPath, code: 'stale' };
-    }
-    cached = {
+    entry = {
+      epoch,
+      workspaceId: ctx.workspaceId,
+      machineId: ctx.machineId,
+      sessionId: args.sessionId,
+      ownerSessionId: ctx.ownerSessionId,
+      userId,
+      rootId,
+      path: target.path,
+      hostInstance: queried.context.hostInstance,
+      capabilityGeneration: queried.context.capabilityGeneration,
       handle: queried.file.handle,
       version: queried.file.version,
       rawBytes: queried.file.rawBytes,
-      hostInstance: queried.context.hostInstance,
-      capabilityGeneration: queried.context.capabilityGeneration,
     };
-    if (v3FileHandles.size >= MAX_SCOPED_CURSORS) {
-      const oldest = v3FileHandles.keys().next().value;
-      if (oldest !== undefined) v3FileHandles.delete(oldest);
-    }
-    v3FileHandles.set(cacheKey, cached);
+    revisionToken = storeV3FileHandle(entry);
   }
-  if (args.offset > cached.rawBytes) {
+
+  if (args.offset > entry.rawBytes) {
     return { status: 'error', path: displayPath, code: 'range_out_of_bounds' };
   }
-  if (args.offset === cached.rawBytes) {
+  if (args.offset === entry.rawBytes) {
     return {
       status: 'ok',
       path: displayPath,
-      revision: cached.version,
-      sizeBytes: cached.rawBytes,
+      revision: revisionToken,
+      sizeBytes: entry.rawBytes,
       offset: args.offset,
       data: '',
     };
   }
   const length = Math.min(
     CODE_COLLAB_DIFF_WINDOW_BYTES,
-    cached.rawBytes - args.offset,
+    entry.rawBytes - args.offset,
   );
   const readRes = (await sealedRpc(
     ctx.workspaceId,
@@ -2702,9 +2753,9 @@ async function readFileChunkV3E2ee(
     {
       sessionId: args.sessionId,
       rootId,
-      hostInstance: cached.hostInstance,
-      capabilityGeneration: cached.capabilityGeneration,
-      handle: cached.handle,
+      hostInstance: entry.hostInstance,
+      capabilityGeneration: entry.capabilityGeneration,
+      handle: entry.handle,
       offset: args.offset,
       length,
       acceptEncodings: ['raw', 'gzip'],
@@ -2712,34 +2763,45 @@ async function readFileChunkV3E2ee(
     ctx.getGrant,
     ctx.signal,
   )) as V3ReadResponse;
+  if (epoch !== cacheEpoch) {
+    return { status: 'error', path: displayPath, code: 'stale' };
+  }
   if (!readRes || readRes.status !== 'ok') {
-    const code =
+    const rawCode =
       readRes && readRes.status === 'error'
         ? readRes.code
         : 'invalid_rpc_response';
     if (
-      code === 'stale' ||
-      code === 'handle_expired' ||
-      code === 'permission_denied' ||
-      code === 'forbidden'
+      rawCode === 'stale' ||
+      rawCode === 'handle_expired' ||
+      rawCode === 'context_mismatch' ||
+      rawCode === 'permission_denied' ||
+      rawCode === 'forbidden'
     ) {
-      v3FileHandles.delete(cacheKey);
+      v3FileHandles.delete(revisionToken);
     }
-    return { status: 'error', path: displayPath, code };
+    const mappedCode =
+      rawCode === 'handle_expired' || rawCode === 'context_mismatch'
+        ? 'stale'
+        : rawCode;
+    return { status: 'error', path: displayPath, code: mappedCode };
   }
   const decoded = await decodeV3Blocks(
     readRes.blocks,
-    cached.version,
-    cached.rawBytes,
+    entry.version,
+    entry.rawBytes,
     args.offset,
     length,
     readRes.nextOffset,
   );
+  if (epoch !== cacheEpoch) {
+    return { status: 'error', path: displayPath, code: 'stale' };
+  }
   return {
     status: 'ok',
     path: displayPath,
-    revision: cached.version,
-    sizeBytes: cached.rawBytes,
+    revision: revisionToken,
+    sizeBytes: entry.rawBytes,
     offset: args.offset,
     data: bytesToBase64(decoded.raw),
   };
@@ -2832,6 +2894,9 @@ export async function readFileChunk(
   ]);
   if (v3Context) {
     return readFileChunkV3E2ee(ctx, v3Context, args);
+  }
+  if (args.revision?.startsWith(V3_REVISION_PREFIX)) {
+    return { status: 'error', path: args.path, code: 'stale' };
   }
   const target = at(ctx, args.path);
   const response = (await sealedRpc(

@@ -186,6 +186,7 @@ export function machineFor(
     machineId: session.machineId,
     // Code Collab ownership lives in workspace Meta Flock, not the session doc.
     ownerSessionId: session.parentSessionId ?? session.id,
+    userId: state.userId,
     mounts: sessionFileRootMounts((owner ?? session).projectRun),
     localProjectId: session.projectId.startsWith(localPrefix)
       ? session.projectId.slice(localPrefix.length)
