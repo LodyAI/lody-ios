@@ -57,6 +57,10 @@ class FileDiffController: UIViewController {
     if case .document(let old, let new) = body { return (old, new) }
     return nil
   }
+  private var completeSides: (old: String, new: String)? {
+    guard nextCursor == nil, coverage != .partial, coverage != .limited else { return nil }
+    return sides
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -332,13 +336,17 @@ class FileDiffController: UIViewController {
         self.map(handler)
       }
     }
-    let sides = sides, path = request.path
+    let complete = completeSides, path = request.path
     var actions = [
       action("diff.action.copyFileName", "doc.on.doc") { $0.copy(FilePathText.basename(path)) },
       action("diff.action.copyPath", "folder") { $0.copy(path) },
-      action("diff.action.copyContents", "doc.text", disabled: sides == nil) { $0.copy(sides?.new) },
-      action("diff.action.copyPatch", "plus.forwardslash.minus", disabled: sides == nil) {
-        $0.copy(sides.map { UnifiedPatch.make(path: path, old: $0.old, new: $0.new) })
+      action("diff.action.copyContents", "doc.text", disabled: complete == nil) {
+        guard let current = $0.completeSides else { return }
+        $0.copy(current.new)
+      },
+      action("diff.action.copyPatch", "plus.forwardslash.minus", disabled: complete == nil) {
+        guard let current = $0.completeSides else { return }
+        $0.copy(UnifiedPatch.make(path: path, old: current.old, new: current.new))
       },
     ]
     if !html { actions.append(action("diff.action.previewFile", "eye") { $0.preview() }) }
