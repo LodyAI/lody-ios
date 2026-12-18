@@ -63,6 +63,7 @@ final class CatalogSession {
   private var raw: @Sendable () -> String = { "null" }
   private var sessionRaw: (@Sendable (String) -> String?)?
   private var latestUserMessages: [String: String] = [:]
+  private var settledUserMessages: [String: Set<String>] = [:]
 
   func attach(_ runtime: DataRuntime) {
     if self.runtime !== runtime {
@@ -185,7 +186,11 @@ final class CatalogSession {
     runtime.knownRepos = seed?.catalog.repos ?? [:]
     if snapshot.key != key || !allowsCache {
       let initialRaw = seed == nil ? "null" : (scope.initialCatalog ?? "null")
-      setCatalog(initialRaw, sessions: seed?.catalog.latestUserMessages ?? [:])
+      setCatalog(
+        initialRaw,
+        sessions: seed?.catalog.latestUserMessages ?? [:],
+        settledSessions: seed?.catalog.settledUserMessages ?? [:]
+      )
       snapshot.syncedAt = watch.syncedAt
     }
     snapshot.key = key
@@ -248,7 +253,7 @@ final class CatalogSession {
     watch.machines = saved.catalog.machineIds.count
     let newer = saved.syncedAt.map { (snapshot.syncedAt ?? 0) > $0 } ?? false
     if snapshot.key != watch.key || !newer {
-      setCatalog(raw, sessions: saved.catalog.latestUserMessages)
+      setCatalog(raw, sessions: saved.catalog.latestUserMessages, settledSessions: saved.catalog.settledUserMessages)
       snapshot.syncedAt = saved.syncedAt
       snapshot.loading = watch.state == "syncing"
       snapshot.connected = watch.state != "offline"
@@ -266,7 +271,12 @@ final class CatalogSession {
       watch.syncedAt = update.syncedAt
       watch.machines = catalog.machineIds.count
       let rawById = update.sessionRawById
-      setCatalog(update.saved, sessions: catalog.latestUserMessages, sessionRaw: { rawById[$0] })
+      setCatalog(
+        update.saved,
+        sessions: catalog.latestUserMessages,
+        settledSessions: catalog.settledUserMessages,
+        sessionRaw: { rawById[$0] }
+      )
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
         revision: snapshot.catalogRevision, catalog: catalog
@@ -334,18 +344,24 @@ final class CatalogSession {
     LodyToastOverlay.shared.show(message: String(localized: String.LocalizationValue(key), bundle: .lody), kind: .error)
   }
 
-  private func setCatalog(_ value: String, sessions: [String: String]) {
-    setCatalog({ value }, sessions: sessions, sessionRaw: nil)
+  private func setCatalog(
+    _ value: String,
+    sessions: [String: String],
+    settledSessions: [String: Set<String>] = [:]
+  ) {
+    setCatalog({ value }, sessions: sessions, settledSessions: settledSessions, sessionRaw: nil)
   }
 
   private func setCatalog(
     _ value: @escaping @Sendable () -> String,
     sessions: [String: String],
+    settledSessions: [String: Set<String>] = [:],
     sessionRaw: (@Sendable (String) -> String?)? = nil
   ) {
     raw = value
     self.sessionRaw = sessionRaw
     latestUserMessages = sessions
+    settledUserMessages = settledSessions
     snapshot.catalogRevision += 1
   }
 
@@ -359,7 +375,7 @@ final class CatalogSession {
     snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: latestUserMessages) : []
     guard Self.published.set(snapshot.json, catalog: raw, sessionRaw: sessionRaw) else { return }
     NotificationCenter.default.post(name: .lodyCatalogDidChange, object: nil)
-    outbox.catalogChanged(snapshot, latestUserMessages: latestUserMessages)
+    outbox.catalogChanged(snapshot, latestUserMessages: latestUserMessages, settledUserMessages: settledUserMessages)
   }
 }
 

@@ -9,6 +9,7 @@ struct OutboxForeground: Equatable, Sendable {
   var steerable = false
   var promptBusy = false
   var queuedMessageBehavior = "queue"
+  var settledUserIds: Set<String> = []
   var transcript = SessionTranscriptFacts()
 
   static func route(promptBusy: Bool, unfinishedTurn: Bool, behavior: String) -> Route {

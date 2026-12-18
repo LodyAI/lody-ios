@@ -104,11 +104,16 @@ final class OutboxSession {
     self.runtime = runtime
   }
 
-  func catalogChanged(_ snapshot: CatalogSnapshot, latestUserMessages: [String: String]) {
+  func catalogChanged(
+    _ snapshot: CatalogSnapshot,
+    latestUserMessages: [String: String],
+    settledUserMessages: [String: Set<String>] = [:]
+  ) {
     scope = (snapshot.userId, snapshot.workspaceId)
     inputs.userId = snapshot.userId
     inputs.connected = snapshot.connected && !snapshot.loading
     inputs.latestUserMessages = latestUserMessages
+    inputs.settledUserMessages = settledUserMessages
     inputs.catalogRevision = snapshot.catalogRevision
     dispatcher.update(store: store(user: scope.user, workspace: scope.workspace), inputs: inputs)
   }

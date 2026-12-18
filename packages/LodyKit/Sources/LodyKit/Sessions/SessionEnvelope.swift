@@ -333,7 +333,8 @@ struct SessionTranscriptFacts: Equatable, Sendable {
         }
       case "assistant":
         conversational = true
-        if let target = entry["userTurnId"] as? String ?? preceding { replied.insert(target) }
+        let explicitTarget = (entry["userTurnId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let target = explicitTarget ?? preceding { replied.insert(target) }
         if entry["finished"] as? Bool == true || entry["endedAt"] is NSNumber {
           unfinishedTurnId = nil
         } else {

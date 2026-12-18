@@ -17,6 +17,8 @@ final class SessionSender {
   private let store: OutboxStore?
   private let dispatcher: OutboxDispatcher
   private let inflight: OutboxInflight
+  private let now: @MainActor () -> Double
+  private let sleep: @MainActor (Int) async throws -> Void
   private(set) var inputs = Inputs()
   private var observers: [NSObjectProtocol] = []
   private var clearToken = 0
@@ -25,11 +27,21 @@ final class SessionSender {
   private var previous: OutboxRecord?
   private var progress: [String: OutboxValue] = [:]
   private var progressKey = ""
+  private var optimisticExpiryTask: Task<Void, Never>?
+  private var optimisticExpiryKey = ""
 
-  init(sessionId: String, store: OutboxStore?, services: OutboxServices, inflight: OutboxInflight) {
+  init(
+    sessionId: String,
+    store: OutboxStore?,
+    services: OutboxServices,
+    inflight: OutboxInflight,
+    now: @MainActor @escaping () -> Double = { Date().timeIntervalSince1970 * 1000 }
+  ) {
     self.sessionId = sessionId
     self.store = store
     self.inflight = inflight
+    self.now = now
+    self.sleep = services.sleep
     dispatcher = OutboxDispatcher(services: services, inflight: inflight, foreground: sessionId) { String(localized: String.LocalizationValue($0), bundle: .lody) }
     previous = record
     dispatcher.settled = { [weak self] in self?.changed?() }
@@ -42,9 +54,11 @@ final class SessionSender {
         MainActor.assumeIsolated { self?.received(event) }
       },
     ]
+    scheduleOptimisticExpiry(for: previous)
   }
 
   isolated deinit {
+    optimisticExpiryTask?.cancel()
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
     dispatcher.update(store: nil, inputs: .init())
   }
@@ -59,10 +73,25 @@ final class SessionSender {
     return !["failed", "accepted", "queued"].contains(record.phase) && !guideUploaded
   }
 
+  static func optimisticWorkingAnchor(_ record: OutboxRecord) -> Double? {
+    if case .number(let acceptedAt)? = record.send["acceptedAt"], acceptedAt.isFinite {
+      return acceptedAt
+    }
+    if case .number(let startedAt)? = record.send["startedAt"], startedAt.isFinite {
+      return startedAt
+    }
+    return nil
+  }
+
+  static func isOptimisticallyWorking(_ record: OutboxRecord, now: Double) -> Bool {
+    guard record.creation == nil, record.phase == "accepted", record.send["rpcAccepted"] != .bool(false),
+          let anchor = optimisticWorkingAnchor(record), now.isFinite else { return false }
+    return now - anchor < ChatPendingSend.optimisticWorkingWindowMs
+  }
+
   var awaitingReply: Bool {
-    guard let record, record.creation == nil else { return false }
-    if record.phase == "accepted", record.send["rpcAccepted"] == .bool(false) { return false }
-    return ["accepted", "uploaded"].contains(record.phase)
+    guard let record else { return false }
+    return Self.isOptimisticallyWorking(record, now: now())
   }
 
   var canSend: Bool {
@@ -75,6 +104,9 @@ final class SessionSender {
     let phase = record.phase, live = inputs.context.live
     var send = record.send
     if phase == "sending" { send["uploadProgress"] = .object(progress) }
+    if phase == "accepted", send["rpcAccepted"] != .bool(false), !Self.isOptimisticallyWorking(record, now: now()) {
+      send["rpcAccepted"] = .bool(false)
+    }
     let queued = phase == "queued" || !["accepted", "uploaded", "failed"].contains(phase)
     send["queue"] = .bool(record.send["queue"] == .bool(true) && queued)
     let status: String
@@ -215,8 +247,34 @@ final class SessionSender {
       let uploaded = guideUploaded || (record.phase == "uploaded" && previous?.sendId == record.sendId && previous?.phase == "sending")
       if ["accepted", "queued"].contains(record.phase) || uploaded { clear(record) }
     }
+    scheduleOptimisticExpiry(for: record)
     previous = record
     changed?()
+  }
+
+  private func scheduleOptimisticExpiry(for record: OutboxRecord?) {
+    let current = now()
+    guard let record, Self.isOptimisticallyWorking(record, now: current),
+          let anchor = Self.optimisticWorkingAnchor(record) else {
+      optimisticExpiryTask?.cancel()
+      optimisticExpiryTask = nil
+      optimisticExpiryKey = ""
+      return
+    }
+    let key = "\(record.sendId):\(anchor)"
+    if optimisticExpiryKey == key, optimisticExpiryTask != nil { return }
+    optimisticExpiryTask?.cancel()
+    optimisticExpiryKey = key
+    let remainingMs = max(1, Int(ceil(anchor + ChatPendingSend.optimisticWorkingWindowMs - current)))
+    let sleep = sleep
+    optimisticExpiryTask = Task { @MainActor [weak self] in
+      do { try await sleep(remainingMs) } catch { return }
+      guard let self, !Task.isCancelled, self.optimisticExpiryKey == key else { return }
+      self.optimisticExpiryTask = nil
+      self.optimisticExpiryKey = ""
+      self.dispatcher.wake()
+      self.changed?()
+    }
   }
 
   private func clear(_ record: OutboxRecord) {

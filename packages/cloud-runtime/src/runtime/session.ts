@@ -1509,6 +1509,14 @@ async function recoverRoostInput(
       check();
     }
   };
+  const settledStatuses = [
+    'handled',
+    'failed',
+    'canceled',
+    'completed',
+    'done',
+    'delivery_unknown',
+  ];
   const classifyLookup = async (
     lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
     current: PendingInputRecoveryTarget,
@@ -1521,11 +1529,33 @@ async function recoverRoostInput(
     const knownHistory = (state.roostWindow?.turns ??
       state.roostMetadata ??
       []) as Record<string, any>[];
+    let hasAssistantReply = false;
+    let precedingUserId = '';
+    let lastAssistantId = '';
+    for (const item of knownHistory) {
+      if (item.role === 'user') {
+        precedingUserId = typeof item.id === 'string' ? item.id : '';
+      } else if (item.role === 'assistant') {
+        if (typeof item.id === 'string' && item.id) lastAssistantId = item.id;
+        const targetUserTurnId =
+          typeof item.userTurnId === 'string' ? item.userTurnId : '';
+        const matchesReply = targetUserTurnId
+          ? targetUserTurnId === inputId
+          : precedingUserId === inputId;
+        if (matchesReply) hasAssistantReply = true;
+      }
+    }
+    let hasAssistantAfterTurn = false;
+    if (!hasAssistantReply && lastAssistantId && state.roostReader) {
+      const order = await state.roostReader
+        .compareTurnOrder(lastAssistantId, inputId)
+        .catch(() => null);
+      if (order !== null && order > 0) hasAssistantAfterTurn = true;
+    }
     if (
-      ['handled', 'failed', 'canceled'].includes(turn.status) ||
-      knownHistory.some(
-        (item) => item.role === 'assistant' && item.userTurnId === inputId,
-      )
+      settledStatuses.includes(turn.status) ||
+      hasAssistantReply ||
+      hasAssistantAfterTurn
     ) {
       state.pendingRoostDispatches?.delete(inputId);
       state.uncertainIds.delete(inputId);
@@ -1655,20 +1685,26 @@ async function recoverLoroInput(
       const latest = latestMeta.latestUserMsgId;
       let entryIndex = -1;
       let latestIndex = -1;
+      let precedingUserId = '';
       let hasAssistantReply = false;
+      let hasAssistantAfterEntry = false;
       for (let i = 0; i < remoteHistory.length; i += 1) {
         const raw = remoteHistory.get(i);
         const role = readString(readField(raw, 'role'));
         if (role === 'user') {
           const rowId = readString(readField(raw, 'id'));
+          precedingUserId = rowId ?? '';
           if (entryIndex < 0 && rowId === inputId) entryIndex = i;
           if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
-        } else if (
-          !hasAssistantReply &&
-          role === 'assistant' &&
-          readString(readField(raw, 'userTurnId')) === inputId
-        ) {
-          hasAssistantReply = true;
+        } else if (role === 'assistant') {
+          if (entryIndex >= 0 && i > entryIndex) hasAssistantAfterEntry = true;
+          if (!hasAssistantReply) {
+            const targetUserTurnId = readString(readField(raw, 'userTurnId'));
+            const matchesReply = targetUserTurnId
+              ? targetUserTurnId === inputId
+              : precedingUserId === inputId;
+            if (matchesReply) hasAssistantReply = true;
+          }
         }
       }
       const rawEntry =
@@ -1703,8 +1739,16 @@ async function recoverLoroInput(
         throw new Error('input_owner_changed');
       mergeConfirmedRemote(state, remote);
       if (
-        ['handled', 'failed', 'canceled'].includes(entry!.status) ||
-        hasAssistantReply
+        [
+          'handled',
+          'failed',
+          'canceled',
+          'completed',
+          'done',
+          'delivery_unknown',
+        ].includes(entry!.status) ||
+        hasAssistantReply ||
+        hasAssistantAfterEntry
       ) {
         state.uncertainIds.delete(inputId);
         return { state: 'settled' };

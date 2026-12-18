@@ -49,13 +49,17 @@ struct CatalogDigest: Decodable, Sendable {
   struct Session: Decodable, Sendable {
     let id: String?
     let latestUserMsgId: String?
+    let lastHandledUserMsgId: String?
+    let lastFailedUserMsgId: String?
 
-    private enum CodingKeys: String, CodingKey { case id, latestUserMsgId }
+    private enum CodingKeys: String, CodingKey { case id, latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId }
 
     init(from decoder: any Decoder) throws {
       let container = try? decoder.container(keyedBy: CodingKeys.self)
       id = (try? container?.decodeIfPresent(String.self, forKey: .id)) ?? nil
       latestUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .latestUserMsgId)) ?? nil
+      lastHandledUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .lastHandledUserMsgId)) ?? nil
+      lastFailedUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .lastFailedUserMsgId)) ?? nil
     }
   }
 
@@ -70,6 +74,18 @@ struct CatalogDigest: Decodable, Sendable {
   var latestUserMessages: [String: String] {
     Dictionary(sessions.compactMap { session in session.id.map { ($0, session.latestUserMsgId ?? "") } },
                uniquingKeysWith: { first, _ in first })
+  }
+
+  var settledUserMessages: [String: Set<String>] {
+    var result: [String: Set<String>] = [:]
+    for session in sessions {
+      guard let id = session.id else { continue }
+      var settled: Set<String> = []
+      if let handled = session.lastHandledUserMsgId, !handled.isEmpty { settled.insert(handled) }
+      if let failed = session.lastFailedUserMsgId, !failed.isEmpty { settled.insert(failed) }
+      if !settled.isEmpty { result[id] = settled }
+    }
+    return result
   }
 
   var repos: [String: String] {

@@ -34,6 +34,7 @@ struct ChatPendingSend: Decodable {
   /// The composer's chips as ranges of `displayText`.
   var references: [ChatTextReference]? = nil
   var startedAt: Double? = nil
+  var acceptedAt: Double? = nil
   var failed: Bool? = nil
   var reconnect: Bool? = nil
   var queue: Bool? = nil
@@ -44,6 +45,29 @@ struct ChatPendingSend: Decodable {
   var uploadProgress: [String: ChatAttachmentUploadProgress]? = nil
   /// The composer's quote cards, sent after the text (`ChatMessageQuote`).
   var quotes: [ChatMessageQuote]? = nil
+
+  /// Matches web `@lody/components` / `session-live-status.ts` `UNSTARTED_TRAILING_USER_TURN_TIMEOUT_MS`.
+  static let optimisticWorkingWindowMs: Double = 30_000
+
+  /// True once the Outbox record has left the local sending phase so the composer draft is no longer held.
+  var isHandedOff: Bool {
+    phase == "accepted" || phase == "queued" || (phase == "uploaded" && guide == true)
+  }
+
+  /// True only during the bounded handoff window right after a daemon RPC ACK before the live stream catches up.
+  func isOptimisticallyWorking(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
+    guard phase == "accepted", rpcAccepted != false else { return false }
+    let anchor: Double?
+    if let acceptedAt, acceptedAt.isFinite {
+      anchor = acceptedAt
+    } else if let startedAt, startedAt.isFinite {
+      anchor = startedAt
+    } else {
+      anchor = nil
+    }
+    guard let anchor, now.isFinite else { return false }
+    return now - anchor < Self.optimisticWorkingWindowMs
+  }
 }
 
 /// Portable reference text matching `cloud-runtime` `mentionPrompt` (`protocol/message-references.ts`).

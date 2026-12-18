@@ -328,6 +328,17 @@ struct SessionCatalog: Equatable, Sendable {
                uniquingKeysWith: { first, _ in first })
   }
 
+  var settledUserMessages: [String: Set<String>] {
+    var result: [String: Set<String>] = [:]
+    for session in sessions {
+      var settled: Set<String> = []
+      if let handled = session.lastHandledUserMsgId, !handled.isEmpty { settled.insert(handled) }
+      if let failed = session.lastFailedUserMsgId, !failed.isEmpty { settled.insert(failed) }
+      if !settled.isEmpty { result[session.id] = settled }
+    }
+    return result
+  }
+
   var repos: [String: String] {
     Dictionary(projects.compactMap { project in
       guard let repo = project.repoFullName, !repo.isEmpty else { return nil }

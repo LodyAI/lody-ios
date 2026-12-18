@@ -603,6 +603,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var pendingSend: ChatPendingSend?
   var turnStartedAt: [String: Double] = [:]
   var publishedPendingID: String?
+  var pendingSendCleared = false
   var handoffID: String?
   var sendScroll: (started: CFTimeInterval, offset: CGFloat)?
   var hasAppeared = false
@@ -1497,10 +1498,16 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         }
         composer.clearPendingSend(id: publishedPendingID)
         composerHasAcknowledgedSend = true
-        // entriesJSON is decoded off-main. Keep the local rows until the same
-        // authoritative rows arrive, even if the pending state is cleared first.
-        if pendingSend.rows(entries: transcript.entries).isEmpty && (pendingSend.queue != true || transcript.entries.contains(where: { $0.id == pendingSend.id })) { self.pendingSend = nil }
         self.publishedPendingID = nil
+        if (!decoding && pendingEntries == nil)
+          || (pendingSend.rows(entries: transcript.entries).isEmpty
+            && (pendingSend.queue != true || transcript.entries.contains(where: { $0.id == pendingSend.id }))) {
+          self.pendingSend = nil
+          self.pendingSendCleared = false
+        } else {
+          // entriesJSON is decoded off-main. Keep the local rows only until that decode completes.
+          self.pendingSendCleared = true
+        }
         applyRows()
       }
       return
@@ -1536,6 +1543,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     turnStartedAt[value.id] = start
     let changed = pendingSend?.id != value.id
     pendingSend = value
+    pendingSendCleared = false
     if changed { composerHasAcknowledgedSend = false }
     if changed && value.queue != true {
       cancelUnreadEntryAnchor()

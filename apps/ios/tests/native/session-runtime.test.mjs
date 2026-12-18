@@ -621,6 +621,25 @@ test('Loro sendTurn completes durable handoff when computer RPC fails and recove
       beforeCount,
       'recovery must not overwrite a newer latestUserMsgId pointer',
     );
+
+    // 4. An assistant turn appearing after an un-replied older user turn settles it.
+    fixture.server.getList('history').push({
+      id: 'assistant-after-second',
+      role: 'assistant',
+      userTurnId: '00000000-0000-4000-8000-000000000013',
+      finished: true,
+      items: [{ itemId: 'r-after', type: 'text', text: 'Done' }],
+    });
+    fixture.server.commit();
+    await fixture.pushUpdate();
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', second.id, 'retry', () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        latestUserMsgId: '00000000-0000-4000-8000-000000000013',
+      })),
+      { state: 'settled' },
+    );
   } finally {
     fixture.close();
   }
@@ -4168,6 +4187,22 @@ test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with n
           userId: 'u1',
           machineId: 'm1',
           historyBackend: 'roost',
+        }),
+      ),
+      { state: 'settled' },
+    );
+
+    // An older pending turn superseded by a later assistant turn also settles.
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        'older-turn',
+        'retry',
+        () => ({
+          userId: 'u1',
+          machineId: 'm1',
+          historyBackend: 'roost',
+          latestUserMsgId: 'newer-turn',
         }),
       ),
       { state: 'settled' },

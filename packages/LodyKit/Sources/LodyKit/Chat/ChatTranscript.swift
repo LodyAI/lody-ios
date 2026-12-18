@@ -1629,7 +1629,7 @@ extension ChatPendingSend {
     }
   }
 
-  func rows(entries: [ChatEntry]) -> [ChatRow] {
+  func rows(entries: [ChatEntry], now: Double = Date().timeIntervalSince1970 * 1000) -> [ChatRow] {
     let recoverable = ["unknown", "uploaded"].contains(phase ?? "") && guide != true
     let hasQueuedEntry = entries.contains { $0.id == id && $0.isQueued }
     guard queue != true || failed == true || recoverable else { return [] }
@@ -1675,7 +1675,13 @@ extension ChatPendingSend {
       // A local send in flight is the signed-in user's own turn; its first row carries the header.
       if !result.isEmpty {
         result[0].author = ChatAuthors.unknownSender
-        result[0].authorTime = ChatAuthors.time(Date().ISO8601Format())
+        let timestampDate: Date
+        if let startedAt, startedAt.isFinite {
+          timestampDate = Date(timeIntervalSince1970: startedAt / 1000)
+        } else {
+          timestampDate = Date()
+        }
+        result[0].authorTime = ChatAuthors.time(timestampDate.ISO8601Format())
         if phase == "queued" {
           result[0].readState = "queued"
         } else if phase == "accepted" && rpcAccepted != false {
@@ -1700,7 +1706,7 @@ extension ChatPendingSend {
     let hasDelivery = entries.contains {
       $0.id == id && $0.delivery != nil
     }
-    let acknowledged = phase == "accepted" && rpcAccepted != false
+    let acknowledged = isOptimisticallyWorking(now: now)
     if !hasReply && !acknowledged && !hasDelivery {
       let delivery = status.isEmpty ? String(localized: "send.status.awaitingConnection", bundle: .lody) : status
       let label: String
@@ -1717,9 +1723,8 @@ extension ChatPendingSend {
         actionable: phase == "unknown" || recoverable, attention: phase == "unknown"))
     }
     if !hasReply && acknowledged && !hasDelivery {
-      let now = Date().timeIntervalSince1970 * 1000
       let start = startedAt.flatMap { $0.isFinite && $0 <= now ? $0 : nil } ?? now
-      let duration = Int(now - start)
+      let duration = Int(max(0, now - start))
       result.append(ChatRow(
         id: id + ":duration",
         entryID: id,

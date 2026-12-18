@@ -451,9 +451,13 @@ extension SessionController {
     chat.composer.showSwitchWarning(switching)
     let steerable = composerModel.steerable
     let behavior = queuedMessageBehavior
+    var settledUserIds: Set<String> = []
+    if let handled = session.lastHandledUserMsgId, !handled.isEmpty { settledUserIds.insert(handled) }
+    if let failed = session.lastFailedUserMsgId, !failed.isEmpty { settledUserIds.insert(failed) }
     let context = OutboxForeground(
       live: feed.sendReady, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,
-      promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior, transcript: feed.transcript
+      promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior,
+      settledUserIds: settledUserIds, transcript: feed.transcript
     )
     let inputs = SessionSender.Inputs(
       userId: state.userId, connected: state.connected && !state.loading, session: session, context: context
