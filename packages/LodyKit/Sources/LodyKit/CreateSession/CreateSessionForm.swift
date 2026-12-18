@@ -31,9 +31,14 @@ struct CreateSessionSelection: Equatable {
   // The workspace snapshot covers every machine; the selected project determines the target.
   var machines: [(id: String, name: String)] {
     var seen = Set<String>()
-    return (options?.agents ?? []).compactMap { agent in
+    var result: [(id: String, name: String)] = (options?.agents ?? []).compactMap { agent in
       seen.insert(agent.machineId).inserted ? (agent.machineId, agent.machineName) : nil
     }
+    // Cloud inventory can arrive before this machine's agent snapshot.
+    for (id, name) in (options?.cloudMachineNames ?? [:]).sorted(by: { $0.key < $1.key }) where seen.insert(id).inserted {
+      result.append((id, name))
+    }
+    return result
   }
   var machine: (id: String, name: String)? {
     if machineId.isEmpty { return machines.first }
@@ -47,7 +52,7 @@ struct CreateSessionSelection: Equatable {
     if !machineId.isEmpty && machine == nil {
       return !chat && !github ? "create.devices.projectOffline" : "create.devices.selectedOffline"
     }
-    if options.availability == "offline" {
+    if options.availability == "offline", options.cloudMachineNames?[machine?.id ?? machineId] == nil {
       return !chat && !github ? "create.devices.projectOffline" : "create.devices.offline"
     }
     if !agents.isEmpty && agent == nil { return "create.devices.chooseAgent" }

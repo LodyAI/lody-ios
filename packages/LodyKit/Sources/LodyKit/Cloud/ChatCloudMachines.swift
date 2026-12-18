@@ -24,12 +24,12 @@ final class ChatCloudMachines {
   }
 
   // A slow cloud lookup must not delay the user's online computers.
-  func pickerIDs() -> Set<String> {
-    guard active else { return [] }
+  func pickerNames() -> [String: String] {
+    guard active else { return [:] }
     if (cached?.until ?? .distantPast) <= Date(), loading == nil {
       Task { _ = try? await machines() }
     }
-    return cached.map { Set($0.rows.keys) } ?? []
+    return cached?.rows.mapValues { $0.displayName ?? $0.lodyMachineId } ?? [:]
   }
 
   private func machines() async throws -> [String: CloudMachine] {
@@ -87,10 +87,10 @@ extension DataRuntime {
   func chatOptions(workspace: String, projectId: String?) async throws -> CreationOptions {
     let scope = generation
     let machines = chatMachines(in: workspace)
-    let ids = machines.pickerIDs()
+    let names = machines.pickerNames()
     let result = try await creationOptions(.init(workspaceId: workspace, projectId: projectId))
     var options = try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
-    let sleeping = ids.subtracting(result.onlineMachineIds ?? [])
+    let sleeping = Set(names.keys).subtracting(result.onlineMachineIds ?? [])
     if !sleeping.isEmpty, options.availability != "unknown", generation == scope,
        let full = try? await workspaceCall(RuntimeContract.Calls.CreationOptions.self, timeout: 5, { workspace, _ in
          RuntimeContract.CreationOptionsParams(workspaceId: workspace, projectId: projectId, includeOffline: true)
@@ -99,7 +99,7 @@ extension DataRuntime {
       options = options.includingCloudAgents(from: snapshot, machines: sleeping)
     }
     guard generation == scope, DataRuntime.current === self else { throw CancellationError() }
-    if !ids.isEmpty { options.cloudMachineIds = ids.sorted() }
+    if !names.isEmpty { options.cloudMachineNames = names }
     return options
   }
 

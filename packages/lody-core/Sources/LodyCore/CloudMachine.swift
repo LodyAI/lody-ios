@@ -5,6 +5,7 @@ public struct CloudMachine: Decodable, Sendable {
   public let workspaceId: String
   public let lodyMachineId: String
   public let lifecycleState: String
+  public let displayName: String?
 
   public static func selectable(_ data: Data, workspace: String) throws -> [String: CloudMachine] {
     let rows = try JSONDecoder().decode([CloudMachine].self, from: data)

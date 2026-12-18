@@ -9,6 +9,26 @@ import XCTest
 /// runtime can answer before the computer's stream caught up, listing no capability for it.
 @MainActor
 final class SessionComposerModelTests: XCTestCase {
+  func testNewChatSelectsSleepingCloudBeforeAgentSyncAndTargetsItOnFirstSend() throws {
+    var form = CreateSessionForm(userId: "user", workspaceId: "workspace", machineIds: ["offline-pc"])
+    var base = CreationOptions(availability: "offline", sessionId: "new", agents: [], capabilities: [])
+    base.cloudMachineNames = ["m1": "Sleeping cloud"]
+    form.applyOptions(base)
+    let picker = try XCTUnwrap(CreateSessionContext.panel(form).cards.first { $0.id == "machine" })
+    XCTAssertEqual(picker.options.first { $0.id == "m1" }?.disabled, false)
+    XCTAssertEqual(picker.options.first { $0.id == "offline-pc" }?.disabled, true)
+    form.selectMachine("m1")
+    XCTAssertNil(form.current.unavailableMessage)
+    XCTAssertFalse(form.canSend)
+    form.applyOptions(base.includingCloudAgents(from: complete, machines: ["m1"]))
+    XCTAssertTrue(form.canSend)
+    let draft = try XCTUnwrap(form.draft(sessionId: "new"))
+    let record = try XCTUnwrap(CreateDraftRecord(draft: draft, payload: ["text": "hello"]).record)
+    let creation = try XCTUnwrap(record.creation)
+    XCTAssertEqual(DataRuntime.scope(creation)?["machineId"] as? String, "m1")
+    XCTAssertEqual(record.session["machineId"]?.string, "m1")
+  }
+
   private struct Unready: Error {}
 
   private final class Options {

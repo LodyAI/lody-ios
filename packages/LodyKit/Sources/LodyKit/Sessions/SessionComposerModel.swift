@@ -128,7 +128,7 @@ final class SessionComposerModel {
   private var latestOptions: CreationOptions?
 
   func navigationStatus(machine: String, presence: String) -> String {
-    latestOptions?.cloudMachineIds?.contains(machine) == true ? "cloud" : presence
+    latestOptions?.cloudMachineNames?[machine] != nil ? "cloud" : presence
   }
   /// The conversation's agent config was probed once for a missing capability (per load key).
   private var probed = false

@@ -346,7 +346,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       presence: context.presence,
       agentUsage: context.agentUsage[machineId],
       activeAgentConfigId: page.agent?.id,
-      cloud: page.options?.cloudMachineIds?.contains(machineId) == true
+      cloud: page.options?.cloudMachineNames?[machineId] != nil
     )
     if panelState.overview != next { panelState.overview = next }
 #endif
