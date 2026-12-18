@@ -34,6 +34,7 @@ struct ChatPendingSend: Decodable {
   /// The composer's chips as ranges of `displayText`.
   var references: [ChatTextReference]? = nil
   var startedAt: Double? = nil
+  var acceptedAt: Double? = nil
   var failed: Bool? = nil
   var reconnect: Bool? = nil
   var queue: Bool? = nil
@@ -44,6 +45,49 @@ struct ChatPendingSend: Decodable {
   var uploadProgress: [String: ChatAttachmentUploadProgress]? = nil
   /// The composer's quote cards, sent after the text (`ChatMessageQuote`).
   var quotes: [ChatMessageQuote]? = nil
+
+  /// Matches web `@lody/components` / `session-live-status.ts` `UNSTARTED_TRAILING_USER_TURN_TIMEOUT_MS`.
+  static let optimisticWorkingWindowMs: Double = 30_000
+
+  /// Single source of truth for anchoring optimistic local working duration (prefers `acceptedAt`, falls back to `startedAt`).
+  static func optimisticWorkingAnchor(acceptedAt: Double?, startedAt: Double?) -> Double? {
+    if let acceptedAt, acceptedAt.isFinite { return acceptedAt }
+    if let startedAt, startedAt.isFinite { return startedAt }
+    return nil
+  }
+
+  /// Wall-clock deadline (epoch ms) at which an RPC-accepted turn's local optimistic working window expires.
+  static func optimisticWorkingDeadline(
+    phase: String?,
+    rpcAccepted: Bool?,
+    acceptedAt: Double?,
+    startedAt: Double?
+  ) -> Double? {
+    guard phase == "accepted", rpcAccepted != false,
+          let anchor = optimisticWorkingAnchor(acceptedAt: acceptedAt, startedAt: startedAt) else { return nil }
+    return anchor + optimisticWorkingWindowMs
+  }
+
+  /// True once the Outbox record has left the local sending phase so the composer draft is no longer held.
+  /// Shared with `OutboxRecord.releasesComposer` (Share Extension compiles this file standalone).
+  static func releasesComposer(phase: String?, guide: Bool?) -> Bool {
+    phase == "accepted" || phase == "queued" || (phase == "uploaded" && guide == true)
+  }
+
+  var releasesComposer: Bool {
+    Self.releasesComposer(phase: phase, guide: guide)
+  }
+
+  func isOptimisticallyWorking(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
+    guard now.isFinite,
+          let deadline = Self.optimisticWorkingDeadline(
+            phase: phase,
+            rpcAccepted: rpcAccepted,
+            acceptedAt: acceptedAt,
+            startedAt: startedAt
+          ) else { return false }
+    return now < deadline
+  }
 }
 
 /// Portable reference text matching `cloud-runtime` `mentionPrompt` (`protocol/message-references.ts`).

@@ -40,6 +40,21 @@ struct CatalogSnapshot: Encodable, Sendable {
   }
 }
 
+/// Per-session message watermarks projected from `:meta` for Outbox creation and settlement checks.
+struct CatalogSessionWatermarks: Equatable, Sendable {
+  var latestUserMsgId: String?
+  var lastHandledUserMsgId: String?
+  var lastFailedUserMsgId: String?
+
+  func matchesLatest(_ sendId: String) -> Bool {
+    !sendId.isEmpty && latestUserMsgId == sendId
+  }
+
+  func isSettled(_ sendId: String) -> Bool {
+    !sendId.isEmpty && (lastHandledUserMsgId == sendId || lastFailedUserMsgId == sendId)
+  }
+}
+
 struct CatalogDigest: Decodable, Sendable {
   struct Project: Decodable, Sendable {
     let id: String?
@@ -49,13 +64,17 @@ struct CatalogDigest: Decodable, Sendable {
   struct Session: Decodable, Sendable {
     let id: String?
     let latestUserMsgId: String?
+    let lastHandledUserMsgId: String?
+    let lastFailedUserMsgId: String?
 
-    private enum CodingKeys: String, CodingKey { case id, latestUserMsgId }
+    private enum CodingKeys: String, CodingKey { case id, latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId }
 
     init(from decoder: any Decoder) throws {
       let container = try? decoder.container(keyedBy: CodingKeys.self)
       id = (try? container?.decodeIfPresent(String.self, forKey: .id)) ?? nil
       latestUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .latestUserMsgId)) ?? nil
+      lastHandledUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .lastHandledUserMsgId)) ?? nil
+      lastFailedUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .lastFailedUserMsgId)) ?? nil
     }
   }
 
@@ -67,9 +86,19 @@ struct CatalogDigest: Decodable, Sendable {
   let sessions: [Session]
   let machineIds: [Opaque]
 
-  var latestUserMessages: [String: String] {
-    Dictionary(sessions.compactMap { session in session.id.map { ($0, session.latestUserMsgId ?? "") } },
-               uniquingKeysWith: { first, _ in first })
+  var sessionWatermarks: [String: CatalogSessionWatermarks] {
+    Dictionary(sessions.compactMap { session in
+      session.id.map {
+        (
+          $0,
+          CatalogSessionWatermarks(
+            latestUserMsgId: session.latestUserMsgId,
+            lastHandledUserMsgId: session.lastHandledUserMsgId,
+            lastFailedUserMsgId: session.lastFailedUserMsgId
+          )
+        )
+      }
+    }, uniquingKeysWith: { first, _ in first })
   }
 
   var repos: [String: String] {
