@@ -327,13 +327,19 @@ extension LodyChatView {
     let previousOffset = collection.contentOffset.y
     let previousBottomOffset = bottomOffset
     let previousHistoryStart = historyStartID
-    if composerHasAcknowledgedSend, let pendingSend,
-       transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
-       pendingSend.rows(entries: transcript.entries).isEmpty {
-      self.pendingSend = nil
+    let now = Date().timeIntervalSince1970 * 1000
+    if let pendingSend {
+      if pendingSendCleared && !decoding && pendingEntries == nil {
+        self.pendingSend = nil
+        pendingSendCleared = false
+      } else if composerHasAcknowledgedSend,
+                transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
+                pendingSend.rows(entries: transcript.entries, now: now).isEmpty {
+        self.pendingSend = nil
+        pendingSendCleared = false
+      }
     }
     updateComposerQueue()
-    let now = Date().timeIntervalSince1970 * 1000
     transcript.expandedWork = expandedWork
     transcript.expandedThoughts = expandedThoughts
     var projected = transcript.rows(
@@ -402,7 +408,7 @@ extension LodyChatView {
       }
     }
     if processEntryID.isEmpty, let pendingSend {
-      for row in pendingSend.rows(entries: transcript.entries) {
+      for row in pendingSend.rows(entries: transcript.entries, now: now) {
         if row.kind == "delivery", let index = projected.lastIndex(where: { $0.entryID == row.entryID }) {
           projected.insert(row, at: index + 1)
         } else {
@@ -933,6 +939,12 @@ extension LodyChatView {
       workDurationTimer?.invalidate()
       workDurationTimer = nil
       return false
+    }
+    if let pendingSend,
+       runningIDs.contains(pendingSend.id + ":duration"),
+       !pendingSend.isOptimisticallyWorking(now: now) {
+      applyRows()
+      return true
     }
     var updatedAny = false
     for id in runningIDs {

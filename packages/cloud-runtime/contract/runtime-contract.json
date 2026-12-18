@@ -373,7 +373,7 @@
       "timeoutMs": 10000
     },
     "retryPendingInput": {
-      "params": "ForgetPendingInputParams",
+      "params": "RetryPendingInputParams",
       "result": "RetryPendingInputResult",
       "timeoutMs": 60000
     },
@@ -6521,6 +6521,15 @@
         "historyAnchorId": { "type": "string", "minLength": 1 }
       },
       "required": ["ids", "current", "reserved"]
+    },
+    "RetryPendingInputParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "inputId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "readOnly": { "type": "boolean" }
+      },
+      "required": ["sessionId", "inputId"]
     },
     "RetryPendingInputResult": {
       "type": "object",

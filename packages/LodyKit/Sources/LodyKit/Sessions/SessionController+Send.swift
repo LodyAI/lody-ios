@@ -19,9 +19,10 @@ struct SessionSendEnvironment {
   var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     try await runtime.ensureSession(sessionId)
+    defer { runtime.releaseReserve(sessionId) }
     guard runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-      RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
+      RuntimeContract.RetryPendingInputParams(sessionId: sessionId, inputId: inputId)
     }
     return result.state
   }
@@ -105,7 +106,7 @@ extension SessionController {
       else if body["forget"] as? Bool == true { self?.confirmForgetPendingInput(body["id"] as? String) }
       else if let id = body["id"] as? String {
         guard let self else { return }
-        if let record = self.sender?.record, record.sendId == id, record.phase == "failed", record.creation != nil {
+        if let record = self.sender?.record, record.sendId == id, record.typedPhase == .failed, record.creation != nil {
           self.presentFailedCreationActions(record)
         } else {
           self.sender?.retry(id)
@@ -220,14 +221,7 @@ extension SessionController {
       do {
         let result = try await self.environment.retryInput(workspace, user, self.sessionId, id)
         guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-        switch result {
-        case .settled: try await self.sender?.discardPending(id)
-        case .accepted: try await self.sender?.confirmPending(id)
-        case .queued: try await self.sender?.markQueued(id)
-        case .notSaved: try await self.sender?.markNotSaved(id)
-        case .terminal: try await self.sender?.markTerminal(id)
-        case .pending: break
-        }
+        try await self.sender?.applyReconcileResult(result, for: id)
       } catch {
         guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
         LodyToastOverlay.shared.show(message: String(localized: "send.recover.failed", bundle: .lody), kind: .error)
@@ -288,7 +282,7 @@ extension SessionController {
   }
 
   private func presentPendingActions(_ selectedId: String?) {
-    guard let record = sender?.record, record.sendId == selectedId, ["unknown", "uploaded"].contains(record.phase) else { return }
+    guard let record = sender?.record, record.sendId == selectedId, record.typedPhase?.isUncertain == true else { return }
     let workspace = source.state.workspaceId, user = source.state.userId, inputId = record.sendId
     let alert = UIAlertController(title: String(localized: "send.recover.title", bundle: .lody),
       message: String(localized: "send.recover.message", bundle: .lody), preferredStyle: .alert)
@@ -421,7 +415,7 @@ extension SessionController {
     render()
     Task { @MainActor in
       guard case .failure = await put.result else { return }
-      store.put(record.with(phase: "failed", reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+      store.put(record.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
     }
   }
 
@@ -453,7 +447,8 @@ extension SessionController {
     let behavior = queuedMessageBehavior
     let context = OutboxForeground(
       live: feed.sendReady, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,
-      promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior, transcript: feed.transcript
+      promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior,
+      watermarks: session.outboxWatermarks, transcript: feed.transcript
     )
     let inputs = SessionSender.Inputs(
       userId: state.userId, connected: state.connected && !state.loading, session: session, context: context

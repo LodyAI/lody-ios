@@ -367,47 +367,57 @@ export function registerSessions(
     await actOnPendingInput(sessionId, inputId, 'forget');
     return {};
   });
-  channel.handle('retryPendingInput', async ({ sessionId, inputId }) => {
-    if (!state.workspace || !state.userId) throw new Error('workspace_changed');
-    const workspace = state.workspace,
-      userId = state.userId;
-    return actOnPendingInput(sessionId, inputId, 'retry', () => {
-      if (state.workspace !== workspace || state.userId !== userId)
+  channel.handle(
+    'retryPendingInput',
+    async ({ sessionId, inputId, readOnly }) => {
+      if (!state.workspace || !state.userId)
         throw new Error('workspace_changed');
-      const replica = state.metaReplica;
-      if (!replica) throw new Error('metadata_not_ready');
-      const room = `session-${sessionId}`;
-      const meta = sessionActionMeta(
-        replica.flock.get(['m', room]),
-        replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
-        replica.flock.get(['e', room]),
+      const workspace = state.workspace,
+        userId = state.userId;
+      return actOnPendingInput(
+        sessionId,
+        inputId,
+        'retry',
+        () => {
+          if (state.workspace !== workspace || state.userId !== userId)
+            throw new Error('workspace_changed');
+          const replica = state.metaReplica;
+          if (!replica) throw new Error('metadata_not_ready');
+          const room = `session-${sessionId}`;
+          const meta = sessionActionMeta(
+            replica.flock.get(['m', room]),
+            replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
+            replica.flock.get(['e', room]),
+          );
+          if (
+            !meta ||
+            meta.isArchived ||
+            !meta.machineId ||
+            (meta.historyBackend &&
+              meta.historyBackend !== 'loro' &&
+              meta.historyBackend !== 'roost')
+          )
+            throw new Error('session_not_ready');
+          return {
+            userId,
+            machineId: meta.machineId,
+            latestUserMsgId:
+              typeof meta.latestUserMsgId === 'string'
+                ? meta.latestUserMsgId
+                : undefined,
+            missingHistory:
+              meta.lastMissingHistoryUserMsgId === inputId ||
+              meta.missingHistoryUserMsgIds?.[inputId] === true,
+            historyBackend:
+              meta.historyBackend === 'roost'
+                ? ('roost' as const)
+                : ('loro' as const),
+          };
+        },
+        { readOnly },
       );
-      if (
-        !meta ||
-        meta.isArchived ||
-        !meta.machineId ||
-        (meta.historyBackend &&
-          meta.historyBackend !== 'loro' &&
-          meta.historyBackend !== 'roost')
-      )
-        throw new Error('session_not_ready');
-      return {
-        userId,
-        machineId: meta.machineId,
-        latestUserMsgId:
-          typeof meta.latestUserMsgId === 'string'
-            ? meta.latestUserMsgId
-            : undefined,
-        missingHistory:
-          meta.lastMissingHistoryUserMsgId === inputId ||
-          meta.missingHistoryUserMsgIds?.[inputId] === true,
-        historyBackend:
-          meta.historyBackend === 'roost'
-            ? ('roost' as const)
-            : ('loro' as const),
-      };
-    });
-  });
+    },
+  );
   channel.handle('forkSession', async (args) => {
     const first = await readyMeta(args.workspaceId, {
       wait: args.action === 'read',

@@ -1622,8 +1622,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     saveDraft()
   }
   func clearPendingSend(id: String) {
-    guard pendingSendID == id else { return }
     acknowledgedSendID = id
+    guard pendingSendID == id else { return }
     sentStates[id] = nil
     pendingDraft = nil
     pendingSendID = nil
@@ -1658,8 +1658,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private var failedDraft: ChatPendingSend?
 
   func setPendingSend(_ pending: ChatPendingSend) {
-    if pending.phase == "accepted", pending.rpcAccepted == false {
-      // A durable handoff can arrive after the clear token has already been applied.
+    if pending.releasesComposer {
+      // A handed-off send (accepted, queued, or guide-uploaded) already released the composer draft;
+      // reopening a conversation with that Outbox record must never relock the composer in `.loading`.
       clearPendingSend(id: pending.id)
       return
     }
@@ -2079,7 +2080,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 
   func setComposerState(_ json: String) {
     guard let value = try? JSONDecoder().decode(ChatComposerState.self, from: Data(json.utf8)) else { return }
-    if value.sending && !state.sending && !relaying { takeDraft() }
+    // Draft capture belongs solely to `commitSend`; external `sending` flips (historical retries,
+    // Share Extension/background sends) must never steal the user's current composer draft.
     if value.mentionItems != state.mentionItems { needsMentionHydration = true }
     state = value
     suppressesComposer = quotaLocked(json)
