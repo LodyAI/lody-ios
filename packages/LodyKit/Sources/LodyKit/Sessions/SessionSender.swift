@@ -78,12 +78,11 @@ final class SessionSender {
   var pendingSendJSON: String {
     guard let record else { return "" }
     let phase = record.typedPhase, live = inputs.context.live
-    var send = record.send
+    let projected = (phase == .accepted && record.isRpcAccepted && !record.isOptimisticallyWorking(now: now()))
+      ? record.accepting(rpcAccepted: false)
+      : record
+    var send = projected.send
     if phase == .sending { send["uploadProgress"] = .object(progress) }
-    if phase == .accepted, record.isRpcAccepted, !record.isOptimisticallyWorking(now: now()) {
-      send["rpcAccepted"] = .bool(false)
-      send["acceptedAt"] = nil
-    }
     let queued = phase == .queued || (phase != .accepted && phase != .uploaded && phase != .failed)
     send["queue"] = .bool(record.send["queue"] == .bool(true) && queued)
     let status: String
@@ -137,22 +136,25 @@ final class SessionSender {
     let put = store.put(draft)
     Task { @MainActor in
       guard case .failure = await put.result else { return }
-      store.put(draft.with(phase: "failed", reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+      store.put(draft.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
     }
   }
 
-  private func mutateUncertain(_ inputId: String, transform: (OutboxRecord) -> OutboxRecord?) async throws {
+  private func mutateUncertain(_ inputId: String, mutation: (OutboxRecord) -> OutboxReconcileMutation) async throws {
     guard let store, let record, record.sendId == inputId else { return }
     guard record.typedPhase?.isUncertain == true, !dispatching else { throw OutboxError.scopeExpired }
-    if let next = transform(record) {
-      try await store.put(next).value
-    } else {
+    switch mutation(record) {
+    case .remove:
       try await store.remove(sessionId).value
+    case .update(let next):
+      try await store.put(next).value
+    case .unchanged:
+      break
     }
   }
 
   func discardPending(_ inputId: String) async throws {
-    try await mutateUncertain(inputId) { _ in nil }
+    try await mutateUncertain(inputId) { _ in .remove }
   }
 
   func discardMatching(_ inputId: String) {
@@ -160,27 +162,8 @@ final class SessionSender {
     store.remove(sessionId)
   }
 
-  func confirmPending(_ inputId: String) async throws {
-    // Durable handoff is confirmed; unlock the composer without inferring an active running timer.
-    try await mutateUncertain(inputId) { $0.accepting(rpcAccepted: false) }
-  }
-
-  func markQueued(_ inputId: String) async throws {
-    try await mutateUncertain(inputId) { $0.markingQueued() }
-  }
-
-  func markNotSaved(_ inputId: String) async throws {
-    // Authoritative server check proved the write never landed; unlock and keep payload retryable.
-    try await mutateUncertain(inputId) { $0.with(phase: .failed, reason: "not_saved") }
-  }
-
-  func markTerminal(_ inputId: String, replacementId: String = UUID().uuidString) async throws {
-    // Never replay a tombstoned input ID; mint a fresh UUID while preserving draft content.
-    try await mutateUncertain(inputId) {
-      var next = $0.with(phase: .failed, reason: "input_already_terminal")
-      next.send["id"] = .string(replacementId)
-      return next
-    }
+  func applyReconcileResult(_ result: RuntimeContract.RetryPendingInputResultState, for inputId: String) async throws {
+    try await mutateUncertain(inputId) { $0.applyingReconcileResult(result) }
   }
 
   func retry(_ id: String) {

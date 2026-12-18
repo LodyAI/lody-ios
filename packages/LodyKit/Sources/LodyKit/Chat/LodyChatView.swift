@@ -1499,15 +1499,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         composer.clearPendingSend(id: publishedPendingID)
         composerHasAcknowledgedSend = true
         self.publishedPendingID = nil
-        if (!decoding && pendingEntries == nil)
-          || (pendingSend.rows(entries: transcript.entries).isEmpty
-            && (pendingSend.queue != true || transcript.entries.contains(where: { $0.id == pendingSend.id }))) {
-          self.pendingSend = nil
-          self.pendingSendCleared = false
-        } else {
-          // entriesJSON is decoded off-main. Keep the local rows only until that decode completes.
-          self.pendingSendCleared = true
-        }
+        // entriesJSON is decoded off-main; applyRows() clears pendingSend once no decode is in flight.
+        self.pendingSendCleared = true
         applyRows()
       }
       return
@@ -1583,6 +1576,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       ChatSendHandoff.cancel(id: pendingSend.id)
       turnStartedAt[pendingSend.id] = nil
       self.pendingSend = nil
+      self.pendingSendCleared = false
       applyRows()
     }
     composer.restoreDraft(token: token)

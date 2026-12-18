@@ -69,6 +69,13 @@ enum OutboxPhase: String, Sendable {
   }
 }
 
+/// Store mutation produced by applying an authoritative `RetryPendingInput` outcome to an `OutboxRecord`.
+enum OutboxReconcileMutation: Equatable, Sendable {
+  case remove
+  case update(OutboxRecord)
+  case unchanged
+}
+
 struct OutboxRecord: Codable, Sendable, Equatable {
   var session: [String: OutboxValue]
   var send: [String: OutboxValue]
@@ -80,10 +87,9 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   var isGuide: Bool { send["guide"]?.truthy == true }
   var isHandedOff: Bool { typedPhase?.isHandedOff == true || (typedPhase == .uploaded && isGuide) }
   var isRpcAccepted: Bool { send["rpcAccepted"] != .bool(false) }
-  var startedAtMs: Double? { send["startedAt"]?.number }
   var acceptedAtMs: Double? { send["acceptedAt"]?.number }
   var optimisticWorkingAnchorMs: Double? {
-    ChatPendingSend.optimisticWorkingAnchor(acceptedAt: acceptedAtMs, startedAt: startedAtMs)
+    ChatPendingSend.optimisticWorkingAnchor(acceptedAt: acceptedAtMs, startedAt: send["startedAt"]?.number)
   }
   var creation: String? { send["creation"]?.truthy == true ? send["creation"]?.string : nil }
   var creationRejectReason: RuntimeContract.CreateSessionRejectReason? {
@@ -93,33 +99,33 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     creationRejectReason?.isPermanentCreationTarget == true
   }
 
-  func isOptimisticallyWorking(now: Double) -> Bool {
-    guard creation == nil else { return false }
-    return ChatPendingSend.isOptimisticallyWorking(
+  /// Wall-clock deadline (epoch ms) at which an RPC-accepted turn's local optimistic working window expires.
+  func optimisticWorkingDeadlineMs() -> Double? {
+    guard creation == nil else { return nil }
+    return ChatPendingSend.optimisticWorkingDeadline(
       phase: phase,
       rpcAccepted: isRpcAccepted ? nil : false,
       acceptedAt: acceptedAtMs,
-      startedAt: startedAtMs,
-      now: now
+      startedAt: send["startedAt"]?.number
     )
   }
 
-  /// Wall-clock deadline (epoch ms) at which an RPC-accepted turn's local optimistic working window expires.
-  func optimisticWorkingDeadlineMs() -> Double? {
-    guard creation == nil, typedPhase == .accepted, isRpcAccepted, let anchor = optimisticWorkingAnchorMs else { return nil }
-    return anchor + ChatPendingSend.optimisticWorkingWindowMs
+  func isOptimisticallyWorking(now: Double) -> Bool {
+    guard now.isFinite, let deadline = optimisticWorkingDeadlineMs() else { return false }
+    return now < deadline
   }
 
-  func with(phase: String, reason: String? = nil, dropCreation: Bool = false) -> OutboxRecord {
+  /// Transitions `phase` while enforcing that non-`.accepted` records never carry stale `rpcAccepted`/`acceptedAt`.
+  func with(phase: OutboxPhase, reason: String? = nil, dropCreation: Bool = false) -> OutboxRecord {
     var next = self
-    next.send["phase"] = .string(phase)
+    next.send["phase"] = .string(phase.rawValue)
     if let reason { next.send["reason"] = .string(reason) }
     if dropCreation { next.send["creation"] = nil }
+    if phase != .accepted {
+      next.send["rpcAccepted"] = nil
+      next.send["acceptedAt"] = nil
+    }
     return next
-  }
-
-  func with(phase: OutboxPhase, reason: String? = nil, dropCreation: Bool = false) -> OutboxRecord {
-    with(phase: phase.rawValue, reason: reason, dropCreation: dropCreation)
   }
 
   /// Transitions to durable `.accepted`, maintaining the invariant that `acceptedAt` is present
@@ -137,32 +143,45 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     return next
   }
 
-  /// Clears the optimistic local working flag while keeping the durable `.accepted` record intact.
-  func downgradingOptimisticWork() -> OutboxRecord {
-    var next = self
-    next.send["rpcAccepted"] = .bool(false)
-    next.send["acceptedAt"] = nil
-    return next
-  }
-
   /// Transitions to durable `.queued` and clears transient dispatch metadata.
   func markingQueued() -> OutboxRecord {
     var next = with(phase: .queued)
     next.send["reason"] = nil
     next.send["queue"] = .bool(true)
-    next.send["rpcAccepted"] = nil
-    next.send["acceptedAt"] = nil
     return next
   }
 
   /// Resets to `.waiting` for a clean retry while preserving `sendId` and draft payload.
-  func resettingToWaiting(dropCreation: Bool = false) -> OutboxRecord {
-    var next = with(phase: .waiting, dropCreation: dropCreation)
+  func resettingToWaiting() -> OutboxRecord {
+    var next = with(phase: .waiting)
     next.send["reason"] = nil
     next.send["reasonCode"] = nil
-    next.send["rpcAccepted"] = nil
-    next.send["acceptedAt"] = nil
     return next
+  }
+
+  /// Single source of truth mapping an authoritative `RetryPendingInput` outcome to an Outbox store mutation
+  /// (shared by automatic `OutboxDispatcher.reconcile` and explicit user recovery in `SessionSender`).
+  func applyingReconcileResult(
+    _ result: RuntimeContract.RetryPendingInputResultState,
+    replacementId: @autoclosure () -> String = UUID().uuidString.lowercased()
+  ) -> OutboxReconcileMutation {
+    switch result {
+    case .settled:
+      return .remove
+    case .accepted:
+      return .update(accepting(rpcAccepted: false))
+    case .queued:
+      return .update(markingQueued())
+    case .notSaved:
+      return .update(with(phase: .failed, reason: "not_saved"))
+    case .terminal:
+      // Never replay a tombstoned input ID; mint a fresh UUID while preserving draft content.
+      var next = with(phase: .failed, reason: "input_already_terminal")
+      next.send["id"] = .string(replacementId())
+      return .update(next)
+    case .pending:
+      return .unchanged
+    }
   }
 
   static func restore(_ raw: String?, awaitingConfirmation: String) -> [OutboxRecord] {

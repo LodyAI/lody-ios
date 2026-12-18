@@ -441,7 +441,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     }
     let built = CreateDraftRecord(draft: draft, payload: payload)
     let userId = params.userId, workspaceId = params.workspaceId
-    let failed = built.record?.with(phase: "failed", reason: String(localized: "send.error.draftSaveShort", bundle: .lody))
+    let failed = built.record?.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody))
     let task: Task<Void, Error>
     do { task = try service.submit(user: userId, workspace: workspaceId, json: built.recordJSON) }
     catch { controller.submissionFailed(); return }

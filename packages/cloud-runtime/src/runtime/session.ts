@@ -1484,15 +1484,6 @@ const SETTLED_USER_TURN_STATUSES = new Set([
   'delivery_unknown',
 ]);
 
-function isAssistantReplyForTurn(
-  targetUserTurnId: string | undefined,
-  precedingUserId: string,
-  inputId: string,
-): boolean {
-  if (targetUserTurnId) return targetUserTurnId === inputId;
-  return precedingUserId === inputId;
-}
-
 async function recoverRoostInput(
   state: SessionState,
   inputId: string,
@@ -1541,35 +1532,36 @@ async function recoverRoostInput(
     }
     if (lookup.status !== 'confirmed') return undefined;
     const turn = lookup.turn as Record<string, any>;
-    const knownHistory = (state.roostWindow?.turns ??
-      state.roostMetadata ??
-      []) as Record<string, any>[];
-    let hasAssistantReply = false;
-    let precedingUserId = '';
-    let lastAssistantId = '';
-    for (const item of knownHistory) {
-      if (item.role === 'user') {
-        precedingUserId = typeof item.id === 'string' ? item.id : '';
-      } else if (item.role === 'assistant') {
-        if (typeof item.id === 'string' && item.id) lastAssistantId = item.id;
-        const targetUserTurnId =
-          typeof item.userTurnId === 'string' ? item.userTurnId : undefined;
-        if (isAssistantReplyForTurn(targetUserTurnId, precedingUserId, inputId))
-          hasAssistantReply = true;
+    let settled = SETTLED_USER_TURN_STATUSES.has(turn.status);
+    if (!settled) {
+      const knownHistory = (state.roostWindow?.turns ??
+        state.roostMetadata ??
+        []) as Record<string, any>[];
+      let precedingUserId = '';
+      let lastAssistantId = '';
+      for (const item of knownHistory) {
+        if (item.role === 'user') {
+          precedingUserId = typeof item.id === 'string' ? item.id : '';
+        } else if (item.role === 'assistant') {
+          if (typeof item.id === 'string' && item.id) lastAssistantId = item.id;
+          const targetUserTurnId =
+            typeof item.userTurnId === 'string' && item.userTurnId
+              ? item.userTurnId
+              : undefined;
+          if ((targetUserTurnId ?? precedingUserId) === inputId) {
+            settled = true;
+            break;
+          }
+        }
+      }
+      if (!settled && lastAssistantId && state.roostReader) {
+        const order = await state.roostReader
+          .compareTurnOrder(lastAssistantId, inputId)
+          .catch(() => null);
+        if (order !== null && order > 0) settled = true;
       }
     }
-    let hasAssistantAfterTurn = false;
-    if (!hasAssistantReply && lastAssistantId && state.roostReader) {
-      const order = await state.roostReader
-        .compareTurnOrder(lastAssistantId, inputId)
-        .catch(() => null);
-      if (order !== null && order > 0) hasAssistantAfterTurn = true;
-    }
-    if (
-      SETTLED_USER_TURN_STATUSES.has(turn.status) ||
-      hasAssistantReply ||
-      hasAssistantAfterTurn
-    ) {
+    if (settled) {
       state.pendingRoostDispatches?.delete(inputId);
       state.uncertainIds.delete(inputId);
       return { state: 'settled' };
@@ -1698,29 +1690,21 @@ async function recoverLoroInput(
       const latest = latestMeta.latestUserMsgId;
       let entryIndex = -1;
       let latestIndex = -1;
-      let precedingUserId = '';
       let hasAssistantReply = false;
-      let hasAssistantAfterEntry = false;
       for (let i = 0; i < remoteHistory.length; i += 1) {
         const raw = remoteHistory.get(i);
         const role = readString(readField(raw, 'role'));
         if (role === 'user') {
           const rowId = readString(readField(raw, 'id'));
-          precedingUserId = rowId ?? '';
           if (entryIndex < 0 && rowId === inputId) entryIndex = i;
           if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
-        } else if (role === 'assistant') {
-          if (entryIndex >= 0 && i > entryIndex) hasAssistantAfterEntry = true;
-          if (
-            !hasAssistantReply &&
-            isAssistantReplyForTurn(
-              readString(readField(raw, 'userTurnId')),
-              precedingUserId,
-              inputId,
-            )
-          ) {
-            hasAssistantReply = true;
-          }
+        } else if (
+          !hasAssistantReply &&
+          role === 'assistant' &&
+          ((entryIndex >= 0 && i > entryIndex) ||
+            readString(readField(raw, 'userTurnId')) === inputId)
+        ) {
+          hasAssistantReply = true;
         }
       }
       const rawEntry =
@@ -1754,11 +1738,7 @@ async function recoverLoroInput(
       if (entry!.userId !== target.userId)
         throw new Error('input_owner_changed');
       mergeConfirmedRemote(state, remote);
-      if (
-        SETTLED_USER_TURN_STATUSES.has(entry!.status) ||
-        hasAssistantReply ||
-        hasAssistantAfterEntry
-      ) {
+      if (SETTLED_USER_TURN_STATUSES.has(entry!.status) || hasAssistantReply) {
         state.uncertainIds.delete(inputId);
         return { state: 'settled' };
       }

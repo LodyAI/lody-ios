@@ -13,13 +13,13 @@ final class OutboxRecoveryTests: XCTestCase {
   func testInterruptedWritesRequireReconciliationAndNeverReplayCreation() {
     let waiting = record("waiting")
     let creating = record("creating")
-    let sending = creating.with(phase: "sending", dropCreation: true)
+    let sending = creating.with(phase: .sending, dropCreation: true)
     var malformed = waiting
     malformed.send["attachments"] = nil
     let saved = OutboxRecord.encode([waiting, creating, malformed, sending, record("uploaded")])
     let restored = OutboxRecord.restore(saved, awaitingConfirmation: "confirm")
-    XCTAssertEqual(restored, [waiting, creating.with(phase: "unknown", reason: "confirm"),
-                              sending.with(phase: "unknown", reason: "confirm"), record("uploaded")])
+    XCTAssertEqual(restored, [waiting, creating.with(phase: .unknown, reason: "confirm"),
+                              sending.with(phase: .unknown, reason: "confirm"), record("uploaded")])
     XCTAssertEqual(OutboxRecord.restore(OutboxRecord.encode(restored), awaitingConfirmation: "again"), restored)
   }
 
@@ -29,7 +29,7 @@ final class OutboxRecoveryTests: XCTestCase {
     var rejected = record("failed")
     rejected.send["reasonCode"] = .string("project_unavailable")
     let restored = OutboxRecord.restore(OutboxRecord.encode([legacy, rejected]), awaitingConfirmation: "confirm")
-    XCTAssertEqual(restored.first, record("waiting").with(phase: "failed", reason: "mention_expansion_failed"))
+    XCTAssertEqual(restored.first, record("waiting").with(phase: .failed, reason: "mention_expansion_failed"))
     XCTAssertEqual(restored.last?.isPermanentCreationFailure, true)
     XCTAssertEqual(restored.last?.creationRejectReason?.isRetryableCreation, false)
   }
@@ -61,7 +61,6 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     acceptedAt: Double? = nil,
     rpcAccepted: Bool? = nil,
     phase: OutboxPhase = .accepted,
-    guide: Bool? = nil,
     creation: String? = nil
   ) -> OutboxRecord {
     var send: [String: OutboxValue] = [
@@ -74,7 +73,6 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     ]
     if let acceptedAt { send["acceptedAt"] = .number(acceptedAt) }
     if let rpcAccepted { send["rpcAccepted"] = .bool(rpcAccepted) }
-    if let guide { send["guide"] = .bool(guide) }
     if let creation { send["creation"] = .string(creation) }
     return OutboxRecord(session: ["id": .string(sessionId), "status": .string("idle")], send: send)
   }
@@ -141,37 +139,49 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     let legacy = record(startedAt: sentAt)
     XCTAssertTrue(legacy.isOptimisticallyWorking(now: sentAt + 29_999))
     XCTAssertFalse(legacy.isOptimisticallyWorking(now: sentAt + 30_000))
-    XCTAssertFalse(ChatPendingSend.isOptimisticallyWorking(phase: "accepted", rpcAccepted: nil, acceptedAt: .nan, startedAt: nil, now: sentAt))
+    XCTAssertNil(ChatPendingSend.optimisticWorkingDeadline(phase: "accepted", rpcAccepted: nil, acceptedAt: .nan, startedAt: nil))
     XCTAssertFalse(record(startedAt: sentAt, rpcAccepted: false).isOptimisticallyWorking(now: sentAt + 1_000))
     XCTAssertFalse(record(startedAt: sentAt, phase: .uploaded).isOptimisticallyWorking(now: sentAt + 1_000))
     XCTAssertFalse(record(startedAt: sentAt, phase: .queued).isOptimisticallyWorking(now: sentAt + 1_000))
     XCTAssertFalse(record(startedAt: sentAt, creation: "{}").isOptimisticallyWorking(now: sentAt + 1_000))
 
-    // Typed transitions maintain the acceptedAt <-> rpcAccepted invariant.
+    // Unified reconcile outcome mapping enforces acceptedAt/rpcAccepted cleanup across all outcomes.
     let rpcAcked = legacy.accepting(rpcAccepted: true, now: acceptedAt)
-    XCTAssertEqual(rpcAcked.typedPhase, .accepted)
-    XCTAssertTrue(rpcAcked.isRpcAccepted)
     XCTAssertEqual(rpcAcked.acceptedAtMs, acceptedAt)
-
-    let downgraded = rpcAcked.downgradingOptimisticWork()
-    XCTAssertFalse(downgraded.isRpcAccepted)
-    XCTAssertNil(downgraded.acceptedAtMs)
-
-    let confirmed = rpcAcked.accepting(rpcAccepted: false)
-    XCTAssertFalse(confirmed.isRpcAccepted)
-    XCTAssertNil(confirmed.acceptedAtMs)
-
-    let queued = rpcAcked.markingQueued()
-    XCTAssertEqual(queued.typedPhase, .queued)
-    XCTAssertNil(queued.acceptedAtMs)
-    XCTAssertTrue(queued.isHandedOff)
+    XCTAssertEqual(rpcAcked.applyingReconcileResult(.settled), .remove)
+    XCTAssertEqual(rpcAcked.applyingReconcileResult(.pending), .unchanged)
+    if case .update(let accepted) = rpcAcked.applyingReconcileResult(.accepted) {
+      XCTAssertEqual(accepted.typedPhase, .accepted)
+      XCTAssertFalse(accepted.isRpcAccepted)
+      XCTAssertNil(accepted.acceptedAtMs)
+    } else {
+      XCTFail("Expected .update for .accepted")
+    }
+    if case .update(let queued) = rpcAcked.applyingReconcileResult(.queued) {
+      XCTAssertEqual(queued.typedPhase, .queued)
+      XCTAssertNil(queued.acceptedAtMs)
+    } else {
+      XCTFail("Expected .update for .queued")
+    }
+    if case .update(let notSaved) = rpcAcked.applyingReconcileResult(.notSaved) {
+      XCTAssertEqual(notSaved.typedPhase, .failed)
+      XCTAssertEqual(notSaved.send["reason"]?.string, "not_saved")
+      XCTAssertNil(notSaved.acceptedAtMs)
+    } else {
+      XCTFail("Expected .update for .notSaved")
+    }
+    if case .update(let terminal) = rpcAcked.applyingReconcileResult(.terminal, replacementId: "fresh-id") {
+      XCTAssertEqual(terminal.typedPhase, .failed)
+      XCTAssertEqual(terminal.sendId, "fresh-id")
+      XCTAssertNil(terminal.acceptedAtMs)
+    } else {
+      XCTFail("Expected .update for .terminal")
+    }
   }
 
-  func testOutboxDispatcherBackgroundWatermarksAndForegroundNoLoopReconciliation() async {
+  func testOutboxDispatcherBackgroundWatermarkRemovesSettledRecord() async {
     let baseNow: Double = 1_700_000_000_000
     let oldStartedAt = baseNow - 21 * 3_600 * 1_000
-
-    // 1. Background dispatcher removes accepted record when catalog watermarks mark it handled.
     let bgStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
     var released: [String] = []
     var onRelease: (@MainActor () -> Void)?
@@ -198,18 +208,11 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     }
     XCTAssertTrue(bgStore.snapshot.records.isEmpty)
     XCTAssertEqual(released, ["s1"])
+  }
 
-    // 2. Foreground reconciles an orphaned accepted record absent from the live window and removes it on .settled.
-    let settledStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
-    var settledCalls: [(String, String)] = []
-    let settledDispatcher = OutboxDispatcher(
-      services: makeServices(now: baseNow, reconcile: { sessionId, inputId in
-        settledCalls.append((sessionId, inputId))
-        return .settled
-      }),
-      inflight: OutboxInflight(),
-      foreground: "s1"
-    ) { $0 }
+  func testOutboxDispatcherForegroundHandedOffReconcileNoLoopAndBusyGate() async {
+    let baseNow: Double = 1_700_000_000_000
+    let oldStartedAt = baseNow - 21 * 3_600 * 1_000
     let laterWindow = OutboxForeground(
       live: true,
       overflow: false,
@@ -221,6 +224,18 @@ final class StuckLocalWorkingStateTests: XCTestCase {
         ["id": "later-assistant", "role": "assistant", "userTurnId": "later-user", "finished": true],
       ])
     )
+
+    // 1. Orphaned accepted record absent from the live window reconciles and removes on .settled.
+    let settledStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
+    var settledCalls: [(String, String)] = []
+    let settledDispatcher = OutboxDispatcher(
+      services: makeServices(now: baseNow, reconcile: { sessionId, inputId in
+        settledCalls.append((sessionId, inputId))
+        return .settled
+      }),
+      inflight: OutboxInflight(),
+      foreground: "s1"
+    ) { $0 }
     settledDispatcher.update(
       store: settledStore,
       inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: laterWindow)
@@ -229,7 +244,7 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     XCTAssertEqual(settledCalls.count, 1)
     XCTAssertEqual(settledCalls.first?.1, "turn-1")
 
-    // 3. Absent-from-window .accepted and .queued records reconcile once and never loop on subsequent updates.
+    // 2. Absent-from-window .accepted and .queued records reconcile once and never loop on subsequent updates.
     for (phase, outcome) in [
       (OutboxPhase.accepted, RuntimeContract.RetryPendingInputResultState.accepted),
       (OutboxPhase.queued, RuntimeContract.RetryPendingInputResultState.queued),
@@ -257,7 +272,6 @@ final class StuckLocalWorkingStateTests: XCTestCase {
           inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: laterWindow)
         )
       }
-      // Trigger another foreground evaluation (different catalogRevision) and prove reconcile does not loop.
       dispatcher.update(
         store: store,
         inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, catalogRevision: 2, context: laterWindow)
@@ -271,7 +285,7 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       }
     }
 
-    // 4. Expired optimistic working window without reconcile downgrades locally only when !promptBusy.
+    // 3. Expired optimistic working window without reconcile downgrades locally only when !promptBusy.
     let busyStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-busy", startedAt: oldStartedAt)])
     let busyDispatcher = OutboxDispatcher(services: makeServices(now: baseNow), inflight: OutboxInflight(), foreground: "s1") { $0 }
     var busyContext = laterWindow

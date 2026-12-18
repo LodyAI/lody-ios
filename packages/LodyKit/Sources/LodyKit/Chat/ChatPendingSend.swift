@@ -56,18 +56,16 @@ struct ChatPendingSend: Decodable {
     return nil
   }
 
-  /// True only during the bounded 30 s handoff window right after a daemon RPC ACK before the live stream catches up.
-  static func isOptimisticallyWorking(
+  /// Wall-clock deadline (epoch ms) at which an RPC-accepted turn's local optimistic working window expires.
+  static func optimisticWorkingDeadline(
     phase: String?,
     rpcAccepted: Bool?,
     acceptedAt: Double?,
-    startedAt: Double?,
-    now: Double
-  ) -> Bool {
+    startedAt: Double?
+  ) -> Double? {
     guard phase == "accepted", rpcAccepted != false,
-          let anchor = optimisticWorkingAnchor(acceptedAt: acceptedAt, startedAt: startedAt),
-          now.isFinite else { return false }
-    return now - anchor < optimisticWorkingWindowMs
+          let anchor = optimisticWorkingAnchor(acceptedAt: acceptedAt, startedAt: startedAt) else { return nil }
+    return anchor + optimisticWorkingWindowMs
   }
 
   /// True once the Outbox record has left the local sending phase so the composer draft is no longer held.
@@ -76,13 +74,14 @@ struct ChatPendingSend: Decodable {
   }
 
   func isOptimisticallyWorking(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
-    Self.isOptimisticallyWorking(
-      phase: phase,
-      rpcAccepted: rpcAccepted,
-      acceptedAt: acceptedAt,
-      startedAt: startedAt,
-      now: now
-    )
+    guard now.isFinite,
+          let deadline = Self.optimisticWorkingDeadline(
+            phase: phase,
+            rpcAccepted: rpcAccepted,
+            acceptedAt: acceptedAt,
+            startedAt: startedAt
+          ) else { return false }
+    return now < deadline
   }
 }
 
