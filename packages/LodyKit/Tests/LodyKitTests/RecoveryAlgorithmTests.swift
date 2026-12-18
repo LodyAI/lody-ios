@@ -1,4 +1,5 @@
 import LodyCore
+import UIKit
 import XCTest
 @testable import LodyKit
 
@@ -79,12 +80,13 @@ final class StuckLocalWorkingStateTests: XCTestCase {
 
   private func makeServices(
     now: Double,
-    reconcile: (@MainActor (String, String) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil,
+    ensureSession: @escaping @MainActor (String) async throws -> Void = { _ in },
+    reconcile: (@MainActor (String, String, Bool) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil,
     releaseReserve: @escaping @MainActor (String) -> Void = { _ in }
   ) -> OutboxServices {
     OutboxServices(
       createSession: { _ in .unknown(.init()) },
-      ensureSession: { _ in },
+      ensureSession: ensureSession,
       sendSessionTurn: { _ in .unknown(.init(id: "")) },
       reconcilePendingInput: reconcile,
       now: { now },
@@ -110,10 +112,10 @@ final class StuckLocalWorkingStateTests: XCTestCase {
 
   func testOptimisticWorkingWindowBoundariesFallbacksAndTypedTransitions() {
     let sentAt: Double = 1_700_000_000_000
-    let acceptedAt = sentAt + 120_000 // Offline draft dispatched 2 minutes later.
+    let acceptedAt = sentAt + 20 * 3_600 * 1_000 // Offline draft dispatched 20 hours later.
     let expectedAuthorTime = ChatAuthors.time(Date(timeIntervalSince1970: sentAt / 1000).ISO8601Format())
 
-    // Anchor prefers acceptedAt over startedAt and expires at exact 30 s boundary.
+    // Anchor prefers acceptedAt over startedAt for both expiry and displayed work duration (never shows offline wait as work time).
     let pending = ChatPendingSend(
       id: "turn-1",
       text: "合入吧",
@@ -124,8 +126,10 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       phase: "accepted",
       rpcAccepted: nil
     )
-    let beforeExpiry = pending.rows(entries: [], now: acceptedAt + 29_999)
-    XCTAssertTrue(beforeExpiry.contains { $0.kind == "duration" && $0.running })
+    let beforeExpiry = pending.rows(entries: [], now: acceptedAt + 5_000)
+    let durationRow = beforeExpiry.first { $0.kind == "duration" && $0.running }
+    XCTAssertNotNil(durationRow)
+    XCTAssertEqual(durationRow?.workDurationMs, 5_000)
     XCTAssertEqual(beforeExpiry.first?.readState, "seen")
     XCTAssertEqual(beforeExpiry.first?.authorTime, expectedAuthorTime)
 
@@ -146,7 +150,7 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     XCTAssertFalse(record(startedAt: sentAt, creation: "{}").isOptimisticallyWorking(now: sentAt + 1_000))
 
     // Unified reconcile outcome mapping enforces acceptedAt/rpcAccepted cleanup across all outcomes.
-    let rpcAcked = legacy.accepting(rpcAccepted: true, now: acceptedAt)
+    let rpcAcked = legacy.accepting(.rpcConfirmed(at: acceptedAt))
     XCTAssertEqual(rpcAcked.acceptedAtMs, acceptedAt)
     XCTAssertEqual(rpcAcked.applyingReconcileResult(.settled), .remove)
     XCTAssertEqual(rpcAcked.applyingReconcileResult(.pending), .unchanged)
@@ -225,26 +229,47 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       ])
     )
 
-    // 1. Orphaned accepted record absent from the live window reconciles and removes on .settled.
+    // 1. Orphaned accepted record absent from the live window inspects read-only, stays non-blocking, releases reserve, and removes on .settled.
     let settledStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-1", startedAt: oldStartedAt)])
-    var settledCalls: [(String, String)] = []
+    let settledInflight = OutboxInflight()
+    var settledCalls: [(String, String, Bool)] = []
+    var ensureCount = 0
+    var releaseCount = 0
+    var blockedDuringInspection = false
     let settledDispatcher = OutboxDispatcher(
-      services: makeServices(now: baseNow, reconcile: { sessionId, inputId in
-        settledCalls.append((sessionId, inputId))
-        return .settled
-      }),
-      inflight: OutboxInflight(),
+      services: makeServices(
+        now: baseNow,
+        ensureSession: { _ in ensureCount += 1 },
+        reconcile: { sessionId, inputId, readOnly in
+          blockedDuringInspection = settledInflight.contains(sessionId)
+          settledCalls.append((sessionId, inputId, readOnly))
+          return .settled
+        },
+        releaseReserve: { _ in releaseCount += 1 }
+      ),
+      inflight: settledInflight,
       foreground: "s1"
     ) { $0 }
-    settledDispatcher.update(
-      store: settledStore,
-      inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: laterWindow)
-    )
-    await waitUntil(settledStore) { $0.isEmpty }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      var resumed = false
+      settledDispatcher.settled = {
+        guard !resumed, settledStore.snapshot.records.isEmpty, !settledInflight.isInspecting("s1") else { return }
+        resumed = true
+        continuation.resume()
+      }
+      settledDispatcher.update(
+        store: settledStore,
+        inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: laterWindow)
+      )
+    }
     XCTAssertEqual(settledCalls.count, 1)
     XCTAssertEqual(settledCalls.first?.1, "turn-1")
+    XCTAssertEqual(settledCalls.first?.2, true, "Handed-off foreground inspection must be readOnly")
+    XCTAssertFalse(blockedDuringInspection, "Handed-off read-only inspection must not block canSend via inflight.contains")
+    XCTAssertEqual(ensureCount, 1)
+    XCTAssertEqual(releaseCount, 1)
 
-    // 2. Absent-from-window .accepted and .queued records reconcile once and never loop on subsequent updates.
+    // 2. Absent-from-window .accepted and .queued records inspect once, release reserves, and never loop on subsequent updates.
     for (phase, outcome) in [
       (OutboxPhase.accepted, RuntimeContract.RetryPendingInputResultState.accepted),
       (OutboxPhase.queued, RuntimeContract.RetryPendingInputResultState.queued),
@@ -252,18 +277,27 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       let store = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-loop", startedAt: oldStartedAt, phase: phase)])
       let inflight = OutboxInflight()
       var reconcileCount = 0
+      var loopEnsures = 0
+      var loopReleases = 0
       let dispatcher = OutboxDispatcher(
-        services: makeServices(now: baseNow, reconcile: { _, _ in
-          reconcileCount += 1
-          return outcome
-        }),
+        services: makeServices(
+          now: baseNow,
+          ensureSession: { _ in loopEnsures += 1 },
+          reconcile: { _, _, readOnly in
+            XCTAssertTrue(readOnly)
+            XCTAssertFalse(inflight.contains("s1"))
+            reconcileCount += 1
+            return outcome
+          },
+          releaseReserve: { _ in loopReleases += 1 }
+        ),
         inflight: inflight,
         foreground: "s1"
       ) { $0 }
       await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         var resumed = false
         dispatcher.settled = {
-          guard !resumed, reconcileCount == 1, !inflight.contains("s1") else { return }
+          guard !resumed, reconcileCount == 1, !inflight.isInspecting("s1") else { return }
           resumed = true
           continuation.resume()
         }
@@ -279,13 +313,44 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       await Task.yield()
       await Task.yield()
       XCTAssertEqual(reconcileCount, 1, "Reconcile looped for phase=\(phase.rawValue)")
+      XCTAssertEqual(loopEnsures, 1)
+      XCTAssertEqual(loopReleases, 1)
       if outcome == .accepted {
         XCTAssertEqual(store.snapshot.records.first?.isRpcAccepted, false)
         XCTAssertNil(store.snapshot.records.first?.acceptedAtMs)
       }
     }
 
-    // 3. Expired optimistic working window without reconcile downgrades locally only when !promptBusy.
+    // 3. Thrown reconcile still releases its ensureSession reserve on every attempt.
+    let errorStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-err", startedAt: oldStartedAt)])
+    let errorInflight = OutboxInflight()
+    var errEnsures = 0
+    var errReleases = 0
+    let errorDispatcher = OutboxDispatcher(
+      services: makeServices(
+        now: baseNow,
+        ensureSession: { _ in errEnsures += 1 },
+        reconcile: { _, _, _ in throw OutboxError.scopeExpired },
+        releaseReserve: { _ in errReleases += 1 }
+      ),
+      inflight: errorInflight,
+      foreground: "s1"
+    ) { $0 }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      var resumed = false
+      errorDispatcher.settled = {
+        guard !resumed, errEnsures >= 1, !errorInflight.isInspecting("s1") else { return }
+        resumed = true
+        continuation.resume()
+      }
+      errorDispatcher.update(
+        store: errorStore,
+        inputs: OutboxDispatcher.Inputs(userId: "u1", connected: true, context: laterWindow)
+      )
+    }
+    XCTAssertEqual(errEnsures, errReleases)
+
+    // 4. Expired optimistic working window without reconcile downgrades locally only when !promptBusy.
     let busyStore = await memoryStore(initial: [record(sessionId: "s1", sendId: "turn-busy", startedAt: oldStartedAt)])
     let busyDispatcher = OutboxDispatcher(services: makeServices(now: baseNow), inflight: OutboxInflight(), foreground: "s1") { $0 }
     var busyContext = laterWindow
@@ -299,6 +364,87 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     busyDispatcher.update(store: busyStore, inputs: OutboxDispatcher.Inputs(userId: "u1", connected: false, context: busyContext))
     await waitUntil(busyStore) { $0.first?.isRpcAccepted == false }
     XCTAssertNil(busyStore.snapshot.records.first?.acceptedAtMs)
+  }
+
+  func testTranscriptFactsAnsweredRespectsCausalUserTurnId() {
+    // Out-of-order reply(A) arriving after pending user turn B must NOT mark B as answered or replied.
+    let outOfOrder = SessionTranscriptFacts(entries: [
+      ["id": "user-a", "role": "user", "status": "handled"],
+      ["id": "user-b", "role": "user", "status": "pending"],
+      ["id": "assistant-a", "role": "assistant", "userTurnId": "user-a", "finished": true],
+    ])
+    XCTAssertTrue(outOfOrder.replied.contains("user-a"))
+    XCTAssertTrue(outOfOrder.answered.contains("user-a"))
+    XCTAssertFalse(outOfOrder.replied.contains("user-b"))
+    XCTAssertFalse(outOfOrder.answered.contains("user-b"))
+
+    // Reply explicitly linked to a strictly later user turn C does supersede earlier turn B.
+    let superseded = SessionTranscriptFacts(entries: [
+      ["id": "user-b", "role": "user", "status": "pending"],
+      ["id": "user-c", "role": "user", "status": "handled"],
+      ["id": "assistant-c", "role": "assistant", "userTurnId": "user-c", "finished": true],
+    ])
+    XCTAssertTrue(superseded.answered.contains("user-b"))
+    XCTAssertTrue(superseded.answered.contains("user-c"))
+  }
+
+  func testComposerRetryAfterNotSavedWithSameIdPreservesNewDraftAndUnlocks() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    defer { window.isHidden = true }
+    let composer = ChatComposerView(frame: CGRect(x: 0, y: 520, width: 390, height: 220))
+    window.addSubview(composer)
+    window.makeKeyAndVisible()
+    composer.layoutIfNeeded()
+
+    func find<T: UIView>(_ type: T.Type, id: String? = nil, in root: UIView) -> T? {
+      if let match = root as? T, id == nil || root.accessibilityIdentifier == id { return match }
+      for child in root.subviews {
+        if let found = find(type, id: id, in: child) { return found }
+      }
+      return nil
+    }
+    let input = find(ChatComposerInput.self, in: composer)!
+    let attach = find(UIButton.self, id: "session-attach", in: composer)!
+    let sendButton = find(UIButton.self, id: "session-send", in: composer)!
+    let sendingState = #"{"editable":true,"canSend":false,"sending":true,"notice":"","reconnect":false,"placeholder":"Reply"}"#
+    let idleState = #"{"editable":true,"canSend":true,"sending":false,"notice":"","reconnect":false,"placeholder":"Reply"}"#
+
+    // 1. Initial send A commits and hands off to queued/accepted.
+    composer.setComposerState(idleState)
+    input.text = "first message"
+    composer.commitSend(["id": "send-a", "text": "first message"])
+    composer.setComposerState(sendingState)
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Sending", phase: "waiting"))
+    composer.clearDraft(token: 1)
+    composer.setComposerState(idleState)
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Queued", queue: true, phase: "queued"))
+    XCTAssertTrue(attach.isEnabled)
+
+    // 2. Reconcile discovers not_saved -> failed with same ID, while user composes a brand-new draft.
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Failed", failed: true, phase: "failed"))
+    input.text = "next draft"
+
+    // 3. User taps Retry on historical failed send-a (same ID): setComposerState(sending: true) arrives before setPendingSend.
+    composer.setComposerState(sendingState)
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Sending", phase: "waiting"))
+    XCTAssertEqual(input.text, "next draft", "Retrying a historical record must never steal the user's new composer draft")
+
+    // 4. Retry succeeds (queued/accepted) -> composer unlocks completely with new draft intact and Send enabled.
+    composer.setComposerState(idleState)
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Queued", queue: true, phase: "queued"))
+    XCTAssertEqual(input.text, "next draft")
+    XCTAssertTrue(attach.isEnabled)
+    XCTAssertTrue(sendButton.isEnabled)
+
+    // 5. Retry failing again also unlocks cleanly without losing the draft.
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Failed", failed: true, phase: "failed"))
+    composer.setComposerState(sendingState)
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Sending", phase: "waiting"))
+    composer.setComposerState(idleState)
+    composer.setPendingSend(ChatPendingSend(id: "send-a", text: "first message", attachments: [], status: "Failed", failed: true, phase: "failed"))
+    XCTAssertEqual(input.text, "next draft")
+    XCTAssertTrue(attach.isEnabled)
+    XCTAssertTrue(sendButton.isEnabled)
   }
 }
 

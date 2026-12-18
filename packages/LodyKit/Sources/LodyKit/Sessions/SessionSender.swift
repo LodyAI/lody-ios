@@ -62,7 +62,7 @@ final class SessionSender {
 
   var sending: Bool {
     guard let record else { return false }
-    return record.typedPhase != .failed && !record.isHandedOff
+    return record.typedPhase != .failed && !record.releasesComposer
   }
 
   var awaitingReply: Bool {
@@ -79,7 +79,7 @@ final class SessionSender {
     guard let record else { return "" }
     let phase = record.typedPhase, live = inputs.context.live
     let projected = (phase == .accepted && record.isRpcAccepted && !record.isOptimisticallyWorking(now: now()))
-      ? record.accepting(rpcAccepted: false)
+      ? record.accepting(.unconfirmed)
       : record
     var send = projected.send
     if phase == .sending { send["uploadProgress"] = .object(progress) }
@@ -168,6 +168,7 @@ final class SessionSender {
 
   func retry(_ id: String) {
     guard let store, let record, record.sendId == id, record.typedPhase == .failed, canSend else { return }
+    if cleared == id { cleared = "" }
     store.put(record.resettingToWaiting())
   }
 
@@ -196,7 +197,7 @@ final class SessionSender {
     }
     if let record {
       let uploadedFromSending = record.typedPhase == .uploaded && previous?.sendId == record.sendId && previous?.typedPhase == .sending
-      if record.isHandedOff || uploadedFromSending { clear(record) }
+      if record.releasesComposer || uploadedFromSending { clear(record) }
     }
     previous = record
     changed?()

@@ -210,10 +210,14 @@ final class OutboxSession {
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
         return try await runtime.sendTurn(payload)
       },
-      reconcilePendingInput: { [weak self] sessionId, inputId in
+      reconcilePendingInput: { [weak self] sessionId, inputId, readOnly in
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-          RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
+          RuntimeContract.RetryPendingInputParams(
+            sessionId: sessionId,
+            inputId: inputId,
+            readOnly: readOnly ? true : nil
+          )
         }
         return result.state
       },

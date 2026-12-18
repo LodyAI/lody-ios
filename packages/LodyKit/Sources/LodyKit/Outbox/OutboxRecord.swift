@@ -50,7 +50,8 @@ enum OutboxPhase: String, Sendable {
     }
   }
 
-  /// True once the turn has durably left the local sending phase (history or queue).
+  /// True once the turn has durably left the local sending phase (history or queue)
+  /// and is eligible for post-handoff read-only inspection.
   var isHandedOff: Bool {
     self == .accepted || self == .queued
   }
@@ -80,12 +81,19 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   var session: [String: OutboxValue]
   var send: [String: OutboxValue]
 
+  /// Dispatch receipt for `.accepted`, enforcing by type that `acceptedAt` is present
+  /// if and only if RPC dispatch was confirmed.
+  enum AcceptedReceipt: Sendable, Equatable {
+    case rpcConfirmed(at: Double)
+    case unconfirmed
+  }
+
   var sessionId: String { session["id"]?.string ?? "" }
   var sendId: String { send["id"]?.string ?? "" }
   var phase: String { send["phase"]?.string ?? "" }
   var typedPhase: OutboxPhase? { OutboxPhase(rawValue: phase) }
   var isGuide: Bool { send["guide"]?.truthy == true }
-  var isHandedOff: Bool { typedPhase?.isHandedOff == true || (typedPhase == .uploaded && isGuide) }
+  var releasesComposer: Bool { ChatPendingSend.releasesComposer(phase: phase, guide: isGuide) }
   var isRpcAccepted: Bool { send["rpcAccepted"] != .bool(false) }
   var acceptedAtMs: Double? { send["acceptedAt"]?.number }
   var optimisticWorkingAnchorMs: Double? {
@@ -128,15 +136,16 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     return next
   }
 
-  /// Transitions to durable `.accepted`, maintaining the invariant that `acceptedAt` is present
-  /// if and only if `rpcAccepted` is true.
-  func accepting(rpcAccepted: Bool, now: Double? = nil) -> OutboxRecord {
+  /// Transitions to durable `.accepted`, enforcing by type that `acceptedAt` is present
+  /// if and only if RPC dispatch was confirmed.
+  func accepting(_ receipt: AcceptedReceipt) -> OutboxRecord {
     var next = with(phase: .accepted)
     next.send["reason"] = nil
-    if rpcAccepted {
+    switch receipt {
+    case .rpcConfirmed(let now):
       next.send["rpcAccepted"] = nil
-      next.send["acceptedAt"] = now.map(OutboxValue.number)
-    } else {
+      next.send["acceptedAt"] = .number(now)
+    case .unconfirmed:
       next.send["rpcAccepted"] = .bool(false)
       next.send["acceptedAt"] = nil
     }
@@ -169,7 +178,7 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     case .settled:
       return .remove
     case .accepted:
-      return .update(accepting(rpcAccepted: false))
+      return .update(accepting(.unconfirmed))
     case .queued:
       return .update(markingQueued())
     case .notSaved:

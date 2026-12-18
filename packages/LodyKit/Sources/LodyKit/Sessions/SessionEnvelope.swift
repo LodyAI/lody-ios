@@ -306,11 +306,6 @@ struct SessionTranscriptFacts: Equatable, Sendable {
     catch { permissionError = error.localizedDescription }
     proposedPlan = Self.latestProposedPlan(entries)
     retryableError = Self.latestRetryableError(entries)
-    var assistantSeen = false
-    for entry in entries.reversed() {
-      if assistantSeen, let id = entry["id"] as? String { answered.insert(id) }
-      if entry["role"] as? String == "assistant" { assistantSeen = true }
-    }
     let latest = entries.lastIndex { $0["role"] as? String == "user" && $0["status"] as? String != "queued" }
     let goal = entries.last { ($0["items"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "goal" } }
     if let latest {
@@ -321,8 +316,14 @@ struct SessionTranscriptFacts: Equatable, Sendable {
         "\(preceding["finished"] as? Bool ?? false)", goal?["id"] as? String ?? "", "\(goal?["rev"] ?? "")",
       ].joined(separator: ":")
     }
+    var userIndices: [String: Int] = [:]
+    for (index, entry) in entries.enumerated() where entry["role"] as? String == "user" {
+      if let id = entry["id"] as? String { userIndices[id] = index }
+    }
     var preceding: String?
-    for entry in entries {
+    var highestAnsweredUserIndex = -1
+    var highestUnlinkedAssistantIndex = -1
+    for (index, entry) in entries.enumerated() {
       guard let id = entry["id"] as? String else { continue }
       entryIds.insert(id)
       if let delivery = entry["delivery"] as? String, !delivery.isEmpty { delivered.insert(id) }
@@ -340,7 +341,16 @@ struct SessionTranscriptFacts: Equatable, Sendable {
       case "assistant":
         conversational = true
         let explicitTarget = (entry["userTurnId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        if let target = explicitTarget ?? preceding { replied.insert(target) }
+        if let explicitTarget {
+          replied.insert(explicitTarget)
+          answered.insert(explicitTarget)
+          if let targetIndex = userIndices[explicitTarget] {
+            highestAnsweredUserIndex = max(highestAnsweredUserIndex, targetIndex)
+          }
+        } else {
+          if let preceding { replied.insert(preceding) }
+          highestUnlinkedAssistantIndex = max(highestUnlinkedAssistantIndex, index)
+        }
         if entry["finished"] as? Bool == true || entry["endedAt"] is NSNumber {
           unfinishedTurnId = nil
         } else {
@@ -349,6 +359,9 @@ struct SessionTranscriptFacts: Equatable, Sendable {
       default:
         break
       }
+    }
+    for (userId, index) in userIndices where index <= highestAnsweredUserIndex || index < highestUnlinkedAssistantIndex {
+      answered.insert(userId)
     }
   }
 

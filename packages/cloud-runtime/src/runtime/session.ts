@@ -197,6 +197,7 @@ type SessionState = {
   docDirty?: boolean;
   recovery?: {
     inputId: string;
+    readOnly: boolean;
     controller: AbortController;
     promise: Promise<RetryPendingInputResult>;
   };
@@ -1236,12 +1237,13 @@ function queueRoostRead(state: SessionState, work: () => Promise<void>) {
 
 function raceWithAbort<T>(
   signal: AbortSignal,
-  promise: Promise<T>,
+  promise: Promise<T> | T,
   onLateResolve?: (value: T) => void,
 ): Promise<T> {
+  const pending = Promise.resolve(promise);
   if (signal.aborted) {
-    if (onLateResolve) void promise.then(onLateResolve, () => {});
-    else void promise.catch(() => {});
+    if (onLateResolve) void pending.then(onLateResolve, () => {});
+    else void pending.catch(() => {});
     return Promise.reject(signal.reason ?? new Error('cancelled'));
   }
   return new Promise<T>((resolve, reject) => {
@@ -1251,7 +1253,7 @@ function raceWithAbort<T>(
       reject(signal.reason ?? new Error('cancelled'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
+    pending.then(
       (value) => {
         signal.removeEventListener('abort', onAbort);
         if (settled) {
@@ -1276,6 +1278,7 @@ export async function actOnPendingInput(
   inputId: string,
   action: 'retry' | 'forget',
   recoveryTarget?: () => PendingInputRecoveryTarget,
+  options?: { readOnly?: boolean },
 ): Promise<RetryPendingInputResult> {
   const state = sessions.get(sessionId);
   if (!state || !targetIsCurrent(state)) throw new Error('workspace_changed');
@@ -1293,17 +1296,40 @@ export async function actOnPendingInput(
     return { state: 'pending' as const };
   }
   if (!recoveryTarget) throw new Error('session_not_ready');
+  const readOnly = Boolean(options?.readOnly);
   if (state.sending) throw new Error('send_in_progress');
   if (state.recovery) {
-    if (state.recovery.inputId !== inputId) throw new Error('send_in_progress');
-    return state.recovery.promise;
+    if (
+      state.recovery.inputId === inputId &&
+      state.recovery.readOnly === readOnly
+    ) {
+      return state.recovery.promise;
+    }
+    if (!readOnly && state.recovery.readOnly) {
+      state.recovery.controller.abort();
+      state.recovery = undefined;
+    } else {
+      throw new Error('send_in_progress');
+    }
   }
   const controller = new AbortController();
   const promise =
     backend === 'roost'
-      ? recoverRoostInput(state, inputId, recoveryTarget, controller.signal)
-      : recoverLoroInput(state, inputId, recoveryTarget, controller.signal);
-  const recovery = { inputId, controller, promise };
+      ? recoverRoostInput(
+          state,
+          inputId,
+          recoveryTarget,
+          controller.signal,
+          readOnly,
+        )
+      : recoverLoroInput(
+          state,
+          inputId,
+          recoveryTarget,
+          controller.signal,
+          readOnly,
+        );
+  const recovery = { inputId, readOnly, controller, promise };
   state.recovery = recovery;
   try {
     return await promise;
@@ -1489,6 +1515,7 @@ async function recoverRoostInput(
   inputId: string,
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
+  readOnly = false,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
   if (target.missingHistory) {
@@ -1514,18 +1541,31 @@ async function recoverRoostInput(
   };
   check();
   if (!state.roostReader) throw new Error('session_not_ready');
-  const repairRoostDispatchPointer = async (
-    current: PendingInputRecoveryTarget,
-  ) => {
-    if (current.latestUserMsgId === inputId) return;
-    if (!(await isNewerRoostPointer(state, current.latestUserMsgId, inputId))) {
-      await state.markDispatch(state.id, inputId);
+  const repairRoostDispatchPointer = async (): Promise<
+    'repaired' | 'terminal'
+  > => {
+    let current = check();
+    if (current.missingHistory) return 'terminal';
+    if (current.latestUserMsgId === inputId) return 'repaired';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const observedLatest = current.latestUserMsgId;
+      const newer = await raceWithAbort(
+        signal,
+        isNewerRoostPointer(state, observedLatest, inputId),
+      );
+      current = check();
+      if (current.missingHistory) return 'terminal';
+      if (current.latestUserMsgId === inputId) return 'repaired';
+      if (current.latestUserMsgId !== observedLatest) continue;
+      if (newer) return 'repaired';
+      await raceWithAbort(signal, state.markDispatch(state.id, inputId));
       check();
+      return 'repaired';
     }
+    return 'repaired';
   };
   const classifyLookup = async (
     lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
-    current: PendingInputRecoveryTarget,
   ): Promise<RetryPendingInputResult | undefined> => {
     if (lookup.status === 'pending_upload') {
       return { state: 'pending' };
@@ -1537,28 +1577,88 @@ async function recoverRoostInput(
       const knownHistory = (state.roostWindow?.turns ??
         state.roostMetadata ??
         []) as Record<string, any>[];
+      const userIndices = new Map<string, number>();
+      for (let i = 0; i < knownHistory.length; i += 1) {
+        const item = knownHistory[i];
+        if (item?.role === 'user' && typeof item.id === 'string' && item.id) {
+          userIndices.set(item.id, i);
+        }
+      }
+      const inputIndex = userIndices.get(inputId);
       let precedingUserId = '';
-      let lastAssistantId = '';
-      for (const item of knownHistory) {
-        if (item.role === 'user') {
+      let precedingUserIndex = -1;
+      const asyncAnchors: string[] = [];
+      for (let i = 0; i < knownHistory.length; i += 1) {
+        const item = knownHistory[i];
+        if (item?.role === 'user') {
           precedingUserId = typeof item.id === 'string' ? item.id : '';
-        } else if (item.role === 'assistant') {
-          if (typeof item.id === 'string' && item.id) lastAssistantId = item.id;
-          const targetUserTurnId =
+          precedingUserIndex = precedingUserId ? i : -1;
+        } else if (item?.role === 'assistant') {
+          const explicitTarget =
             typeof item.userTurnId === 'string' && item.userTurnId
               ? item.userTurnId
               : undefined;
-          if ((targetUserTurnId ?? precedingUserId) === inputId) {
+          if (explicitTarget) {
+            if (explicitTarget === inputId) {
+              settled = true;
+              break;
+            }
+            const targetIdx = userIndices.get(explicitTarget);
+            if (inputIndex !== undefined) {
+              if (targetIdx !== undefined) {
+                if (targetIdx > inputIndex) {
+                  settled = true;
+                  break;
+                }
+                // Explicit reply to an older turn (e.g. out-of-order A -> B -> reply(A)) never settles B.
+                continue;
+              }
+              asyncAnchors.push(explicitTarget);
+            } else {
+              asyncAnchors.push(explicitTarget);
+            }
+          } else {
+            if (precedingUserId === inputId) {
+              settled = true;
+              break;
+            }
+            if (inputIndex !== undefined) {
+              if (precedingUserIndex > inputIndex) {
+                settled = true;
+                break;
+              }
+            } else {
+              const anchor =
+                precedingUserId ||
+                (typeof item.id === 'string' && item.id ? item.id : '');
+              if (anchor) asyncAnchors.push(anchor);
+            }
+          }
+        }
+      }
+      if (!settled && asyncAnchors.length > 0 && state.roostReader) {
+        const seenAnchors = new Set<string>();
+        for (let i = asyncAnchors.length - 1; i >= 0; i -= 1) {
+          const anchor = asyncAnchors[i]!;
+          if (seenAnchors.has(anchor)) continue;
+          seenAnchors.add(anchor);
+          const order = await raceWithAbort(
+            signal,
+            state.roostReader
+              .compareTurnOrder(anchor, inputId)
+              .catch(() => null),
+          );
+          const fresh = check();
+          if (fresh.missingHistory) {
+            state.pendingRoostDispatches?.delete(inputId);
+            state.uncertainIds.delete(inputId);
+            return { state: 'terminal' };
+          }
+          if (order !== null && order > 0) {
             settled = true;
             break;
           }
         }
-      }
-      if (!settled && lastAssistantId && state.roostReader) {
-        const order = await state.roostReader
-          .compareTurnOrder(lastAssistantId, inputId)
-          .catch(() => null);
-        if (order !== null && order > 0) settled = true;
       }
     }
     if (settled) {
@@ -1566,8 +1666,13 @@ async function recoverRoostInput(
       state.uncertainIds.delete(inputId);
       return { state: 'settled' };
     }
-    if (['pending', 'seen'].includes(turn.status)) {
-      await repairRoostDispatchPointer(current);
+    if (!readOnly && ['pending', 'seen'].includes(turn.status)) {
+      const outcome = await repairRoostDispatchPointer();
+      if (outcome === 'terminal') {
+        state.pendingRoostDispatches?.delete(inputId);
+        state.uncertainIds.delete(inputId);
+        return { state: 'terminal' };
+      }
     }
     state.pendingRoostDispatches?.delete(inputId);
     state.uncertainIds.delete(inputId);
@@ -1583,7 +1688,7 @@ async function recoverRoostInput(
     state.uncertainIds.delete(inputId);
     return { state: 'terminal' };
   }
-  const initialOutcome = await classifyLookup(initialLookup, currentAfterRead);
+  const initialOutcome = await classifyLookup(initialLookup);
   if (initialOutcome) return initialOutcome;
   // Check control stream mq for queued Roost sends before declaring not_saved.
   const releaseDoc = holdDoc(state);
@@ -1613,7 +1718,13 @@ async function recoverRoostInput(
         if (queuedItem.userId && queuedItem.userId !== target.userId)
           throw new Error('input_owner_changed');
         mergeConfirmedRemote(state, remote);
-        await state.markDispatch(state.id, inputId, true);
+        if (!readOnly) {
+          await raceWithAbort(
+            signal,
+            state.markDispatch(state.id, inputId, true),
+          );
+          check();
+        }
         state.pendingRoostDispatches?.delete(inputId);
         state.uncertainIds.delete(inputId);
         return { state: 'queued' };
@@ -1635,7 +1746,7 @@ async function recoverRoostInput(
     state.uncertainIds.delete(inputId);
     return { state: 'terminal' };
   }
-  const finalOutcome = await classifyLookup(finalLookup, currentAfterFinal);
+  const finalOutcome = await classifyLookup(finalLookup);
   if (finalOutcome) return finalOutcome;
   state.pendingRoostDispatches?.delete(inputId);
   state.uncertainIds.delete(inputId);
@@ -1648,6 +1759,7 @@ async function recoverLoroInput(
   inputId: string,
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
+  readOnly = false,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
   if (target.missingHistory) {
@@ -1690,21 +1802,37 @@ async function recoverLoroInput(
       const latest = latestMeta.latestUserMsgId;
       let entryIndex = -1;
       let latestIndex = -1;
+      const userIndexById = new Map<string, number>();
+      for (let i = 0; i < remoteHistory.length; i += 1) {
+        const raw = remoteHistory.get(i);
+        if (readString(readField(raw, 'role')) !== 'user') continue;
+        const rowId = readString(readField(raw, 'id'));
+        if (rowId) userIndexById.set(rowId, i);
+        if (entryIndex < 0 && rowId === inputId) entryIndex = i;
+        if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
+      }
       let hasAssistantReply = false;
       for (let i = 0; i < remoteHistory.length; i += 1) {
         const raw = remoteHistory.get(i);
-        const role = readString(readField(raw, 'role'));
-        if (role === 'user') {
-          const rowId = readString(readField(raw, 'id'));
-          if (entryIndex < 0 && rowId === inputId) entryIndex = i;
-          if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
-        } else if (
-          !hasAssistantReply &&
-          role === 'assistant' &&
-          ((entryIndex >= 0 && i > entryIndex) ||
-            readString(readField(raw, 'userTurnId')) === inputId)
-        ) {
+        if (readString(readField(raw, 'role')) !== 'assistant') continue;
+        const explicitTarget = readString(readField(raw, 'userTurnId'));
+        if (explicitTarget) {
+          if (explicitTarget === inputId) {
+            hasAssistantReply = true;
+            break;
+          }
+          const targetIdx = userIndexById.get(explicitTarget);
+          if (
+            entryIndex >= 0 &&
+            targetIdx !== undefined &&
+            targetIdx > entryIndex
+          ) {
+            hasAssistantReply = true;
+            break;
+          }
+        } else if (entryIndex >= 0 && i > entryIndex) {
           hasAssistantReply = true;
+          break;
         }
       }
       const rawEntry =
@@ -1731,7 +1859,9 @@ async function recoverLoroInput(
         if (queuedItem.userId && queuedItem.userId !== target.userId)
           throw new Error('input_owner_changed');
         mergeConfirmedRemote(state, remote);
-        await state.markDispatch(state.id, inputId, true);
+        if (!readOnly) {
+          await state.markDispatch(state.id, inputId, true);
+        }
         state.uncertainIds.delete(inputId);
         return { state: 'queued' };
       }
@@ -1747,9 +1877,16 @@ async function recoverLoroInput(
         return { state: 'accepted' };
       }
       if (queuedItem) {
-        await state.markDispatch(state.id, inputId, true);
+        if (!readOnly) {
+          await state.markDispatch(state.id, inputId, true);
+        }
         state.uncertainIds.delete(inputId);
         return { state: 'queued' };
+      }
+      if (readOnly) {
+        // Post-handoff read-only inspection never mutates latestUserMsgId or re-fires dispatch-turn RPC.
+        state.uncertainIds.delete(inputId);
+        return { state: 'accepted' };
       }
       if (
         !['pending', 'seen'].includes(entry!.status) ||
@@ -3645,8 +3782,12 @@ export async function sendTurn(
   )
     // The local entry or uncertain id may come from a lost append ACK. Never replay its write.
     return { id: args.id, state: 'unknown', reason: 'turn_already_exists' };
-  if (state.sending || state.recovery)
+  if (state.sending || (state.recovery && !state.recovery.readOnly))
     return { state: 'not_sent', reason: 'session_not_ready' };
+  if (state.recovery?.readOnly) {
+    state.recovery.controller.abort();
+    state.recovery = undefined;
+  }
   const quota = checkTurnQuota(args);
   if (quota.state === 'not_sent') return quota;
   if (typeof args.text !== 'string')

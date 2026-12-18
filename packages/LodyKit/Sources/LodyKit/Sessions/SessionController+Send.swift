@@ -19,9 +19,10 @@ struct SessionSendEnvironment {
   var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     try await runtime.ensureSession(sessionId)
+    defer { runtime.releaseReserve(sessionId) }
     guard runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-      RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
+      RuntimeContract.RetryPendingInputParams(sessionId: sessionId, inputId: inputId)
     }
     return result.state
   }

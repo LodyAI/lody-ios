@@ -6445,3 +6445,250 @@ test('projectSession projects session_settled system_notice targets, deferred fl
     title: 'Refactor message stream',
   });
 });
+
+test('Loro recovery respects causal userTurnId for out-of-order replies, supports readOnly inspection without RPC, and yields to sendTurn', async () => {
+  const turnA = '00000000-0000-4000-8000-000000000801';
+  const turnB = '00000000-0000-4000-8000-000000000802';
+  const turnC = '00000000-0000-4000-8000-000000000803';
+  const rpcMethods = [];
+  const dispatches = [];
+  let holdRead;
+  let readBlocked = false;
+  const readStarted = new Promise((resolve) => {
+    holdRead = resolve;
+  });
+  let releaseRead;
+  const readGate = new Promise((resolve) => {
+    releaseRead = resolve;
+  });
+
+  const fixture = await openTestSession({
+    seedServer(doc) {
+      const history = doc.getList('history');
+      const a = history.pushContainer(new LoroMap());
+      a.set('id', turnA);
+      a.set('role', 'user');
+      a.set('userId', 'u1');
+      a.set('status', 'handled');
+      a.set('timestamp', '2026-12-18T00:00:01.000Z');
+      a.set('inputConfig', { text: 'A' });
+
+      const b = history.pushContainer(new LoroMap());
+      b.set('id', turnB);
+      b.set('role', 'user');
+      b.set('userId', 'u1');
+      b.set('status', 'pending');
+      b.set('timestamp', '2026-12-18T00:00:02.000Z');
+      b.set('inputConfig', { text: 'B' });
+
+      // Out-of-order reply to A arriving after B must NOT settle pending turn B.
+      const replyA = history.pushContainer(new LoroMap());
+      replyA.set('id', 'assistant-for-a');
+      replyA.set('role', 'assistant');
+      replyA.set('userTurnId', turnA);
+      replyA.set('finished', true);
+      doc.commit();
+    },
+    readCatchup: async () => {
+      if (readBlocked) {
+        holdRead();
+        await readGate;
+      }
+      return undefined;
+    },
+    markDispatch: async (sessionId, turnId, queued = false) => {
+      dispatches.push({ sessionId, turnId, queued });
+    },
+    onRpc: async (request) => {
+      rpcMethods.push(request.method);
+      if (request.method === 'session/dispatch-turn') {
+        return { result: { accepted: true } };
+      }
+      return { result: {} };
+    },
+  });
+  try {
+    // 1. Read-only post-handoff inspection must NOT settle B from reply(A), and must NOT call dispatch-turn or markDispatch.
+    const inspected = await fixture.runtime.actOnPendingInput(
+      's1',
+      turnB,
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1', latestUserMsgId: turnA }),
+      { readOnly: true },
+    );
+    assert.deepEqual(inspected, { state: 'accepted' });
+    assert.deepEqual(rpcMethods, []);
+    assert.deepEqual(dispatches, []);
+
+    // 2. Active recovery repairs B's dispatch pointer and dispatches B (never falsely settles B from reply(A)).
+    const recovered = await fixture.runtime.actOnPendingInput(
+      's1',
+      turnB,
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1', latestUserMsgId: turnA }),
+    );
+    assert.deepEqual(recovered, { state: 'accepted' });
+    assert.deepEqual(dispatches, [
+      { sessionId: 's1', turnId: turnB, queued: false },
+    ]);
+    assert.deepEqual(rpcMethods, ['session/dispatch-turn']);
+
+    // 3. A concurrent sendTurn aborts an in-flight readOnly inspection instead of failing with session_not_ready.
+    readBlocked = true;
+    const inspectPromise = fixture.runtime.actOnPendingInput(
+      's1',
+      turnB,
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1', latestUserMsgId: turnB }),
+      { readOnly: true },
+    );
+    await readStarted;
+    const nextSend = await fixture.runtime.sendTurn({
+      sessionId: 's1',
+      id: turnC,
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'C',
+    });
+    assert.equal(nextSend.state, 'accepted');
+    readBlocked = false;
+    releaseRead();
+    await assert.rejects(inspectPromise);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('Roost recovery respects causal userTurnId for out-of-order replies and guards async dispatch pointer updates against concurrent advances and forget', async () => {
+  const turnA = '00000000-0000-4000-8000-000000000811';
+  const turnB = '00000000-0000-4000-8000-000000000812';
+  const turnC = '00000000-0000-4000-8000-000000000813';
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 25);
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: turnA,
+      role: 'user',
+      status: 'handled',
+      timestamp: '2026-12-18T00:00:01.000Z',
+      items: [{ itemId: 'ua', type: 'text', text: 'A' }],
+    }),
+    { broadcast: false },
+  );
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: turnB,
+      role: 'user',
+      status: 'pending',
+      timestamp: '2026-12-18T00:00:02.000Z',
+      items: [{ itemId: 'ub', type: 'text', text: 'B' }],
+    }),
+    { broadcast: false },
+  );
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: 'assistant-for-a',
+      role: 'assistant',
+      userTurnId: turnA,
+      finished: true,
+      timestamp: '2026-12-18T00:00:03.000Z',
+      items: [{ itemId: 'aa', type: 'text', text: 'Reply to A' }],
+    }),
+    { broadcast: false },
+  );
+
+  const marked = [];
+  let liveLatest = turnA;
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+    markDispatch(sessionId, turnId, queued) {
+      marked.push([sessionId, turnId, Boolean(queued)]);
+    },
+  });
+  try {
+    // 1. Out-of-order reply(A) after B must NOT settle B; active recovery repairs latestUserMsgId to B.
+    const result = await fixture.runtime.actOnPendingInput(
+      's1',
+      turnB,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        latestUserMsgId: liveLatest,
+        historyBackend: 'roost',
+      }),
+    );
+    assert.deepEqual(result, { state: 'accepted' });
+    assert.deepEqual(marked, [['s1', turnB, false]]);
+
+    // 2. If another device advances latestUserMsgId to newer turn C while compareTurnOrder is in flight,
+    // recovery rechecks the live pointer and does NOT overwrite C with B.
+    roostServer.appendItems(
+      await producer.acceptTurn({
+        id: turnC,
+        role: 'user',
+        status: 'pending',
+        timestamp: '2026-12-18T00:00:04.000Z',
+        items: [{ itemId: 'uc', type: 'text', text: 'C' }],
+      }),
+      { broadcast: true },
+    );
+    // Sync turnC into the local Roost replica before simulating a concurrent :meta pointer advance.
+    await fixture.runtime.actOnPendingInput(
+      's1',
+      turnC,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        latestUserMsgId: turnC,
+        historyBackend: 'roost',
+      }),
+      { readOnly: true },
+    );
+    marked.length = 0;
+    liveLatest = turnA;
+    let reads = 0;
+    const raced = await fixture.runtime.actOnPendingInput(
+      's1',
+      turnB,
+      'retry',
+      () => {
+        reads += 1;
+        // Advance latestUserMsgId from A -> C right after repairRoostDispatchPointer captures observedLatest=A.
+        if (reads >= 5) liveLatest = turnC;
+        return {
+          userId: 'u1',
+          machineId: 'm1',
+          latestUserMsgId: liveLatest,
+          historyBackend: 'roost',
+        };
+      },
+    );
+    assert.deepEqual(raced, { state: 'accepted' });
+    assert.deepEqual(marked, []);
+
+    // 3. Read-only inspection never writes markDispatch even when pointer is behind.
+    liveLatest = turnA;
+    const inspected = await fixture.runtime.actOnPendingInput(
+      's1',
+      turnB,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        latestUserMsgId: liveLatest,
+        historyBackend: 'roost',
+      }),
+      { readOnly: true },
+    );
+    assert.deepEqual(inspected, { state: 'accepted' });
+    assert.deepEqual(marked, []);
+  } finally {
+    await fixture.close();
+    await producer.close();
+  }
+});

@@ -205,6 +205,7 @@ import {
   ForkSessionParams,
   ForkSessionResult,
   ForgetPendingInputParams,
+  RetryPendingInputParams,
   RetryPendingInputResult,
   CreateSessionResult,
   DeleteSessionParams,
@@ -554,7 +555,7 @@ export const runtimeCalls = {
     timeoutMs: 130_000,
   },
   retryPendingInput: {
-    params: ForgetPendingInputParams,
+    params: RetryPendingInputParams,
     result: RetryPendingInputResult,
     timeoutMs: 60_000,
   },

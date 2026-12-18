@@ -1723,7 +1723,8 @@ extension ChatPendingSend {
         actionable: phase == "unknown" || recoverable, attention: phase == "unknown"))
     }
     if !hasReply && acknowledged && !hasDelivery {
-      let start = startedAt.flatMap { $0.isFinite && $0 <= now ? $0 : nil } ?? now
+      let anchor = ChatPendingSend.optimisticWorkingAnchor(acceptedAt: acceptedAt, startedAt: startedAt)
+      let start = anchor.flatMap { $0.isFinite && $0 <= now ? $0 : nil } ?? now
       let duration = Int(max(0, now - start))
       result.append(ChatRow(
         id: id + ":duration",

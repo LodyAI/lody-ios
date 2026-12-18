@@ -12966,6 +12966,29 @@ extension RuntimeContract {
     }
   }
 
+  public struct RetryPendingInputParams: Codable, Sendable, Equatable {
+    public var sessionId: String
+    public var inputId: String
+    public var readOnly: Bool?
+    public init(sessionId: String, inputId: String, readOnly: Bool? = nil) {
+      self.sessionId = sessionId
+      self.inputId = inputId
+      self.readOnly = readOnly
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.inputId = try c.decode(String.self, forKey: Key("inputId"))
+      self.readOnly = try c.decodeIfPresent(Bool.self, forKey: Key("readOnly"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.inputId, forKey: Key("inputId"))
+      try c.encodeIfPresent(self.readOnly, forKey: Key("readOnly"))
+    }
+  }
+
   public enum RetryPendingInputResultState: String, Codable, Sendable, Equatable, CaseIterable {
     case pending = "pending"
     case accepted = "accepted"
@@ -18103,7 +18126,7 @@ extension RuntimeContract {
       }
     }
     public enum RetryPendingInput: RuntimeCall {
-      public typealias Params = RuntimeContract.ForgetPendingInputParams
+      public typealias Params = RuntimeContract.RetryPendingInputParams
       public typealias Result = RuntimeContract.RetryPendingInputResult
       public static let method = "retryPendingInput"
       public static let timeout: Double = 60

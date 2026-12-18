@@ -69,8 +69,13 @@ struct ChatPendingSend: Decodable {
   }
 
   /// True once the Outbox record has left the local sending phase so the composer draft is no longer held.
-  var isHandedOff: Bool {
+  /// Shared with `OutboxRecord.releasesComposer` (Share Extension compiles this file standalone).
+  static func releasesComposer(phase: String?, guide: Bool?) -> Bool {
     phase == "accepted" || phase == "queued" || (phase == "uploaded" && guide == true)
+  }
+
+  var releasesComposer: Bool {
+    Self.releasesComposer(phase: phase, guide: guide)
   }
 
   func isOptimisticallyWorking(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
