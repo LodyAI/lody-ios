@@ -1,6 +1,12 @@
 import { z } from 'zod/v4';
 
 const sessionId = z.string().min(1);
+const cursor = z.string().min(1).optional();
+const pageLimit = z.number().int().min(1).max(128).optional();
+export const PageCoverage = z
+  .enum(['complete', 'partial', 'limited'])
+  .meta({ id: 'PageCoverage' });
+
 export const DiffBase = z.enum(['turn', 'current']).meta({ id: 'DiffBase' });
 
 /** `branch` includes committed changes; `uncommitted` compares HEAD against the working tree. */
@@ -9,15 +15,25 @@ export const DiffScope = z
   .meta({ id: 'DiffScope' });
 
 export const TurnDiffParams = z
-  .object({ sessionId, entryId: z.string().min(1), path: z.string() })
+  .object({ sessionId, entryId: z.string().min(1), path: z.string(), cursor })
   .meta({ id: 'TurnDiffParams' });
 
 export const FileDiffParams = z
-  .object({ sessionId, path: z.string(), scope: DiffScope.optional() })
+  .object({
+    sessionId,
+    path: z.string(),
+    scope: DiffScope.optional(),
+    cursor,
+  })
   .meta({ id: 'FileDiffParams' });
 
 export const WorkspaceChangesParams = z
-  .object({ sessionId, scope: DiffScope.optional() })
+  .object({
+    sessionId,
+    scope: DiffScope.optional(),
+    cursor,
+    limit: pageLimit,
+  })
   .meta({ id: 'WorkspaceChangesParams' });
 
 export const ReadFileParams = z
@@ -39,6 +55,8 @@ export const ListDirParams = z
     sessionId,
     relativePath: z.string(),
     userId: z.string(),
+    cursor,
+    limit: pageLimit,
   })
   .meta({ id: 'ListDirParams' });
 
@@ -59,6 +77,8 @@ export const DiffResult = z
       new: DiffSide,
       add: z.number().int().optional(),
       del: z.number().int().optional(),
+      nextCursor: cursor,
+      coverage: PageCoverage.optional(),
     }),
     z.object({
       status: z.literal('unavailable'),
@@ -83,6 +103,8 @@ export const WorkspaceChanges = z
           kind: z.enum(['added', 'deleted', 'modified']).optional(),
         }),
       ),
+      nextCursor: cursor,
+      coverage: PageCoverage.optional(),
     }),
     z.object({
       status: z.literal('unavailable'),
@@ -139,5 +161,7 @@ export const DirectoryListing = z
       }),
     ),
     truncated: z.boolean(),
+    nextCursor: cursor,
+    coverage: PageCoverage.optional(),
   })
   .meta({ id: 'DirectoryListing' });

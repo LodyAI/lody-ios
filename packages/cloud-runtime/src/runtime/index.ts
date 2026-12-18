@@ -121,6 +121,7 @@ import {
   setE2eeRpcSession,
   sendE2eeMachineRpc,
   resetE2eeRpcState,
+  supportsE2eeFeatureMethod,
 } from './e2ee-rpc.ts';
 import { registerE2eeRpcHandler } from './machine-rpc';
 import {
@@ -339,6 +340,7 @@ setE2eeRpcSession(e2eeSession);
 registerE2eeRpcHandler({
   isWorkspaceEncrypted: (workspaceId) =>
     e2eeSession.isWorkspaceEncrypted(workspaceId),
+  supportsMethod: (method) => supportsE2eeFeatureMethod(method),
   send: (options) =>
     sendE2eeMachineRpc({
       session: e2eeSession,

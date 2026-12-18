@@ -5,7 +5,8 @@ import type { MachinePresence } from '../../models/machines.ts';
 import type { PinSection } from '../../contract/status-view.ts';
 import type { Grant, SessionRuntimeEvent } from '../../contract/methods.ts';
 import type { createChannel } from '../channel.ts';
-import type { FileContext } from '../files';
+import { plainCodeCollab } from '../plain-code-collab';
+import type { E2eeCodeCollabV3Context, FileContext } from '../files';
 import type { E2eeSessionController } from '../e2ee-session.ts';
 import type { ExecutionIntentInput } from '../e2ee-transport.ts';
 import { sessionFileRootMounts } from '../../protocol/session-file-roots.ts';
@@ -160,7 +161,7 @@ export function scopedWorkspaceGrant(
 }
 
 export function machineFor(
-  { state, getGrant }: RuntimeContext,
+  { state, getGrant, broker }: RuntimeContext,
   sessionId: string,
   path: string,
 ): FileContext & { localProjectId?: string } {
@@ -176,17 +177,120 @@ export function machineFor(
   const owner = session.parentSessionId
     ? sessions?.find((item) => item.id === session.parentSessionId)
     : session;
+  const capabilities = machineCapabilities(state, session.machineId);
+  const e2eeV3Context =
+    state.workspaceMode === 'e2ee'
+      ? machineE2eeCodeCollabV3Context(state, session.machineId, capabilities)
+      : undefined;
   return {
     workspaceId: state.workspace,
     machineId: session.machineId,
     // Code Collab ownership lives in workspace Meta Flock, not the session doc.
     ownerSessionId: session.parentSessionId ?? session.id,
+    userId: state.userId,
     mounts: sessionFileRootMounts((owner ?? session).projectRun),
     localProjectId: session.projectId.startsWith(localPrefix)
       ? session.projectId.slice(localPrefix.length)
       : undefined,
+    capabilities,
+    workspaceMode: state.workspaceMode,
+    e2eeV3Context,
+    plainV3:
+      state.workspaceMode === 'plaintext' && state.userId && broker
+        ? plainCodeCollab(state, broker, session.machineId)
+        : undefined,
     getGrant,
     signal: AbortSignal.timeout(35000),
+  };
+}
+
+const E2EE_V3_HOST_INSTANCE_RE = /^[0-9a-f]{32}$/u;
+const E2EE_V3_READ_CAP_KEYS = [
+  'codeCollabV3E2eeBrowse',
+  'codeCollabV3E2eeDiffList',
+  'codeCollabV3E2eeFiles',
+  'codeCollabV3E2eeDiff',
+] as const;
+
+function resolveReadE2eeV3Caps(
+  raw: Record<string, unknown> | undefined,
+): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const files = raw.codeCollabV3E2eeFiles === 1;
+  const browse = files || raw.codeCollabV3E2eeBrowse === 1;
+  const diff = raw.codeCollabV3E2eeDiff === 1;
+  const diffList = diff || raw.codeCollabV3E2eeDiffList === 1;
+  const out: Record<string, number> = {};
+  if (browse) out.codeCollabV3E2eeBrowse = 1;
+  if (diffList) out.codeCollabV3E2eeDiffList = 1;
+  if (files) out.codeCollabV3E2eeFiles = 1;
+  if (diff) out.codeCollabV3E2eeDiff = 1;
+  return out;
+}
+
+/**
+ * Extracts a trusted read-only E2EE Code Collab v3 context snapshot from encrypted
+ * workspace machine metadata, intersecting `codeCollabV3E2eeContext` with
+ * `protocolCapabilities` for exact v1 keys and stripping write/save keys.
+ */
+export function machineE2eeCodeCollabV3Context(
+  state: RuntimeState,
+  machineId: string,
+  metaCapabilities?: Readonly<Record<string, number>>,
+): E2eeCodeCollabV3Context | undefined {
+  if (state.workspaceMode !== 'e2ee') return undefined;
+  const flock = state.metaReplica?.flock;
+  if (!flock || !machineId) return undefined;
+  const caps = metaCapabilities ?? machineCapabilities(state, machineId);
+  if (!caps) return undefined;
+  const room = `machine-${machineId}`;
+  const rawContext =
+    flock.get(['m', room, 'codeCollabV3E2eeContext']) ??
+    (flock.get(['m', room]) as Record<string, unknown> | undefined)
+      ?.codeCollabV3E2eeContext;
+  if (
+    !rawContext ||
+    typeof rawContext !== 'object' ||
+    Array.isArray(rawContext)
+  )
+    return undefined;
+  const record = rawContext as Record<string, unknown>;
+  const hostInstance = record.hostInstance;
+  const capabilityGeneration = record.capabilityGeneration;
+  const snapshotCaps = record.capabilities;
+  if (
+    typeof hostInstance !== 'string' ||
+    !E2EE_V3_HOST_INSTANCE_RE.test(hostInstance)
+  )
+    return undefined;
+  if (
+    typeof capabilityGeneration !== 'number' ||
+    !Number.isInteger(capabilityGeneration) ||
+    capabilityGeneration < 1 ||
+    !Number.isSafeInteger(capabilityGeneration)
+  )
+    return undefined;
+  if (
+    !snapshotCaps ||
+    typeof snapshotCaps !== 'object' ||
+    Array.isArray(snapshotCaps)
+  )
+    return undefined;
+  const fromSnapshot = resolveReadE2eeV3Caps(
+    snapshotCaps as Record<string, unknown>,
+  );
+  const fromMeta = resolveReadE2eeV3Caps(caps as Record<string, unknown>);
+  const intersected: Record<string, number> = {};
+  for (const key of E2EE_V3_READ_CAP_KEYS) {
+    if (fromSnapshot[key] === 1 && fromMeta[key] === 1) {
+      intersected[key] = 1;
+    }
+  }
+  if (Object.keys(intersected).length === 0) return undefined;
+  return {
+    hostInstance,
+    capabilityGeneration,
+    capabilities: intersected,
   };
 }
 

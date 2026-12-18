@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, createHmac, verify, createCipheriv } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,7 +16,7 @@ const bundle = await build({
   define: { LODY_MOBILE_STREAMS_WS: 'false' },
   stdin: {
     contents:
-      "export * from './files'; export * from './machine-rpc'; export * from './mentions'; export * from './upstream-roost-history'; export * from './handlers/content'; export * from './handlers/context'; export * from './handlers/sharing';",
+      "export * from './files'; export * from './machine-rpc'; export * from './plain-code-collab'; export * from './mentions'; export * from './upstream-roost-history'; export * from './handlers/content'; export * from './handlers/context'; export * from './handlers/sharing';",
     resolveDir: new URL(
       '../../../../packages/cloud-runtime/src/runtime/',
       import.meta.url,
@@ -139,12 +140,14 @@ function machine(handler, onSubscription) {
         ...(reply.error
           ? { error: reply.error }
           : {
-              result: runtime.isEnvelope(envelope.params)
-                ? await runtime.sealPayload(
-                    envelope.params.ownerSessionId,
-                    reply.result,
-                  )
-                : reply.result,
+              result:
+                reply.encryptedResult ??
+                (runtime.isEnvelope(envelope.params)
+                  ? await runtime.sealPayload(
+                      envelope.params.ownerSessionId,
+                      reply.result,
+                    )
+                  : reply.result),
             }),
       };
       return { ok: true };
@@ -1255,4 +1258,1459 @@ test('readFileChunk forwards file/download-chunk with revision and gates on file
     },
   );
   assert.equal(calls.length, callCountBefore + 1);
+});
+
+const sha256Digest = (bytes) =>
+  `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const gitSha1Key = (bytes) =>
+  `git:${createHash('sha1')
+    .update(Buffer.concat([Buffer.from(`blob ${bytes.byteLength}\0`), bytes]))
+    .digest('hex')}`;
+const gitSha256Key = (bytes) =>
+  `git:${createHash('sha256')
+    .update(Buffer.concat([Buffer.from(`blob ${bytes.byteLength}\0`), bytes]))
+    .digest('hex')}`;
+
+test('workspaceChanges uses open-diff-manifest pagination when codeCollabDiffBlobs=1, keeps sticky limited coverage, retries after failure, and fences cursors', async () => {
+  runtime.clearDiffCursors();
+  let page2Attempts = 0;
+  const calls = machine(async (method, params, envelope) => {
+    assert.equal(method, 'code-collab/open-diff-manifest');
+    assert.equal(envelope.params.ownerSessionId, 's1');
+    assert.equal('ownerSessionId' in params, false);
+    if (!params.cursor) {
+      assert.equal(params.limit, 64);
+      return {
+        result: {
+          status: 'ok',
+          base: 'origin/main',
+          entries: [
+            {
+              path: 'src/a.ts',
+              status: 'ok',
+              add: 3,
+              del: 1,
+              base: { key: sha256Digest(Buffer.from('a')), rawBytes: 1 },
+              head: { key: sha256Digest(Buffer.from('b')), rawBytes: 1 },
+            },
+            {
+              path: 'src/skipped.ts',
+              status: 'unavailable',
+              base: null,
+              head: null,
+            },
+          ],
+          nextCursor: 'page-2',
+        },
+      };
+    }
+    assert.equal(params.cursor, 'page-2');
+    assert.equal(params.limit, 128);
+    page2Attempts += 1;
+    if (page2Attempts === 1) {
+      return { error: { code: 'timeout', message: 'transient' } };
+    }
+    return {
+      result: {
+        status: 'ok',
+        base: 'origin/main',
+        entries: [
+          {
+            path: 'src/new.ts',
+            status: 'ok',
+            add: 5,
+            del: 0,
+            base: null,
+            head: { key: sha256Digest(Buffer.from('hello')), rawBytes: 5 },
+          },
+        ],
+        nextCursor: null,
+      },
+    };
+  });
+  const blobCtx = {
+    ...ctx(),
+    capabilities: { codeCollabDiffBlobs: 1, codeCollabV3StreamsDiffList: 1 },
+  };
+  const page1 = await runtime.workspaceChanges(blobCtx, { sessionId: 's1' });
+  assert.equal(page1.status, 'ok');
+  assert.equal(page1.base, 'origin/main');
+  assert.deepEqual(page1.files, [
+    { path: 'src/a.ts', add: 3, del: 1, kind: 'modified' },
+  ]);
+  assert.equal(page1.coverage, 'limited');
+  assert.ok(
+    typeof page1.nextCursor === 'string' && page1.nextCursor.length > 0,
+  );
+
+  // Cross-workspace cursor replay must be rejected.
+  await assert.rejects(
+    runtime.workspaceChanges(
+      { ...blobCtx, workspaceId: 'other-workspace' },
+      { sessionId: 's1', cursor: page1.nextCursor },
+    ),
+    (err) => err.code === 'invalid_cursor',
+  );
+
+  for (const changed of [{ userId: 'other' }, { ownerSessionId: 'other' }]) {
+    await assert.rejects(
+      runtime.workspaceChanges(
+        { ...blobCtx, ...changed },
+        { sessionId: 's1', cursor: page1.nextCursor },
+      ),
+      { code: 'invalid_cursor' },
+    );
+  }
+
+  // Transient failure on page 2 keeps the cursor retryable.
+  await assert.rejects(
+    runtime.workspaceChanges(blobCtx, {
+      sessionId: 's1',
+      cursor: page1.nextCursor,
+      limit: 500,
+    }),
+    (err) => err.code === 'timeout',
+  );
+
+  // Retry succeeds and preserves sticky limited coverage on the final page.
+  const page2 = await runtime.workspaceChanges(blobCtx, {
+    sessionId: 's1',
+    cursor: page1.nextCursor,
+    limit: 500,
+  });
+  assert.deepEqual(page2, {
+    status: 'ok',
+    base: 'origin/main',
+    files: [{ path: 'src/new.ts', add: 5, del: 0, kind: 'added' }],
+    coverage: 'limited',
+  });
+  assert.equal('nextCursor' in page2, false);
+  assert.ok(calls.every((c) => c.method === 'code-collab/open-diff-manifest'));
+});
+
+test('fileDiff v1 verifies full side (Git SHA-1, Git SHA-256, raw SHA-256) before returning any text and caps sides at 1 MiB', async () => {
+  runtime.clearDiffCursors();
+  // Verify Git SHA-1 and Git SHA-256 keys with `blob <len>\0` header.
+  const oldBuf = Buffer.from('git-sha1-old\n', 'utf8');
+  const newBuf = Buffer.from('git-sha256-new\n', 'utf8');
+  const oldKey = gitSha1Key(oldBuf);
+  const newKey = gitSha256Key(newBuf);
+  const blobs = new Map([
+    [oldKey, oldBuf],
+    [newKey, newBuf],
+  ]);
+  machine(async (method, params) => {
+    if (method === 'code-collab/open-diff-manifest') {
+      return {
+        result: {
+          status: 'ok',
+          base: 'HEAD',
+          entries: [
+            {
+              path: params.path,
+              status: 'ok',
+              base: { key: oldKey, rawBytes: oldBuf.byteLength },
+              head: { key: newKey, rawBytes: newBuf.byteLength },
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    }
+    const buf = blobs.get(params.key);
+    const slice = buf.subarray(params.offset, params.offset + params.length);
+    return {
+      result: {
+        offset: params.offset,
+        length: slice.byteLength,
+        totalBytes: buf.byteLength,
+        encoding: 'gzip-base64',
+        data: gzipSync(slice).toString('base64'),
+      },
+    };
+  });
+  const blobCtx = { ...ctx(), capabilities: { codeCollabDiffBlobs: 1 } };
+  const ok = await runtime.fileDiff(blobCtx, { sessionId: 's1', path: 'g.ts' });
+  assert.equal(ok.status, 'ok');
+  assert.equal(ok.old.text, 'git-sha1-old\n');
+  assert.equal(ok.new.text, 'git-sha256-new\n');
+
+  // Corrupted second 64KiB chunk must fail on the FIRST fileDiff call (zero unverified text delivered).
+  const multiBuf = Buffer.concat([
+    Buffer.from('a'.repeat(65536), 'utf8'),
+    Buffer.from('second-chunk\n', 'utf8'),
+  ]);
+  const multiKey = sha256Digest(multiBuf);
+  machine(async (method, params) => {
+    if (method === 'code-collab/open-diff-manifest') {
+      return {
+        result: {
+          status: 'ok',
+          entries: [
+            {
+              path: params.path,
+              status: 'ok',
+              base: { key: multiKey, rawBytes: multiBuf.byteLength },
+              head: null,
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    }
+    const slice =
+      params.offset === 0
+        ? multiBuf.subarray(0, 65536)
+        : Buffer.from('TAMPERED-2ND\n', 'utf8');
+    return {
+      result: {
+        offset: params.offset,
+        length: slice.byteLength,
+        totalBytes: multiBuf.byteLength,
+        encoding: 'gzip-base64',
+        data: gzipSync(slice).toString('base64'),
+      },
+    };
+  });
+  await assert.rejects(
+    runtime.fileDiff(blobCtx, { sessionId: 's1', path: 'multi.ts' }),
+    (err) => err.code === 'digest_mismatch',
+  );
+
+  // Side over 1 MiB returns too_large without issuing read-blob.
+  const oversizeCalls = machine(async (method) => {
+    if (method === 'code-collab/open-diff-manifest') {
+      return {
+        result: {
+          status: 'ok',
+          entries: [
+            {
+              path: 'huge.ts',
+              status: 'ok',
+              base: { key: multiKey, rawBytes: 1024 * 1024 + 1 },
+              head: null,
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    }
+    throw new Error(`must not read oversize v1 blob: ${method}`);
+  });
+  const huge = await runtime.fileDiff(blobCtx, {
+    sessionId: 's1',
+    path: 'huge.ts',
+  });
+  assert.equal(huge.status, 'ok');
+  assert.equal(huge.old.kind, 'too_large');
+  assert.equal(oversizeCalls.length, 1);
+});
+
+test('fileDiff with codeCollabDiffBlobs=1 paginates 64KiB windows, preserves multi-byte UTF-8, verifies SHA-256, and rejects reused/cross-session cursors', async () => {
+  runtime.clearDiffCursors();
+  // Place a 3-byte UTF-8 char ("中") straddling the 65,536-byte boundary.
+  const oldBuf = Buffer.concat([
+    Buffer.from('a'.repeat(65535), 'utf8'),
+    Buffer.from('中tail\n', 'utf8'),
+  ]);
+  const newBuf = Buffer.from('updated\n', 'utf8');
+  const oldKey = sha256Digest(oldBuf);
+  const newKey = sha256Digest(newBuf);
+  const blobs = new Map([
+    [oldKey, oldBuf],
+    [newKey, newBuf],
+  ]);
+
+  const calls = machine(async (method, params) => {
+    if (method === 'code-collab/open-diff-manifest') {
+      return {
+        result: {
+          status: 'ok',
+          base: 'HEAD',
+          entries: [
+            {
+              path: params.path,
+              status: 'ok',
+              add: 1,
+              del: 1,
+              base: { key: oldKey, rawBytes: oldBuf.byteLength },
+              head: { key: newKey, rawBytes: newBuf.byteLength },
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    }
+    if (method === 'code-collab/read-blob') {
+      const buf = blobs.get(params.key);
+      assert.ok(buf);
+      const slice = buf.subarray(params.offset, params.offset + params.length);
+      return {
+        result: {
+          offset: params.offset,
+          length: slice.byteLength,
+          totalBytes: buf.byteLength,
+          encoding: 'gzip-base64',
+          data: gzipSync(slice).toString('base64'),
+        },
+      };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+
+  const blobCtx = { ...ctx(), capabilities: { codeCollabDiffBlobs: 1 } };
+  const first = await runtime.fileDiff(blobCtx, {
+    sessionId: 's1',
+    path: 'doc.txt',
+  });
+  assert.equal(first.status, 'ok');
+  assert.equal(first.coverage, 'partial');
+  assert.ok(
+    typeof first.nextCursor === 'string' && first.nextCursor.length > 0,
+  );
+  assert.equal(first.new.text, 'updated\n');
+
+  // No RPC is needed to page through a verified blob. Recheck the full local
+  // binding even when two roots have a document with the same relative path.
+  for (const changed of [
+    { userId: 'other' },
+    { ownerSessionId: 'other' },
+    { mounts: [{ rootId: 'member:lib', mountPath: 'lib' }] },
+  ]) {
+    await assert.rejects(
+      runtime.fileDiff(
+        { ...blobCtx, ...changed },
+        {
+          sessionId: 's1',
+          path: changed.mounts ? 'lib/doc.txt' : 'doc.txt',
+          cursor: first.nextCursor,
+        },
+      ),
+      { code: 'invalid_cursor' },
+    );
+  }
+
+  // Cross-session cursor reuse must be rejected.
+  await assert.rejects(
+    runtime.fileDiff(blobCtx, {
+      sessionId: 'other-session',
+      path: 'doc.txt',
+      cursor: first.nextCursor,
+    }),
+    (err) => err.code === 'invalid_cursor',
+  );
+
+  const second = await runtime.fileDiff(blobCtx, {
+    sessionId: 's1',
+    path: 'doc.txt',
+    cursor: first.nextCursor,
+  });
+  assert.equal(second.status, 'ok');
+  assert.equal(second.coverage, 'complete');
+  assert.equal(second.nextCursor, undefined);
+  assert.equal(first.old.text + second.old.text, oldBuf.toString('utf8'));
+  assert.equal(second.new.text, '');
+
+  // Reusing a consumed cursor must be rejected.
+  await assert.rejects(
+    runtime.fileDiff(blobCtx, {
+      sessionId: 's1',
+      path: 'doc.txt',
+      cursor: first.nextCursor,
+    }),
+    (err) => err.code === 'invalid_cursor',
+  );
+  assert.ok(
+    calls.every(
+      (c) =>
+        c.method === 'code-collab/open-diff-manifest' ||
+        c.method === 'code-collab/read-blob',
+    ),
+  );
+});
+
+test('fileDiff fails closed on digest mismatch or permission_denied without downgrading to legacy RPC', async () => {
+  const wrongKey = sha256Digest(Buffer.from('expected'));
+  const calls = machine(async (method) => {
+    if (method === 'code-collab/open-diff-manifest') {
+      return {
+        result: {
+          status: 'ok',
+          entries: [
+            {
+              path: 'a.ts',
+              status: 'ok',
+              base: { key: wrongKey, rawBytes: 8 },
+              head: null,
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    }
+    if (method === 'code-collab/read-blob') {
+      return {
+        result: {
+          offset: 0,
+          length: 8,
+          totalBytes: 8,
+          encoding: 'gzip-base64',
+          data: gzipSync(Buffer.from('tampered')).toString('base64'),
+        },
+      };
+    }
+    throw new Error(`must not downgrade to ${method}`);
+  });
+  await assert.rejects(
+    runtime.fileDiff(
+      { ...ctx(), capabilities: { codeCollabDiffBlobs: 1 } },
+      { sessionId: 's1', path: 'a.ts' },
+    ),
+    (err) => err.code === 'digest_mismatch',
+  );
+  assert.ok(calls.every((c) => c.method !== 'code-collab/open-current-diff'));
+
+  const deniedCalls = machine(async (method) => {
+    if (method === 'code-collab/open-diff-manifest') {
+      return { error: { code: 'permission_denied', message: 'revoked' } };
+    }
+    throw new Error(`must not downgrade to ${method}`);
+  });
+  await assert.rejects(
+    runtime.fileDiff(
+      { ...ctx(), capabilities: { codeCollabDiffBlobs: 1 } },
+      { sessionId: 's1', path: 'a.ts' },
+    ),
+    (err) => err.code === 'permission_denied',
+  );
+  assert.equal(deniedCalls.length, 1);
+});
+
+test('listDirectory selects code-collab/list-dir when codeCollabOnDemandQueries=1 and paginates', async () => {
+  const calls = machine(async (method, params) => {
+    assert.equal(method, 'code-collab/list-dir');
+    if (!params.cursor) {
+      return {
+        result: {
+          status: 'ok',
+          path: params.path,
+          entries: [{ name: 'src', kind: 'dir' }],
+          truncated: true,
+          nextCursor: 'c2',
+        },
+      };
+    }
+    return {
+      result: {
+        status: 'ok',
+        path: params.path,
+        entries: [{ name: 'README.md', kind: 'file' }],
+        truncated: false,
+      },
+    };
+  });
+  const onDemandCtx = {
+    ...ctx(),
+    capabilities: {
+      codeCollabOnDemandQueries: 1,
+      sessionDirectoryListing: 1,
+    },
+  };
+  const p1 = await runtime.listDirectory(onDemandCtx, {
+    sessionId: 's1',
+    relativePath: '',
+    userId: 'u1',
+  });
+  assert.deepEqual(p1.entries, [{ name: 'src', type: 'directory' }]);
+  assert.equal(p1.truncated, true);
+  assert.equal(p1.coverage, 'partial');
+  assert.ok(typeof p1.nextCursor === 'string' && p1.nextCursor.length > 0);
+  // Cross-user/role cursor replay must be rejected.
+  await assert.rejects(
+    runtime.listDirectory(onDemandCtx, {
+      sessionId: 's1',
+      relativePath: '',
+      userId: 'other-user',
+      cursor: p1.nextCursor,
+    }),
+    (err) => err.code === 'invalid_cursor',
+  );
+  const p2 = await runtime.listDirectory(onDemandCtx, {
+    sessionId: 's1',
+    relativePath: '',
+    userId: 'u1',
+    cursor: p1.nextCursor,
+    limit: 32,
+  });
+  assert.deepEqual(p2, {
+    entries: [{ name: 'README.md', type: 'file' }],
+    truncated: false,
+    coverage: 'complete',
+  });
+  assert.equal(calls.length, 2);
+});
+
+test('E2EE v3 read-only path activates only with trusted context and capable transport, verifies blockDigest, and handles context_mismatch once', async () => {
+  const hostA = 'a'.repeat(32);
+  const hostB = 'b'.repeat(32);
+  const oldBytes = Buffer.from('old-v3\n');
+  const newBytes = Buffer.from('new-v3\n');
+  const calls = [];
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee',
+    supportsMethod: (method) =>
+      method === 'code-collab/v3-query' ||
+      method === 'code-collab/v3-diff' ||
+      method === 'code-collab/v3-diff-read',
+    send: async ({ method, params }) => {
+      calls.push({ method, params });
+      if (method === 'code-collab/v3-query') {
+        if (params.hostInstance === hostA) {
+          return {
+            result: {
+              status: 'error',
+              code: 'context_mismatch',
+              hostInstance: hostB,
+              capabilityGeneration: 2,
+              capabilities: { codeCollabV3E2eeBrowse: 1 },
+            },
+          };
+        }
+        return {
+          result: {
+            status: 'ok',
+            revision: 'rev1',
+            entries: [
+              { name: 'app', kind: 'dir' },
+              { name: 'index.ts', kind: 'file' },
+            ],
+            nextCursor: null,
+            coverage: 'complete',
+            consistency: 'live',
+          },
+        };
+      }
+      if (method === 'code-collab/v3-diff') {
+        return {
+          result: {
+            status: 'ok',
+            comparisonId: 'cmp1',
+            details: [
+              {
+                path: 'index.ts',
+                status: 'ok',
+                base: {
+                  handle: 'h-old',
+                  version: 'v1',
+                  rawBytes: oldBytes.byteLength,
+                  digest: sha256Digest(oldBytes),
+                  blockBytes: 65536,
+                },
+                head: {
+                  handle: 'h-new',
+                  version: 'v2',
+                  rawBytes: newBytes.byteLength,
+                  digest: sha256Digest(newBytes),
+                  blockBytes: 65536,
+                },
+              },
+            ],
+            nextCursor: null,
+          },
+        };
+      }
+      if (method === 'code-collab/v3-diff-read') {
+        return {
+          result: {
+            status: 'ok',
+            results: [
+              {
+                index: 0,
+                blocks: [
+                  {
+                    version: 'v1',
+                    offset: 0,
+                    rawLength: oldBytes.byteLength,
+                    totalBytes: oldBytes.byteLength,
+                    encoding: 'raw',
+                    encodedLength: oldBytes.byteLength,
+                    blockDigest: sha256Digest(oldBytes),
+                    data: oldBytes.toString('base64'),
+                  },
+                ],
+                nextOffset: null,
+              },
+              {
+                index: 1,
+                blocks: [
+                  {
+                    version: 'v2',
+                    offset: 0,
+                    rawLength: newBytes.byteLength,
+                    totalBytes: newBytes.byteLength,
+                    encoding: 'gzip',
+                    encodedLength: gzipSync(newBytes).byteLength,
+                    blockDigest: sha256Digest(newBytes),
+                    data: gzipSync(newBytes).toString('base64'),
+                  },
+                ],
+                nextOffset: null,
+              },
+            ],
+            nextIndex: null,
+          },
+        };
+      }
+      return {
+        result: { status: 'ok', base: 'HEAD', entries: [], nextCursor: null },
+      };
+    },
+    reset: () => {},
+  });
+
+  try {
+    const e2eeCtx = {
+      ...ctx(),
+      workspaceId: 'w-e2ee',
+      workspaceMode: 'e2ee',
+      capabilities: {
+        codeCollabV3E2eeBrowse: 1,
+        codeCollabV3E2eeDiff: 1,
+        codeCollabDiffBlobs: 1,
+      },
+      e2eeV3Context: {
+        hostInstance: hostA,
+        capabilityGeneration: 1,
+        capabilities: {
+          codeCollabV3E2eeBrowse: 1,
+          codeCollabV3E2eeDiff: 1,
+        },
+      },
+    };
+    const listing = await runtime.listDirectory(e2eeCtx, {
+      sessionId: 's1',
+      relativePath: '',
+      userId: 'u1',
+    });
+    assert.deepEqual(listing, {
+      entries: [
+        { name: 'app', type: 'directory' },
+        { name: 'index.ts', type: 'file' },
+      ],
+      truncated: false,
+      coverage: 'complete',
+    });
+    assert.equal(calls[0].params.hostInstance, hostA);
+    assert.equal(calls[1].params.hostInstance, hostB);
+
+    const diff = await runtime.fileDiff(e2eeCtx, {
+      sessionId: 's1',
+      path: 'index.ts',
+    });
+    assert.deepEqual(diff, {
+      status: 'ok',
+      base: 'current',
+      path: 'index.ts',
+      old: { kind: 'text', text: 'old-v3\n' },
+      new: { kind: 'text', text: 'new-v3\n' },
+      add: undefined,
+      del: undefined,
+      coverage: 'complete',
+    });
+
+    // When transport does NOT support v3 methods, fall back to codeCollabDiffBlobs without calling v3.
+    const callsBefore = calls.length;
+    const manifestOnly = await runtime.workspaceChanges(
+      { ...e2eeCtx, supportsE2eeV3Method: () => false },
+      { sessionId: 's1' },
+    );
+    assert.equal(manifestOnly.status, 'ok');
+    assert.equal(calls[callsBefore].method, 'code-collab/open-diff-manifest');
+  } finally {
+    runtime.registerE2eeRpcHandler(undefined);
+  }
+});
+
+test('machineE2eeCodeCollabV3Context intersects exact v1 read-only caps and strips save', () => {
+  const host = '0123456789abcdef0123456789abcdef';
+  const flock = {
+    get: (key) => {
+      if (key[2] === 'protocolCapabilities') {
+        return {
+          codeCollabV3E2eeBrowse: 1,
+          codeCollabV3E2eeDiff: 1,
+          codeCollabV3E2eeSave: 1,
+        };
+      }
+      if (key[2] === 'codeCollabV3E2eeContext') {
+        return {
+          hostInstance: host,
+          capabilityGeneration: 3,
+          capabilities: {
+            codeCollabV3E2eeBrowse: 1,
+            codeCollabV3E2eeDiff: 1,
+            codeCollabV3E2eeSave: 1,
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  const e2eeResult = runtime.machineE2eeCodeCollabV3Context(
+    { workspaceMode: 'e2ee', metaReplica: { flock } },
+    'm1',
+  );
+  assert.deepEqual(e2eeResult, {
+    hostInstance: host,
+    capabilityGeneration: 3,
+    capabilities: {
+      codeCollabV3E2eeBrowse: 1,
+      codeCollabV3E2eeDiffList: 1,
+      codeCollabV3E2eeDiff: 1,
+    },
+  });
+  // Plaintext workspace never gets an E2EE v3 context.
+  assert.equal(
+    runtime.machineE2eeCodeCollabV3Context(
+      { workspaceMode: 'plaintext', metaReplica: { flock } },
+      'm1',
+    ),
+    undefined,
+  );
+});
+
+test('E2EE v3 enforces encodedLength, nextOffset, nextIndex, and rejects cross-hostInstance list cursor replay', async () => {
+  runtime.clearDiffCursors();
+  const hostA = 'a'.repeat(32);
+  const hostB = 'b'.repeat(32);
+  const bytes = Buffer.from('hello-v3\n');
+  let mode = 'bad-encoded-length';
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee',
+    supportsMethod: () => true,
+    send: async ({ method }) => {
+      if (method === 'code-collab/v3-query') {
+        return {
+          result: {
+            status: 'ok',
+            revision: 'r1',
+            entries: [],
+            nextCursor: 'srv-page-2',
+            coverage: 'partial',
+            consistency: 'live',
+          },
+        };
+      }
+      if (method === 'code-collab/v3-diff') {
+        return {
+          result: {
+            status: 'ok',
+            comparisonId: 'cmp1',
+            details: [
+              {
+                path: 'a.ts',
+                status: 'ok',
+                base: {
+                  handle: 'h1',
+                  version: 'v1',
+                  rawBytes: bytes.byteLength,
+                  digest: sha256Digest(bytes),
+                  blockBytes: 65536,
+                },
+                head: null,
+              },
+            ],
+            nextCursor: null,
+          },
+        };
+      }
+      if (method === 'code-collab/v3-diff-read') {
+        if (mode === 'bad-encoded-length') {
+          return {
+            result: {
+              status: 'ok',
+              results: [
+                {
+                  index: 0,
+                  blocks: [
+                    {
+                      version: 'v1',
+                      offset: 0,
+                      rawLength: bytes.byteLength,
+                      totalBytes: bytes.byteLength,
+                      encoding: 'raw',
+                      encodedLength: bytes.byteLength + 1,
+                      blockDigest: sha256Digest(bytes),
+                      data: bytes.toString('base64'),
+                    },
+                  ],
+                  nextOffset: null,
+                },
+              ],
+              nextIndex: null,
+            },
+          };
+        }
+        return {
+          result: {
+            status: 'ok',
+            results: [
+              {
+                index: 0,
+                blocks: [
+                  {
+                    version: 'v1',
+                    offset: 0,
+                    rawLength: bytes.byteLength,
+                    totalBytes: bytes.byteLength,
+                    encoding: 'raw',
+                    encodedLength: bytes.byteLength,
+                    blockDigest: sha256Digest(bytes),
+                    data: bytes.toString('base64'),
+                  },
+                ],
+                nextOffset: null,
+              },
+            ],
+            nextIndex: 0, // invalid: all items finished so nextIndex must be null
+          },
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    reset: () => {},
+  });
+  try {
+    const baseCtx = {
+      ...ctx(),
+      workspaceId: 'w-e2ee',
+      workspaceMode: 'e2ee',
+      e2eeV3Context: {
+        hostInstance: hostA,
+        capabilityGeneration: 1,
+        capabilities: { codeCollabV3E2eeBrowse: 1, codeCollabV3E2eeDiff: 1 },
+      },
+    };
+    await assert.rejects(
+      runtime.fileDiff(baseCtx, { sessionId: 's1', path: 'a.ts' }),
+      (err) => err.code === 'invalid_rpc_response',
+    );
+    mode = 'bad-next-index';
+    await assert.rejects(
+      runtime.fileDiff(baseCtx, { sessionId: 's1', path: 'a.ts' }),
+      (err) => err.code === 'invalid_rpc_response',
+    );
+
+    // Empty page with nextCursor returns cursor; replaying it on a different hostInstance fails closed.
+    const emptyPage = await runtime.listDirectory(baseCtx, {
+      sessionId: 's1',
+      relativePath: '',
+      userId: 'u1',
+    });
+    assert.deepEqual(emptyPage.entries, []);
+    assert.ok(emptyPage.nextCursor);
+    await assert.rejects(
+      runtime.listDirectory(
+        {
+          ...baseCtx,
+          e2eeV3Context: {
+            hostInstance: hostB,
+            capabilityGeneration: 1,
+            capabilities: { codeCollabV3E2eeBrowse: 1 },
+          },
+        },
+        {
+          sessionId: 's1',
+          relativePath: '',
+          userId: 'u1',
+          cursor: emptyPage.nextCursor,
+        },
+      ),
+      (err) => err.code === 'invalid_cursor',
+    );
+  } finally {
+    runtime.registerE2eeRpcHandler(undefined);
+  }
+});
+
+test('v3 rejects non-sha256 descriptor.digest and wires readFile / readFileChunk over E2EE v3', async () => {
+  runtime.clearDiffCursors();
+  const hostA = 'a'.repeat(32);
+  const content = Buffer.from('hello v3 file read\n', 'utf8');
+  const digest = sha256Digest(content);
+  let badDigest = true;
+
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee',
+    supportsMethod: () => true,
+    send: async ({ method, params }) => {
+      if (method === 'code-collab/v3-diff') {
+        return {
+          result: {
+            status: 'ok',
+            comparisonId: 'cmp-bad',
+            details: [
+              {
+                path: 'a.ts',
+                status: 'ok',
+                base: {
+                  handle: 'h1',
+                  version: 'v1',
+                  rawBytes: content.byteLength,
+                  digest: badDigest ? 'git:' + '1'.repeat(40) : digest,
+                  blockBytes: 65536,
+                },
+                head: null,
+              },
+            ],
+            nextCursor: null,
+          },
+        };
+      }
+      if (method === 'code-collab/v3-query' && params.kind === 'file') {
+        return {
+          result: {
+            status: 'ok',
+            file: {
+              handle: 'fh-1',
+              version: 'fv-1',
+              rawBytes: content.byteLength,
+              kind: 'text',
+              digest,
+              blockBytes: 65536,
+            },
+          },
+        };
+      }
+      if (method === 'code-collab/v3-read') {
+        const slice = content.subarray(
+          params.offset,
+          params.offset + params.length,
+        );
+        return {
+          result: {
+            status: 'ok',
+            blocks: [
+              {
+                version: 'fv-1',
+                offset: params.offset,
+                rawLength: slice.byteLength,
+                totalBytes: content.byteLength,
+                encoding: 'raw',
+                encodedLength: slice.byteLength,
+                blockDigest: sha256Digest(slice),
+                data: slice.toString('base64'),
+              },
+            ],
+            nextOffset: null,
+          },
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    reset: () => {},
+  });
+
+  try {
+    const e2eeCtx = {
+      ...ctx(),
+      workspaceId: 'w-e2ee',
+      workspaceMode: 'e2ee',
+      e2eeV3Context: {
+        hostInstance: hostA,
+        capabilityGeneration: 1,
+        capabilities: {
+          codeCollabV3E2eeFiles: 1,
+          codeCollabV3E2eeDiff: 1,
+        },
+      },
+    };
+    await assert.rejects(
+      runtime.fileDiff(e2eeCtx, { sessionId: 's1', path: 'a.ts' }),
+      (err) => err.code === 'digest_mismatch',
+    );
+    badDigest = false;
+
+    const file = await runtime.readFile(e2eeCtx, {
+      sessionId: 's1',
+      path: 'note.txt',
+    });
+    assert.deepEqual(file, {
+      status: 'ok',
+      path: 'note.txt',
+      kind: 'text',
+      text: 'hello v3 file read\n',
+      bytes: content.byteLength,
+    });
+
+    const chunk = await runtime.readFileChunk(e2eeCtx, {
+      sessionId: 's1',
+      path: 'note.txt',
+      offset: 0,
+    });
+    assert.equal(chunk.status, 'ok');
+    assert.equal(chunk.path, 'note.txt');
+    assert.ok(chunk.revision.startsWith('cc3.'));
+    assert.equal(chunk.sizeBytes, content.byteLength);
+    assert.equal(chunk.offset, 0);
+    assert.equal(chunk.data, content.toString('base64'));
+
+    // Follow-up chunk with matching scope succeeds; switching user/owner/host or dropping v3 returns stale without downgrading.
+    const eofChunk = await runtime.readFileChunk(e2eeCtx, {
+      sessionId: 's1',
+      path: 'note.txt',
+      offset: content.byteLength,
+      revision: chunk.revision,
+    });
+    assert.equal(eofChunk.status, 'ok');
+    assert.equal(eofChunk.data, '');
+
+    assert.deepEqual(
+      await runtime.readFileChunk(
+        { ...e2eeCtx, userId: 'other-user' },
+        {
+          sessionId: 's1',
+          path: 'note.txt',
+          offset: 0,
+          revision: chunk.revision,
+        },
+      ),
+      { status: 'error', path: 'note.txt', code: 'stale' },
+    );
+    assert.deepEqual(
+      await runtime.readFileChunk(
+        { ...e2eeCtx, ownerSessionId: 'other-owner' },
+        {
+          sessionId: 's1',
+          path: 'note.txt',
+          offset: 0,
+          revision: chunk.revision,
+        },
+      ),
+      { status: 'error', path: 'note.txt', code: 'stale' },
+    );
+    assert.deepEqual(
+      await runtime.readFileChunk(
+        {
+          ...e2eeCtx,
+          e2eeV3Context: undefined,
+          capabilities: { fileDownload: 1 },
+        },
+        {
+          sessionId: 's1',
+          path: 'note.txt',
+          offset: 0,
+          revision: chunk.revision,
+        },
+      ),
+      { status: 'error', path: 'note.txt', code: 'stale' },
+    );
+  } finally {
+    runtime.registerE2eeRpcHandler(undefined);
+  }
+});
+
+test('readFileV3E2ee caps preview at 64KiB with requireDigest:false, rejects short-reads as too_large, and blocks late-response cache resurrection', async () => {
+  runtime.clearDiffCursors();
+  const hostA = 'a'.repeat(32);
+  let mode = 'over-64k';
+  let releaseQuery;
+  const seenCalls = [];
+
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee',
+    supportsMethod: () => true,
+    send: async ({ method, params }) => {
+      seenCalls.push({ method, params });
+      if (method === 'code-collab/v3-query' && params.kind === 'file') {
+        assert.equal(params.requireDigest, false);
+        if (mode === 'over-64k') {
+          return {
+            result: {
+              status: 'ok',
+              file: {
+                handle: 'fh-big',
+                version: 'v-big',
+                rawBytes: 65537,
+                kind: 'text',
+                blockBytes: 65536,
+              },
+            },
+          };
+        }
+        if (mode === 'short-read') {
+          const part = Buffer.from('partial', 'utf8');
+          return {
+            result: {
+              status: 'ok',
+              file: {
+                handle: 'fh-short',
+                version: 'v-short',
+                rawBytes: 100,
+                kind: 'text',
+                blockBytes: 65536,
+              },
+              inlineBlocks: [
+                {
+                  version: 'v-short',
+                  offset: 0,
+                  rawLength: part.byteLength,
+                  totalBytes: 100,
+                  encoding: 'raw',
+                  encodedLength: part.byteLength,
+                  blockDigest: sha256Digest(part),
+                  data: part.toString('base64'),
+                },
+              ],
+              nextOffset: part.byteLength,
+            },
+          };
+        }
+        await new Promise((resolve) => {
+          releaseQuery = resolve;
+        });
+        return {
+          result: {
+            status: 'ok',
+            file: {
+              handle: 'fh-late',
+              version: 'v-late',
+              rawBytes: 5,
+              kind: 'text',
+              blockBytes: 65536,
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    reset: () => {},
+  });
+
+  try {
+    const e2eeCtx = {
+      ...ctx(),
+      workspaceId: 'w-e2ee',
+      workspaceMode: 'e2ee',
+      userId: 'u1',
+      e2eeV3Context: {
+        hostInstance: hostA,
+        capabilityGeneration: 1,
+        capabilities: { codeCollabV3E2eeFiles: 1 },
+      },
+    };
+    assert.deepEqual(
+      await runtime.readFile(e2eeCtx, { sessionId: 's1', path: 'big.txt' }),
+      { status: 'error', path: 'big.txt', code: 'too_large' },
+    );
+    assert.ok(seenCalls.every((c) => c.method === 'code-collab/v3-query'));
+
+    mode = 'short-read';
+    assert.deepEqual(
+      await runtime.readFile(e2eeCtx, { sessionId: 's1', path: 'short.txt' }),
+      { status: 'error', path: 'short.txt', code: 'too_large' },
+    );
+
+    // Clearing cache while v3-query is in flight must return stale and never resurrect cache.
+    mode = 'late-clear';
+    const pending = runtime.readFileChunk(e2eeCtx, {
+      sessionId: 's1',
+      path: 'late.txt',
+      offset: 0,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    runtime.clearDiffCursors();
+    releaseQuery();
+    assert.deepEqual(await pending, {
+      status: 'error',
+      path: 'late.txt',
+      code: 'stale',
+    });
+  } finally {
+    runtime.registerE2eeRpcHandler(undefined);
+  }
+});
+
+test('ordinary owner reads use signed v3 on the shared stream and accept only replies bound to that request', async () => {
+  runtime.resetSharedRpcReplies();
+  const root = Buffer.alloc(32, 7);
+  const authGeneration = '3e926d93-6ba8-4509-ae25-fcc25f3ce945';
+  const snapshot = {
+    hostInstance: 'a'.repeat(32),
+    capabilityGeneration: 2,
+    capabilities: {
+      codeCollabV3StreamsBrowse: 1,
+      codeCollabV3StreamsFiles: 1,
+      codeCollabV3StreamsDiff: 1,
+      codeCollabV3StreamsDiffList: 1,
+    },
+  };
+  let issued;
+  const state = {
+    workspace: 'w',
+    userId: 'owner',
+    workspaceMode: 'plaintext',
+    metaReplica: { flock: { get: () => undefined, scan: () => [] } },
+    machineReplicas: new Map(),
+    unhealthy: new Set(),
+    catalogs: new Map([
+      [
+        'meta',
+        { sessions: [{ id: 's1', machineId: 'm', projectId: 'm:local:p' }] },
+      ],
+    ]),
+  };
+  let access = 'unavailable';
+  const broker = async (op, { intent }) => {
+    if (access === 'denied-' + op) return { status: 403 };
+    if (op === 'rpcContext') {
+      if (access === 'unavailable') throw new Error('share_request_timeout');
+      if (access === 'malformed')
+        return JSON.stringify({ hostInstance: snapshot.hostInstance });
+      assert.deepEqual(intent, { workspaceId: 'w' });
+      return JSON.stringify({
+        machines: [{ machineId: 'm', context: snapshot }],
+      });
+    }
+    assert.equal(op, 'rpcIdentity');
+    assert.equal(intent.workspaceId, 'w');
+    issued = intent;
+    return JSON.stringify({
+      authGeneration,
+      grantToken: 'rpc-identity-v1.abc.' + 'x'.repeat(43),
+      callerDeviceId: intent.callerDeviceId,
+      replyRootKey: root.toString('base64url'),
+      expiresAt: Date.now() + 900000,
+    });
+  };
+  const handlers = new Map();
+  const app = {
+    state,
+    getGrant: ctx().getGrant,
+    broker,
+    channel: { handle: (name, fn) => handlers.set(name, fn) },
+  };
+  runtime.registerContent(app);
+  const list = () =>
+    handlers.get('listDir')({
+      workspaceId: 'w',
+      sessionId: 's1',
+      relativePath: '/',
+      userId: 'owner',
+    });
+  let previous;
+  let mode = 'normal';
+  machine(async (method, { params, v3Proof: p, ...other }, request) => {
+    assert.equal(method, 'code-collab/v3-query');
+    assert.deepEqual(other, {});
+    assert.equal(params.hostInstance, snapshot.hostInstance);
+    assert.equal(params.capabilityGeneration, 2);
+    assert.equal(params.kind, 'dir');
+    assert.equal(p.kind, 'session-read-pop-v1');
+    assert.equal(p.requestId, request.id);
+    assert.equal(p.callerDeviceId, issued.callerDeviceId);
+    assert.equal(p.replyTo, request.replyTo);
+    assert.equal(p.expiresAt, request.expiresAt);
+    assert.equal(
+      JSON.stringify(request).includes(root.toString('base64url')),
+      false,
+    );
+    const digest =
+      'sha256:' +
+      createHash('sha256')
+        .update(
+          'lody.code-collab-v3.intent.v1\0' +
+            JSON.stringify(params, Object.keys(params).sort()),
+        )
+        .digest('hex');
+    assert.equal(p.intentDigest, digest);
+    const input = [
+      'lody.code-collab-v3.pop.v1',
+      p.kind,
+      p.callerDeviceId,
+      'w',
+      'm',
+      's1',
+      's1',
+      authGeneration,
+      request.id,
+      method,
+      request.replyTo,
+      request.expiresAt,
+      digest,
+    ].join('\0');
+    assert.ok(
+      verify(
+        null,
+        Buffer.from(input),
+        {
+          key: { kty: 'OKP', crv: 'Ed25519', x: issued.popPublicKey },
+          format: 'jwk',
+        },
+        Buffer.from(p.popSignature, 'base64url'),
+      ),
+    );
+    const result = {
+      status: 'ok',
+      entries: [{ kind: 'file', name: 'README.md' }],
+      nextCursor: null,
+      coverage: 'complete',
+    };
+    if (mode === 'legacy') return { result };
+    if (mode === 'replay') return { encryptedResult: previous };
+    const iv = Buffer.alloc(12, 1);
+    const cipher = createCipheriv(
+      'aes-256-gcm',
+      createHmac('sha256', root).update('lody.rpc.machine.v1\0m').digest(),
+      iv,
+    );
+    cipher.setAAD(Buffer.from('lody.rpc.reply.v1\0' + p.popSignature));
+    const ciphertext = Buffer.concat([
+      cipher.update(JSON.stringify(result)),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    previous = {
+      ...request.params,
+      iv: iv.toString('base64url'),
+      ciphertext: ciphertext.toString('base64url'),
+    };
+    return { encryptedResult: previous };
+  });
+  const read = () =>
+    handlers.get('readFile')({ sessionId: 's1', path: 'README.md' });
+  await assert.rejects(read(), /rpc_identity_unavailable/);
+  access = 'malformed';
+  await assert.rejects(read(), /rpc_identity_unavailable/);
+  for (const op of ['rpcContext', 'rpcIdentity']) {
+    access = 'denied-' + op;
+    await assert.rejects(list(), {
+      code: 'permission_denied',
+      message: 'permission_denied',
+    });
+  }
+  access = 'owner';
+  assert.deepEqual((await list()).entries, [
+    { name: 'README.md', type: 'file' },
+  ]);
+  mode = 'replay';
+  await assert.rejects(list(), { name: 'OperationError' });
+  mode = 'legacy';
+  await assert.rejects(list(), { name: 'OperationError' });
+  const files = runtime.machineFor(app, 's1', '/');
+  await assert.rejects(
+    files.plainV3.authorize('code-collab/v3-save', 's1', {}),
+    /rpc_identity_unavailable/,
+  );
+  state.userId = 'other';
+  await assert.rejects(files.plainV3.context(), /rpc_identity_unavailable/);
+  runtime.resetSharedRpcReplies();
+});
+
+test('one verified owner directory serves concurrent machines for two minutes and cannot cross a login', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const state = { workspaceMode: 'plaintext', workspace: 'w', userId: 'first' };
+  let requests = 0;
+  const broker = async () => {
+    requests++;
+    return JSON.stringify({
+      machines: [
+        { machineId: 'old' },
+        {
+          machineId: 'new',
+          context: {
+            hostInstance: 'a'.repeat(32),
+            capabilityGeneration: requests,
+            capabilities: {
+              codeCollabV3StreamsBrowse: 1,
+              codeCollabV3StreamsFiles: 1,
+              codeCollabV3StreamsDiffList: 1,
+              codeCollabV3StreamsDiff: 1,
+            },
+          },
+        },
+      ],
+    });
+  };
+  const machine = (id) => runtime.plainCodeCollab(state, broker, id);
+  const old = machine('old'),
+    fresh = machine('new');
+  const [legacy, snapshot] = await Promise.all([
+    old.context(),
+    fresh.context(),
+  ]);
+  assert.equal(legacy, undefined);
+  assert.equal(snapshot.capabilityGeneration, 1);
+  await assert.rejects(machine('not-owned').context(), {
+    code: 'permission_denied',
+    message: 'permission_denied',
+  });
+  t.mock.timers.tick(119999);
+  assert.equal((await fresh.context()).capabilityGeneration, 1);
+  t.mock.timers.tick(1);
+  assert.equal((await fresh.context()).capabilityGeneration, 2);
+  runtime.resetPlainCodeCollab(state);
+  state.userId = 'second';
+  await assert.rejects(fresh.context(), /rpc_identity_unavailable/);
+  assert.equal((await machine('new').context()).capabilityGeneration, 3);
+});
+
+test('a v3 continuation can only advance once, and clearing scope discards an in-flight page', async () => {
+  runtime.clearDiffCursors();
+  const files = {
+    ...ctx(),
+    workspaceId: 'w-e2ee',
+    workspaceMode: 'e2ee',
+    userId: 'u1',
+    e2eeV3Context: {
+      hostInstance: 'a'.repeat(32),
+      capabilityGeneration: 1,
+      capabilities: { codeCollabV3E2eeBrowse: 1 },
+    },
+  };
+  const enter = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let pageReads = 0;
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee',
+    supportsMethod: () => true,
+    reset: () => {},
+    send: async ({ method }) => {
+      assert.equal(method, 'code-collab/v3-query');
+      pageReads += 1;
+      if (pageReads === 2) {
+        enter.resolve();
+        await release.promise;
+      }
+      return {
+        result: {
+          status: 'ok',
+          entries: [{ kind: 'file', name: 'visible.txt' }],
+          nextCursor: 'next',
+          coverage: 'partial',
+        },
+      };
+    },
+  });
+  const list = (cursor) =>
+    runtime.listDirectory(files, {
+      sessionId: 's1',
+      relativePath: '',
+      userId: 'u1',
+      cursor,
+    });
+  try {
+    const first = await list();
+    const late = list(first.nextCursor);
+    await enter.promise;
+    await assert.rejects(list(first.nextCursor), { code: 'invalid_cursor' });
+    runtime.clearDiffCursors();
+    release.resolve();
+    await assert.rejects(late, { code: 'stale' });
+    await assert.rejects(list(first.nextCursor), { code: 'invalid_cursor' });
+    assert.equal((await list()).entries[0].name, 'visible.txt');
+  } finally {
+    release.resolve();
+    runtime.registerE2eeRpcHandler(undefined);
+  }
 });

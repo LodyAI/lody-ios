@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/LodyAI/Lody",
-  "branch": "main",
-  "commit": "0108e8abd39d063f2d9319a8faee754ea518c310",
+  "branch": "arch/code-collab-v3",
+  "commit": "7f428f1517cfa1093865af7a4ec35f2d50ee2010",
   "license": "AGPL-3.0-only",
   "pqWasm": {
     "pqSignatureSha256": "cbfdbbad477a8762efafdada4e8e4431c90a6bbfb6cacab3544999b7684974e4",
@@ -106,7 +106,7 @@
     },
     {
       "path": "packages/cloud-api/src/index.ts",
-      "sha256": "437677519b2cb43bc7b852e29905f1fa924bd0926d3415e528ff12638191f9c2"
+      "sha256": "5273fe7d7ae69f2bbdb354e7d64ffa277694812f68bf856daf63f5813e26c4f5"
     },
     {
       "path": "packages/cloud-api/src/machine-identity-restore.ts",
@@ -238,7 +238,7 @@
     },
     {
       "path": "packages/e2ee-client/src/remote-machine.ts",
-      "sha256": "7a98717b9cc8ec58984a21006ac2efc24039e9fe86d4ad31d2a4f39cb06e280b"
+      "sha256": "22e0ecc7e4bf74a8597e440a6608a608d047079c6dda7807da637ec55f41ce51"
     },
     {
       "path": "packages/e2ee-client/src/runtime-input.ts",
@@ -266,7 +266,7 @@
     },
     {
       "path": "packages/e2ee-core/src/adapters/browser-custody/custody.ts",
-      "sha256": "6facbc42a38e9988be4006775e4b03a2374a2f58dedb79a7ece48b13b0b774d6"
+      "sha256": "664d88f228fea5bcd65a31ebde1c3bffb708e90c76b137fb1b49228ad3df5e6d"
     },
     {
       "path": "packages/e2ee-core/src/adapters/browser-custody/index.ts",
@@ -298,7 +298,7 @@
     },
     {
       "path": "packages/e2ee-core/src/adapters/indexeddb/client-snapshots.ts",
-      "sha256": "991e27cd60ff3270fe59ed5ca3f37971369b980913fa94316521c3ec17bd6f4e"
+      "sha256": "ceb243471d420e1d354e79157176ca50083f56d39cd029743e13f1d75a6690aa"
     },
     {
       "path": "packages/e2ee-core/src/adapters/indexeddb/database.ts",
@@ -534,11 +534,11 @@
     },
     {
       "path": "packages/e2ee-core/src/internal/keys/installed-keys.ts",
-      "sha256": "9949f5900d9c32da4c639d0e9a62315d6d516d419aefcf4535e674a2815a0a49"
+      "sha256": "4bf528750362547b57e446650a42bb737fcbd092445cc6e45c5dcc590244892f"
     },
     {
       "path": "packages/e2ee-core/src/internal/keys/publisher.ts",
-      "sha256": "f491df0e9e162591cb069a93bae4c95abf1ca6f584f653120e66af0a6f86be9e"
+      "sha256": "c7c86af2330b0cfa4920462ce6c365ad2cbdbe7a56c266dcd340f9be9bfb0ae9"
     },
     {
       "path": "packages/e2ee-core/src/internal/keys/receiver.ts",
@@ -770,7 +770,7 @@
     },
     {
       "path": "packages/e2ee-core/src/services/errors.ts",
-      "sha256": "59170bbc7ca0dc6448042388417321dad2afe4321a48bc6cf5c1cccaaf05842a"
+      "sha256": "534cc592cc74dd971f52f33c4db787be6e69da7753e1972270a0aef4abc5b623"
     },
     {
       "path": "packages/e2ee-core/src/services/index.ts",
@@ -833,16 +833,28 @@
       "sha256": "3dcfe4a3cdfebf24ee15881362941e6e98fc265dbdb6034776c43b2ad3d8da16"
     },
     {
+      "path": "packages/loro-streams-rpc/src/agent-config-exchange.ts",
+      "sha256": "d7ef24ba6490f08cad60c79865534c1822cd4e83912148011c99596dd058e1ee"
+    },
+    {
+      "path": "packages/loro-streams-rpc/src/code-collab-v3-streams.ts",
+      "sha256": "2ef7ffadcc092648683df345c4de3cdd69c91186d21691eb536f20d9e471de90"
+    },
+    {
       "path": "packages/loro-streams-rpc/src/e2ee-client-bytes.ts",
       "sha256": "57d667c62a327ad9c476e970b3f3b313914600595f47ad0c496383f2fb671776"
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-client.ts",
-      "sha256": "8ea3880c694077620bd0cf28ee9a7552cfed354527827ab5aeddcd75a6236074"
+      "sha256": "a21ed6a7ba393056080f24f3746abfe6415c20b66614053107e999ca187c576a"
+    },
+    {
+      "path": "packages/loro-streams-rpc/src/e2ee-code-collab-v3.ts",
+      "sha256": "e954e5a447fe5118c942b2949b80dc1c9584205fcde6ef02ffacc18c9fb766b5"
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-feature-client.ts",
-      "sha256": "0881ff6e64bc77039860afea2f964555812d73dc6f4c37b90399430390359ff7"
+      "sha256": "c5a35ebf2dfe0240df3bc46a3195d974b7d91655abd0edea5ac016d2d007d7ee"
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-feature-parts.ts",
@@ -850,11 +862,11 @@
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-read-adapter.ts",
-      "sha256": "5142438ef88f5d3b57dfcec0882c643f70bfb9752e228a1f991da616eaa6373d"
+      "sha256": "fd10d1fdf4ce47474424b85a2d9ade69a39b4ab211168c71f42cbd177a5196a1"
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-resource.ts",
-      "sha256": "623ce41b6d457742ad2c1f62cbea78684f709a2c713f5cd87737cae07986db36"
+      "sha256": "aa8866d6a7b395cf4e4558cf1bcfef25516b94b0f419318c5fc0576b710b631e"
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-store.ts",
@@ -862,11 +874,15 @@
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-streams.ts",
-      "sha256": "85920cc6e1dead2e2c6c201a65d8c0b78e5dbe1c086b8022ed5b002329cff34f"
+      "sha256": "7b2b70273e893f976381d02b0bf3b880bda8651e1a3803fbbcd49e2c40a86966"
     },
     {
       "path": "packages/loro-streams-rpc/src/e2ee-wire.ts",
       "sha256": "c0c1dde1e4a5fa054edda92cbeb3f450ba2266b46a8b05af782bc6329a1d7473"
+    },
+    {
+      "path": "packages/loro-streams-rpc/src/live-mode-policy.ts",
+      "sha256": "df47dd2f61c57e62df8a111f4744e2b06197d8475b0ab9695e2b4d45da19ba5e"
     },
     {
       "path": "packages/loro-streams-rpc/src/rpc-secret.ts",
@@ -874,7 +890,7 @@
     },
     {
       "path": "packages/loro-streams-rpc/src/rpc.ts",
-      "sha256": "a8f84ee7a624efbc78b29178d81129a8cd2363444d758252d67c45afed332a95"
+      "sha256": "2d2b695ea2730469c6ad4e49e5beeb07abd86a4b40c1bbdc71dce3a92a747443"
     },
     {
       "path": "packages/platform/src/capabilities.ts",
@@ -886,7 +902,7 @@
     },
     {
       "path": "packages/platform/src/cloud-port.ts",
-      "sha256": "70318c4d7ac015902b02e67b05d91d3979ec5cc481d3a26eb2048fab6136625f"
+      "sha256": "b05bb8e8771f9532687b31d3a004637d78a7f8f1557498d2457a0f18cef383b2"
     },
     {
       "path": "packages/platform/src/e2ee-account-pairing.ts",
@@ -902,7 +918,7 @@
     },
     {
       "path": "packages/platform/src/e2ee-workspaces.ts",
-      "sha256": "3aac4cab8db97147a4e0f2cb35acfbf6dcf69d8e9df4c812a8b265d59d43425e"
+      "sha256": "dc96459cb1988a446c2e44421d32eb1b1f0b3a7683d918a47ee7983272e992f0"
     },
     {
       "path": "packages/platform/src/host-keys.ts",
@@ -954,7 +970,7 @@
     },
     {
       "path": "packages/shared/src/acp-run-config.ts",
-      "sha256": "026ed4dbad7a21aa0e93162db3bde2429d48d1afc3a595ee55eeb68fe4dd694e"
+      "sha256": "5dcf64c7aa800a6f4888b5c264a3558bd81a1bf0dee1966dae3c704a84b50030"
     },
     {
       "path": "packages/shared/src/acp-startup-budget.ts",
@@ -998,7 +1014,7 @@
     },
     {
       "path": "packages/shared/src/acp/registry-generated.ts",
-      "sha256": "c2c269943a925b4a67ad991747c1aa36f928d7059ae8a51613952fb7ed624336"
+      "sha256": "aabe6622876c33bbb37b38092ec20831bac8aed1e719422b051ee12c487c6d77"
     },
     {
       "path": "packages/shared/src/acp/schema.ts",
@@ -1006,7 +1022,7 @@
     },
     {
       "path": "packages/shared/src/acp/skills.ts",
-      "sha256": "8229618c1b6c95ab54979e8fa5cbea22646c0f1a1f21bae87635bd0f762c9c76"
+      "sha256": "547ff4d42eb79086163dc1cbcab1f17f28d0c65ddcfdf4aeb548f4188ee95978"
     },
     {
       "path": "packages/shared/src/acp/tool-call-history.ts",
@@ -1026,7 +1042,7 @@
     },
     {
       "path": "packages/shared/src/agent-config-control.ts",
-      "sha256": "35ff98c2b52edc14b045af6768b299189ea38867d486087ef8e99c93712e9204"
+      "sha256": "41132db6b391e1731cbc638e345241935dcc43600fbfc6a7c3306ca102764835"
     },
     {
       "path": "packages/shared/src/agent-role-proposal.ts",
@@ -1042,7 +1058,7 @@
     },
     {
       "path": "packages/shared/src/ai.ts",
-      "sha256": "4e3ab41a3bf0e065630351fa9ed7e938d2269f1f0c9151c26cf0e2617ba1df59"
+      "sha256": "2692e58813214ce85bb2ce057b7fadd679c7eb97a64089b781c8684d7a64dd74"
     },
     {
       "path": "packages/shared/src/analytics/index.ts",
@@ -1103,6 +1119,10 @@
     {
       "path": "packages/shared/src/code-collab-rooms.ts",
       "sha256": "03ed385d707d7810f0138fc065449905877a7144e33d635afa4b1f30bb8bbac9"
+    },
+    {
+      "path": "packages/shared/src/code-collab-v3.ts",
+      "sha256": "5483652794155cc2fca2c9315725824be806c03cd9590b3884d578aea2929393"
     },
     {
       "path": "packages/shared/src/code-collab.ts",
@@ -1174,7 +1194,7 @@
     },
     {
       "path": "packages/shared/src/e2ee-rpc.ts",
-      "sha256": "70d914bc4c9660b5cdd2d57b7b3eb6cac7f6a5bb278bd224a57bc3b8f776f018"
+      "sha256": "6421e9ac68ae0b79389ec76c7f8a6625c38b2f0c0d81c167fab7bb001a319fb1"
     },
     {
       "path": "packages/shared/src/electron-ipc-channels.ts",
@@ -1182,7 +1202,7 @@
     },
     {
       "path": "packages/shared/src/electron-ipc.ts",
-      "sha256": "44d07070ed593b6f4d694d2a1c5d4807e638928a79c870cd01537c87ce241601"
+      "sha256": "5a983423e71bc6a9bf2da4ec7f1a6dcdb5e2b973acad815adde00cceb9418d08"
     },
     {
       "path": "packages/shared/src/encrypted-attachment.ts",
@@ -1194,7 +1214,7 @@
     },
     {
       "path": "packages/shared/src/file-preview.ts",
-      "sha256": "ece4af96ecea334bdeebc9cb1ad9362d38ceced4c62ba8c4bf81a85cabfe7383"
+      "sha256": "02c55cf3a3375a0b9237e696f4ab6a1d4070e55e4ee63757a1291d12248622f0"
     },
     {
       "path": "packages/shared/src/filtered-diff-files.ts",
@@ -1270,7 +1290,7 @@
     },
     {
       "path": "packages/shared/src/index.ts",
-      "sha256": "8d5eec654ee7c06b1538b39857edd84d4de2087cd12e5559e2995b1a7b23e4ce"
+      "sha256": "25b1d77e2e0878d690e977a80cac47a08e413288be7e4c36224f6863c7fbe612"
     },
     {
       "path": "packages/shared/src/ios-simulator.ts",
@@ -1306,7 +1326,7 @@
     },
     {
       "path": "packages/shared/src/local-machine-rpc.ts",
-      "sha256": "5e7e822619e446b5114af68e78c4697a571c88c0063b2ab032c6a6dc4b402627"
+      "sha256": "96e98cb26628bf30b8f69b7e859fb42ba88695bba266fc39f8aea6840f571dc6"
     },
     {
       "path": "packages/shared/src/loro-server-auth.ts",
@@ -1338,7 +1358,7 @@
     },
     {
       "path": "packages/shared/src/machine-flock.ts",
-      "sha256": "47b6b7a9fea9fa0ad7091f61ecddec865dd17be56f527a56e6a7a0337d38c71f"
+      "sha256": "a3c46c353139690c28bee8a2c5ffdf79cde20ad3ae6108d5d90055f84c27fbf0"
     },
     {
       "path": "packages/shared/src/machine-monitor.ts",
@@ -1350,7 +1370,7 @@
     },
     {
       "path": "packages/shared/src/machine-protocol-capabilities.ts",
-      "sha256": "9e2d842a2d417014889df68a48988c6604f5cdcf42c562de80f0a75b237f09fb"
+      "sha256": "dd79269c070b4d4ab15e8ec83cde29ce31ba3be3d2240f5464d0bd294bf8b19a"
     },
     {
       "path": "packages/shared/src/magpie-import.ts",
@@ -1374,7 +1394,7 @@
     },
     {
       "path": "packages/shared/src/message-author.ts",
-      "sha256": "a076ab070bfcf719e1d38f135935ae666673944acbfa9e4d623ea52e2240c264"
+      "sha256": "81f044631188c9a0e4d2902edbd06f32c8c6a30fd89de9ab64cc33d6729408d1"
     },
     {
       "path": "packages/shared/src/message-quote.ts",
@@ -1382,7 +1402,7 @@
     },
     {
       "path": "packages/shared/src/message-schemas.ts",
-      "sha256": "b158f61ffeda8a77f30383dc2234eae4d5d96a05eecfed60cfa28feb3de6d309"
+      "sha256": "1befdb96215567482da1cfa6fb778f41b91fb642086d2575d4984faf02911b14"
     },
     {
       "path": "packages/shared/src/message-text-spans.ts",
@@ -1390,7 +1410,7 @@
     },
     {
       "path": "packages/shared/src/message.ts",
-      "sha256": "4b3272b2e8818c553c2bfcd1f1698eb5a65460fbdde48fe90e9be3887874813d"
+      "sha256": "bf85eb5d59188411fa2632e581209cb569b703cf6df12cf827cc359175cd84d2"
     },
     {
       "path": "packages/shared/src/native-workspace-meta-ipc.ts",
@@ -1554,7 +1574,7 @@
     },
     {
       "path": "packages/shared/src/schema.ts",
-      "sha256": "d6b7682a5849979f16a8841e44561d8b22a4d4876d4a3952e8bc9365ee2b176f"
+      "sha256": "71ffa67a68e4aaaaf8a7aafcf942f9bc0abdca3cb316efa034a6c69f3975b603"
     },
     {
       "path": "packages/shared/src/session-access.ts",
@@ -1594,7 +1614,7 @@
     },
     {
       "path": "packages/shared/src/session-data/history-actions.ts",
-      "sha256": "866de8ab20a6ce79ff20ee6188714dc5897b13358325ebc6a9096b1ed1698d3a"
+      "sha256": "0629a33c7cda4208f2f471e4ce73f14f72ccd9cc46c414b87f6e7fb4f9a46d70"
     },
     {
       "path": "packages/shared/src/session-data/history-import.ts",
@@ -1606,7 +1626,7 @@
     },
     {
       "path": "packages/shared/src/session-data/history-selection.ts",
-      "sha256": "027c18cc35a3f64f7b2b7ec6bf4d38c821422d3e230730c7ff870ffa23977def"
+      "sha256": "9a7f5bb9587486e77b05bcde2d44473bdcd63aec6b710e2bd93bd4aa67efa890"
     },
     {
       "path": "packages/shared/src/session-data/operation-progress.ts",
@@ -1670,7 +1690,7 @@
     },
     {
       "path": "packages/shared/src/session-link.ts",
-      "sha256": "1da0e20330239682e5ea7bb29c7accb477e06aa01ff9e667a17ee6aca4f8450a"
+      "sha256": "cdb38ebca35ea5fa5746d586b2ee5398944bc4149ed61411001eebb9f1456ca0"
     },
     {
       "path": "packages/shared/src/session-mirror.ts",
@@ -1714,19 +1734,19 @@
     },
     {
       "path": "packages/shared/src/status-view/layout.ts",
-      "sha256": "eb03d949ea71dada1872a5f69fd5ab4f821e21796bd28f088ab2fa7249e7baa6"
+      "sha256": "b6ecd560f6718b5f6ca3990f1ad88d54d2c2d8bb414c284c8e28045600def3d5"
     },
     {
       "path": "packages/shared/src/status-view/meta.ts",
-      "sha256": "3d0296c7f53c41c29564e6e0020b7cbe5c7054cc4dac4d9a628dfc41ed2dd683"
+      "sha256": "f6a68c17babdc83ea3e8a5eab32e440e77cb61ecb81feb0a0d7d029702f3742e"
     },
     {
       "path": "packages/shared/src/status-view/opened-by-tree.ts",
-      "sha256": "517eb4a61c7865a23605bd64731d8923fd428f9d98f60da4a4f96405853f4efb"
+      "sha256": "4cd82aee8fe53d232a734dadc3e16b430caf84783e9696656f3dfb65ec40b2f0"
     },
     {
       "path": "packages/shared/src/status-view/tiers.ts",
-      "sha256": "a53b6977aca20883d0f531c9dd60b13667005b2362f1f2f1dc719c512438817b"
+      "sha256": "ef467f16b6473f928cd284f747396e8728fb7ef44a2dee234d71cdf63bb73c90"
     },
     {
       "path": "packages/shared/src/streams-crdt-factory.ts",
