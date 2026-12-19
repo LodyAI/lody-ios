@@ -328,22 +328,36 @@ final class RustEngineRedGreenTests: XCTestCase {
   // MARK: - Bug 4b: Key Export Race & Stuck State
 
   private final class ExportProbeState: @unchecked Sendable {
-    let gate = DispatchSemaphore(value: 0)
-    let lock = NSLock()
-    var attempts = 0
-    var allowBlock = false
+    private let condition = NSCondition()
+    private var attempts = 0
+    private var handledUnlocks = 0
 
-    func makeHandler() -> @Sendable () throws -> [(epoch: UInt32, key: Data)] {
-      return { [self] in
-        let attempt = self.lock.withLock {
-          self.attempts += 1
-          return self.attempts
-        }
-        if self.lock.withLock({ self.allowBlock }) {
-          self.gate.wait()
-        }
-        return [(UInt32(attempt), Data(repeating: 42, count: 32))]
+    var attemptCount: Int { condition.withLock { attempts } }
+
+    func didHandleUnlock() {
+      condition.withLock {
+        handledUnlocks += 1
+        condition.signal()
       }
+    }
+
+    func export() -> [(epoch: UInt32, key: Data)] {
+      condition.lock()
+      defer { condition.unlock() }
+      attempts += 1
+      let attempt = attempts
+      // Only the blocking FFI worker waits. The backend forwards each unlock
+      // after deciding whether it should start another export.
+      if attempt == 3 {
+        let deadline = Date().addingTimeInterval(3)
+        while handledUnlocks < 2 {
+          if !condition.wait(until: deadline) {
+            XCTFail("The duplicate unlock was not processed during the third export")
+            break
+          }
+        }
+      }
+      return [(UInt32(attempt), Data(repeating: 42, count: 32))]
     }
   }
 
@@ -355,14 +369,19 @@ final class RustEngineRedGreenTests: XCTestCase {
 
     let client = RuntimeClientProbe()
     let exportState = ExportProbeState()
-    client.exportNotificationKeysHandler = exportState.makeHandler()
+    client.exportNotificationKeysHandler = exportState.export
 
     var exportedEpochs: [UInt32] = []
     let backend = RustRuntimeBackend(
       rustRepoURL: dir.appendingPathComponent("rust-repo"),
       modePins: pins,
       clientFactory: { _ in client },
-      replaceKeys: { _, _, keys in exportedEpochs += keys.map(\.epoch) }
+      replaceKeys: { _, _, keys in exportedEpochs += keys.map(\.epoch) },
+      onRuntimeEvent: { event in
+        if case .e2eeStateChanged(let state) = event, state.state == .unlocked, state.epoch == 3 {
+          exportState.didHandleUnlock()
+        }
+      }
     )
     defer { backend.stop(owner: nil) }
 
@@ -383,20 +402,15 @@ final class RustEngineRedGreenTests: XCTestCase {
     try await waitUntil { exportedEpochs == [1, 2] }
 
     // Identical in-flight export must not cancel itself.
-    exportState.lock.withLock { exportState.allowBlock = true }
     listener.onClientEvent(event: .init(
       seq: 4, timestampMs: 0, kind: .e2ee(state: .init(workspaceId: "ws-exp", state: .unlocked, genesisHash: hash, epoch: 3))
     ))
-    try await waitUntil { exportState.lock.withLock { exportState.attempts == 3 } }
+    try await waitUntil { exportState.attemptCount == 3 }
     listener.onClientEvent(event: .init(
       seq: 5, timestampMs: 0, kind: .e2ee(state: .init(workspaceId: "ws-exp", state: .unlocked, genesisHash: hash, epoch: 3))
     ))
-    try await Task.sleep(for: .milliseconds(30))
-    XCTAssertEqual(exportState.lock.withLock { exportState.attempts }, 3)
-
-    exportState.lock.withLock { exportState.allowBlock = false }
-    exportState.gate.signal()
     try await waitUntil { exportedEpochs == [1, 2, 3] }
+    XCTAssertEqual(exportState.attemptCount, 3)
   }
 
   // MARK: - Bug 5: Background Cold-Start 0xdead10cc
