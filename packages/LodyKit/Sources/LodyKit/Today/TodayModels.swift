@@ -187,6 +187,20 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
   }
 }
 
+/// Backspace at the start of a node: a to-do (open or done) first turns back into
+/// plain text; only a plain node (or one whose row is not loaded) merges into the
+/// previous visible node.
+func todayBackspaceAtStartCommand(
+  nodeId: String,
+  row: TodayNodeRow?,
+  within: String? = nil
+) -> RuntimeContract.TodayCommand {
+  if row?.effectiveTodo != nil {
+    return .setTodo(.init(ids: [nodeId], state: RuntimeContract.TodayCommandSetTodoState.none))
+  }
+  return .mergeWithPrevious(.init(nodeId: nodeId, within: within))
+}
+
 enum TodayFocusTarget: Equatable, Sendable {
   case caret(nodeId: String, offset: Int?, toEnd: Bool)
   case blockSelect([String])
