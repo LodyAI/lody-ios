@@ -74,6 +74,122 @@ enum InboxSections {
     }
   }
 
+  struct MarkAllReadPlan: Equatable, Sendable {
+    struct Receipt: Equatable, Sendable {
+      var sessionId: String
+      var lastReadAt: Double
+    }
+
+    var conversationCount = 0
+    var receipts: [Receipt] = []
+
+    var isEmpty: Bool { receipts.isEmpty }
+  }
+
+  /// Plans the ordered read receipts for "Mark all as read" in the current non-archived Chats scope.
+  /// Mirrors desktop `planSidebarMarkAllRead`: covers every scoped non-archived conversation (including
+  /// collapsed groups, folded openers and rows beyond `settledLimit`), respects local viewed watermarks,
+  /// includes woken snoozes from `layout`, and orders unread open internal Tabs before their parent
+  /// conversation so child unread dots clear cleanly without racing parent rollup.
+  static func markAllReadPlan(
+    _ catalog: SessionCatalog,
+    owner: String? = nil,
+    layout: StatusViewLayout? = nil,
+    filter: HomeChatFilter = HomeChatFilter()
+  ) -> MarkAllReadPlan {
+    let indexed = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let effectiveLayout = layout.map { filter.filtered($0, sessions: indexed) }
+
+    var scopedIds: [String] = []
+    var seenScoped: Set<String> = []
+    func appendScoped(_ id: String) {
+      guard seenScoped.insert(id).inserted else { return }
+      scopedIds.append(id)
+    }
+
+    if let effectiveLayout {
+      for pinned in effectiveLayout.pinned {
+        for row in pinned.rows {
+          for member in row.family { appendScoped(member.id) }
+        }
+      }
+      for tier in [effectiveLayout.focus, effectiveLayout.later, effectiveLayout.settled] {
+        for row in tier {
+          for member in row.family { appendScoped(member.id) }
+        }
+      }
+    } else {
+      var visible = catalog.sessions.filter { !$0.archived && !$0.pending }
+      if !filter.isEmpty {
+        visible = visible.filter { filter.matches($0) }
+      }
+      var families = SessionRows.tree(visible, indexed: indexed, parents: catalog.statusView?.parents)
+      if let owner, filter.ownerIds.isEmpty {
+        families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }
+      }
+      for family in families {
+        appendScoped(family.session.id)
+        for child in family.children { appendScoped(child.id) }
+      }
+    }
+
+    var tabsByOwner: [String: [SessionItem]] = [:]
+    for tab in catalog.sessions where SessionRows.isTab(tab) && !tab.archived && !tab.isTabClosed && !tab.pending && tab.childSessionPlacement != "side-panel" {
+      let rootId = DirectoryTabs.root(tab, indexed: indexed)
+      guard let root = indexed[rootId], !SessionRows.isTab(root), !root.archived, root.machineId == tab.machineId else { continue }
+      tabsByOwner[rootId, default: []].append(tab)
+    }
+
+    var receipts: [MarkAllReadPlan.Receipt] = []
+    var receiptIndex: [String: Int] = [:]
+    var conversationCount = 0
+
+    func addReceipt(sessionId: String, at timestamp: Double) {
+      guard timestamp.isFinite else { return }
+      if let index = receiptIndex[sessionId] {
+        receipts[index].lastReadAt = max(receipts[index].lastReadAt, timestamp)
+      } else {
+        receiptIndex[sessionId] = receipts.count
+        receipts.append(.init(sessionId: sessionId, lastReadAt: timestamp))
+      }
+    }
+
+    for id in scopedIds {
+      guard let session = indexed[id], !session.archived, !SessionRows.isTab(session), !session.pending else { continue }
+      var conversationUnread = false
+
+      if let tabs = tabsByOwner[id] {
+        for tab in tabs where SessionRows.needsEmphasis(tab) {
+          guard let tabAt = tab.unreadAt, tabAt.isFinite else { continue }
+          addReceipt(sessionId: tab.id, at: tabAt)
+          conversationUnread = true
+        }
+      }
+
+      var ownWatermark: Double?
+      if SessionRows.needsEmphasis(session), let messageAt = session.unreadAt, messageAt.isFinite {
+        ownWatermark = messageAt
+      }
+      if let row = effectiveLayout?.index[id], row.unread, row.activityAt.isFinite {
+        let notReadRemotely = row.activityAt > (session.lastReadAt ?? -.infinity)
+        let notViewedLocally = session.lastViewedMessageAt.map { $0 < row.activityAt } ?? true
+        if notReadRemotely && notViewedLocally {
+          ownWatermark = max(ownWatermark ?? -.infinity, row.activityAt)
+        }
+      }
+      if let ownWatermark {
+        addReceipt(sessionId: session.id, at: ownWatermark)
+        conversationUnread = true
+      }
+
+      if conversationUnread {
+        conversationCount += 1
+      }
+    }
+
+    return MarkAllReadPlan(conversationCount: conversationCount, receipts: receipts)
+  }
+
   /// Home in the view menu's grouping; archived chats are hidden. With the runtime's Status view
   /// `layout`, the Pinned area (every grouping) and the Status grouping's Focus / Later / Settled
   /// tiers list exactly its sections and rows in its order; only time and project buckets are

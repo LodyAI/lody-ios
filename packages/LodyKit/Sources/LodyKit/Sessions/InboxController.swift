@@ -21,6 +21,9 @@ final class InboxController: UIViewController {
   private var settledExpanded = false
   /// The layout the list shows (holds applied); drag, drop and accessibility moves resolve against it.
   private var shownLayout: StatusViewLayout?
+  /// Current non-archived unread conversations to mark read from the view menu.
+  private var markAllReadPlan = InboxSections.MarkAllReadPlan()
+  private var markingAllRead = false
   var onRender: (@MainActor () -> Void)?
   /// Re-renders Later countdowns each minute while any are listed.
   private var countdownTimer: Timer?
@@ -377,10 +380,14 @@ final class InboxController: UIViewController {
     let showsProjects = !showE2eeGate && !state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project
     list.chats.projectScope = showsProjects ? state.key : nil
     if showE2eeGate {
+      markAllReadPlan = .init()
+      chrome.canMarkAllRead = false
       list.setSections([])
       return
     }
     guard !state.userId.isEmpty else {
+      markAllReadPlan = .init()
+      chrome.canMarkAllRead = false
       list.chats.previewControllerProvider = nil
       list.chats.owners = [:]
       list.setSections([])
@@ -426,9 +433,23 @@ final class InboxController: UIViewController {
     list.chats.owners = owners
     list.chats.pinsGroupLabels = term.isEmpty
     let indexedSessions = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    shownLayout = term.isEmpty && !archived ? layout.map { activeFilter.filtered($0, sessions: indexedSessions) } : nil
+    let filteredLayout = archived ? nil : layout.map { activeFilter.filtered($0, sessions: indexedSessions) }
+    shownLayout = term.isEmpty ? filteredLayout : nil
     list.chats.status = shownLayout == nil ? nil : statusHooks
     scheduleCountdown(shownLayout)
+    let owner = effectiveScope == .mine ? state.userId : nil
+    if archived {
+      markAllReadPlan = .init()
+      chrome.canMarkAllRead = false
+    } else {
+      markAllReadPlan = InboxSections.markAllReadPlan(
+        catalog,
+        owner: owner,
+        layout: filteredLayout,
+        filter: activeFilter
+      )
+      chrome.canMarkAllRead = !markingAllRead && !markAllReadPlan.isEmpty
+    }
     guard term.isEmpty else {
       renderSearch(term, state: state, catalog: catalog, archived: archived)
       onRender?()
@@ -440,14 +461,13 @@ final class InboxController: UIViewController {
     if archived {
       setSections(InboxSections.archived(
         catalog,
-        owner: effectiveScope == .mine ? state.userId : nil,
+        owner: owner,
         filter: activeFilter
       ), for: state)
       onRender?()
       return
     }
     // Every size class groups by the view menu's choice (time / project / status).
-    let owner = effectiveScope == .mine ? state.userId : nil
     // Layout times are on the server clock, so its rows age and count down against it.
     setSections(InboxSections.home(
       catalog, grouping: HomeGrouping.stored, owner: owner, layout: layout, settledExpanded: settledExpanded,
@@ -530,6 +550,7 @@ final class InboxController: UIViewController {
       }
       HomeScope.store(scope)
     }
+    chrome.markAllRead = { [weak self] in self?.confirmMarkAllRead() }
     chrome.cancelSelection = { [weak self] in self?.list.chats.endSelection() }
     chrome.toggleAll = { [weak self] in self?.list.chats.toggleAll() }
     chrome.deleteSelection = { [weak self] in
@@ -779,6 +800,59 @@ final class InboxController: UIViewController {
     settledExpanded.toggle()
     render()
     return true
+  }
+
+  private func confirmMarkAllRead() {
+    let state = source.state
+    let plan = markAllReadPlan
+    guard !markingAllRead, !plan.isEmpty, !state.key.isEmpty else { return }
+    let title = String(localized: "home.markAllRead.title", bundle: .lody)
+    let message: String
+    if plan.conversationCount == 1 {
+      message = String(localized: "home.markAllRead.message.one", bundle: .lody)
+    } else {
+      message = String.localizedStringWithFormat(
+        String(localized: "home.markAllRead.message.other", bundle: .lody),
+        String(plan.conversationCount)
+      )
+    }
+    let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "home.markAllRead.confirm", bundle: .lody), style: .default) { [weak self] _ in
+      self?.performMarkAllRead(plan, in: state)
+    })
+    present(alert, animated: true)
+  }
+
+  func performMarkAllRead(_ plan: InboxSections.MarkAllReadPlan, in state: SessionListState) {
+    guard !markingAllRead, !plan.isEmpty, !state.key.isEmpty, source.state.key == state.key else { return }
+    markingAllRead = true
+    chrome.canMarkAllRead = false
+    Task { [weak self, source] in
+      var succeeded: [String: Double] = [:]
+      var failed = 0
+      for receipt in plan.receipts {
+        guard source.state.key == state.key else { break }
+        do {
+          try await source.write(state.workspaceId, receipt.sessionId, .read(receipt.lastReadAt, seenFailedUserMsgId: nil))
+          succeeded[receipt.sessionId] = max(succeeded[receipt.sessionId] ?? -.infinity, receipt.lastReadAt)
+        } catch {
+          failed += 1
+        }
+      }
+      if !succeeded.isEmpty {
+        SessionSource.markViewed(userId: state.userId, workspaceId: state.workspaceId, watermarks: succeeded)
+      }
+      guard let self else { return }
+      self.markingAllRead = false
+      self.render()
+      guard source.state.key == state.key else { return }
+      if failed == 0 {
+        LodyToastOverlay.shared.show(message: String(localized: "home.markAllRead.done", bundle: .lody), kind: .neutral)
+      } else {
+        LodyToastOverlay.shared.show(message: String(localized: "home.markAllRead.failed", bundle: .lody), kind: .error)
+      }
+    }
   }
 
   private func selectWorkspace(_ id: String) {

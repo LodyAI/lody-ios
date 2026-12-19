@@ -58,6 +58,8 @@ final class InboxChrome {
   /// Replaces the view menu on every size class for pages with their own choices (Schedules).
   var pageMenu: (() -> UIMenu)?
   var selectArchives: (() -> Void)?
+  var canMarkAllRead = false
+  var markAllRead: (() -> Void)?
   var cancelSelection: (() -> Void)?
   var toggleAll: (() -> Void)?
   var deleteSelection: (() -> Void)?
@@ -350,7 +352,7 @@ final class InboxChrome {
   /// opens (uncached) so the checkmarks always match the stored choice, and a tap closes the menu:
   /// keeping it open never redrew the checkmark (UIKit shows a copy of the actions), so the
   /// setting changed while the check stayed put.
-  private func viewMenu() -> UIMenu {
+  func viewMenu() -> UIMenu {
     let options: [(ChatRowDetails, String, String)] = [
       (.project, "home.view.project", "folder"),
       (.pullRequest, "home.view.pullRequest", "arrow.triangle.pull"),
@@ -440,7 +442,7 @@ final class InboxChrome {
         groupingMenu,
         filterMenu,
         UIMenu(title: String(localized: "home.view.details", bundle: .lody), options: .displayInline, children: toggles),
-        Self.archiveToggle(),
+        archiveAndReadMenu(),
         UIDeferredMenuElement.uncached { [weak self] completion in
           guard let select = self?.selectArchives else { completion([]); return }
           completion([UIAction(title: String(localized: "home.batch.select", bundle: .lody), image: UIImage(systemName: "checkmark.circle")) { _ in select() }])
@@ -522,16 +524,29 @@ final class InboxChrome {
     }
   }
 
-  /// The Archived switch: on, the list shows only archived chats on a darker, greyer page.
-  /// Uncached so its checkmark follows the current mode each time the menu opens.
-  private static func archiveToggle() -> UIMenuElement {
-    UIMenu(options: .displayInline, children: [UIDeferredMenuElement.uncached { completion in
-      let shown = HomeArchive.shown
-      completion([UIAction(
-        title: String(localized: "home.view.archived", bundle: .lody), image: UIImage(systemName: "archivebox"),
-        state: shown ? .on : .off
-      ) { _ in HomeArchive.set(!shown) }])
+  /// Mark all as read (directly above Archived; disabled when there are no unread conversations)
+  /// and the Archived switch. Uncached so both enabled state and checkmark stay fresh when opened.
+  private func archiveAndReadMenu() -> UIMenuElement {
+    UIMenu(options: .displayInline, children: [UIDeferredMenuElement.uncached { [weak self] completion in
+      completion(self?.archiveAndReadActions() ?? [])
     }])
+  }
+
+  func archiveAndReadActions() -> [UIAction] {
+    let canMark = canMarkAllRead && markAllRead != nil
+    let markAll = UIAction(
+      title: String(localized: "home.view.markAllRead", bundle: .lody),
+      image: UIImage(systemName: "envelope.open"),
+      attributes: canMark ? [] : .disabled
+    ) { [weak self] _ in
+      self?.markAllRead?()
+    }
+    let shown = HomeArchive.shown
+    let archived = UIAction(
+      title: String(localized: "home.view.archived", bundle: .lody), image: UIImage(systemName: "archivebox"),
+      state: shown ? .on : .off
+    ) { _ in HomeArchive.set(!shown) }
+    return [markAll, archived]
   }
 }
 

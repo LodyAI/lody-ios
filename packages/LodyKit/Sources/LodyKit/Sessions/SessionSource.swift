@@ -139,7 +139,14 @@ final class SessionSource {
 
   // The watermark is the message time, not the device clock, so later messages regain emphasis.
   static func markViewed(userId: String, workspaceId: String, sessionId: String, at lastMessageAt: Double?) {
-    guard let lastMessageAt, lastMessageAt.isFinite, !userId.isEmpty, !workspaceId.isEmpty,
+    guard let lastMessageAt, lastMessageAt.isFinite else { return }
+    markViewed(userId: userId, workspaceId: workspaceId, watermarks: [sessionId: lastMessageAt])
+  }
+
+  /// Persists multiple viewed watermarks in one SQLite write and notifies observers once.
+  static func markViewed(userId: String, workspaceId: String, watermarks: [String: Double]) {
+    let valid = watermarks.filter { !$0.key.isEmpty && $0.value.isFinite }
+    guard !valid.isEmpty, !userId.isEmpty, !workspaceId.isEmpty,
       let data = try? JSONSerialization.data(withJSONObject: [userId, workspaceId], options: .withoutEscapingSlashes)
     else { return }
     let key = "session-views:\(String(decoding: data, as: UTF8.self))"
@@ -147,8 +154,13 @@ final class SessionSource {
     LocalStore.queue.async {
       let raw = (try? LocalStore.shared.read(key)) ?? nil
       var views = raw.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
-      guard ((views[sessionId] as? NSNumber)?.doubleValue ?? -.infinity) < lastMessageAt else { return }
-      views[sessionId] = lastMessageAt
+      var changed = false
+      for (sessionId, lastMessageAt) in valid {
+        guard ((views[sessionId] as? NSNumber)?.doubleValue ?? -.infinity) < lastMessageAt else { continue }
+        views[sessionId] = lastMessageAt
+        changed = true
+      }
+      guard changed else { return }
       let saved: Bool
       if let json = try? JSONSerialization.data(withJSONObject: views) {
         saved = (try? LocalStore.shared.write(key, String(decoding: json, as: UTF8.self), generation: generation)) != nil
