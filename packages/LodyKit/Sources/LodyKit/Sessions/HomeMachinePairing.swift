@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 
 @MainActor
 struct MachinePairingService {
@@ -66,6 +67,7 @@ final class HomeMachinePairing {
   var changed: (() -> Void)?
   var ticked: (() -> Void)?
   private(set) var state: State = .closed { didSet { if state != oldValue { changed?() } } }
+  private(set) var approvalRetryError = false
   private let service: MachinePairingService?
   private var visible = false
   private var dismissed = false
@@ -152,12 +154,26 @@ final class HomeMachinePairing {
     }
   }
 
+  static func isRetryableApprovalError(_ error: Error) -> Bool {
+    if let failure = error as? RuntimeFailure {
+      return failure.retryable || RuntimeError.isConnectionFailure(failure.code)
+    }
+    if RuntimeError.isConnectionFailure(error) {
+      return true
+    }
+    if let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String {
+      return RuntimeError.isConnectionFailure(code)
+    }
+    return false
+  }
+
   // Only the explicit button action enters this path. Freeze the first claim on
   // screen until the user confirms that exact machine or cancels.
   func approve() {
     guard visible, let approve = service?.approve, let id = activeRequestId,
           case .approval(let claim, let deadline) = state, claim.id == id,
           let machineId = claim.machineId, deadline > Date() else { return }
+    approvalRetryError = false
     state = .approving(deadline)
     let attempt = generation
     Task { [weak self] in
@@ -173,8 +189,16 @@ final class HomeMachinePairing {
         self.finish(.connected)
       } catch {
         guard let self, self.generation == attempt else { return }
-        self.stopRequest()
-        self.state = .failed
+        if deadline <= Date() {
+          self.finish(.expired)
+        } else if Self.isRetryableApprovalError(error) {
+          self.approvalRetryError = true
+          self.state = .approval(claim, deadline)
+        } else {
+          self.approvalRetryError = false
+          self.stopRequest()
+          self.state = .failed
+        }
       }
     }
   }
@@ -275,6 +299,7 @@ final class HomeMachinePairing {
   }
 
   private func stopRequest() {
+    approvalRetryError = false
     generation += 1
     pauseObservation()
     expiry?.invalidate()

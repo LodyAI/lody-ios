@@ -325,7 +325,9 @@ async function verifyAndDecryptRecoveryBundle(
     const iv = base64ToBytes(cipher.ivBase64);
     const ciphertext = base64ToBytes(cipher.ciphertextBase64);
     const iterations = kdf.iterations ?? 210_000;
-    const passwordBytes = new TextEncoder().encode(password.trim());
+    const passwordBytes = new TextEncoder().encode(
+      password.normalize('NFC').trim(),
+    );
     try {
       const baseKey = await crypto.subtle.importKey(
         'raw',

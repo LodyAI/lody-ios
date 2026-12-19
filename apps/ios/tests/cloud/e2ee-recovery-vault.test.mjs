@@ -384,6 +384,7 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via Recovery Password (Ar
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Vault Password Interop WS',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
   const matA = sessionA.requireUnlocked(workspaceId);
@@ -533,6 +534,7 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recov
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Vault File Interop WS',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
   const matA = sessionA.requireUnlocked(workspaceId);

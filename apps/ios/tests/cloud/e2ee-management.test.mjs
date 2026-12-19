@@ -340,6 +340,7 @@ test('e2eeRecovery export, verify, wrong-password/tamper fail-closed, and full l
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Recovery Vault',
+    recoveryPassword: 'test-recovery-password',
   });
 
   // 1. Export encrypted recovery file.

@@ -33,6 +33,7 @@ struct E2EEApprovalService {
 final class E2EEApprovalViewModel: ObservableObject {
   @Published var requests: [RuntimeContract.E2eePendingJoinRequest] = []
   @Published var loading = true
+  @Published var loadFailed = false
   @Published var busy = false
   @Published var emailInput = ""
   @Published var selectedRole: RuntimeContract.E2eeInviteCreateParamsRole = .member
@@ -40,6 +41,7 @@ final class E2EEApprovalViewModel: ObservableObject {
   @Published var generatedIsEmail = false
   @Published var unverifiedPromptRequest: RuntimeContract.E2eePendingJoinRequest?
   @Published var safetyNumberInput = ""
+  @Published var safetyNumberError: String?
   @Published var statusBanner: String?
   @Published var errorMessage: String?
 
@@ -51,12 +53,18 @@ final class E2EEApprovalViewModel: ObservableObject {
     self.service = service
   }
 
+  static func normalizedSafetyNumber(_ raw: String) -> String {
+    raw.split(whereSeparator: \.isWhitespace).joined()
+  }
+
   func load() async {
     loading = true
+    loadFailed = false
     errorMessage = nil
     do {
       requests = try await service.listPending(workspaceId)
     } catch {
+      loadFailed = true
       errorMessage = String(localized: "e2ee.approval.loadFailed", bundle: .lody)
     }
     loading = false
@@ -85,38 +93,60 @@ final class E2EEApprovalViewModel: ObservableObject {
   func approveVerified(_ request: RuntimeContract.E2eePendingJoinRequest) async {
     // Defense-in-depth UI gate: never allow approving tampered requests.
     guard request.macStatus == .verified else { return }
-    await performDecision(request, approve: true, confirmedSafetyNumber: nil)
+    _ = await performDecision(request, approve: true, confirmedSafetyNumber: nil)
   }
 
   func beginUnverifiedApproval(_ request: RuntimeContract.E2eePendingJoinRequest) {
     guard request.macStatus == .unverified else { return }
     safetyNumberInput = ""
+    safetyNumberError = nil
     unverifiedPromptRequest = request
+  }
+
+  func dismissUnverifiedApproval() {
+    unverifiedPromptRequest = nil
+    safetyNumberInput = ""
+    safetyNumberError = nil
   }
 
   func confirmUnverifiedApproval() async {
     guard let request = unverifiedPromptRequest, request.macStatus == .unverified else { return }
     let trimmed = safetyNumberInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    unverifiedPromptRequest = nil
-    await performDecision(request, approve: true, confirmedSafetyNumber: trimmed)
+    guard !trimmed.isEmpty else {
+      safetyNumberError = String(localized: "e2ee.approval.safetyNumberMismatch", bundle: .lody)
+      return
+    }
+    guard Self.normalizedSafetyNumber(trimmed) == Self.normalizedSafetyNumber(request.safetyNumber) else {
+      safetyNumberError = String(localized: "e2ee.approval.safetyNumberMismatch", bundle: .lody)
+      return
+    }
+    safetyNumberError = nil
+    let succeeded = await performDecision(request, approve: true, confirmedSafetyNumber: trimmed)
+    if succeeded {
+      unverifiedPromptRequest = nil
+      safetyNumberInput = ""
+    } else {
+      safetyNumberError = errorMessage ?? String(localized: "e2ee.approval.decideFailed", bundle: .lody)
+    }
   }
 
   func reject(_ request: RuntimeContract.E2eePendingJoinRequest) async {
-    await performDecision(request, approve: false, confirmedSafetyNumber: nil)
+    _ = await performDecision(request, approve: false, confirmedSafetyNumber: nil)
   }
 
+  @discardableResult
   private func performDecision(
     _ request: RuntimeContract.E2eePendingJoinRequest,
     approve: Bool,
     confirmedSafetyNumber: String?
-  ) async {
-    guard !busy else { return }
+  ) async -> Bool {
+    guard !busy else { return false }
     if approve && request.macStatus == .tampered {
       errorMessage = String(localized: "e2ee.approval.tamperedBlocked", bundle: .lody)
-      return
+      return false
     }
     busy = true
+    defer { busy = false }
     errorMessage = nil
     do {
       _ = try await service.decide(
@@ -131,10 +161,11 @@ final class E2EEApprovalViewModel: ObservableObject {
       statusBanner = approve
         ? String(localized: "e2ee.approval.approvedToast", bundle: .lody)
         : String(localized: "e2ee.approval.rejectedToast", bundle: .lody)
+      return true
     } catch {
       errorMessage = String(localized: "e2ee.approval.decideFailed", bundle: .lody)
+      return false
     }
-    busy = false
   }
 }
 
@@ -166,10 +197,13 @@ private struct E2EEApprovalContentView: View {
       }
       .padding(16)
     }
+    .refreshable {
+      await model.load()
+    }
     .background(Color(uiColor: .lodyGround))
     .sheet(item: Binding(
       get: { model.unverifiedPromptRequest.map(UnverifiedPromptItem.init) },
-      set: { if $0 == nil { model.unverifiedPromptRequest = nil } }
+      set: { if $0 == nil { model.dismissUnverifiedApproval() } }
     )) { item in
       unverifiedConfirmationSheet(item.request)
     }
@@ -262,6 +296,22 @@ private struct E2EEApprovalContentView: View {
         ProgressView()
           .frame(maxWidth: .infinity, alignment: .center)
           .padding(.vertical, 24)
+      } else if model.loadFailed {
+        VStack(alignment: .leading, spacing: 10) {
+          Text(String(localized: "e2ee.approval.loadFailed", bundle: .lody))
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+          Button {
+            Task { await model.load() }
+          } label: {
+            Label(String(localized: "common.retry", bundle: .lody), systemImage: "arrow.clockwise")
+              .frame(minHeight: 44)
+          }
+          .buttonStyle(.bordered)
+          .disabled(model.busy)
+          .accessibilityIdentifier("e2ee.approval.retryLoad")
+        }
+        .padding(.vertical, 8)
       } else if model.requests.isEmpty {
         Text(String(localized: "e2ee.approval.empty", bundle: .lody))
           .font(.subheadline)
@@ -390,11 +440,6 @@ private struct E2EEApprovalContentView: View {
         Text(String(localized: "e2ee.approval.unverifiedConfirmBody", bundle: .lody))
           .font(.subheadline)
           .foregroundStyle(.secondary)
-        Text(request.safetyNumber)
-          .font(.system(.body, design: .monospaced))
-          .padding(12)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
         TextField(
           String(localized: "e2ee.approval.safetyNumberPlaceholder", bundle: .lody),
           text: $model.safetyNumberInput
@@ -405,6 +450,12 @@ private struct E2EEApprovalContentView: View {
         .padding(12)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityIdentifier("e2ee.approval.confirmSafetyInput")
+        if let error = model.safetyNumberError {
+          Text(error)
+            .font(.footnote)
+            .foregroundStyle(Color(uiColor: .systemRed))
+            .accessibilityIdentifier("e2ee.approval.safetyNumberError")
+        }
         Button {
           Task { await model.confirmUnverifiedApproval() }
         } label: {
@@ -413,6 +464,7 @@ private struct E2EEApprovalContentView: View {
             .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(LodyProminentButtonStyle())
+        .disabled(model.busy || model.safetyNumberInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .accessibilityIdentifier("e2ee.approval.confirmApprove")
         Spacer()
       }
@@ -422,7 +474,7 @@ private struct E2EEApprovalContentView: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(String(localized: "common.cancel", bundle: .lody)) {
-            model.unverifiedPromptRequest = nil
+            model.dismissUnverifiedApproval()
           }
         }
       }

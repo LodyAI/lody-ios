@@ -174,6 +174,7 @@ test('fetchContentStreamsToken preserves bucketId and attachmentToken; e2eeManag
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Bucket Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const token = await session.fetchContentStreamsToken(created.workspaceId);
   assert.equal(token.bucketId, 'lody-e2ee-content');
@@ -284,6 +285,7 @@ test('fetchContentStreamsToken rejects missing or plaintext lody bucketId with e
   });
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Bad Bucket Vault',
+    recoveryPassword: 'test-recovery-password',
   });
 
   await assert.rejects(

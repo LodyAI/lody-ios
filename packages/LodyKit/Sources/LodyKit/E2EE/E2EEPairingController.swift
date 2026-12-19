@@ -96,7 +96,11 @@ final class E2EEPairingModel: ObservableObject {
   @Published var peerDeviceLabel: String?
   @Published var isBusy = false
   @Published var errorMessage: String?
-  @Published var showScanner = false
+  @Published var showScanner = false {
+    didSet {
+      if !showScanner { pendingAutoPairId = nil }
+    }
+  }
   @Published var scannerTarget: Mode = .requester
   @Published var copiedCode = false
   @Published var pendingAutoPairRequests: [RuntimeContract.E2eeAutoPairRecord] = []
@@ -248,7 +252,8 @@ final class E2EEPairingModel: ObservableObject {
     isRevoked = E2EESessionStore.shared.state(for: workspaceId)?.kind == .revoked
   }
 
-  func scan(_ target: Mode) {
+  func scan(_ target: Mode, autoPairId: String? = nil) {
+    pendingAutoPairId = target == .approver ? autoPairId : nil
     scannerTarget = target
     showScanner = true
   }
@@ -257,11 +262,13 @@ final class E2EEPairingModel: ObservableObject {
   /// Returns false for any other QR code, and the scanner stays open.
   func scanned(_ payload: String) -> Bool {
     guard let code = E2EEPairingQRPayload.code(in: payload) else { return false }
+    let selectedAutoPairId = scannerTarget == .approver ? pendingAutoPairId : nil
     showScanner = false
     if scannerTarget == .approver {
       approverCodeInput = code
-      startApproverWithCode()
+      startApproverWithCode(autoPairId: selectedAutoPairId)
     } else {
+      pendingAutoPairId = nil
       codeInput = code
       startRequester()
     }
@@ -303,6 +310,7 @@ final class E2EEPairingModel: ObservableObject {
     unfinished = nil
     sessionMode = mode
     pairingSessionId = nil
+    pendingAutoPairId = nil
     safetyNumber = nil
     peerDeviceLabel = nil
     status = "idle"
@@ -370,6 +378,7 @@ final class E2EEPairingModel: ObservableObject {
     unfinished = nil
     if case .failed(_, canCheckAgain: true) = outcome { return }
     activePairingCode = nil
+    pendingAutoPairId = nil
     codeInput = ""
     approverCodeInput = ""
     generatedCode = nil
@@ -420,8 +429,7 @@ final class E2EEPairingModel: ObservableObject {
   }
 
   func selectAutoPairForCodeApproval(id: String) {
-    pendingAutoPairId = id
-    scan(.approver)
+    scan(.approver, autoPairId: id)
   }
 
   func declineAutoPair(id: String) {
@@ -532,10 +540,11 @@ final class E2EEPairingModel: ObservableObject {
     }
   }
 
-  func startApproverWithCode() {
+  func startApproverWithCode(autoPairId: String? = nil) {
     let trimmed = E2EEPairingQRPayload.code(in: approverCodeInput) ?? approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !isBusy else { return }
     begin(.approver)
+    pendingAutoPairId = autoPairId
     activePairingCode = trimmed
     Task { @MainActor in
       defer { started() }
@@ -579,6 +588,7 @@ final class E2EEPairingModel: ObservableObject {
   func startApprover() {
     guard !isBusy else { return }
     begin(.approver)
+    pendingAutoPairId = nil
     Task { @MainActor in
       defer { started() }
       if previewMode {
@@ -754,7 +764,10 @@ private struct E2EEPairingView: View {
           ? String(localized: "e2ee.pairing.scannerHintNewDevice", bundle: .lody)
           : String(localized: "e2ee.pairing.scannerHint", bundle: .lody),
         onScanned: model.scanned,
-        onClose: { model.showScanner = false }
+        onClose: {
+          model.showScanner = false
+          model.pendingAutoPairId = nil
+        }
       )
     }
   }

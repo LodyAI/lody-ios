@@ -1351,6 +1351,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         Task { [localStore] in
           await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: account, workspaceId: id, localStore: localStore)
         }
+      } else if !value.workspaceId.isEmpty,
+                value.state == .upgradeRequired
+                  || (value.state == .error && !E2EEWorkspaceState(event: value).isConnectionFailure) {
+        if backendKind != .rust {
+          SealedNotificationKeys.remove(workspaceId: value.workspaceId)
+        }
       }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
