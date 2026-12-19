@@ -12,16 +12,16 @@ import UIKit
 
 @MainActor
 enum GenuiInlineMarkdown {
-  static let marker = "\u{F0000}lody-genui-inline:"
-  private static let separator: Character = "\u{1F}"
+  nonisolated static let marker = "\u{F0000}lody-genui-inline:"
+  private nonisolated static let separator: Character = "\u{1F}"
 
-  struct InlineTag: Equatable {
+  nonisolated struct InlineTag: Equatable {
     let tag: String
     let props: [String: String]
     let text: String
   }
 
-  static func encode(_ tag: InlineTag) -> String {
+  nonisolated static func encode(_ tag: InlineTag) -> String {
     let json = (try? JSONEncoder().encode(tag.props)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     return marker + tag.tag + String(separator) + json + String(separator) + tag.text
   }
@@ -38,7 +38,7 @@ enum GenuiInlineMarkdown {
   /// Parse one self-closing or opening inline tag from raw inline HTML with Lody's own
   /// parser (web `remark-genui-inline` `tryParse`). Rejects expressions, spreads and
   /// element children (literal props only), matching the inline contract.
-  static func parseTag(_ source: String) -> (tag: String, props: [String: String], selfClosing: Bool)? {
+  nonisolated static func parseTag(_ source: String) -> (tag: String, props: [String: String], selfClosing: Bool)? {
     // Most inline HTML is not a catalog tag; skip the runtime for it.
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
     guard GenuiCatalog.inlineTags.contains(where: { trimmed.hasPrefix("<" + $0) }),
@@ -59,7 +59,7 @@ enum GenuiInlineMarkdown {
   }
 
   /// The tag name of a closing inline HTML node (`</Badge>`), if any.
-  static func closingTag(_ source: String) -> String? {
+  nonisolated static func closingTag(_ source: String) -> String? {
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix("</"), trimmed.hasSuffix(">") else { return nil }
     let name = String(trimmed.dropFirst(2).dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)

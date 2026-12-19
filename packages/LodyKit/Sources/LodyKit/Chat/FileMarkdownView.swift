@@ -220,14 +220,14 @@ final class FileMarkdownView: MarkdownTextView {
     return result
   }
 
-  private struct GenuiInlinePair {
+  private nonisolated struct GenuiInlinePair {
     let text: String
     let closeIndex: Int
   }
 
   /// Matches `<Badge …>text</Badge>` when the opening and closing raw-HTML siblings
   /// enclose plain text only; anything richer stays literal HTML.
-  private static func genuiInlinePair(
+  private nonisolated static func genuiInlinePair(
     _ nodes: [MarkdownInlineNode], openingAt index: Int, tag: String
   ) -> GenuiInlinePair? {
     var text = ""

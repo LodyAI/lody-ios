@@ -50,42 +50,43 @@ final class GenuiBridge: @unchecked Sendable {
   /// Compile (when the source changed) and render one surface. State for `key`
   /// survives source revisions and remounts until `reset`.
   func mount(key: String, source: String, streaming: Bool) -> Mounted? {
-    decode(Mounted.self, call("mount", [key, source, streaming]))
+    decode(Mounted.self, call("mount", [key, source, streaming]) { $0.isString ? $0.toString() : nil })
   }
 
   /// Run a handler reference from the latest render of `key`.
   func invoke(key: String, handler: GenuiFunction, arguments: [GenuiValue]) -> Invoked? {
     let encoded = (try? JSONEncoder().encode(arguments)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-    return decode(Invoked.self, call("invoke", [key, handler.generation, handler.index, encoded]))
+    return decode(Invoked.self, call("invoke", [key, handler.generation, handler.index, encoded]) { $0.isString ? $0.toString() : nil })
   }
 
   /// Whether a settled fence mounts at all (otherwise it stays its code block).
   func renderable(_ source: String) -> Bool {
-    call("renderable", [source])?.toBool() ?? false
+    call("renderable", [source]) { $0.toBool() } ?? false
   }
 
   /// An inline catalog tag in ordinary Markdown (`<Icon … />`, `<Badge …>`), literal props only.
   func inlineTag(_ source: String) -> InlineTag? {
-    decode(InlineTag.self, call("inlineTag", [source]))
+    decode(InlineTag.self, call("inlineTag", [source]) { $0.isString ? $0.toString() : nil })
   }
 
   /// Drop every surface's state; the hosting conversation changed.
   func reset() {
-    _ = call("reset", [])
+    _ = call("reset", []) { _ in true }
   }
 
-  private func call(_ name: String, _ arguments: [Any]) -> JSValue? {
+  private func call<T>(_ name: String, _ arguments: [Any], transform: (JSValue) -> T?) -> T? {
     lock.lock()
     defer { lock.unlock() }
     guard let context, let api else { return nil }
     context.exception = nil
     let result = api.invokeMethod(name, withArguments: arguments)
     guard context.exception == nil else { return nil }
-    return result
+    guard let result else { return nil }
+    return transform(result)
   }
 
-  private func decode<T: Decodable>(_ type: T.Type, _ value: JSValue?) -> T? {
-    guard let value, value.isString, let text = value.toString() else { return nil }
+  private func decode<T: Decodable>(_ type: T.Type, _ text: String?) -> T? {
+    guard let text else { return nil }
     return try? JSONDecoder().decode(type, from: Data(text.utf8))
   }
 }

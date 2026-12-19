@@ -9,7 +9,7 @@ import UIKit
 
 @MainActor
 enum MarkdownGenui {
-  static let marker = "\u{F0000}lody-genui:"
+  nonisolated static let marker = "\u{F0000}lody-genui:"
   private static let separator: Character = "\u{1F}"
   /// A surface body is bounded before parsing so model-generated input stays small.
   private static let maxSourceBytes = 32 * 1024

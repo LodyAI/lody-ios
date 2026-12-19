@@ -159,6 +159,25 @@ final class GenuiTests: XCTestCase {
     XCTAssertNil(bridge.inlineTag(#"<Badge><Icon name="x" /></Badge>"#))
   }
 
+  func testConcurrentInlineParsingAndRendering() async throws {
+    let bridge = try bridge()
+    let results = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+      for index in 0..<100 {
+        group.addTask {
+          if index.isMultiple(of: 2) {
+            return bridge.inlineTag(#"<Icon name="check" size="12" />"#)?.props["size"]?.asString == "12"
+          }
+          return bridge.renderable("<Text>ok</Text>")
+        }
+      }
+      var results: [Bool] = []
+      for await result in group { results.append(result) }
+      return results
+    }
+    XCTAssertEqual(results.count, 100)
+    XCTAssertTrue(results.allSatisfy { $0 })
+  }
+
   func testCatalogAndRenderedTree() throws {
     let bridge = try bridge()
     let source = #"<Card><Text muted>Hello</Text>{false}<Text>{1}</Text><Nope>x</Nope><Mock><Mock:Row><Mock:Box label="A" /></Mock:Row></Mock><svg viewBox="0 0 10 10"><rect width={4} height={4} /></svg></Card>"#
