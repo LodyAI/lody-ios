@@ -333,7 +333,8 @@ extension DataRuntime {
           token: cached.token,
           gatewayBaseUrl: cached.gatewayBaseUrl,
           expiresIn: cached.expiresIn,
-          shardHostSuffix: cached.shardHostSuffix
+          shardHostSuffix: cached.shardHostSuffix,
+          routeCandidates: cached.routeCandidates
         )
         if self.grantWaiters.isEmpty {
           self.prefetchedGrant = (grant, .now)
@@ -363,12 +364,14 @@ extension DataRuntime {
               token: token,
               gatewayBaseUrl: address,
               expiresIn: expiry,
-              shardHostSuffix: value["shardHostSuffix"] as? String
+              shardHostSuffix: value["shardHostSuffix"] as? String,
+              routeCandidates: value["routeCandidates"] as? [String]
             )
-            grant = nextGrant
             if (try? AuthKeychain.read()) == authToken, self.userId == user, self.workspace == workspace {
+              grant = nextGrant
               StreamsGrantKeychain.save(
-                .init(token: token, gatewayBaseUrl: address, expiresIn: expiry, shardHostSuffix: nextGrant.shardHostSuffix),
+                .init(token: token, gatewayBaseUrl: address, expiresIn: expiry, shardHostSuffix: nextGrant.shardHostSuffix,
+                      routeCandidates: nextGrant.routeCandidates),
                 workspaceId: workspace, userId: user, authToken: authToken
               )
             }

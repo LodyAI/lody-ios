@@ -27,6 +27,7 @@ export const Grant = z
     gatewayBaseUrl: z.string().min(1),
     expiresIn: z.number().positive(),
     shardHostSuffix: z.string().optional(),
+    routeCandidates: z.array(z.string()).optional(),
   })
   .meta({ id: 'Grant' });
 export type Grant = z.infer<typeof Grant>;

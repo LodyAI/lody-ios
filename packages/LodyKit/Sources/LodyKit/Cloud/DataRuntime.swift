@@ -1,6 +1,7 @@
 import LodyRuntime
 import os
 import LodyCore
+import Network
 import WebKit
 import UIKit
 
@@ -145,6 +146,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   static weak var current: DataRuntime?
   weak var hostWindow: UIWindow?
   var webView: WKWebView?
+  private var streamsMonitor: NWPathMonitor?
+  private var streamsPath: NWPath?
+  private var streamsPathRevision = 0
   var sessionId: String?
   private var sessionHistoryStart: Int?
   private var sessionHistoryAnchorId: String?
@@ -289,6 +293,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       onBeforeSuspend: { [weak self] in
         guard let self else { return }
         self.backgrounded = true
+        self.sendStreamsPath()
         switch self.catalogWait {
         case .receiving(let deadline): self.catalogWait = .paused(remaining: deadline - self.now)
         case .refreshing:
@@ -436,6 +441,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     attachToHostWindow(view)
     armTimer()
     if wasSuspended { dispatch(RuntimeContract.Calls.SetActive.self, .init(active: true)) }
+    // A short background drain may never send SetActive(false).
+    sendStreamsPath()
     if handshakeDeferred {
       handshakeDeferred = false
       handshake(view)
@@ -683,6 +690,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     // A signature drift silently drops the optional policy witness, and with it the navigation guard.
     assert(responds(to: #selector(webView(_:decidePolicyFor:decisionHandler:) as (WKWebView, WKNavigationAction, @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) -> Void)))
     webView = view
+    observeStreamsPath(view)
     attachToHostWindow(view)
     publish("starting", reason: reason)
     armTimer()
@@ -711,7 +719,38 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     timer?.invalidate()
     timer = nil
   }
+  // One path observer per live runtime. Never retain or send SSIDs or addresses.
+  private func observeStreamsPath(_ view: WKWebView) {
+    let monitor = NWPathMonitor()
+    streamsMonitor = monitor
+    monitor.pathUpdateHandler = { [weak self, weak view] path in
+      MainActor.assumeIsolated {
+        guard let self, let view, self.webView === view, self.streamsPath != path else { return }
+        self.streamsPath = path
+        if !self.backgrounded { self.sendStreamsPath() }
+      }
+    }
+    monitor.start(queue: .main)
+  }
+
+  private func sendStreamsPath() {
+    guard contractReady, activeBackend.kind == .webview, let path = streamsPath else { return }
+    let transport: RuntimeContract.StreamsPathParamsTransport
+    if path.usesInterfaceType(.wifi) { transport = .wifi }
+    else if path.usesInterfaceType(.cellular) { transport = .cellular }
+    else if path.usesInterfaceType(.wiredEthernet) { transport = .wired }
+    else { transport = .other }
+    streamsPathRevision += 1
+    dispatch(RuntimeContract.Calls.StreamsPath.self, .init(
+      revision: streamsPathRevision, foreground: !backgrounded, available: path.status == .satisfied,
+      constrained: path.isConstrained, expensive: path.isExpensive, transport: transport))
+  }
+
   private func disposeView() {
+    streamsMonitor?.cancel()
+    streamsMonitor = nil
+    streamsPath = nil
+    streamsPathRevision = 0
     resetCatalogDecoder()
     flushPendingSessionWrites()
     SessionBackgroundTasks.shared.finishAll(owner: owner)
@@ -1107,6 +1146,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       if case .success(let hello) = outcome, hello.protocol == RuntimeContract.version,
          Set(RuntimeContract.runtimeMethods).isSubset(of: hello.methods) {
         self.contractReady = true
+        self.sendStreamsPath()
         self.startRuntime(view)
         return
       }

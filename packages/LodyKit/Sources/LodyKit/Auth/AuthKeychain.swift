@@ -47,6 +47,7 @@ enum StreamsGrantKeychain {
     let gatewayBaseUrl: String
     let expiresIn: Double
     let shardHostSuffix: String?
+    var routeCandidates: [String]? = nil
   }
 
   private static let minRemainingSeconds: TimeInterval = 60
@@ -60,6 +61,7 @@ enum StreamsGrantKeychain {
     let token: String
     let gatewayBaseUrl: String
     let shardHostSuffix: String?
+    let routeCandidates: [String]?
     let expiresAt: TimeInterval
   }
 
@@ -102,7 +104,8 @@ enum StreamsGrantKeychain {
       token: record.token,
       gatewayBaseUrl: record.gatewayBaseUrl,
       expiresIn: remaining,
-      shardHostSuffix: record.shardHostSuffix
+      shardHostSuffix: record.shardHostSuffix,
+      routeCandidates: record.routeCandidates
     )
   }
 
@@ -119,6 +122,7 @@ enum StreamsGrantKeychain {
       token: grant.token,
       gatewayBaseUrl: grant.gatewayBaseUrl,
       shardHostSuffix: grant.shardHostSuffix,
+      routeCandidates: grant.routeCandidates,
       expiresAt: now.timeIntervalSince1970 + clampedLifetime
     )
     guard let data = try? JSONEncoder().encode(record) else { return }

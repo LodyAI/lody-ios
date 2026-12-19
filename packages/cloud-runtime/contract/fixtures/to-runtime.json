@@ -811,5 +811,20 @@
     "id": "req-today-close-all",
     "method": "todayCloseAll",
     "payload": {}
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-path",
+    "method": "streamsPath",
+    "payload": {
+      "revision": 2,
+      "foreground": true,
+      "available": true,
+      "constrained": false,
+      "expensive": true,
+      "transport": "cellular"
+    }
   }
 ]

@@ -1,3 +1,4 @@
+import { streamsRoutes } from './streams-routes.ts';
 import type {
   LiveEvent,
   LiveSubscription,
@@ -101,6 +102,7 @@ export function streamsWebSocket(
   return {
     enabled: true,
     probe: false,
+    webSocketFactory: streamsRoutes.webSocketFactory,
     url: gatewayBaseUrl,
     authPoolKey: workspaceSocketPoolKey(workspace, scope?.accountId),
     ...socketAuth,

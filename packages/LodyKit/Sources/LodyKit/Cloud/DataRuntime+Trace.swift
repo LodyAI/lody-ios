@@ -25,6 +25,10 @@ extension DataRuntime {
   }
 
   func recordRuntimeDiagnostic(_ value: RuntimeContract.DiagnosticEvent) {
+    if value.stage == "streams_quality" {
+      DiagnosticsStore.shared.recordStreamsQuality(route: value.stream, code: value.code)
+      return
+    }
     if value.stage == "e2ee_open" {
       guard let code = value.code, code.hasPrefix("ms_") else { return }
       DiagnosticsStore.shared.record("e2ee", "workspace_open", fields: [

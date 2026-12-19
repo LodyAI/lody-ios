@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","streamsPath","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -7537,11 +7537,13 @@ extension RuntimeContract {
     public var gatewayBaseUrl: String
     public var expiresIn: Double
     public var shardHostSuffix: String?
-    public init(token: String, gatewayBaseUrl: String, expiresIn: Double, shardHostSuffix: String? = nil) {
+    public var routeCandidates: [String]?
+    public init(token: String, gatewayBaseUrl: String, expiresIn: Double, shardHostSuffix: String? = nil, routeCandidates: [String]? = nil) {
       self.token = token
       self.gatewayBaseUrl = gatewayBaseUrl
       self.expiresIn = expiresIn
       self.shardHostSuffix = shardHostSuffix
+      self.routeCandidates = routeCandidates
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -7549,6 +7551,7 @@ extension RuntimeContract {
       self.gatewayBaseUrl = try c.decode(String.self, forKey: Key("gatewayBaseUrl"))
       self.expiresIn = try c.decode(Double.self, forKey: Key("expiresIn"))
       self.shardHostSuffix = try c.decodeIfPresent(String.self, forKey: Key("shardHostSuffix"))
+      self.routeCandidates = try c.decodeIfPresent([String].self, forKey: Key("routeCandidates"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -7556,6 +7559,7 @@ extension RuntimeContract {
       try c.encode(self.gatewayBaseUrl, forKey: Key("gatewayBaseUrl"))
       try c.encode(self.expiresIn, forKey: Key("expiresIn"))
       try c.encodeIfPresent(self.shardHostSuffix, forKey: Key("shardHostSuffix"))
+      try c.encodeIfPresent(self.routeCandidates, forKey: Key("routeCandidates"))
     }
   }
 
@@ -15900,6 +15904,48 @@ extension RuntimeContract {
     case settled = "settled"
   }
 
+  public enum StreamsPathParamsTransport: String, Codable, Sendable, Equatable, CaseIterable {
+    case wifi = "wifi"
+    case cellular = "cellular"
+    case wired = "wired"
+    case other = "other"
+  }
+
+  public struct StreamsPathParams: Codable, Sendable, Equatable {
+    public var revision: Int
+    public var foreground: Bool
+    public var available: Bool
+    public var constrained: Bool
+    public var expensive: Bool
+    public var transport: StreamsPathParamsTransport
+    public init(revision: Int, foreground: Bool, available: Bool, constrained: Bool, expensive: Bool, transport: StreamsPathParamsTransport) {
+      self.revision = revision
+      self.foreground = foreground
+      self.available = available
+      self.constrained = constrained
+      self.expensive = expensive
+      self.transport = transport
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.revision = try c.decode(Int.self, forKey: Key("revision"))
+      self.foreground = try c.decode(Bool.self, forKey: Key("foreground"))
+      self.available = try c.decode(Bool.self, forKey: Key("available"))
+      self.constrained = try c.decode(Bool.self, forKey: Key("constrained"))
+      self.expensive = try c.decode(Bool.self, forKey: Key("expensive"))
+      self.transport = try c.decode(StreamsPathParamsTransport.self, forKey: Key("transport"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.revision, forKey: Key("revision"))
+      try c.encode(self.foreground, forKey: Key("foreground"))
+      try c.encode(self.available, forKey: Key("available"))
+      try c.encode(self.constrained, forKey: Key("constrained"))
+      try c.encode(self.expensive, forKey: Key("expensive"))
+      try c.encode(self.transport, forKey: Key("transport"))
+    }
+  }
+
   public struct SyncedEvent: Codable, Sendable, Equatable {
     public var revision: Int
     public var streams: Int
@@ -18475,6 +18521,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum StreamsPath: RuntimeCall {
+      public typealias Params = RuntimeContract.StreamsPathParams
+      public typealias Result = RuntimeContract.Empty
+      public static let method = "streamsPath"
+      public static let timeout: Double = 10
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .streamsPath(let result) = value { return result }
+        return nil
+      }
+    }
     public enum TodayAppendSession: RuntimeCall {
       public typealias Params = RuntimeContract.TodayAppendSessionParams
       public typealias Result = RuntimeContract.TodayAppendSessionResult
@@ -18748,6 +18804,7 @@ extension RuntimeContract {
     case snoozePresets(RuntimeContract.SnoozePresetsResult)
     case start(RuntimeContract.Empty)
     case statusViewCommand(RuntimeContract.StatusViewCommandResult)
+    case streamsPath(RuntimeContract.Empty)
     case todayAppendSession(RuntimeContract.TodayAppendSessionResult)
     case todayCloseAll(RuntimeContract.Empty)
     case todayClosePage(RuntimeContract.Empty)
@@ -18940,6 +18997,7 @@ extension RuntimeContract {
         case "snoozePresets": message = .result(id: id, .snoozePresets(try c.decode(RuntimeContract.SnoozePresetsResult.self, forKey: Key("payload"))))
         case "start": message = .result(id: id, .start(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "statusViewCommand": message = .result(id: id, .statusViewCommand(try c.decode(RuntimeContract.StatusViewCommandResult.self, forKey: Key("payload"))))
+        case "streamsPath": message = .result(id: id, .streamsPath(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "todayAppendSession": message = .result(id: id, .todayAppendSession(try c.decode(RuntimeContract.TodayAppendSessionResult.self, forKey: Key("payload"))))
         case "todayCloseAll": message = .result(id: id, .todayCloseAll(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "todayClosePage": message = .result(id: id, .todayClosePage(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))

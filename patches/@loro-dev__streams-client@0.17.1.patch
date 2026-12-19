@@ -1,0 +1,39 @@
+diff --git a/dist/ws-multiplexer-Cg-zGJbt.js b/dist/ws-multiplexer-Cg-zGJbt.js
+index 7b1275042c7964818bcc3a14d22df5df0b8038bf..24827abc3cb424025fff98a431c381c031d75f5f 100644
+--- a/dist/ws-multiplexer-Cg-zGJbt.js
++++ b/dist/ws-multiplexer-Cg-zGJbt.js
+@@ -2712,6 +2712,7 @@ var DurableWsMultiplexer = class {
+ 				if (!pending || pending.kind === "auth") return;
+ 				conn.pending.delete(frame.reqId);
+ 				if (pending.timer !== void 0) clearTimeout(pending.timer);
++				if (pending.kind === "append" && frame.type === "ack") safeCall(() => pending.lodyReceipt?.("ack"));
+ 				pending.resolve(frame);
+ 				return;
+ 			}
+@@ -3044,6 +3045,7 @@ var DurableWsMultiplexer = class {
+ 	}
+ 	onClose(conn, code, local, immediateReconnect = false) {
+ 		if (conn !== this.conn) return;
++		if (local && (code === 4202 || code === 1006)) safeCall(() => conn.socket.lodySyncSample?.(code === 4202 ? "heartbeat_timeout" : "connect_timeout"));
+ 		const readyFor = conn.readyAt === void 0 ? 0 : Date.now() - conn.readyAt;
+ 		const connError = conn.lastConnError;
+ 		this.teardownConn(conn, this.outcomeUnknown(code));
+@@ -3245,6 +3247,7 @@ var DurableWsMultiplexer = class {
+ 					const pending = activeConn.pending.get(activeReqId);
+ 					if (pending && pending.kind !== "auth") {
+ 						activeConn.pending.delete(activeReqId);
++						if (pending.kind === "append") safeCall(() => pending.lodyReceipt?.("ack_timeout"));
+ 						this.releaseUnconfirmedProducerSlot(activeConn, pending.bindProducer);
+ 					}
+ 					rejectOnce(this.writeTimeoutError(operation, false));
+@@ -3417,6 +3420,10 @@ var DurableWsMultiplexer = class {
+ 		if (bytes.length > this.maxFrame) throw new RangeError("frame exceeds max_frame_bytes");
+ 		try {
+ 			conn.socket.send(bytes);
++			if (frame.type === "append") safeCall(() => {
++				const pending = conn.pending.get(frame.reqId);
++				if (pending) pending.lodyReceipt = conn.socket.lodyWriteObserver?.();
++			});
+ 			return true;
+ 		} catch {
+ 			return false;

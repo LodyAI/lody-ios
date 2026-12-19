@@ -42,6 +42,17 @@ export const RestoreSessionsParams = z
   })
   .meta({ id: 'RestoreSessionsParams' });
 
+export const StreamsPathParams = z
+  .object({
+    revision: z.number().int().positive(),
+    foreground: z.boolean(),
+    available: z.boolean(),
+    constrained: z.boolean(),
+    expensive: z.boolean(),
+    transport: z.enum(['wifi', 'cellular', 'wired', 'other']),
+  })
+  .meta({ id: 'StreamsPathParams' });
+
 export const SetActiveParams = z
   .object({ active: z.boolean() })
   .meta({ id: 'SetActiveParams' });

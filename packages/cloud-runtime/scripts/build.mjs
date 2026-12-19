@@ -45,13 +45,29 @@ export async function resolveStreamsWebSocket(env = process.env, envLocalText) {
 export async function buildDataRuntime(
   output,
   backends = { ...defaults, STORAGE_SUFFIX: '' },
+  localTrial = null,
 ) {
+  // Only an explicit local build may opt in. Never take a route from .env.
+  if (
+    localTrial &&
+    (backends.STORAGE_SUFFIX !== '' ||
+      !Object.entries(defaults).every(
+        ([key, value]) => backends[key] === value,
+      ) ||
+      typeof localTrial.gateway !== 'string' ||
+      !/^https:\/\/api\.streams-api-x\.loro\.dev$/u.test(localTrial.gateway))
+  ) {
+    throw new Error('Invalid Streams trial scope');
+  }
   const streamsWebSocket = await resolveStreamsWebSocket();
   const result = await build({
     define: {
       LODY_MOBILE_WORKER_URL: JSON.stringify(backends.CF_WORKER_URL),
       LODY_MOBILE_STORAGE_SUFFIX: JSON.stringify(backends.STORAGE_SUFFIX),
       LODY_MOBILE_STREAMS_WS: JSON.stringify(streamsWebSocket),
+      LODY_MOBILE_STREAMS_TRIAL: JSON.stringify(
+        localTrial ? { gateway: localTrial.gateway } : null,
+      ),
     },
     plugins: [
       {
