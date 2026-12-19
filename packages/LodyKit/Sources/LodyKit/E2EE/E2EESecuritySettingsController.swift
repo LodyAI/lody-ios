@@ -103,8 +103,9 @@ final class E2EESecuritySettingsModel: ObservableObject {
           ).read()
           if let cached {
             for machine in cached.machines {
+              let existing = names[machine.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
               let trimmed = machine.name.trimmingCharacters(in: .whitespacesAndNewlines)
-              if !trimmed.isEmpty {
+              if existing.isEmpty, !trimmed.isEmpty {
                 names[machine.id] = trimmed
               }
             }

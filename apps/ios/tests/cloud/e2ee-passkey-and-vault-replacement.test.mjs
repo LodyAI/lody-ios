@@ -2278,3 +2278,78 @@ test('Invited device awaiting_approval unlocks after approval with stale-head re
   );
   assert.equal(afterApproval.state, 'unlocked');
 });
+
+test('refreshWorkspace checks remote approval and hydrates keys for a pending workspace while another workspace is active', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const ownerAccount = 'k97adm000000009';
+  const memberAccount = 'k97membr0000009';
+  const env = makeFullCloudEnv(ownerAccount, upstream);
+  const ownerBridge = env.makeDeviceBridge();
+  const ownerSession = new E2eeSessionController(ownerBridge);
+  const ownerOnboarding = createE2eeOnboardingController({
+    session: ownerSession,
+    bridge: ownerBridge,
+    getAccountId: () => ownerAccount,
+  });
+  const ownerMembers = createE2eeMemberService({
+    bridge: ownerBridge,
+    e2ee: ownerSession,
+    getAccountId: () => ownerAccount,
+  });
+
+  // Owner creates Workspace B and invites the member.
+  const targetWs = await ownerOnboarding.handlers.e2eeCreateWorkspace({
+    name: 'Invited WS B',
+  });
+  const invite = await ownerMembers.e2eeInviteCreate({
+    workspaceId: targetWs.workspaceId,
+    role: 'member',
+  });
+
+  // Member creates Workspace A and keeps it active (plaintext or another workspace).
+  const memberBridge = env.makeDeviceBridge();
+  const memberSession = new E2eeSessionController(memberBridge);
+  const memberMembers = createE2eeMemberService({
+    bridge: memberBridge,
+    e2ee: memberSession,
+    getAccountId: () => memberAccount,
+  });
+  memberSession.onScopeChange('ws-other-active', memberAccount, 'plaintext');
+
+  const joinRes = await memberMembers.e2eeInviteJoin({
+    inviteToken: invite.inviteUrl,
+    deviceLabel: 'Member iPhone',
+  });
+  assert.equal(joinRes.status, 'pending');
+
+  // Before approval: refreshWorkspace on inactive Workspace B performs remote check and stays awaiting_approval.
+  const before = await memberSession.refreshWorkspace(targetWs.workspaceId);
+  assert.equal(before.state, 'awaiting_approval');
+  assert.equal(memberSession.getStatus('ws-other-active').state, 'plaintext');
+
+  // Owner approves Workspace B.
+  const decided = await ownerMembers.e2eeInviteDecide({
+    workspaceId: targetWs.workspaceId,
+    requestId: joinRes.requestId,
+    approve: true,
+  });
+  assert.equal(decided.ok, true);
+
+  // After approval: refreshWorkspace sees approval and hydrates keys WITHOUT replacing active workspace A.
+  const after = await memberSession.refreshWorkspace(targetWs.workspaceId);
+  assert.equal(after.state, 'unlocked');
+  assert.equal(memberSession.getStatus('ws-other-active').state, 'plaintext');
+  assert.notEqual(
+    memberSession.getStatus(targetWs.workspaceId).state,
+    'unlocked',
+  );
+  assert.throws(() => memberSession.requireUnlocked(targetWs.workspaceId));
+
+  // Opening Workspace B afterwards unlocks immediately via the hydrated custody slot.
+  const opened = await memberSession.activateWorkspace(
+    targetWs.workspaceId,
+    memberAccount,
+    targetWs.genesisHash,
+  );
+  assert.equal(opened.state, 'unlocked');
+});

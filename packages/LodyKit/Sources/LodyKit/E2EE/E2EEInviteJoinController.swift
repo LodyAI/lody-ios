@@ -6,18 +6,15 @@ import UIKit
 struct E2EEInviteJoinService {
   var join: @MainActor (RuntimeContract.E2eeInviteJoinParams) async throws -> RuntimeContract.E2eeInviteJoinResult
   var status: @MainActor (String) async throws -> RuntimeContract.E2eeStateEvent
-  var cancel: @MainActor (String) async throws -> Void
 
   init(
     join: @escaping @MainActor (RuntimeContract.E2eeInviteJoinParams) async throws -> RuntimeContract.E2eeInviteJoinResult,
     status: @escaping @MainActor (String) async throws -> RuntimeContract.E2eeStateEvent = { workspaceId in
       RuntimeContract.E2eeStateEvent(workspaceId: workspaceId, state: .awaitingApproval)
-    },
-    cancel: @escaping @MainActor (String) async throws -> Void = { _ in }
+    }
   ) {
     self.join = join
     self.status = status
-    self.cancel = cancel
   }
 
   static var live: E2EEInviteJoinService {
@@ -43,7 +40,11 @@ struct E2EEInviteJoinService {
           RuntimeContract.E2eeStatusParams(workspaceId: workspaceId)
         )
         switch event.state {
-        case .unlocked, .awaitingKeys, .revoked:
+        case .unlocked:
+          if runtime.workspace == workspaceId {
+            E2EESessionStore.shared.apply(event)
+          }
+        case .awaitingKeys, .revoked:
           E2EESessionStore.shared.apply(event)
         case .awaitingApproval:
           if E2EESessionStore.shared.state(for: workspaceId)?.kind != .awaitingApproval {
@@ -53,14 +54,6 @@ struct E2EEInviteJoinService {
           break
         }
         return event
-      },
-      cancel: { workspaceId in
-        let runtime = try DataRuntime.requireCurrent()
-        _ = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeMemberRetire.self,
-          RuntimeContract.E2eeMemberRetireParams(workspaceId: workspaceId)
-        )
-        E2EESessionStore.shared.clearWorkspace(workspaceId)
       }
     )
   }
@@ -81,12 +74,12 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   @Published var phase: Phase = .form
   @Published var errorMessage: String?
   @Published var isCheckingStatus = false
-  @Published var isCancelling = false
   @Published var lastCheckedAt: Date?
 
   var openWorkspace: (@MainActor (String) -> Void)?
+  var closePage: (@MainActor () -> Void)?
 
-  private let pendingInvite: E2EEPendingInvite?
+  private var pendingInvite: E2EEPendingInvite?
   private let service: E2EEInviteJoinService
   private let pollIntervalNanoseconds: UInt64
   private var pollTask: Task<Void, Never>?
@@ -189,7 +182,7 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   }
 
   func refreshStatus() async {
-    guard isPollingPhase, let workspaceId = activeWorkspaceId, !isCheckingStatus, !isCancelling else { return }
+    guard isPollingPhase, let workspaceId = activeWorkspaceId, !isCheckingStatus else { return }
     isCheckingStatus = true
     defer { isCheckingStatus = false }
     do {
@@ -247,20 +240,9 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     applyStatusEvent(event)
   }
 
-  func cancelRequest() async {
-    guard isPollingPhase, let workspaceId = activeWorkspaceId, !isCancelling else { return }
+  func leaveWaiting() {
     stopPolling()
-    isCancelling = true
-    errorMessage = nil
-    defer { isCancelling = false }
-    do {
-      try await service.cancel(workspaceId)
-      lastCheckedAt = nil
-      phase = .form
-    } catch {
-      errorMessage = String(localized: "e2ee.invite.join.cancelFailed", bundle: .lody)
-      startPolling()
-    }
+    closePage?()
   }
 
   func openApprovedWorkspace() {
@@ -270,6 +252,8 @@ final class E2EEInviteJoinViewModel: ObservableObject {
 
   func resetToForm() {
     stopPolling()
+    pendingInvite = nil
+    inviteLinkInput = ""
     errorMessage = nil
     lastCheckedAt = nil
     phase = .form
@@ -302,7 +286,6 @@ final class E2EEInviteJoinViewModel: ObservableObject {
 
 private struct E2EEInviteJoinContentView: View {
   @ObservedObject var model: E2EEInviteJoinViewModel
-  @State private var showingCancelConfirm = false
 
   var body: some View {
     ScrollView {
@@ -446,17 +429,6 @@ private struct E2EEInviteJoinContentView: View {
     .onReceive(NotificationCenter.default.publisher(for: .lodyE2EESessionStoreDidChange).receive(on: RunLoop.main)) { _ in
       model.syncFromSessionStore()
     }
-    .alert(
-      String(localized: "e2ee.invite.join.cancelTitle", bundle: .lody),
-      isPresented: $showingCancelConfirm
-    ) {
-      Button(String(localized: "common.cancel", bundle: .lody), role: .cancel) {}
-      Button(String(localized: "e2ee.invite.join.cancelConfirm", bundle: .lody), role: .destructive) {
-        Task { await model.cancelRequest() }
-      }
-    } message: {
-      Text(String(localized: "e2ee.invite.join.cancelMessage", bundle: .lody))
-    }
   }
 
   @ViewBuilder
@@ -522,24 +494,23 @@ private struct E2EEInviteJoinContentView: View {
         .frame(maxWidth: .infinity, minHeight: 44)
       }
       .buttonStyle(LodyProminentButtonStyle())
-      .disabled(model.isCheckingStatus || model.isCancelling)
+      .disabled(model.isCheckingStatus)
       .accessibilityIdentifier("e2ee.invite.join.refresh")
 
-      Button(role: .destructive) {
-        showingCancelConfirm = true
+      Button {
+        model.leaveWaiting()
       } label: {
-        HStack {
-          if model.isCancelling {
-            ProgressView().padding(.trailing, 4)
-          }
-          Text(String(localized: "e2ee.invite.join.cancelButton", bundle: .lody))
-            .fontWeight(.medium)
-        }
-        .frame(maxWidth: .infinity, minHeight: 44)
+        Text(String(localized: "e2ee.invite.join.closeButton", bundle: .lody))
+          .fontWeight(.medium)
+          .frame(maxWidth: .infinity, minHeight: 44)
       }
       .buttonStyle(.borderless)
-      .disabled(model.isCancelling)
-      .accessibilityIdentifier("e2ee.invite.join.cancel")
+      .accessibilityIdentifier("e2ee.invite.join.close")
+
+      Text(String(localized: "e2ee.invite.join.closeHint", bundle: .lody))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
   }
 }
@@ -565,6 +536,10 @@ final class E2EEInviteJoinController: UIViewController {
     view.backgroundColor = .lodyGround
     model.openWorkspace = { [weak self] workspaceId in
       CatalogSession.shared.selectWorkspace(workspaceId)
+      guard let self else { return }
+      LodyShell.shared.close(from: self)
+    }
+    model.closePage = { [weak self] in
       guard let self else { return }
       LodyShell.shared.close(from: self)
     }

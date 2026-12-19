@@ -523,6 +523,7 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertEqual(unlockedFooter, WorkspaceMembersSections.text("encryptedUnlocked"))
   }
 
+  @MainActor
   func testCanRemoveMemberEnforcesOwnerPolicyAndFailsClosed() {
     let owner = RuntimeContract.E2eeMemberSummary(accountId: "m-owner", role: .owner, deviceCount: 1, revoked: false)
     let admin = RuntimeContract.E2eeMemberSummary(accountId: "m-admin", role: .admin, deviceCount: 1, revoked: false)
@@ -545,6 +546,7 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertTrue(E2EESecuritySettingsModel.canRemoveMember(actor: owner, target: guest))
   }
 
+  @MainActor
   func testMachineDisplayNameResolvesNameOrShortensId() {
     let uuid = "550e8400-e29b-41d4-a716-446655440000"
     XCTAssertEqual(
@@ -566,9 +568,9 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
-  func testInviteJoinWaitingTransitionsAndCancel() async {
+  func testInviteJoinWaitingTransitionsAndLeave() async {
     var nextEvent = RuntimeContract.E2eeStateEvent(workspaceId: "ws-join", state: .awaitingApproval)
-    var cancelCalls = 0
+    var closedCount = 0
     var openedWorkspace: String?
     let service = E2EEInviteJoinService(
       join: { _ in
@@ -579,14 +581,19 @@ final class E2EEFoundationTests: XCTestCase {
           safetyNumber: "12345 67890"
         )
       },
-      status: { _ in nextEvent },
-      cancel: { _ in cancelCalls += 1 }
+      status: { _ in nextEvent }
     )
-    let model = E2EEInviteJoinViewModel(pendingInvite: nil, service: service, pollIntervalNanoseconds: 0)
+    let prefilled = E2EEPendingInvite(workspace: "ws-join", inviteId: "invite-1", offerJson: nil, secret: "sec")
+    let model = E2EEInviteJoinViewModel(pendingInvite: prefilled, service: service, pollIntervalNanoseconds: 0)
     model.openWorkspace = { openedWorkspace = $0 }
-    model.inviteLinkInput = "invite-token-1"
+    model.closePage = { closedCount += 1 }
+    XCTAssertTrue(model.hasPrefilledInvite)
 
     await model.submit()
+    XCTAssertEqual(model.phase, .waiting(requestId: "req-1", workspaceId: "ws-join", safetyNumber: "12345 67890"))
+
+    model.leaveWaiting()
+    XCTAssertEqual(closedCount, 1)
     XCTAssertEqual(model.phase, .waiting(requestId: "req-1", workspaceId: "ws-join", safetyNumber: "12345 67890"))
 
     nextEvent = RuntimeContract.E2eeStateEvent(workspaceId: "ws-join", state: .awaitingKeys)
@@ -600,13 +607,10 @@ final class E2EEFoundationTests: XCTestCase {
     model.openApprovedWorkspace()
     XCTAssertEqual(openedWorkspace, "ws-join")
 
-    // Test cancel from waiting state.
     model.resetToForm()
-    model.inviteLinkInput = "invite-token-2"
-    await model.submit()
-    await model.cancelRequest()
-    XCTAssertEqual(cancelCalls, 1)
     XCTAssertEqual(model.phase, .form)
+    XCTAssertFalse(model.hasPrefilledInvite)
+    XCTAssertEqual(model.inviteLinkInput, "")
   }
 
   @MainActor
