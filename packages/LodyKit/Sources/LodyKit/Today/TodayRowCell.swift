@@ -44,8 +44,13 @@ final class TodayRowCell: UICollectionViewCell {
   private let treeIconView = UIImageView()
   private let todoButton = UIButton(type: .custom)
   private let todoIconView = UIImageView()
+  private let contentStack = UIStackView()
+  private let textRowContainer = UIView()
   private let staticTextView = TodayBrowseTextView()
   private let editorContainer = UIView()
+  private let codeBlockView = TodayCodeBlockView()
+  private let tableBlockView = TodayTableBlockView()
+  private let imageBlockView = TodayImageBlockView()
 
   private var leadingHitLeadingConstraint: NSLayoutConstraint!
   private var leadingHitWidthConstraint: NSLayoutConstraint!
@@ -62,6 +67,10 @@ final class TodayRowCell: UICollectionViewCell {
   var onTapBrowseText: ((_ characterOffset: Int) -> Void)?
   var onTapBrowseSessionMention: ((_ sessionId: String, _ sourceView: UIView, _ sourceRect: CGRect) -> Void)?
   var onTapBrowseMemberMention: ((_ userId: String) -> Void)?
+  var onTapCopyCode: ((_ code: String) -> Void)?
+  var onToggleCodeExpanded: (() -> Void)?
+  var onToggleImageExpanded: (() -> Void)?
+  var onTapOpenImage: ((_ fileURL: URL?, _ inlineImage: UIImage, _ alt: String?, _ sourceView: UIView) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -100,6 +109,15 @@ final class TodayRowCell: UICollectionViewCell {
     todoIconView.translatesAutoresizingMaskIntoConstraints = false
     todoButton.addSubview(todoIconView)
 
+    contentStack.axis = .vertical
+    contentStack.alignment = .fill
+    contentStack.spacing = 8
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(contentStack)
+
+    textRowContainer.backgroundColor = .clear
+    textRowContainer.translatesAutoresizingMaskIntoConstraints = false
+
     staticTextView.translatesAutoresizingMaskIntoConstraints = false
     staticTextView.onTapCharacter = { [weak self] offset in self?.onTapBrowseText?(offset) }
     staticTextView.onTapMention = { [weak self] kind, id, rect in
@@ -110,12 +128,30 @@ final class TodayRowCell: UICollectionViewCell {
         self.onTapBrowseMemberMention?(id)
       }
     }
-    contentView.addSubview(staticTextView)
+    textRowContainer.addSubview(staticTextView)
 
     editorContainer.backgroundColor = .clear
     editorContainer.isHidden = true
     editorContainer.translatesAutoresizingMaskIntoConstraints = false
-    contentView.addSubview(editorContainer)
+    textRowContainer.addSubview(editorContainer)
+
+    codeBlockView.isHidden = true
+    codeBlockView.onTapCopy = { [weak self] code in self?.onTapCopyCode?(code) }
+    codeBlockView.onTapEdit = { [weak self] offset in self?.onTapBrowseText?(offset) }
+    codeBlockView.onToggleExpanded = { [weak self] in self?.onToggleCodeExpanded?() }
+
+    tableBlockView.isHidden = true
+
+    imageBlockView.isHidden = true
+    imageBlockView.onToggleExpanded = { [weak self] in self?.onToggleImageExpanded?() }
+    imageBlockView.onTapOpenViewer = { [weak self] fileURL, inlineImage, alt, sourceView in
+      self?.onTapOpenImage?(fileURL, inlineImage, alt, sourceView)
+    }
+
+    contentStack.addArrangedSubview(textRowContainer)
+    contentStack.addArrangedSubview(codeBlockView)
+    contentStack.addArrangedSubview(tableBlockView)
+    contentStack.addArrangedSubview(imageBlockView)
 
     let initialTreeHit = TodayIndentMetrics.treeHitRange(forDepth: 0)
     let initialTodoHit = TodayIndentMetrics.todoHitRange(forDepth: 0)
@@ -123,7 +159,7 @@ final class TodayRowCell: UICollectionViewCell {
     leadingHitWidthConstraint = leadingButton.widthAnchor.constraint(equalToConstant: initialTreeHit.width)
     treeIconCenterXConstraint = treeIconView.centerXAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TodayIndentMetrics.treeCenterX(forDepth: 0))
     todoHitLeadingConstraint = todoButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: initialTodoHit.minX)
-    textLeadingConstraint = staticTextView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TodayIndentMetrics.textLeadingX(forDepth: 0, hasTodo: false))
+    textLeadingConstraint = contentStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TodayIndentMetrics.textLeadingX(forDepth: 0, hasTodo: false))
 
     NSLayoutConstraint.activate([
       selectionBackdrop.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
@@ -157,14 +193,19 @@ final class TodayRowCell: UICollectionViewCell {
       todoIconView.heightAnchor.constraint(equalToConstant: TodayIndentMetrics.todoVisualSize),
 
       textLeadingConstraint,
-      staticTextView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TodayIndentMetrics.trailingPadding),
-      staticTextView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TodayIndentMetrics.rowVerticalPadding),
-      staticTextView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -TodayIndentMetrics.rowVerticalPadding),
+      contentStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TodayIndentMetrics.trailingPadding),
+      contentStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TodayIndentMetrics.rowVerticalPadding),
+      contentStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -TodayIndentMetrics.rowVerticalPadding),
 
-      editorContainer.leadingAnchor.constraint(equalTo: staticTextView.leadingAnchor),
-      editorContainer.trailingAnchor.constraint(equalTo: staticTextView.trailingAnchor),
-      editorContainer.topAnchor.constraint(equalTo: staticTextView.topAnchor),
-      editorContainer.bottomAnchor.constraint(equalTo: staticTextView.bottomAnchor),
+      staticTextView.leadingAnchor.constraint(equalTo: textRowContainer.leadingAnchor),
+      staticTextView.trailingAnchor.constraint(equalTo: textRowContainer.trailingAnchor),
+      staticTextView.topAnchor.constraint(equalTo: textRowContainer.topAnchor),
+      staticTextView.bottomAnchor.constraint(equalTo: textRowContainer.bottomAnchor),
+
+      editorContainer.leadingAnchor.constraint(equalTo: textRowContainer.leadingAnchor),
+      editorContainer.trailingAnchor.constraint(equalTo: textRowContainer.trailingAnchor),
+      editorContainer.topAnchor.constraint(equalTo: textRowContainer.topAnchor),
+      editorContainer.bottomAnchor.constraint(equalTo: textRowContainer.bottomAnchor),
     ])
   }
 
@@ -174,11 +215,16 @@ final class TodayRowCell: UICollectionViewCell {
   override func prepareForReuse() {
     super.prepareForReuse()
     detachEditor()
+    imageBlockView.resetForReuse()
     onTapLeading = nil
     onTapTodo = nil
     onTapBrowseText = nil
     onTapBrowseSessionMention = nil
     onTapBrowseMemberMention = nil
+    onTapCopyCode = nil
+    onToggleCodeExpanded = nil
+    onToggleImageExpanded = nil
+    onTapOpenImage = nil
   }
 
   func configure(
@@ -192,13 +238,16 @@ final class TodayRowCell: UICollectionViewCell {
     isMultiSelecting: Bool,
     highlightedGuideDepth: Int?,
     availableWidth: CGFloat,
-    activeEditor: TodayActiveEditorView?
+    activeEditor: TodayActiveEditorView?,
+    isCodeExpanded: Bool = false,
+    isImageExpanded: Bool = false,
+    resolveImage: (@MainActor () async throws -> String)? = nil
   ) {
     currentDate = date
     currentRow = row
     isEditingRow = isEditing
 
-    let hasTodo = row.todo != nil
+    let hasTodo = row.effectiveTodo != nil
     let treeHit = TodayIndentMetrics.treeHitRange(forDepth: row.depth)
     let todoHit = TodayIndentMetrics.todoHitRange(forDepth: row.depth)
     leadingHitLeadingConstraint.constant = treeHit.minX
@@ -214,40 +263,94 @@ final class TodayRowCell: UICollectionViewCell {
     configureTodoSlot(row: row)
 
     let textWidth = Self.textWidth(forCellWidth: availableWidth, depth: row.depth, hasTodo: hasTodo)
-    if isEditing, let activeEditor {
-      staticTextView.isHidden = true
-      editorContainer.isHidden = false
-      if activeEditor.superview !== editorContainer {
-        activeEditor.removeFromSuperview()
-        activeEditor.translatesAutoresizingMaskIntoConstraints = false
-        editorContainer.addSubview(activeEditor)
-        NSLayoutConstraint.activate([
-          activeEditor.topAnchor.constraint(equalTo: editorContainer.topAnchor),
-          activeEditor.bottomAnchor.constraint(equalTo: editorContainer.bottomAnchor),
-          activeEditor.leadingAnchor.constraint(equalTo: editorContainer.leadingAnchor),
-          activeEditor.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
-        ])
-      }
-      activeEditor.syncExternalRow(row, maxWidth: textWidth)
-    } else {
-      detachEditor()
-      staticTextView.isHidden = false
-      editorContainer.isHidden = true
-      let rendered = TodayRowRenderer.render(
-        for: row,
-        source: source,
-        sessionSnapshot: sessionSnapshot,
-        memberName: memberName,
-        maxCapsuleWidth: textWidth,
-        traits: traitCollection
+
+    switch row.kind {
+    case .code:
+      detachTextEditor()
+      textRowContainer.isHidden = true
+      tableBlockView.isHidden = true
+      codeBlockView.isHidden = false
+      codeBlockView.configure(
+        row: row,
+        isExpanded: isCodeExpanded,
+        isEditing: isEditing,
+        availableWidth: textWidth,
+        activeEditor: isEditing ? activeEditor : nil
       )
-      staticTextView.apply(rendered: rendered)
-      staticTextView.accessibilityIdentifier = "today-row-text-\(row.id)"
+
+    case .table:
+      detachEditor()
+      textRowContainer.isHidden = true
+      codeBlockView.isHidden = true
+      tableBlockView.isHidden = false
+      tableBlockView.configure(row: row, availableWidth: textWidth)
+
+    case .text:
+      codeBlockView.detachEditor()
+      codeBlockView.isHidden = true
+      tableBlockView.isHidden = true
+      let hideEmptyTextAboveImage = !isEditing && row.text.isEmpty && row.image != nil
+      textRowContainer.isHidden = hideEmptyTextAboveImage
+      if hideEmptyTextAboveImage {
+        detachTextEditor()
+      } else if isEditing, let activeEditor {
+        staticTextView.isHidden = true
+        editorContainer.isHidden = false
+        if activeEditor.superview !== editorContainer {
+          activeEditor.removeFromSuperview()
+          activeEditor.translatesAutoresizingMaskIntoConstraints = false
+          editorContainer.addSubview(activeEditor)
+          NSLayoutConstraint.activate([
+            activeEditor.topAnchor.constraint(equalTo: editorContainer.topAnchor),
+            activeEditor.bottomAnchor.constraint(equalTo: editorContainer.bottomAnchor),
+            activeEditor.leadingAnchor.constraint(equalTo: editorContainer.leadingAnchor),
+            activeEditor.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
+          ])
+        }
+        activeEditor.syncExternalRow(row, maxWidth: textWidth)
+      } else {
+        detachTextEditor()
+        staticTextView.isHidden = false
+        editorContainer.isHidden = true
+        let rendered = TodayRowRenderer.render(
+          for: row,
+          source: source,
+          sessionSnapshot: sessionSnapshot,
+          memberName: memberName,
+          maxCapsuleWidth: textWidth,
+          traits: traitCollection
+        )
+        staticTextView.apply(rendered: rendered)
+        staticTextView.accessibilityIdentifier = "today-row-text-\(row.id)"
+      }
     }
+
+    if let image = row.image {
+      imageBlockView.isHidden = false
+      let loader: @MainActor () async throws -> String = resolveImage ?? {
+        throw DataRuntime.failure("unavailable", "Today image resolution is unavailable")
+      }
+      imageBlockView.configure(
+        image: image,
+        nodeId: row.id,
+        availableWidth: textWidth,
+        isExpanded: isImageExpanded,
+        resolvePath: loader
+      )
+    } else {
+      imageBlockView.resetForReuse()
+      imageBlockView.isHidden = true
+    }
+
     accessibilityIdentifier = "today-row-\(row.id)"
   }
 
   func detachEditor() {
+    detachTextEditor()
+    codeBlockView.detachEditor()
+  }
+
+  private func detachTextEditor() {
     for subview in editorContainer.subviews {
       subview.removeFromSuperview()
     }
@@ -264,28 +367,68 @@ final class TodayRowCell: UICollectionViewCell {
     source: SessionSource,
     sessionSnapshot: TodaySessionSnapshot? = nil,
     memberName: (String) -> String?,
-    traits: UITraitCollection
+    traits: UITraitCollection,
+    isCodeExpanded: Bool = false,
+    isImageExpanded: Bool = false,
+    editingEditor: TodayActiveEditorView? = nil
   ) -> CGFloat {
-    let width = textWidth(forCellWidth: cellWidth, depth: row.depth, hasTodo: row.todo != nil)
-    if row.text.isEmpty {
-      return TodayIndentMetrics.singleLineRowHeight
+    let width = textWidth(forCellWidth: cellWidth, depth: row.depth, hasTodo: row.effectiveTodo != nil)
+
+    let primaryHeight: CGFloat
+    switch row.kind {
+    case .code:
+      primaryHeight = TodayCodeBlockView.measureHeight(
+        text: row.text,
+        isExpanded: isCodeExpanded,
+        editingEditor: editingEditor,
+        availableWidth: width
+      )
+    case .table:
+      primaryHeight = TodayTableBlockView.measureHeight(for: row, availableWidth: width)
+    case .text:
+      if let editingEditor {
+        primaryHeight = max(26, editingEditor.measuredHeight(forWidth: width))
+      } else if row.text.isEmpty, row.image != nil {
+        primaryHeight = 0
+      } else if row.text.isEmpty {
+        primaryHeight = TodayIndentMetrics.singleLineRowHeight - TodayIndentMetrics.rowVerticalPadding * 2
+      } else {
+        let attributed = TodayRowRenderer.attributedText(
+          for: row,
+          source: source,
+          sessionSnapshot: sessionSnapshot,
+          memberName: memberName,
+          maxCapsuleWidth: width,
+          traits: traits,
+          includeImages: false
+        )
+        let bounds = attributed.boundingRect(
+          with: CGSize(width: width, height: .greatestFiniteMagnitude),
+          options: [.usesLineFragmentOrigin, .usesFontLeading],
+          context: nil
+        )
+        // 3pt textContainerInset top + 3pt textContainerInset bottom = 6pt.
+        primaryHeight = ceil(bounds.height) + 6
+      }
     }
-    let attributed = TodayRowRenderer.attributedText(
-      for: row,
-      source: source,
-      sessionSnapshot: sessionSnapshot,
-      memberName: memberName,
-      maxCapsuleWidth: width,
-      traits: traits,
-      includeImages: false
+
+    let imageHeight: CGFloat
+    if let image = row.image {
+      let box = TodayRichBridge.imageDisplayBox(
+        for: image,
+        availableWidth: Double(width),
+        expanded: isImageExpanded
+      )
+      imageHeight = CGFloat(box.height)
+    } else {
+      imageHeight = 0
+    }
+
+    let spacing: CGFloat = (primaryHeight > 0 && imageHeight > 0) ? 8 : 0
+    return max(
+      TodayIndentMetrics.singleLineRowHeight,
+      primaryHeight + spacing + imageHeight + TodayIndentMetrics.rowVerticalPadding * 2
     )
-    let bounds = attributed.boundingRect(
-      with: CGSize(width: width, height: .greatestFiniteMagnitude),
-      options: [.usesLineFragmentOrigin, .usesFontLeading],
-      context: nil
-    )
-    // 5pt cell top + 3pt textContainerInset top + 3pt textContainerInset bottom + 5pt cell bottom = 16pt.
-    return max(TodayIndentMetrics.singleLineRowHeight, ceil(bounds.height) + 16)
   }
 
   /// Column 1: tree structure slot (`6x6pt` dot for leaves; `14pt` linear chevron replacing dot in place for parents).
@@ -327,7 +470,7 @@ final class TodayRowCell: UICollectionViewCell {
 
   /// Column 2: independent 18x18pt todo checkbox (`r + 20 .. r + 38`) inside `[r + 16, r + 46]` hit area.
   private func configureTodoSlot(row: TodayNodeRow) {
-    guard let todo = row.todo else {
+    guard let todo = row.effectiveTodo else {
       todoButton.isHidden = true
       todoIconView.image = nil
       todoButton.accessibilityIdentifier = nil

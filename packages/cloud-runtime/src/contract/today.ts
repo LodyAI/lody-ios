@@ -24,6 +24,48 @@ export const TodaySyncState = z
   .meta({ id: 'TodaySyncState' });
 export type TodaySyncState = z.infer<typeof TodaySyncState>;
 
+export const TodayNodeKind = z
+  .enum(['text', 'code', 'table'])
+  .meta({ id: 'TodayNodeKind' });
+export type TodayNodeKind = z.infer<typeof TodayNodeKind>;
+
+export const TodayTableAlign = z
+  .enum(['left', 'center', 'right'])
+  .meta({ id: 'TodayTableAlign' });
+export type TodayTableAlign = z.infer<typeof TodayTableAlign>;
+
+export const TodayTable = z
+  .object({
+    header: z.array(z.string()),
+    align: z.array(TodayTableAlign.nullable()),
+    rows: z.array(z.array(z.string())),
+  })
+  .meta({ id: 'TodayTable' });
+export type TodayTable = z.infer<typeof TodayTable>;
+
+export const TodayImageTransport = z
+  .enum(['cloud', 'local'])
+  .meta({ id: 'TodayImageTransport' });
+export type TodayImageTransport = z.infer<typeof TodayImageTransport>;
+
+export const TodayImage = z
+  .object({
+    assetId: z.string().min(1),
+    transport: TodayImageTransport,
+    machineId: z.string().optional(),
+    mime: z.string().min(1),
+    bytes: z.number().int().nonnegative(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    displayWidth: z.number().positive().optional(),
+    displayHeight: z.number().positive().optional(),
+    alt: z.string().optional(),
+    encrypted: z.boolean(),
+    thumbhash: z.string().optional(),
+  })
+  .meta({ id: 'TodayImage' });
+export type TodayImage = z.infer<typeof TodayImage>;
+
 export const TodayRow = z
   .object({
     id: nodeId,
@@ -35,6 +77,10 @@ export const TodayRow = z
     hasChildren: z.boolean(),
     descendantCount: z.number().int().nonnegative(),
     todo: TodayTodoState.optional(),
+    kind: TodayNodeKind.optional(),
+    lang: z.string().optional(),
+    table: TodayTable.optional(),
+    image: TodayImage.optional(),
   })
   .meta({ id: 'TodayRow' });
 export type TodayRow = z.infer<typeof TodayRow>;
@@ -344,3 +390,18 @@ export const TodayAppendSessionResult = z
     snapshotBase64: z.string().optional(),
   })
   .meta({ id: 'TodayAppendSessionResult' });
+
+export const TodayResolveImageParams = z
+  .object({
+    workspaceId,
+    userId,
+    date: todayDate,
+    nodeId,
+  })
+  .meta({ id: 'TodayResolveImageParams' });
+
+export const TodayResolveImageResult = z
+  .object({
+    path: z.string().min(1),
+  })
+  .meta({ id: 'TodayResolveImageResult' });

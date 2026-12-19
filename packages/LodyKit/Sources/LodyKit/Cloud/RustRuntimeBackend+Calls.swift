@@ -7,17 +7,7 @@ extension RustRuntimeBackend {
   func performRuntimeCall<C: RuntimeCall>(
     _ call: C.Type, _ params: C.Params, timeout: Double? = nil, e2ee: Bool = false
   ) async throws -> C.Result {
-    // A sheet may outlive the backend that presented it. Refuse vault writes
-    // before dispatch, even for callers that bypass the recovery page.
-    if let recovery = params as? RuntimeContract.E2eeRecoveryParams {
-      switch recovery.operation {
-      case .vaultPlan, .vaultSecurityEvents, .vaultListPasskeys, .verify: break
-      default:
-        throw DataRuntime.failure("e2ee_recovery_manage_elsewhere",
-          String(localized: "e2ee.recovery.manageElsewhere", bundle: .lody))
-      }
-    }
-    // UniFFI owns its deadlines. Pairing may run before a workspace is attached.
+    // UniFFI owns its deadlines. Pairing and recovery may run before a workspace is attached.
     if e2ee { prepareLockedClientIfNeeded() }
     guard let client = activeClient else { throw DataRuntime.notReady }
     if !e2ee {
@@ -62,6 +52,9 @@ extension RustRuntimeBackend {
       return try castResult(result, as: C.self)
     case let p as RuntimeContract.TodayAppendSessionParams:
       let result = try await runClientCall { try client.todayAppendSession(p) }
+      return try castResult(result, as: C.self)
+    case let p as RuntimeContract.TodayResolveImageParams:
+      let result = try await runClientCall { try client.todayResolveImage(p) }
       return try castResult(result, as: C.self)
     default:
       return nil

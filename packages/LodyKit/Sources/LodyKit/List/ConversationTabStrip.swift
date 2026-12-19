@@ -19,6 +19,18 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   }
   let scroll = UIScrollView()
   private let fade = CAGradientLayer()
+  private var leadingOverlay: LodyEdgeFade?
+  private var trailingOverlay: LodyEdgeFade?
+  /// When set (opaque scrolling hosts like `ChatOperationCell`), paints direct horizontal
+  /// `LodyEdgeFade` overlays with zero `CALayer.mask` offscreen passes. Translucent surfaces
+  /// (e.g. Liquid Glass sheets) leave this `nil` so overflow fades remain alpha-transparent.
+  var fadeColor: UIColor? {
+    didSet {
+      guard fadeColor != oldValue else { return }
+      lastFadeState = nil
+      updateFades()
+    }
+  }
   private(set) var buttons: [UIButton] = []
   private(set) var openButtons: [UIButton] = []
   private(set) var contents: [ConversationTreeRow] = []
@@ -31,6 +43,15 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   var onSelect: ((String) -> Void)?
   var onOpen: ((String) -> Void)?
 
+  private struct FadeState: Equatable {
+    let bounds: CGRect
+    let leading: Bool
+    let trailing: Bool
+    let usesOverlay: Bool
+  }
+
+  private var lastFadeState: FadeState?
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     scroll.showsHorizontalScrollIndicator = false
@@ -41,7 +62,6 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
     addSubview(scroll)
     fade.startPoint = CGPoint(x: 0, y: 0.5)
     fade.endPoint = CGPoint(x: 1, y: 0.5)
-    layer.mask = fade
   }
   required init?(coder: NSCoder) { fatalError() }
 
@@ -108,13 +128,59 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   func scrollViewDidScroll(_ scrollView: UIScrollView) { updateFades() }
 
   private func updateFades() {
-    fadesLeading = scroll.contentOffset.x > 0.5
-    fadesTrailing = scroll.contentOffset.x + scroll.bounds.width < scroll.contentSize.width - 0.5
-    let edge = min(0.15, 16 / max(1, bounds.width))
+    let nextLeading = scroll.contentOffset.x > 0.5
+    let nextTrailing = scroll.contentOffset.x + scroll.bounds.width < scroll.contentSize.width - 0.5
+    fadesLeading = nextLeading
+    fadesTrailing = nextTrailing
+    let usesOverlay = fadeColor != nil
+    let nextState = FadeState(bounds: bounds, leading: nextLeading, trailing: nextTrailing, usesOverlay: usesOverlay)
+    guard lastFadeState != nextState else { return }
+    lastFadeState = nextState
+    if let fadeColor {
+      if layer.mask != nil { layer.mask = nil }
+      let fadeWidth = min(16, bounds.width * 0.15)
+      if nextLeading {
+        let overlay = leadingOverlay ?? {
+          let view = LodyEdgeFade(edge: .leading, color: fadeColor, opacity: 1, fadeHeight: 16, curve: .linear)
+          addSubview(view)
+          leadingOverlay = view
+          return view
+        }()
+        overlay.color = fadeColor
+        overlay.isHidden = false
+        overlay.frame = CGRect(x: 0, y: 0, width: fadeWidth, height: bounds.height)
+        bringSubviewToFront(overlay)
+      } else {
+        leadingOverlay?.isHidden = true
+      }
+      if nextTrailing {
+        let overlay = trailingOverlay ?? {
+          let view = LodyEdgeFade(edge: .trailing, color: fadeColor, opacity: 1, fadeHeight: 16, curve: .linear)
+          addSubview(view)
+          trailingOverlay = view
+          return view
+        }()
+        overlay.color = fadeColor
+        overlay.isHidden = false
+        overlay.frame = CGRect(x: bounds.width - fadeWidth, y: 0, width: fadeWidth, height: bounds.height)
+        bringSubviewToFront(overlay)
+      } else {
+        trailingOverlay?.isHidden = true
+      }
+      return
+    }
+    leadingOverlay?.isHidden = true
+    trailingOverlay?.isHidden = true
     CATransaction.begin(); CATransaction.setDisableActions(true)
-    fade.frame = bounds
-    fade.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
-    fade.colors = [fadesLeading ? UIColor.clear.cgColor : UIColor.black.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, fadesTrailing ? UIColor.clear.cgColor : UIColor.black.cgColor]
+    if !nextLeading && !nextTrailing {
+      if layer.mask != nil { layer.mask = nil }
+    } else {
+      let edge = min(0.15, 16 / max(1, bounds.width))
+      fade.frame = bounds
+      fade.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
+      fade.colors = [nextLeading ? UIColor.clear.cgColor : UIColor.black.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, nextTrailing ? UIColor.clear.cgColor : UIColor.black.cgColor]
+      if layer.mask !== fade { layer.mask = fade }
+    }
     CATransaction.commit()
   }
 }

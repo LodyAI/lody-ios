@@ -15,6 +15,7 @@ final class TodayActiveEditorView: UIView, UITextViewDelegate {
   private(set) var selectedMentionOffset: Int?
   private var rendered: TodayRenderedText = .empty
   private var isDone = false
+  private var isCodeMode = false
   private var maxCapsuleWidth: CGFloat = 260
   private var isApplyingModel = false
   private var pendingSyncTask: Task<Void, Never>?
@@ -67,6 +68,7 @@ final class TodayActiveEditorView: UIView, UITextViewDelegate {
     textView.translatesAutoresizingMaskIntoConstraints = false
     textView.onBackwardDeleteAtZero = { [weak self] in
       guard let self, self.textView.markedTextRange == nil else { return }
+      guard !self.isCodeMode else { return }
       self.flushPendingEditNow()
       self.onMergeWithPrevious?(self.nodeId)
     }
@@ -91,6 +93,7 @@ final class TodayActiveEditorView: UIView, UITextViewDelegate {
     }
     textView.onPastePlain = { [weak self] pasted in
       guard let self else { return false }
+      if self.isCodeMode { return false }
       let needsRichPaste = pasted.contains("\n") || pasted.contains("lody://")
       guard needsRichPaste else { return false }
       self.flushPendingEditNow()
@@ -121,13 +124,20 @@ final class TodayActiveEditorView: UIView, UITextViewDelegate {
     flushPendingEditNow()
     self.date = date
     self.nodeId = row.id
+    self.isCodeMode = row.kind == .code
     self.currentText = row.text
-    self.currentMentions = row.mentions
-    self.isDone = row.todo == .done
+    self.currentMentions = isCodeMode ? [] : row.mentions
+    self.isDone = isCodeMode ? false : (row.todo == .done)
     self.maxCapsuleWidth = max(120, maxWidth)
     self.selectedMentionOffset = nil
-    textView.font = font
-    renderAttributed(font: font, targetModelCaret: toEnd ? (currentText as NSString).length : caretOffset)
+    let effectiveFont = isCodeMode ? TodayCodeBlockView.codeFont() : font
+    textView.font = effectiveFont
+    textView.autocorrectionType = isCodeMode ? .no : .default
+    textView.autocapitalizationType = isCodeMode ? .none : .sentences
+    textView.smartQuotesType = isCodeMode ? .no : .default
+    textView.smartDashesType = isCodeMode ? .no : .default
+    textView.spellCheckingType = isCodeMode ? .no : .default
+    renderAttributed(font: effectiveFont, targetModelCaret: toEnd ? (currentText as NSString).length : caretOffset)
     onSelectionMentionChanged?(nil)
     updateMentionTrigger()
     if becomeFirstResponder, !textView.isFirstResponder {
@@ -139,19 +149,24 @@ final class TodayActiveEditorView: UIView, UITextViewDelegate {
     guard row.id == nodeId else { return }
     // Never clobber an active IME composition or local buffer that matches pending edits.
     guard textView.markedTextRange == nil, pendingSyncTask == nil else { return }
-    let sameContent = row.text == currentText && row.mentions == currentMentions && (row.todo == .done) == isDone
+    let nextCodeMode = row.kind == .code
+    let nextMentions = nextCodeMode ? [] : row.mentions
+    let nextDone = nextCodeMode ? false : (row.todo == .done)
+    let sameContent = row.text == currentText && nextMentions == currentMentions && nextDone == isDone && nextCodeMode == isCodeMode
     guard !sameContent else { return }
     let previousModelOffset = currentCaretOffset
+    isCodeMode = nextCodeMode
     currentText = row.text
-    currentMentions = row.mentions
-    isDone = row.todo == .done
+    currentMentions = nextMentions
+    isDone = nextDone
     maxCapsuleWidth = max(120, maxWidth)
     if let sel = selectedMentionOffset, !currentMentions.contains(where: { $0.start == sel }) {
       selectedMentionOffset = nil
       onSelectionMentionChanged?(nil)
     }
     let clampedModel = min(previousModelOffset, (currentText as NSString).length)
-    renderAttributed(font: textView.font ?? .dynamic(of: 16), targetModelCaret: clampedModel)
+    let effectiveFont = isCodeMode ? TodayCodeBlockView.codeFont() : (textView.font ?? .dynamic(of: 16))
+    renderAttributed(font: effectiveFont, targetModelCaret: clampedModel)
   }
 
   func insertInlineNewline() {
@@ -317,7 +332,7 @@ final class TodayActiveEditorView: UIView, UITextViewDelegate {
   }
 
   private func updateMentionTrigger() {
-    guard textView.isFirstResponder, textView.markedTextRange == nil else {
+    guard !isCodeMode, textView.isFirstResponder, textView.markedTextRange == nil else {
       onMentionTriggerChanged?(nil, nil)
       return
     }
@@ -354,8 +369,9 @@ final class TodayActiveEditorView: UIView, UITextViewDelegate {
     // Pause outline shortcuts during CJK IME composition (spec: Outline editing).
     if textView.markedTextRange != nil { return true }
 
-    // Enter splits line or promotes empty indented line.
+    // Enter splits line or promotes empty indented line (in code mode, Enter inserts a newline verbatim).
     if text == "\n" {
+      if isCodeMode { return true }
       flushPendingEditNow()
       if currentText.isEmpty {
         onEnterOnEmpty?(nodeId)

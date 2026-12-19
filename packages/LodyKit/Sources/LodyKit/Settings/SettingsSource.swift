@@ -49,7 +49,14 @@ final class SettingsSource {
     logout: { await AuthSession.shared.logout() }
   )
 
+  private static var publishedCache: (authJSON: String, catalogJSON: String, state: SettingsState)?
+
   private static func published() -> SettingsState {
+    let authJSON = AuthSession.published.json
+    let catalogJSON = CatalogSession.published.json
+    if let publishedCache, publishedCache.authJSON == authJSON, publishedCache.catalogJSON == catalogJSON {
+      return publishedCache.state
+    }
     struct Auth: Decodable {
       var account: AuthAccount?
       var busy: Bool?
@@ -61,8 +68,8 @@ final class SettingsSource {
       var workspaceId: String?
       var connection: SettingsConnection?
     }
-    let auth = try? JSONDecoder().decode(Auth.self, from: Data(AuthSession.published.json.utf8))
-    let catalog = try? JSONDecoder().decode(Catalog.self, from: Data(CatalogSession.published.json.utf8))
+    let auth = try? JSONDecoder().decode(Auth.self, from: Data(authJSON.utf8))
+    let catalog = try? JSONDecoder().decode(Catalog.self, from: Data(catalogJSON.utf8))
     var state = SettingsState(
       account: auth?.account, connection: catalog?.connection ?? SettingsConnection(), busy: auth?.busy ?? false,
       error: auth?.error
@@ -72,6 +79,7 @@ final class SettingsSource {
       let selected = scoped ? catalog?.workspaceId : auth?.initialWorkspace
       state.workspace = account.workspaces.first { $0.id == selected } ?? account.workspaces.first
     }
+    publishedCache = (authJSON, catalogJSON, state)
     return state
   }
 }

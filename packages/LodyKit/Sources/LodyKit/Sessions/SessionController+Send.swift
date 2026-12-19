@@ -19,9 +19,10 @@ struct SessionSendEnvironment {
   var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     try await runtime.ensureSession(sessionId)
+    defer { runtime.releaseReserve(sessionId) }
     guard runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-      RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
+      RuntimeContract.RetryPendingInputParams(sessionId: sessionId, inputId: inputId)
     }
     return result.state
   }
@@ -83,6 +84,15 @@ extension SessionController {
         return
       }
       guard !self.composerModel.awaitingAgent else { return }
+      if let session = self.activeSession,
+         let shown = self.promptSuggestionText(for: session) {
+        PromptSuggestionsStore.shared.markAnswered(
+          workspaceId: self.source.state.workspaceId,
+          machineId: session.machineId,
+          sessionId: self.sessionId,
+          text: shown
+        )
+      }
       self.sender?.submit(
         body,
         choice: self.composerModel.sendChoice,
@@ -96,7 +106,7 @@ extension SessionController {
       else if body["forget"] as? Bool == true { self?.confirmForgetPendingInput(body["id"] as? String) }
       else if let id = body["id"] as? String {
         guard let self else { return }
-        if let record = self.sender?.record, record.sendId == id, record.phase == "failed", record.creation != nil {
+        if let record = self.sender?.record, record.sendId == id, record.typedPhase == .failed, record.creation != nil {
           self.presentFailedCreationActions(record)
         } else {
           self.sender?.retry(id)
@@ -152,13 +162,39 @@ extension SessionController {
     }
   }
 
-  func observeCreationOptions() -> NSObjectProtocol {
-    NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
-      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
-      let live = note.userInfo?["state"] as? String == "live"
-      guard optionsChanged || live else { return }
+  func observePromptSuggestions() -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: .lodyPromptSuggestionsChanged, object: nil, queue: .main) { [weak self] note in
+      let eventWorkspace = note.userInfo?["workspaceId"] as? String
       MainActor.assumeIsolated {
-        guard let self, DataRuntime.current?.workspace == self.source.state.workspaceId else { return }
+        guard let self else { return }
+        if let eventWorkspace, eventWorkspace != self.source.state.workspaceId { return }
+        self.renderComposer()
+      }
+    }
+  }
+
+  func promptSuggestionText(for session: SessionItem) -> PromptSuggestionText? {
+    guard !isDraftTab, !session.archived else { return nil }
+    return PromptSuggestionsStore.shared.suggestion(
+      workspaceId: source.state.workspaceId,
+      machineId: session.machineId,
+      sessionId: sessionId
+    )
+  }
+
+  func observeCreationOptions() -> NSObjectProtocol {
+    lastCreationRuntimeLive = false
+    return NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
+      let info = note.userInfo
+      guard info?["session"] == nil && info?["sessionId"] == nil else { return }
+      let optionsChanged = info?["creationOptionsChanged"] as? Bool == true
+      let live = info?["state"] as? String == "live"
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let becameLive = live && !self.lastCreationRuntimeLive
+        self.lastCreationRuntimeLive = live
+        guard optionsChanged || becameLive else { return }
+        guard DataRuntime.current?.workspace == self.source.state.workspaceId else { return }
         self.pendingRoleRefresh = self.pendingRoleRefresh || optionsChanged
         self.optionsRefresh?.cancel()
         self.optionsRefresh = Task { [weak self] in
@@ -185,14 +221,7 @@ extension SessionController {
       do {
         let result = try await self.environment.retryInput(workspace, user, self.sessionId, id)
         guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-        switch result {
-        case .settled: try await self.sender?.discardPending(id)
-        case .accepted: try await self.sender?.confirmPending(id)
-        case .queued: try await self.sender?.markQueued(id)
-        case .notSaved: try await self.sender?.markNotSaved(id)
-        case .terminal: try await self.sender?.markTerminal(id)
-        case .pending: break
-        }
+        try await self.sender?.applyReconcileResult(result, for: id)
       } catch {
         guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
         LodyToastOverlay.shared.show(message: String(localized: "send.recover.failed", bundle: .lody), kind: .error)
@@ -253,7 +282,7 @@ extension SessionController {
   }
 
   private func presentPendingActions(_ selectedId: String?) {
-    guard let record = sender?.record, record.sendId == selectedId, ["unknown", "uploaded"].contains(record.phase) else { return }
+    guard let record = sender?.record, record.sendId == selectedId, record.typedPhase?.isUncertain == true else { return }
     let workspace = source.state.workspaceId, user = source.state.userId, inputId = record.sendId
     let alert = UIAlertController(title: String(localized: "send.recover.title", bundle: .lody),
       message: String(localized: "send.recover.message", bundle: .lody), preferredStyle: .alert)
@@ -386,12 +415,15 @@ extension SessionController {
     render()
     Task { @MainActor in
       guard case .failure = await put.result else { return }
-      store.put(record.with(phase: "failed", reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+      store.put(record.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
     }
   }
 
   func renderComposer(_ session: SessionItem, _ feed: SessionFeedState) {
+    syncOperationRoleBadges()
     let state = source.state, live = feed.status == "live"
+    chat.setNavigationMachineState(composerModel.navigationStatus(
+      machine: session.machineId, presence: state.presence.status(of: session.machineId)))
     let projection = feed.composerJSON.flatMap { CreateJSON.decode(ComposerProjection.self, $0) }
     composerModel.configureSwitch(session: session, pendingId: projection?.pendingAgentConfigId, supported: !isDraftTab && !session.archived
       && !StatusViewActions.readOnly(state) && feed.transcript.conversational
@@ -417,7 +449,8 @@ extension SessionController {
     let behavior = queuedMessageBehavior
     let context = OutboxForeground(
       live: feed.sendReady, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,
-      promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior, transcript: feed.transcript
+      promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior,
+      watermarks: session.outboxWatermarks, transcript: feed.transcript
     )
     let inputs = SessionSender.Inputs(
       userId: state.userId, connected: state.connected && !state.loading, session: session, context: context
@@ -435,10 +468,11 @@ extension SessionController {
       )
       && !state.userId.isEmpty && !state.workspaceId.isEmpty
       && (session.agentConfigId ?? composerModel.matchedAgentConfigId) != nil
+    let editable = !session.archived && !deleting && !locked
     var composer: [String: Any] = [
-      "editable": !session.archived && !deleting && !locked,
+      "editable": editable,
       "canSend": (draft ? draftReady : sender?.canSend == true && !composerModel.awaitingAgent) && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
-      "canMutateQueue": !session.archived && !deleting && !locked && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
+      "canMutateQueue": editable && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
       "canStop": control.canStop, "stopping": control.stopping, "controlling": control.controlling,
@@ -450,6 +484,9 @@ extension SessionController {
       "connection": draft ? "" : connection(feed),
       "placeholder": placeholder(session, locked: locked),
     ]
+    if editable, let suggestion = promptSuggestionText(for: session) {
+      composer["promptSuggestion"] = suggestion.rawValue
+    }
     let busy = control.running || sender?.awaitingReply == true || sender?.sending == true || OutboxDispatcher.busy.contains(session.status)
     composer["actionBar"] = draft ? [:] : actionBarState(session, busy: busy)
     composer["usage"] = sessionUsage(session, feed: feed)

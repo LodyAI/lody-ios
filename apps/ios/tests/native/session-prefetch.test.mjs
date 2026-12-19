@@ -696,3 +696,46 @@ test('NetworkIngressMeter classifies Streams URLs into coarse buckets and meters
     globalThis.fetch = previousFetch;
   }
 });
+
+test('Streams diagnostics use the grant origin and discard private device fields', async () => {
+  const { setStreamsAppVersion } =
+    await import('../../../../packages/cloud-runtime/src/runtime/network-ingress.ts');
+  const original = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push(new Request(url, init));
+    return new Response(null);
+  };
+  const origins = new Set(['https://example.org']);
+  const stop = installFetchIngressMeter(new NetworkIngressMeter(), origins);
+  try {
+    setStreamsAppVersion('0.122.0');
+    const url = 'https://example.org/ds/lody/synthetic/bootstrap';
+    await fetch(url, { headers: { authorization: 'Bearer secret' } });
+    assert.equal(requests[0].headers.get('authorization'), 'Bearer secret');
+    assert.equal(requests[0].redirect, 'error');
+    assert.match(
+      requests[0].headers.get('X-Loro-Client'),
+      /app_version=0.122.0;runtime=mobile;platform=ios;sdk=js;sdk_version=0.17.1;crdt_version=0.26.2$/,
+    );
+    const context = requests[0].headers.get('X-Loro-Context');
+    assert.match(
+      context,
+      /^entry=shared;action=sync;phase=bootstrap;instance=[a-f0-9]{16}$/,
+    );
+    assert.match(requests[0].headers.get('X-Loro-Client'), /^[ -~]{1,512}$/);
+    setStreamsAppVersion('1.2.3-private');
+    await fetch(url);
+    assert.ok(
+      !requests[1].headers.get('X-Loro-Client').includes('app_version'),
+    );
+    assert.equal(requests[1].headers.get('X-Loro-Context'), context);
+    origins.clear();
+    await fetch(url);
+    assert.equal(requests[2].headers.has('X-Loro-Client'), false);
+  } finally {
+    setStreamsAppVersion();
+    stop();
+    globalThis.fetch = original;
+  }
+});

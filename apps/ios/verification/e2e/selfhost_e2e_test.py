@@ -406,6 +406,46 @@ class EvidenceTests(unittest.TestCase):
         ready = 'RustRuntimeBackend state=live reason=rust_ready generation=1 webViews=0'
         self.assertFalse(self.driver.rust_startup_evidence([gate + 'false', ready, gate + 'true']))
 
+    def test_electron_vault_scenario_requires_rust_split_ready_and_lody_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = root / 'http.jsonl'
+            log.write_text('')
+            for bad in (
+                ['--scenario', 'e2ee-electron-vault', '--engine', 'webview', '--access-log', str(log)],
+                ['--scenario', 'e2ee-electron-vault', '--engine', 'rust'],
+                ['--scenario', 'e2ee-electron-vault', '--engine', 'rust', '--access-log', str(log)],
+                [
+                    '--scenario', 'e2ee-electron-vault', '--engine', 'rust',
+                    '--access-log', str(log), '--lody-root', str(root),
+                ],
+            ):
+                with self.assertRaises(SystemExit):
+                    self.driver.main(bad)
+
+    def test_scan_vault_checks_today_stream_and_wire_canaries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            db = root / 'riverrun.sqlite'
+            db.write_bytes(b'opaque ciphertext')
+            log = root / 'http.jsonl'
+            log.write_text('{"path":"/api/query"}\n')
+            audit = Mock(root=root, db=db, log=log, needles=['TODAY_CANARY', 'VAULT_PW'])
+            audit.config = {'userId': 'user-1'}
+            audit._scan_files = lambda: self.driver.Evidence._scan_files(audit)
+            state = {'canaryViolationCount': 0, 'canaryViolations': []}
+            audit.rows.return_value = [(1,)]
+            stats = self.driver.Evidence.scan_vault(audit, state, 'ws-e2ee-1', '2026-12-18')
+            self.assertEqual(stats['canaries'], 2)
+            self.assertEqual(stats['violations'], 0)
+            audit.rows.return_value = []
+            with self.assertRaises(AssertionError):
+                self.driver.Evidence.scan_vault(audit, state, 'ws-e2ee-1', '2026-12-18')
+            audit.rows.return_value = [(1,)]
+            log.write_text('leaked TODAY_CANARY\n')
+            with self.assertRaises(AssertionError):
+                self.driver.Evidence.scan_vault(audit, state, 'ws-e2ee-1', '2026-12-18')
+
 
 if __name__ == '__main__':
     unittest.main()

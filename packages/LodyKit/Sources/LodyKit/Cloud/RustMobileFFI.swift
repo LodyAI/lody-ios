@@ -164,11 +164,14 @@ protocol MobileLodyClientProtocol: AnyObject, Sendable {
     eventListener: any MobileEventListener
   ) throws
   func setActive(active: Bool) throws
+  func setWorkspaceReadOnly(_ readOnly: Bool) throws
+  func markLegacyTsE2eeWorkspace(workspaceId: String) throws
   func suspend(drainTimeoutMs: UInt64) throws
   func resume() throws
   func trimMemory(maxRooms: UInt32, maxBytes: UInt64) throws -> UInt64
   func stop() throws
   func e2eeAttachmentToken(workspaceId: String) throws -> String
+  func refreshE2eeAttachmentToken(workspaceId: String, forceRefresh: Bool) throws -> String
   func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)]
   func executeJson(commandJson: String) throws -> String
   func runtimeCall(method: String, paramsJson: String) throws -> String
@@ -184,9 +187,13 @@ protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func todayCommand(_ params: RuntimeContract.TodayCommandParams) throws -> RuntimeContract.TodayCommandResult
   func todayExtract(_ params: RuntimeContract.TodayExtractParams) throws -> RuntimeContract.TodayExtractResult
   func todayAppendSession(_ params: RuntimeContract.TodayAppendSessionParams) throws -> RuntimeContract.TodayAppendSessionResult
+  func todayResolveImage(_ params: RuntimeContract.TodayResolveImageParams) throws -> RuntimeContract.TodayResolveImageResult
 }
 
 extension MobileLodyClientProtocol {
+  func todayResolveImage(_ params: RuntimeContract.TodayResolveImageParams) throws -> RuntimeContract.TodayResolveImageResult {
+    throw MobileClientError.failed(code: "unavailable", message: "Today image resolution is unavailable")
+  }
   func executeWorkspaceCommand(
     _ action: String, workspaceId: String, payload: [String: String] = [:]
   ) throws {
@@ -311,6 +318,14 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
     try mapThrow { try client.setActive(active: active) }
   }
 
+  func setWorkspaceReadOnly(_ readOnly: Bool) throws {
+    try mapThrow { try client.setWorkspaceReadOnly(readOnly: readOnly) }
+  }
+
+  func markLegacyTsE2eeWorkspace(workspaceId: String) throws {
+    try mapThrow { try client.markLegacyTsE2eeWorkspace(workspaceId: workspaceId) }
+  }
+
   func suspend(drainTimeoutMs: UInt64) throws {
     try mapThrow { try client.suspend(drainTimeoutMs: drainTimeoutMs) }
   }
@@ -333,6 +348,10 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
 
   func e2eeAttachmentToken(workspaceId: String) throws -> String {
     try mapThrow { try client.e2eeAttachmentToken(workspaceId: workspaceId) }
+  }
+
+  func refreshE2eeAttachmentToken(workspaceId: String, forceRefresh: Bool) throws -> String {
+    try mapThrow { try client.refreshE2eeAttachmentToken(workspaceId: workspaceId, forceRefresh: forceRefresh) }
   }
 
   func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {
@@ -440,6 +459,18 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
         sessionId: params.sessionId,
         cachedSnapshotBase64: params.cachedSnapshotBase64
       ).toContract()
+    }
+  }
+
+  func todayResolveImage(_ params: RuntimeContract.TodayResolveImageParams) throws -> RuntimeContract.TodayResolveImageResult {
+    try mapThrow {
+      let path = try client.todayResolveImage(
+        workspaceId: params.workspaceId,
+        userId: params.userId,
+        date: params.date,
+        nodeId: params.nodeId
+      )
+      return RuntimeContract.TodayResolveImageResult(path: path)
     }
   }
 
@@ -619,6 +650,64 @@ private extension LodyMobileUniffi.MobileTodayMention {
   }
 }
 
+private extension LodyMobileUniffi.MobileTodayNodeKind {
+  func toContract() -> RuntimeContract.TodayNodeKind {
+    switch self {
+    case .text: return .text
+    case .code: return .code
+    case .table: return .table
+    }
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayImageTransport {
+  func toContract() -> RuntimeContract.TodayImageTransport {
+    switch self {
+    case .cloud: return .cloud
+    case .local: return .local
+    }
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayTableAlign {
+  func toContract() -> RuntimeContract.TodayTableAlign {
+    switch self {
+    case .left: return .left
+    case .center: return .center
+    case .right: return .right
+    }
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayTable {
+  func toContract() -> RuntimeContract.TodayTable {
+    .init(
+      header: header,
+      align: align.map { $0?.toContract() },
+      rows: rows
+    )
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayImage {
+  func toContract() -> RuntimeContract.TodayImage {
+    .init(
+      assetId: assetId,
+      transport: transport.toContract(),
+      machineId: machineId,
+      mime: mime,
+      bytes: Int(clamping: bytes),
+      width: Int(clamping: width),
+      height: Int(clamping: height),
+      displayWidth: displayWidth,
+      displayHeight: displayHeight,
+      alt: alt,
+      encrypted: encrypted,
+      thumbhash: thumbhash
+    )
+  }
+}
+
 private extension LodyMobileUniffi.MobileTodayRow {
   func toContract() -> RuntimeContract.TodayRow {
     let mappedTodo: RuntimeContract.TodayTodoState?
@@ -636,7 +725,11 @@ private extension LodyMobileUniffi.MobileTodayRow {
       collapsed: collapsed,
       hasChildren: hasChildren,
       descendantCount: Int(descendantCount),
-      todo: mappedTodo
+      todo: mappedTodo,
+      kind: kind.toContract(),
+      lang: lang,
+      table: table?.toContract(),
+      image: image?.toContract()
     )
   }
 }

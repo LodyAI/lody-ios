@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 import LodyDesignSystem
 import UIKit
 import XCTest
@@ -205,7 +206,10 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let decoded = try XCTUnwrap(SessionCatalog.decode(saved: Data(saved.utf8)))
     XCTAssertEqual(decoded.machineIds, ["m1", "m2"])
     XCTAssertEqual(decoded.repos, ["p1": "LodyAI/Lody"])
-    XCTAssertEqual(decoded.latestUserMessages, ["s1": "msg-42", "s2": ""])
+    XCTAssertEqual(decoded.sessionWatermarks, [
+      "s1": CatalogSessionWatermarks(latestUserMsgId: "msg-42"),
+      "s2": CatalogSessionWatermarks(),
+    ])
   }
 
   func testLocalStoreWriteSessionProseOptimizationAndCorrectness() throws {
@@ -463,6 +467,56 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(topFade.frame.maxY, expectedSearchMaxY, accuracy: 0.5)
   }
 
+  func testChatListViewLayoutSignatureDetectsHeightChangesAndKeepsInPlaceReconfigureSafe() {
+    var base = LodyListRow()
+    base.id = "s1"
+    base.title = "Refactor cache"
+    base.place = "Lody"
+    base.branch = "main"
+    base.value = "1m"
+    base.status = "idle"
+
+    let details: ChatRowDetails = [.project, .pullRequest]
+    let sigBase = ChatListSessionCell.LayoutSignature(row: base, details: details, expanded: nil)
+
+    // In-place age/status refresh keeps identical layout geometry.
+    var updatedStatus = base
+    updatedStatus.value = "2m"
+    updatedStatus.status = "running"
+    XCTAssertEqual(
+      sigBase,
+      ChatListSessionCell.LayoutSignature(row: updatedStatus, details: details, expanded: nil)
+    )
+
+    // Adding a wrapped snippet, changing nested/lastChild, toggling folded family, or changing details changes LayoutSignature.
+    var withSnippet = base
+    withSnippet.subtitle = "Matched search line"
+    withSnippet.wrapSubtitle = true
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: withSnippet, details: details, expanded: nil))
+
+    var childLast = base
+    childLast.parentId = "p1"
+    childLast.lastChild = true
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: childLast, details: details, expanded: nil))
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: base, details: details, expanded: false))
+    XCTAssertNotEqual(sigBase, ChatListSessionCell.LayoutSignature(row: base, details: [], expanded: nil))
+
+    // Verify ChatListView stays in lockstep across setSections updates with in-place and structural changes.
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let list = ChatListView(frame: window.bounds)
+    window.addSubview(list)
+    window.makeKeyAndVisible()
+    list.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [base])])
+    list.layoutIfNeeded()
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 0), 1)
+    // In-place update (same geometry): item count remains 1.
+    list.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [updatedStatus])])
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 0), 1)
+    // Geometry change (wrapped snippet added): falls back to snapshot apply cleanly.
+    list.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [withSnippet])])
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 0), 1)
+  }
+
   func testIdenticalSessionPayloadSkipsDuplicateDispatch() async throws {
     let (store, dir) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -495,5 +549,422 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     await drainLocalStoreQueue()
     XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), payloadB)
     runtime.stop()
+  }
+
+  func testChatListSessionCellPRIconUpdatesAcrossSingleAndDoubleLineSwitches() {
+    let cell = ChatListSessionCell(frame: CGRect(x: 0, y: 0, width: 375, height: 64))
+    var row = LodyListRow()
+    row.id = "pr-1"
+    row.title = "Fix PR badge cache"
+    row.place = "Lody"
+    row.branch = "main"
+    row.prStatus = "open"
+    row.prCI = "pass"
+
+    // 1. Single-line mode renders inline PR icon with CI pass.
+    cell.configure(
+      row: row, details: [.pullRequest], owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    let expectedPass = LodyPullRequestIcon.uiImage(status: "open", ci: "pass", traits: cell.traitCollection)
+    XCTAssertTrue(cell.inlinePRView?.image === expectedPass)
+    XCTAssertEqual(cell.inlinePRView?.isHidden, false)
+
+    // 2. Switch to double-line mode while CI transitions to fail.
+    row.prCI = "fail"
+    cell.configure(
+      row: row, details: [.project, .pullRequest], owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    let expectedFail = LodyPullRequestIcon.uiImage(status: "open", ci: "fail", traits: cell.traitCollection)
+    XCTAssertTrue(cell.detailPRView?.image === expectedFail)
+    XCTAssertEqual(cell.detailPRView?.isHidden, false)
+
+    // 3. Switch back to single-line mode with CI still fail: inlinePRView must NOT show stale pass icon.
+    cell.configure(
+      row: row, details: [.pullRequest], owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    XCTAssertTrue(cell.inlinePRView?.image === expectedFail)
+    XCTAssertFalse(cell.inlinePRView?.image === expectedPass)
+    XCTAssertEqual(cell.inlinePRView?.isHidden, false)
+  }
+
+  func testInboxProjectIndexScrubAndVoiceOverUpdateSelectionHighlightAndValue() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let scroll = UIScrollView(frame: window.bounds)
+    scroll.contentSize = CGSize(width: 393, height: 2400)
+    let index = InboxProjectIndex(scroll: scroll)
+    index.frame = window.bounds
+    window.addSubview(scroll)
+    window.addSubview(index)
+    window.makeKeyAndVisible()
+
+    var selectedIDs: [String] = []
+    index.jump = { selectedIDs.append($0) }
+    index.update([
+      .init(id: "p1", title: "Alpha", symbol: "A", tint: ""),
+      .init(id: "p2", title: "Beta", symbol: "B", tint: ""),
+      .init(id: "p3", title: "Gamma", symbol: "G", tint: ""),
+    ])
+    index.refresh(current: "p1")
+    index.setScrolling(true)
+
+    let firstY = index.selection.frame.midY
+    XCTAssertEqual(index.accessibilityValue, "Alpha")
+
+    // Scrub across fixed geometry: highlight frame and VoiceOver value must advance on each scrub.
+    let railFrame = index.rail
+    index.begin(at: railFrame.minY + 12 + 24)
+    index.scrub(at: railFrame.minY + 12 + 48 + 24)
+    let secondY = index.selection.frame.midY
+    XCTAssertEqual(selectedIDs.last, "p2")
+    XCTAssertEqual(index.accessibilityValue, "Beta")
+    XCTAssertGreaterThan(secondY, firstY)
+
+    index.scrub(at: railFrame.maxY)
+    let thirdY = index.selection.frame.midY
+    XCTAssertEqual(selectedIDs.last, "p3")
+    XCTAssertEqual(index.accessibilityValue, "Gamma")
+    XCTAssertGreaterThan(thirdY, secondY)
+    index.endTouch()
+
+    // VoiceOver decrement/increment must also update selection highlight and accessibilityValue.
+    index.accessibilityDecrement()
+    XCTAssertEqual(selectedIDs.last, "p2")
+    XCTAssertEqual(index.accessibilityValue, "Beta")
+    XCTAssertEqual(index.selection.frame.midY, secondY, accuracy: 0.5)
+
+    index.accessibilityIncrement()
+    XCTAssertEqual(selectedIDs.last, "p3")
+    XCTAssertEqual(index.accessibilityValue, "Gamma")
+    XCTAssertEqual(index.selection.frame.midY, thirdY, accuracy: 0.5)
+  }
+
+  func testChatListViewWillDisplayReconcilesStalePrefetchedCellAndSharedFoldsDoNotClobber() async throws {
+    let keys = ["homeCollapsedGroups", "homeExpandedGroups", "homeFoldedOpeners"]
+    let saved = Dictionary(uniqueKeysWithValues: keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
+    defer {
+      for (key, value) in saved {
+        if let value { UserDefaults.standard.set(value, forKey: key) }
+        else { UserDefaults.standard.removeObject(forKey: key) }
+      }
+    }
+    for key in keys { UserDefaults.standard.removeObject(forKey: key) }
+
+    // 1. Two independent ChatListView instances toggling unrelated keys must not overwrite each other.
+    let listA = ChatListView(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let listB = ChatListView(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    listA.folds.toggleGroup("later")
+    listB.folds.toggleOpener("session-opener-1")
+    try await Task.sleep(nanoseconds: 50_000_000)
+    XCTAssertFalse(listA.folds.isGroupCollapsed("later"))
+    XCTAssertFalse(listB.folds.isGroupCollapsed("later"))
+    XCTAssertTrue(listA.folds.isOpenerFolded("session-opener-1"))
+    XCTAssertTrue(listB.folds.isOpenerFolded("session-opener-1"))
+    XCTAssertEqual(UserDefaults.standard.stringArray(forKey: "homeExpandedGroups"), ["later"])
+    XCTAssertEqual(UserDefaults.standard.stringArray(forKey: "homeFoldedOpeners"), ["session-opener-1"])
+
+    // 2. A prefetched cell with a stale boundItemVersion is reconfigured when willDisplay fires.
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    window.addSubview(listA)
+    window.makeKeyAndVisible()
+
+    var row = LodyListRow()
+    row.id = "s-prefetch"
+    row.title = "Old Title"
+    row.place = "Lody"
+    row.value = "1m"
+    listA.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [row])])
+    listA.layoutIfNeeded()
+
+    let indexPath = IndexPath(item: 0, section: 0)
+    let prefetchedCell = ChatListSessionCell(frame: CGRect(x: 0, y: 0, width: 393, height: 64))
+    prefetchedCell.configure(
+      row: row, details: .defaults, owner: nil, muted: false, current: false,
+      pressedColor: .clear, expanded: nil, onToggle: nil, collapseFamily: nil, moveUp: nil, moveDown: nil
+    )
+    prefetchedCell.boundItemVersion = -1
+
+    row.title = "Fresh Title"
+    row.value = "2m"
+    listA.setSections([LodyListSection(id: "sec-1", header: "Today", rows: [row])])
+    listA.collectionView(listA.collection, willDisplay: prefetchedCell, forItemAt: indexPath)
+    XCTAssertEqual(prefetchedCell.titleLabel.text, "Fresh Title")
+  }
+
+  func testLockedBoundedCacheEvictsFIFOInsteadOfWipingAllEntries() {
+    let cache = LockedBoundedCache<String, Int>(limit: 3)
+    cache.set(1, for: "a")
+    cache.set(2, for: "b")
+    cache.set(3, for: "c")
+    cache.set(4, for: "d")
+
+    XCTAssertNil(cache.value(for: "a"))
+    XCTAssertEqual(cache.value(for: "b"), 2)
+    XCTAssertEqual(cache.value(for: "c"), 3)
+    XCTAssertEqual(cache.value(for: "d"), 4)
+  }
+
+  func testLocalStoreSingleQueryCatalogReadAndSearchInbox() throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws = "ws-catalog-range-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+    let key = "catalog:user-1:\(ws)"
+
+    let rows = CatalogRows(
+      metadata: [CatalogRow(json: #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"}}"#)],
+      projects: [
+        CatalogRow(json: #"{"id":"p1","name":"Alpha","rootPath":"/tmp/alpha"}"#),
+        CatalogRow(json: #"{"id":"p2","name":"Beta","rootPath":"/tmp/beta"}"#),
+      ],
+      sessions: [
+        CatalogRow(json: #"{"id":"s1","title":"Fix sync","projectId":"p1","createdAt":"2026-04-01T12:00:00.000Z"}"#),
+        CatalogRow(json: #"{"id":"s2","title":"Other","projectId":"p2","branchName":"feat/alpha","createdAt":"2026-04-02T12:00:00Z"}"#),
+      ],
+      syncedAt: 1_700_000_000_000,
+      nowMs: nil
+    )
+    try store.writeCatalog(key, rows, generation: store.generation)
+    let restored = try XCTUnwrap(store.read(key))
+    let catalog = try XCTUnwrap(SessionCatalog.decode(saved: Data(restored.utf8)))
+    XCTAssertEqual(catalog.projects.map(\.id), ["p1", "p2"])
+    XCTAssertEqual(catalog.sessions.map(\.id), ["s1", "s2"])
+
+    // Verify cached createdAtMs matches and preserves Equatable parity with constructed SessionItem.
+    let decodedS1 = try XCTUnwrap(catalog.session("s1"))
+    XCTAssertTrue(decodedS1.activityAt.isFinite)
+    let constructedS1 = SessionItem(id: "s1", title: "Fix sync", projectId: "p1", createdAt: "2026-04-01T12:00:00.000Z")
+    XCTAssertEqual(decodedS1, constructedS1)
+    XCTAssertEqual(decodedS1.activityAt, constructedS1.activityAt)
+
+    // Verify searchInbox resolves projects via O(1) dictionary lookup.
+    let search = try store.searchInbox(userID: "user-1", workspaceID: ws, query: "Alpha")
+    let matchedProjects = search["projectIds"] as? [String] ?? []
+    let matchedSessions = (search["sessions"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+    XCTAssertEqual(matchedProjects, ["p1"])
+    XCTAssertEqual(Set(matchedSessions), ["s1", "s2"])
+  }
+
+  func testSessionRelationsHasRelationsMatchesTree() {
+    let standalone = SessionItem(id: "solo", title: "Solo")
+    let root = SessionItem(id: "root", title: "Root")
+    let tab = SessionItem(id: "tab", title: "Tab", parentSessionId: "root")
+    let opened = SessionItem(id: "opened", title: "Opened", openedBySessionId: "root")
+    let sessions = [standalone, root, tab, opened]
+
+    for current in sessions {
+      let tree = SessionRelations.tree(sessions: sessions, current: current.id)
+      XCTAssertEqual(
+        SessionRelations.hasRelations(sessions: sessions, current: current.id),
+        tree.hasRelations,
+        "hasRelations mismatch for \(current.id)"
+      )
+    }
+    XCTAssertFalse(SessionRelations.hasRelations(sessions: sessions, current: standalone.id))
+    XCTAssertTrue(SessionRelations.hasRelations(sessions: sessions, current: root.id))
+    XCTAssertTrue(SessionRelations.hasRelations(sessions: sessions, current: opened.id))
+  }
+
+  func testCatalogPublishedLookupRawSessionIsO1() {
+    final class Counter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var count = 0
+      func increment() { lock.withLock { count += 1 } }
+      var value: Int { lock.withLock { count } }
+    }
+    let published = CatalogPublished()
+    let rawInvocations = Counter()
+    _ = published.set(
+      "{}",
+      catalog: {
+        rawInvocations.increment()
+        return #"{"catalog":{"sessions":[]}}"#
+      },
+      sessionRaw: { id in id == "s1" ? #"{"id":"s1","title":"Fast"}"# : nil }
+    )
+    XCTAssertEqual(published.lookupRawSession("s1"), .some(#"{"id":"s1","title":"Fast"}"#))
+    XCTAssertEqual(published.lookupRawSession("missing"), .some(nil))
+    XCTAssertEqual(rawInvocations.value, 0)
+  }
+
+  func testCatalogPublishedSettingsProjectionAvoidsRawSerialization() {
+    final class Counter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var count = 0
+      func increment() { lock.withLock { count += 1 } }
+      var value: Int { lock.withLock { count } }
+    }
+    let published = CatalogPublished()
+    let rawInvocations = Counter()
+    let usage = AgentUsage(
+      configs: [AgentUsageConfig(id: "cfg-1", name: "Claude", provider: "claude", eligible: true)],
+      quotas: []
+    )
+    let projection = CatalogPublished.SettingsProjection(
+      workspace: SettingsWorkspace(
+        userId: "u1",
+        workspaceId: "ws1",
+        connected: true,
+        presence: SettingsMachinePresence(state: "live", onlineMachineIds: ["m1"]),
+        catalog: SettingsCatalog(
+          projects: [SettingsProject(id: "m1:local:/repo", machineId: "m1", name: "repo", rootPath: "/repo")],
+          machineNames: ["m1": "Mac"],
+          machineOs: ["m1": "darwin"],
+          machineOwners: ["m1": "u1"],
+          sessionCounts: ["m1:local:/repo": 3]
+        )
+      ),
+      agentUsage: ["m1": usage]
+    )
+    _ = published.set(
+      #"{"userId":"u1","workspaceId":"ws1","connected":true}"#,
+      catalog: {
+        rawInvocations.increment()
+        return #"{"catalog":{"projects":[],"sessions":[],"machineIds":[]}}"#
+      },
+      settings: projection
+    )
+    for _ in 0..<5 {
+      let current = published.settings
+      XCTAssertEqual(current.workspace.userId, "u1")
+      XCTAssertEqual(current.workspace.workspaceId, "ws1")
+      XCTAssertEqual(current.workspace.catalog.sessionCounts["m1:local:/repo"], 3)
+      XCTAssertEqual(current.agentUsage["m1"]?.configs.first?.name, "Claude")
+    }
+    XCTAssertEqual(rawInvocations.value, 0)
+
+    // Without pre-seeded settings, CatalogPublished decodes once lazily and caches across reads.
+    let fallbackInvocations = Counter()
+    _ = published.set(
+      #"{"userId":"u2","workspaceId":"ws2","connected":true}"#,
+      catalog: {
+        fallbackInvocations.increment()
+        return #"{"catalog":{"projects":[],"sessions":[],"machineIds":["m2"],"machineNames":{"m2":"Box"},"agentUsage":{"m2":{"configs":[{"id":"c2","name":"Codex","provider":"codex","eligible":true}],"quotas":[]}}}}"#
+      }
+    )
+    XCTAssertEqual(published.settings.workspace.catalog.machineNames["m2"], "Box")
+    XCTAssertEqual(published.settings.agentUsage["m2"]?.configs.first?.name, "Codex")
+    XCTAssertEqual(fallbackInvocations.value, 1)
+  }
+
+  func testCatalogDeltaProjectsSettingsAndFlagsSessionOnlyUpdates() {
+    var delta = CatalogDelta()
+    let metadataRow = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}}}"#
+    let projectRow = #"{"id":"m1:local:/app","machineId":"m1","name":"app","rootPath":"/app"}"#
+    let session1 = #"{"id":"s1","title":"One","projectId":"m1:local:/app","archived":false}"#
+    let session2 = #"{"id":"s2","title":"Archived","projectId":"m1:local:/app","archived":true}"#
+
+    let baselineFrames: [(RuntimeContract.CatalogDeltaEventTable, [String])] = [
+      (.metadata, [metadataRow]),
+      (.projects, [projectRow]),
+      (.sessions, [session1, session2]),
+    ]
+    for (index, entry) in baselineFrames.enumerated() {
+      _ = delta.receive(.frame(.init(
+        revision: 1,
+        baseRevision: 0,
+        index: index,
+        total: baselineFrames.count,
+        table: entry.0,
+        runs: [.insert(.init(rows: entry.1))]
+      )), at: 1_000)
+    }
+    guard case .committed(let first?) = delta.receive(.synced(1), at: 1_000) else {
+      return XCTFail("Expected baseline commit")
+    }
+    XCTAssertTrue(first.creationOptionsRelevant)
+    XCTAssertEqual(first.settingsCatalog.machineNames["m1"], "Mac")
+    XCTAssertEqual(first.settingsCatalog.machineOwners["m1"], "u1")
+    XCTAssertEqual(first.settingsCatalog.projects.map(\.id), ["m1:local:/app"])
+    XCTAssertEqual(first.settingsCatalog.sessionCounts["m1:local:/app"], 1)
+    XCTAssertEqual(first.agentUsage["m1"]?.configs.first?.name, "Claude")
+
+    // Session-only incremental update keeps metadata/agentUsage, updates sessionCounts, and does not trigger creationOptionsChanged.
+    let session3 = #"{"id":"s3","title":"Two","projectId":"m1:local:/app","archived":false}"#
+    _ = delta.receive(.frame(.init(
+      revision: 2,
+      baseRevision: 1,
+      index: 0,
+      total: 1,
+      table: .sessions,
+      runs: [
+        .copy(.init(source: 0, count: 2)),
+        .insert(.init(rows: [session3])),
+      ]
+    )), at: 2_000)
+    guard case .committed(let second?) = delta.receive(.synced(2), at: 2_000) else {
+      return XCTFail("Expected session-only commit")
+    }
+    XCTAssertFalse(second.creationOptionsRelevant)
+    XCTAssertEqual(second.settingsCatalog.sessionCounts["m1:local:/app"], 2)
+    XCTAssertEqual(second.settingsCatalog.machineOwners["m1"], "u1")
+    XCTAssertEqual(second.agentUsage["m1"]?.configs.first?.name, "Claude")
+
+    // Metadata update that only changes statusView (e.g. lastMessageAt / unread layout) must NOT trigger creationOptionsChanged.
+    let statusViewMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}},"statusView":{"team":{"pinned":[],"focus":[{"id":"s3","tier":"focus"},{"id":"s1","tier":"focus"}],"later":[],"settled":[]},"mine":{"pinned":[],"focus":[{"id":"s3","tier":"focus"},{"id":"s1","tier":"focus"}],"later":[],"settled":[]},"parents":{}}}"#
+    _ = delta.receive(.frame(.init(
+      revision: 3,
+      baseRevision: 2,
+      index: 0,
+      total: 1,
+      table: .metadata,
+      runs: [.insert(.init(rows: [statusViewMetadata]))]
+    )), at: 3_000)
+    guard case .committed(let third?) = delta.receive(.synced(3), at: 3_000) else {
+      return XCTFail("Expected statusView-only metadata commit")
+    }
+    XCTAssertEqual(third.catalog.statusView?.team.focus.map(\.id), ["s3", "s1"])
+    XCTAssertFalse(third.creationOptionsRelevant)
+
+    // Metadata update that changes machine/agentUsage fields MUST trigger creationOptionsChanged.
+    let renamedMachineMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac Studio"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}}}"#
+    _ = delta.receive(.frame(.init(
+      revision: 4,
+      baseRevision: 3,
+      index: 0,
+      total: 1,
+      table: .metadata,
+      runs: [.insert(.init(rows: [renamedMachineMetadata]))]
+    )), at: 4_000)
+    guard case .committed(let fourth?) = delta.receive(.synced(4), at: 4_000) else {
+      return XCTFail("Expected machine rename metadata commit")
+    }
+    XCTAssertTrue(fourth.creationOptionsRelevant)
+    XCTAssertEqual(fourth.settingsCatalog.machineNames["m1"], "Mac Studio")
+
+    // Single-pass SavedCatalogDigest decodes repos, watermarks, settingsCatalog, and agentUsage.
+    let digest = SavedCatalogDigest.decode(fourth.saved())
+    XCTAssertEqual(digest?.syncedAt, 4_000)
+    XCTAssertEqual(digest?.settingsCatalog.machineNames["m1"], "Mac Studio")
+    XCTAssertEqual(digest?.settingsCatalog.machineOwners["m1"], "u1")
+    XCTAssertEqual(digest?.settingsCatalog.projects.map(\.id), ["m1:local:/app"])
+    XCTAssertEqual(digest?.settingsCatalog.sessionCounts["m1:local:/app"], 2)
+    XCTAssertEqual(digest?.agentUsage["m1"]?.configs.first?.name, "Claude")
+  }
+
+  func testDirectoryTabsProjectionMatchesRootOpenClosedAndGuardsCycles() {
+    let root = SessionItem(id: "root", title: "Root", createdAt: "2026-01-01T00:00:00Z", machineId: "m1")
+    let tabOpen = SessionItem(id: "t1", title: "Tab 1", createdAt: "2026-01-02T00:00:00Z", parentSessionId: "root", machineId: "m1")
+    let tabNested = SessionItem(id: "t2", title: "Tab 2", createdAt: "2026-01-03T00:00:00Z", parentSessionId: "t1", machineId: "m1")
+    let tabClosed = SessionItem(id: "t3", title: "Closed", isTabClosed: true, createdAt: "2026-01-04T00:00:00Z", parentSessionId: "root", machineId: "m1")
+    let tabArchived = SessionItem(id: "t4", title: "Archived", archived: true, createdAt: "2026-01-05T00:00:00Z", parentSessionId: "root", machineId: "m1")
+    let tabSidePanel = SessionItem(id: "t5", title: "Side", createdAt: "2026-01-06T00:00:00Z", childSessionPlacement: "side-panel", parentSessionId: "root", machineId: "m1")
+    let tabOtherMachine = SessionItem(id: "t6", title: "Other", createdAt: "2026-01-07T00:00:00Z", parentSessionId: "root", machineId: "m2")
+    let cycleA = SessionItem(id: "ca", title: "Cycle A", parentSessionId: "cb", machineId: "m1")
+    let cycleB = SessionItem(id: "cb", title: "Cycle B", parentSessionId: "ca", machineId: "m1")
+
+    let all = [tabNested, tabClosed, tabArchived, tabSidePanel, tabOtherMachine, root, tabOpen, cycleA, cycleB]
+    let projection = DirectoryTabs.project(current: tabNested, all: all)
+    XCTAssertEqual(projection.rootId, "root")
+    XCTAssertEqual(projection.open.map(\.id), ["root", "t1", "t2"])
+    XCTAssertEqual(projection.closed.map(\.id), ["t3"])
+    XCTAssertEqual(DirectoryTabs.root(tabNested, all: all), "root")
+    XCTAssertEqual(DirectoryTabs.root(root, all: all), "root")
+    XCTAssertEqual(DirectoryTabs.sessions(current: tabNested, all: all), projection.open)
+    XCTAssertEqual(DirectoryTabs.closed(current: tabNested, all: all), projection.closed)
+    XCTAssertEqual(DirectoryTabs.root(cycleA, all: all), "ca")
   }
 }

@@ -46,14 +46,13 @@ private final class ChatNavigationController: UIViewController {
   }
 }
 
-final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate, ChatSendHandoffSettling {
+final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching, UIGestureRecognizerDelegate, ChatSendHandoffSettling {
   var onSend: ([String: Any]) -> Void = { _ in }
   var onForkMessage: ([String: Any]) -> Void = { _ in }
   var onEditMessage: ([String: Any]) -> Void = { _ in }
   var editableMessageID = "" {
     didSet {
       for cell in collection.visibleCells {
-        (cell as? ChatCell)?.updateEditAccessibility()
         (cell as? ChatMessageAttachmentsCell)?.updateEditAccessibility()
       }
     }
@@ -174,8 +173,274 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   private let navigation = ChatNavigationController()
   let findClip = CALayer()
   let collection: UICollectionView
+  /// Atomic mirror of the committed diffable snapshot structure, row versions, neighbor kinds,
+  /// and streaming-row index.
+  /// Invariant: updated atomically via `commit(...)` in lockstep with `dataSource.apply`;
+  /// `sizeForItemAt` only uses the O(1) `itemID(at:)` fast path when `!applying` so animated
+  /// diffs fall back to `dataSource.itemIdentifier(for:)`.
+  struct CommittedTranscriptState {
+    struct Section {
+      let id: String
+      let items: [String]
+    }
+    struct ChangedItem {
+      let row: ChatRow
+      let old: ChatRow?
+    }
+    struct CommitPlan {
+      let sameExactItemOrder: Bool
+      let changedItems: [ChangedItem]
+      let toReload: [String]
+      let toReconfigure: [String]
+    }
+    private(set) var sections: [Section] = []
+    private(set) var itemIDs: [String] = []
+    private(set) var sectionByItemID: [String: String] = [:]
+    private(set) var previousKindByRowID: [String: String] = [:]
+    private(set) var streamingRowsByEntryID: [String: [ChatRow]] = [:]
+    private var rowVersions: [String: Int] = [:]
+    private var rowVersionCounter = 0
+
+    func itemID(at indexPath: IndexPath) -> String? {
+      guard indexPath.section < sections.count,
+            indexPath.item < sections[indexPath.section].items.count else { return nil }
+      return sections[indexPath.section].items[indexPath.item]
+    }
+
+    func sectionID(for itemID: String) -> String? { sectionByItemID[itemID] }
+    func previousKind(for itemID: String) -> String? { previousKindByRowID[itemID] }
+    func version(for itemID: String) -> Int? { rowVersions[itemID] }
+
+    mutating func bumpVersion(for itemID: String) {
+      rowVersionCounter += 1
+      rowVersions[itemID] = rowVersionCounter
+    }
+
+    mutating func commit(
+      projected: [ChatRow],
+      existingRows: [String: ChatRow],
+      pendingSendID: String?,
+      sameExactItemOrder: Bool
+    ) -> CommitPlan {
+      var changedItems: [ChangedItem] = []
+      var nextStreaming: [String: [ChatRow]] = [:]
+      var anyKindChanged = !sameExactItemOrder
+      var sectionsChanged = !sameExactItemOrder
+
+      if sameExactItemOrder {
+        for row in projected {
+          if row.streaming {
+            nextStreaming[row.entryID, default: []].append(row)
+          }
+          let old = existingRows[row.id]
+          if let old, old == row { continue }
+          bumpVersion(for: row.id)
+          changedItems.append(ChangedItem(row: row, old: old))
+          if old?.kind != row.kind {
+            anyKindChanged = true
+            if (old?.kind == "duration") != (row.kind == "duration") {
+              sectionsChanged = true
+            }
+          }
+        }
+      } else {
+        var nextVersions: [String: Int] = [:]
+        nextVersions.reserveCapacity(projected.count)
+        for row in projected {
+          if row.streaming {
+            nextStreaming[row.entryID, default: []].append(row)
+          }
+          let old = existingRows[row.id]
+          if let old, old == row, let existing = rowVersions[row.id] {
+            nextVersions[row.id] = existing
+          } else {
+            rowVersionCounter += 1
+            nextVersions[row.id] = rowVersionCounter
+            changedItems.append(ChangedItem(row: row, old: old))
+          }
+        }
+        rowVersions = nextVersions
+      }
+
+      streamingRowsByEntryID = nextStreaming
+
+      if anyKindChanged {
+        var nextPreviousKinds: [String: String] = [:]
+        nextPreviousKinds.reserveCapacity(projected.count)
+        var prevKind: String?
+        for row in projected {
+          if let prevKind { nextPreviousKinds[row.id] = prevKind }
+          prevKind = row.kind
+        }
+        previousKindByRowID = nextPreviousKinds
+      }
+
+      let previousSectionByItemID = sectionsChanged ? sectionByItemID : [:]
+      if sectionsChanged {
+        let grouped = Dictionary(grouping: projected, by: \.entryID)
+        var seenEntryIDs = Set<String>()
+        var entryIDs = projected.map(\.entryID).filter { seenEntryIDs.insert($0).inserted }
+        if let pendingSendID, !entryIDs.contains(pendingSendID) { entryIDs.append(pendingSendID) }
+        var builtSections: [Section] = []
+        builtSections.reserveCapacity(entryIDs.count)
+        var builtItemIDs: [String] = []
+        builtItemIDs.reserveCapacity(projected.count)
+        var builtSectionByItemID: [String: String] = [:]
+        builtSectionByItemID.reserveCapacity(projected.count)
+        for id in entryIDs {
+          guard let entryRows = grouped[id], !entryRows.isEmpty else { continue }
+          if let duration = entryRows.firstIndex(where: { $0.kind == "duration" }) {
+            // The local timer already occupies the reply section. Server takeover
+            // replaces its contents without moving the timer across section insets.
+            if duration > 0 {
+              let beforeIDs = entryRows[..<duration].map(\.id)
+              builtSections.append(.init(id: id, items: beforeIDs))
+              builtItemIDs.append(contentsOf: beforeIDs)
+              for itemID in beforeIDs { builtSectionByItemID[itemID] = id }
+            }
+            let replySection = entryRows[duration].id
+            let afterIDs = entryRows[duration...].map(\.id)
+            builtSections.append(.init(id: replySection, items: afterIDs))
+            builtItemIDs.append(contentsOf: afterIDs)
+            for itemID in afterIDs { builtSectionByItemID[itemID] = replySection }
+          } else {
+            let allIDs = entryRows.map(\.id)
+            builtSections.append(.init(id: id, items: allIDs))
+            builtItemIDs.append(contentsOf: allIDs)
+            for itemID in allIDs { builtSectionByItemID[itemID] = id }
+          }
+        }
+        sections = builtSections
+        itemIDs = builtItemIDs
+        sectionByItemID = builtSectionByItemID
+      }
+
+      var toReload: [String] = []
+      var toReconfigure: [String] = []
+      for item in changedItems {
+        guard let old = item.old else { continue }
+        let changedCellKind = LodyChatView.cellKind(for: old) != LodyChatView.cellKind(for: item.row)
+        let changedSection: Bool
+        if sectionsChanged {
+          guard let previousSection = previousSectionByItemID[item.row.id] else { continue }
+          changedSection = previousSection != sectionByItemID[item.row.id]
+        } else {
+          changedSection = false
+        }
+        if changedCellKind || changedSection {
+          toReload.append(item.row.id)
+        } else {
+          toReconfigure.append(item.row.id)
+        }
+      }
+
+      return CommitPlan(
+        sameExactItemOrder: sameExactItemOrder && !sectionsChanged,
+        changedItems: changedItems,
+        toReload: toReload,
+        toReconfigure: toReconfigure
+      )
+    }
+  }
+
+  /// Cohesive per-row measurement, attributed-text, and computed-height cache for `LodyChatView`.
+  /// Invariant: invalidate via `clearAll()` on trait/appearance changes, `clearGeometry()` on
+  /// width/share-gutter changes, and `retain(_:)` when snapshot item IDs change.
+  struct RowMeasurementCache {
+    struct TextMeasurement {
+      let width: CGFloat
+      let text: NSAttributedString
+      let height: CGFloat
+      let collapsedLimit: CGFloat
+    }
+    struct AttributedKey: Equatable {
+      let rowText: String
+      let kind: String
+      let references: [ChatTextReference]
+      let running: Bool
+    }
+    struct DecoratedText {
+      let attributed: NSAttributedString
+      let hasChipDecorations: Bool
+    }
+    struct HeightKey: Equatable {
+      let rowVersion: Int
+      let width: CGFloat
+      let previousKind: String?
+      let expanded: Bool
+    }
+
+    private var measurements: [String: TextMeasurement] = [:]
+    private var attributedText: [String: (key: AttributedKey, value: DecoratedText)] = [:]
+    private var rowHeights: [String: (key: HeightKey, height: CGFloat)] = [:]
+
+    func measurement(for id: String, width: CGFloat, text: NSAttributedString) -> (height: CGFloat, collapsedLimit: CGFloat)? {
+      guard let cached = measurements[id], cached.width == width, cached.text.isEqual(to: text) else { return nil }
+      return (cached.height, cached.collapsedLimit)
+    }
+
+    mutating func storeMeasurement(_ measurement: TextMeasurement, for id: String) {
+      measurements[id] = measurement
+    }
+
+    func decoratedAttributed(for id: String, key: AttributedKey) -> DecoratedText? {
+      guard let cached = attributedText[id], cached.key == key else { return nil }
+      return cached.value
+    }
+
+    mutating func storeAttributed(_ value: DecoratedText, for id: String, key: AttributedKey) {
+      attributedText[id] = (key, value)
+    }
+
+    func height(for id: String, key: HeightKey) -> CGFloat? {
+      guard let cached = rowHeights[id], cached.key == key else { return nil }
+      return cached.height
+    }
+
+    mutating func storeHeight(_ height: CGFloat, for id: String, key: HeightKey) {
+      rowHeights[id] = (key, height)
+    }
+
+    mutating func invalidateHeight(for id: String) {
+      rowHeights[id] = nil
+    }
+
+    /// Snapshots only the requested IDs in O(K) instead of copying the entire height dictionary.
+    func snapshotHeights(for ids: [String]) -> [String: CGFloat] {
+      var snapshot: [String: CGFloat] = [:]
+      snapshot.reserveCapacity(ids.count)
+      for id in ids {
+        if let height = rowHeights[id]?.height {
+          snapshot[id] = height
+        }
+      }
+      return snapshot
+    }
+
+    mutating func clearGeometry() {
+      measurements.removeAll()
+      rowHeights.removeAll()
+    }
+
+    mutating func clearAll() {
+      measurements.removeAll()
+      attributedText.removeAll()
+      rowHeights.removeAll()
+    }
+
+    mutating func retain(_ ids: Set<String>) {
+      measurements = measurements.filter { ids.contains($0.key) }
+      attributedText = attributedText.filter { ids.contains($0.key) }
+      rowHeights = rowHeights.filter { ids.contains($0.key) }
+    }
+  }
+
   let measuringText = CKTextView()
-  var measurements: [String: (width: CGFloat, text: NSAttributedString, height: CGFloat)] = [:]
+  var rowCache = RowMeasurementCache()
+  var committedState = CommittedTranscriptState()
+  var hasStreamingRows: Bool { !committedState.streamingRowsByEntryID.isEmpty }
+  var copyableEntryIDs: Set<String> = []
+  var markdownSelectionsDirty = true
   let store = ChatMarkdownStore(traits: .current)
   var markdownSelections: [String: TextSelectionGroup] = [:]
   var tableSelections: [ObjectIdentifier: ChatTableSelectionDelegate] = [:]
@@ -199,6 +464,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   let overlay = ChatOverlay()
   var liveStatusLabel: String?
   var shareSelection: ChatShareSelectionSession?
+  var hasUsedShareSelection = false
   let shareSelectionToolbar = ChatSelectionToolbar()
   var onPreviewShareImage: ((ChatShareSelectionSession, [RuntimeContract.ConversationShareMessage]) -> Void)?
   var overlayBottomToComposer: NSLayoutConstraint!
@@ -239,7 +505,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var operationOpened = Set<String>()
   var operationAgentTypes: [String: String] = [:]
   var operationCLITypes: [String: String] = [:]
+  var operationRoleBadges: [String: ChatSessionRoleBadge] = [:]
   var expandedOperations = Set<String>()
+  var expandedSettledCards = Set<String>()
   var onOperationOpen: (String) -> Void = { _ in }
   var onOperationReply: (ChatOperationCard, String) -> Void = { _, _ in }
   var processEntryID = ""
@@ -335,6 +603,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var pendingSend: ChatPendingSend?
   var turnStartedAt: [String: Double] = [:]
   var publishedPendingID: String?
+  var pendingSendCleared = false
   var handoffID: String?
   var sendScroll: (started: CFTimeInterval, offset: CGFloat)?
   var hasAppeared = false
@@ -402,22 +671,46 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
   }
 
-  static func cellKind(for row: ChatRow) -> String {
-    if row.kind == "chat_failed" || row.kind == "agent_warning" { return "error" }
-    if row.kind == "automation_note" { return "automation-note" }
-    if row.kind == "proposal" { return "proposal" }
-    if row.kind == "file", row.file != nil { return "file-card" }
-    if row.kind.hasPrefix("operation") { return "operation" }
-    if row.subagent != nil { return "subagent" }
-    if row.kind == "meta" { return "meta" }
-    if row.kind == "changesHeader" { return "changesHeader" }
-    if row.kind == "tasksHeader" { return "tasksHeader" }
-    if row.kind == "attachments" { return "attachments" }
-    if row.kind == "imageStack" { return "image-stack" }
-    if row.image != nil { return "image" }
-    if row.kind == "proposed_plan" { return "proposed-plan" }
-    if row.kind == "text" || row.kind == "thought" { return "markdown" }
-    return "message"
+  enum ChatCellKind: String {
+    case error = "error"
+    case automationNote = "automation-note"
+    case proposal = "proposal"
+    case settledCard = "settled-card"
+    case settledNotice = "settled-notice"
+    case fileCard = "file-card"
+    case operation = "operation"
+    case subagent = "subagent"
+    case meta = "meta"
+    case changesHeader = "changesHeader"
+    case tasksHeader = "tasksHeader"
+    case attachments = "attachments"
+    case imageStack = "image-stack"
+    case image = "image"
+    case proposedPlan = "proposed-plan"
+    case markdown = "markdown"
+    case summary = "summary"
+    case message = "message"
+  }
+
+  static func cellKind(for row: ChatRow) -> ChatCellKind {
+    if row.kind == "chat_failed" || row.kind == "agent_warning" { return .error }
+    if row.kind == "automation_note" { return .automationNote }
+    if row.kind == "proposal" { return .proposal }
+    if row.kind == "settledCard" { return .settledCard }
+    if row.kind == "settledNotice" { return .settledNotice }
+    if row.kind == "file", row.file != nil { return .fileCard }
+    if row.kind.hasPrefix("operation") { return .operation }
+    if row.subagent != nil { return .subagent }
+    if row.kind == "meta" { return .meta }
+    if row.kind == "changesHeader" { return .changesHeader }
+    if row.kind == "tasksHeader" { return .tasksHeader }
+    if row.kind == "attachments" { return .attachments }
+    if row.kind == "imageStack" { return .imageStack }
+    if row.image != nil { return .image }
+    if row.kind == "proposed_plan" { return .proposedPlan }
+    if row.kind == "text" || row.kind == "thought" { return .markdown }
+    if row.kind == "summary" { return .summary }
+    return .message
   }
 
   /// The output card's tasks row: a live spinner or the stack glyph, the count, and the newest
@@ -443,8 +736,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     let collection = ChatCollectionView(frame: .zero, collectionViewLayout: layout)
     self.collection = collection
     super.init(frame: frame)
-    store.onRowLayoutChange = { [weak self] _ in
-      guard let self, !self.applying else { return }
+    store.onRowLayoutChange = { [weak self] id in
+      guard let self else { return }
+      self.rowCache.invalidateHeight(for: id)
+      guard !self.applying else { return }
       self.collection.collectionViewLayout.invalidateLayout()
     }
     titleButton.accessibilityIdentifier = "chat-navigation-title"
@@ -480,6 +775,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.addGestureRecognizer(selectionTap)
     collection.contentInsetAdjustmentBehavior = .automatic
     collection.delegate = self
+    collection.prefetchDataSource = self
     collection.selectionDidLayout = { [weak self] in self?.refreshMarkdownSelections() }
     collection.contentDidLayout = { [weak self] in
       guard let self, !self.applying, !self.movingLayout else { return }
@@ -493,11 +789,14 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.register(ChatHistoryHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "history")
     collection.register(ChatErrorCell.self, forCellWithReuseIdentifier: "error")
     collection.register(ChatProposalCell.self, forCellWithReuseIdentifier: "proposal")
+    collection.register(ChatSettledCardCell.self, forCellWithReuseIdentifier: "settled-card")
+    collection.register(ChatSettledNoticeCell.self, forCellWithReuseIdentifier: "settled-notice")
     collection.register(ChatAutomationCell.self, forCellWithReuseIdentifier: "automation-note")
     collection.register(ChatFileCardCell.self, forCellWithReuseIdentifier: "file-card")
     collection.register(ChatOperationCell.self, forCellWithReuseIdentifier: "operation")
     collection.register(ChatSubagentCell.self, forCellWithReuseIdentifier: "subagent")
     collection.register(ChatCell.self, forCellWithReuseIdentifier: "message")
+    collection.register(ChatCell.self, forCellWithReuseIdentifier: "summary")
     collection.register(ChatMessageActionsCell.self, forCellWithReuseIdentifier: "meta")
     collection.register(ChatPlanCell.self, forCellWithReuseIdentifier: "proposed-plan")
     collection.register(ChatMarkdownCell.self, forCellWithReuseIdentifier: "markdown")
@@ -528,6 +827,28 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         cell.configure(row)
         cell.onDecision = { [weak self] accept in self?.onProposalDecision(row, accept) }
         cell.onOpenSchedule = { [weak self] id in self?.onProposalOpenSchedule(id) }
+        return cell
+      }
+      if row.kind == "settledCard" {
+        let cell = collection.dequeueReusableCell(withReuseIdentifier: "settled-card", for: index) as! ChatSettledCardCell
+        cell.configure(row)
+        cell.onOpenSession = { [weak self] sessionId in self?.onOperationOpen(sessionId) }
+        cell.onToggle = { [weak self] in
+          guard let self, let card = row.settledCard, card.collapsible else { return }
+          if !self.expandedSettledCards.insert(card.groupKey).inserted {
+            self.expandedSettledCards.remove(card.groupKey)
+          }
+          UISelectionFeedbackGenerator().selectionChanged()
+          self.toggleAnchor = row.id
+          self.followsBottom = false
+          self.applyRows()
+        }
+        return cell
+      }
+      if row.kind == "settledNotice" {
+        let cell = collection.dequeueReusableCell(withReuseIdentifier: "settled-notice", for: index) as! ChatSettledNoticeCell
+        cell.configure(row)
+        cell.onOpenSession = { [weak self] sessionId in self?.onOperationOpen(sessionId) }
         return cell
       }
       if row.kind == "file", row.file != nil {
@@ -565,10 +886,21 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       }
       if row.kind == "meta" {
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "meta", for: index) as! ChatMessageActionsCell
-        let text = ChatMessageShare.content(in: self.transcript, entryID: row.entryID)?.text ?? ""
-        cell.configure(row, copyable: !text.isEmpty)
+        let copyable = self.copyableEntryIDs.contains(row.entryID)
+        let entryID = row.entryID
+        cell.configure(row, copyable: copyable, speaking: MessageSpeaker.shared.entryID == entryID)
         cell.detailsButton.isHidden = !turnInfoEnabled
-        cell.onCopy = { UIPasteboard.general.setMessageMarkdown(text) }
+        cell.onCopy = { [weak self] in
+          guard let self else { return }
+          let text = ChatMessageShare.content(in: self.transcript, entryID: entryID)?.text ?? ""
+          UIPasteboard.general.setMessageMarkdown(text)
+        }
+        // Read aloud speaks only the final answer, resolved when tapped like Copy.
+        cell.onSpeak = { [weak self] in
+          guard let self else { return }
+          let spoken = ChatMessageShare.content(in: self.transcript, entryID: entryID)?.spokenText ?? ""
+          MessageSpeaker.shared.toggle(entryID: entryID, text: MarkdownSpeechText.string(spoken))
+        }
         cell.forkButton.removeAction(identifiedBy: .init("fork"), for: .touchUpInside)
         cell.forkButton.addAction(UIAction(identifier: .init("fork")) { [weak self] _ in self?.onForkMessage(["entryId": row.entryID]) }, for: .touchUpInside)
         cell.detailsButton.removeAction(identifiedBy: .init("turn-info"), for: .touchUpInside)
@@ -646,7 +978,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         )
         return cell
       }
-      let cell = collection.dequeueReusableCell(withReuseIdentifier: "message", for: index) as! ChatCell
+      let cellReuseID = Self.cellKind(for: row).rawValue
+      let cell = collection.dequeueReusableCell(withReuseIdentifier: cellReuseID, for: index) as! ChatCell
       cell.onInteraction = { [weak self] in self?.pauseTracking() }
       cell.canEdit = { [weak self] in self?.editableMessageID == row.entryID && row.kind == "user" }
       cell.onEdit = { [weak self] in self?.onEditMessage(["entryId": row.entryID]) }
@@ -663,10 +996,17 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         self.collectionView(self.collection, didSelectItemAt: index)
       }
       cell.expanded = self.expandedMessages.contains(row.entryID)
-      cell.configure(row, text: self.text(for: row))
+      if row.kind == "duration" {
+        cell.configure(row, text: NSAttributedString(), hasChipDecorations: false)
+      } else {
+        let decorated = self.decoratedText(for: row)
+        cell.configure(row, text: decorated.attributed, hasChipDecorations: decorated.hasChipDecorations)
+      }
       return cell
       }()
-      self.applyShareSelection(to: builtCell, row: row)
+      if self.shareSelection != nil || self.hasUsedShareSelection {
+        self.applyShareSelection(to: builtCell, row: row)
+      }
       return builtCell
     }
     LodyScrollEdges.chat(collection)
@@ -764,6 +1104,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     center.addObserver(self, selector: #selector(pauseWorkDurationTimerForBackground), name: UIApplication.willResignActiveNotification, object: nil)
     center.addObserver(self, selector: #selector(pauseWorkDurationTimerForBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(resumeWorkDurationTimerIfNeeded), name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(updateSpeakingFooters), name: MessageSpeaker.didChange, object: nil)
   }
 
   override func layoutSubviews() {
@@ -773,7 +1114,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       x: safeAreaInsets.left, y: safeAreaInsets.top + pageHeaderHeight,
       width: bounds.width - safeAreaInsets.left - safeAreaInsets.right,
       height: max(0, composer.frame.minY - safeAreaInsets.top - pageHeaderHeight - 40)))
-    bringSubviewToFront(simulatorPreview)
+    if subviews.last !== simulatorPreview {
+      bringSubviewToFront(simulatorPreview)
+    }
     composer.fitPageRoom()
     overlay.crowded = composer.frame.minY - 8 - ChatOverlay.controlSize < safeAreaInsets.top + pageHeaderHeight
     adoptComposerIfNeeded()
@@ -979,7 +1322,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   private func refreshTextRendering() {
     store.apply(traits: traitCollection)
     preparedHistory.removeAll()
-    measurements.removeAll()
+    rowCache.clearAll()
     empty.font = .dynamic(of: 16, compatibleWith: traitCollection)
     guard dataSource != nil else { return }
     guard !applying else { needsTextRefresh = true; return }
@@ -990,9 +1333,14 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       snapshot.reconfigureItems(ids)
       dataSource.apply(snapshot, animatingDifferences: false)
       applying = false
+      markdownSelectionsDirty = true
+      refreshMarkdownSelections()
       if needsApply || needsTextRefresh {
         DispatchQueue.main.async { [weak self] in self?.drainChatUpdates() }
       }
+    } else {
+      markdownSelectionsDirty = true
+      refreshMarkdownSelections()
     }
     collection.collectionViewLayout.invalidateLayout()
     setNeedsLayout()
@@ -1060,6 +1408,11 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       renderFrame()
       updateWorkDurationTimer(rows: Array(rows.values))
     }
+  }
+
+  @objc private func updateSpeakingFooters() {
+    let speaking = MessageSpeaker.shared.entryID
+    for case let cell as ChatMessageActionsCell in collection.visibleCells { cell.setSpeaking(cell.entryID == speaking) }
   }
 
   @objc private func pauseWorkDurationTimerForBackground() {
@@ -1159,10 +1512,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         }
         composer.clearPendingSend(id: publishedPendingID)
         composerHasAcknowledgedSend = true
-        // entriesJSON is decoded off-main. Keep the local rows until the same
-        // authoritative rows arrive, even if the pending state is cleared first.
-        if pendingSend.rows(entries: transcript.entries).isEmpty && (pendingSend.queue != true || transcript.entries.contains(where: { $0.id == pendingSend.id })) { self.pendingSend = nil }
         self.publishedPendingID = nil
+        // entriesJSON is decoded off-main; applyRows() clears pendingSend once no decode is in flight.
+        self.pendingSendCleared = true
         applyRows()
       }
       return
@@ -1198,6 +1550,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     turnStartedAt[value.id] = start
     let changed = pendingSend?.id != value.id
     pendingSend = value
+    pendingSendCleared = false
     if changed { composerHasAcknowledgedSend = false }
     if changed && value.queue != true {
       cancelUnreadEntryAnchor()
@@ -1237,6 +1590,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       ChatSendHandoff.cancel(id: pendingSend.id)
       turnStartedAt[pendingSend.id] = nil
       self.pendingSend = nil
+      self.pendingSendCleared = false
       applyRows()
     }
     composer.restoreDraft(token: token)
@@ -1403,10 +1757,11 @@ extension LodyChatView {
     endEditing(true)
     pauseTracking()
     shareSelection = session
+    hasUsedShareSelection = true
     syncBottomChromeVisibility()
     syncShareSelectionToolbar()
     preparedHistory.removeAll()
-    measurements.removeAll()
+    rowCache.clearGeometry()
     rowHeights.removeAll()
     refreshShareSelectionCellsAndLayout()
     return true
@@ -1417,7 +1772,7 @@ extension LodyChatView {
     shareSelection = nil
     syncBottomChromeVisibility()
     preparedHistory.removeAll()
-    measurements.removeAll()
+    rowCache.clearGeometry()
     rowHeights.removeAll()
     refreshShareSelectionCellsAndLayout()
   }

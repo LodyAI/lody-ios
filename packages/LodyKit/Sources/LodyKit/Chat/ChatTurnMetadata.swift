@@ -1,7 +1,7 @@
 import Foundation
 
 // Optional metadata comes from peer history. Invalid usage is absent, never zero.
-struct ChatTurnUsage: Decodable {
+struct ChatTurnUsage: Decodable, Equatable {
   let values: [String: Double]?
   private enum Key: String, CodingKey, CaseIterable {
     case inputTokens, outputTokens, reasoningOutputTokens, cacheReadInputTokens, cacheCreationInputTokens
@@ -19,7 +19,7 @@ struct ChatTurnUsage: Decodable {
   }
 }
 
-struct ChatTurnInput: Decodable {
+struct ChatTurnInput: Decodable, Equatable {
   let modeId: String?
   let options: [String: String]
 

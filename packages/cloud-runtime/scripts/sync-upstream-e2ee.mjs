@@ -13,7 +13,7 @@ const provenancePath = path.join(vendorDir, 'provenance.json');
 const readmePath = path.join(vendorDir, 'README.md');
 
 const REPOSITORY = 'https://github.com/LodyAI/Lody';
-const BRANCH = 'main';
+const DEFAULT_BRANCH = 'main';
 const LICENSE = 'AGPL-3.0-only';
 
 const PQ_SIGNATURE_WASM_FILE =
@@ -32,8 +32,11 @@ const FULL_BROWSER_PACKAGES = [
 ];
 
 const LORO_STREAMS_RPC_ALLOWLIST = new Set([
+  'packages/loro-streams-rpc/src/agent-config-exchange.ts',
+  'packages/loro-streams-rpc/src/code-collab-v3-streams.ts',
   'packages/loro-streams-rpc/src/e2ee-client-bytes.ts',
   'packages/loro-streams-rpc/src/e2ee-client.ts',
+  'packages/loro-streams-rpc/src/e2ee-code-collab-v3.ts',
   'packages/loro-streams-rpc/src/e2ee-feature-client.ts',
   'packages/loro-streams-rpc/src/e2ee-feature-parts.ts',
   'packages/loro-streams-rpc/src/e2ee-read-adapter.ts',
@@ -41,6 +44,7 @@ const LORO_STREAMS_RPC_ALLOWLIST = new Set([
   'packages/loro-streams-rpc/src/e2ee-store.ts',
   'packages/loro-streams-rpc/src/e2ee-streams.ts',
   'packages/loro-streams-rpc/src/e2ee-wire.ts',
+  'packages/loro-streams-rpc/src/live-mode-policy.ts',
   'packages/loro-streams-rpc/src/rpc-secret.ts',
   'packages/loro-streams-rpc/src/rpc.ts',
 ]);
@@ -116,6 +120,7 @@ function extractEmbeddedWasmSha256(sourceText, relPath) {
 function parseArgs(argv) {
   let lodyDir = null;
   let commit = null;
+  let branch = null;
   let checkOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -125,11 +130,14 @@ function parseArgs(argv) {
     } else if (arg === '--commit') {
       commit = argv[i + 1] ?? null;
       i += 1;
+    } else if (arg === '--branch') {
+      branch = argv[i + 1] ?? null;
+      i += 1;
     } else if (arg === '--check') {
       checkOnly = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node packages/cloud-runtime/scripts/sync-upstream-e2ee.mjs --lody-dir <path> [--commit <sha>] [--check]',
+        'Usage: node packages/cloud-runtime/scripts/sync-upstream-e2ee.mjs --lody-dir <path> [--commit <sha>] [--branch <name>] [--check]',
       );
       process.exit(0);
     } else {
@@ -142,8 +150,24 @@ function parseArgs(argv) {
   return {
     lodyDir: path.resolve(lodyDir),
     commit,
+    branch,
     checkOnly,
   };
+}
+
+function resolveUpstreamBranch(lodyDir, requestedBranch) {
+  if (requestedBranch) return requestedBranch;
+  try {
+    const detected = execFileSync(
+      'git',
+      ['-C', lodyDir, 'branch', '--show-current'],
+      { encoding: 'utf8' },
+    ).trim();
+    if (detected) return detected;
+  } catch {
+    // Fall back to default branch when detached or unavailable.
+  }
+  return DEFAULT_BRANCH;
 }
 
 function resolveUpstreamCommit(lodyDir, expectedCommit) {
@@ -256,9 +280,11 @@ async function main() {
   const {
     lodyDir,
     commit: requestedCommit,
+    branch: requestedBranch,
     checkOnly,
   } = parseArgs(process.argv.slice(2));
   const commit = resolveUpstreamCommit(lodyDir, requestedCommit);
+  const branch = resolveUpstreamBranch(lodyDir, requestedBranch);
   const existingProvenance = JSON.parse(
     await fs.readFile(provenancePath, 'utf8'),
   );
@@ -325,7 +351,7 @@ async function main() {
 
   const nextProvenance = {
     repository: REPOSITORY,
-    branch: BRANCH,
+    branch,
     commit,
     license: LICENSE,
     pqWasm: {

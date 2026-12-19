@@ -2,7 +2,7 @@
 """Real-Simulator E2E driver against a local HTTPS self-host backend (zero --ui-verify)."""
 
 import argparse
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import sqlite3
 import ssl
 import tempfile
 import subprocess
@@ -45,8 +46,9 @@ def local_log_timestamp():
     return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
 
-ENCRYPTED = ('e2ee-chat', 'e2ee-today', 'e2ee-files', 'e2ee-all')
-LIVE = ('plaintext', 'permission-recovery', *ENCRYPTED)
+ELECTRON_VAULT_SCENARIO = 'e2ee-electron-vault'
+ENCRYPTED = ('e2ee-chat', 'e2ee-today', 'e2ee-files', 'e2ee-all', ELECTRON_VAULT_SCENARIO)
+LIVE = ('plaintext', 'permission-recovery', 'e2ee-chat', 'e2ee-today', 'e2ee-files', 'e2ee-all')
 
 
 def build_parser():
@@ -62,7 +64,7 @@ def build_parser():
     parser.add_argument('--email', help='Login email address')
     parser.add_argument('--password', help='Login password')
     parser.add_argument('--engine', choices=['webview', 'rust'], default='webview', help='Data runtime engine (default webview)')
-    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history', *LIVE], default='login-smoke', help='E2E scenario to execute')
+    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history', *LIVE, ELECTRON_VAULT_SCENARIO], default='login-smoke', help='E2E scenario to execute')
     parser.add_argument('--split-origins', action='store_true', help='Require separate control, Site and Worker evidence')
     parser.add_argument('--access-log', type=Path, help='JSONL from observe.cjs in the local self-host process')
     parser.add_argument('--lody-root', type=Path, help='Lody checkout with the connected dev-custody CLI and scripted ACP')
@@ -224,7 +226,7 @@ def _needs_prebuild(backend_env):
                     return True, False
 
     asset_mtime = runtime_html.stat().st_mtime
-    for asset_src_dir in (ROOT / 'packages/cloud-runtime/src', ios_root / 'runtime'):
+    for asset_src_dir in (ROOT / 'packages/cloud-runtime/src',):
         if asset_src_dir.is_dir():
             for item in asset_src_dir.rglob('*'):
                 if item.is_file() and item.stat().st_mtime > asset_mtime:
@@ -1030,6 +1032,170 @@ def turn_controls(ui, audit, args, launch, start, sid):
     return result
 
 
+def _find_by_label(items, needle):
+    return next(
+        (
+            item
+            for item in items
+            if item.get('frame')
+            and (needle in str(item.get('AXLabel') or '') or needle in str(item.get('AXValue') or ''))
+        ),
+        None,
+    )
+
+
+def seed_electron_vault(args, config, audit):
+    """Seed an Electron-format (desktop verified ledger) password Recovery Vault and encrypted Today note."""
+    require(args.ready_file is not None, f'{ELECTRON_VAULT_SCENARIO} requires --ready-file')
+    lody_root = args.lody_root.resolve()
+    seed_script = Path(__file__).with_name('electron-vault-seed.mjs').resolve()
+    require(seed_script.is_file(), f'Missing Electron vault seed script: {seed_script}')
+    env = dict(os.environ)
+    for proxy_var in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'):
+        env.pop(proxy_var, None)
+    env['LODY_ROOT'] = str(lody_root)
+    if config.get('caPath'):
+        env['NODE_EXTRA_CA_CERTS'] = config['caPath']
+
+    vault_password = f'electron-vault-pw-{uuid.uuid4().hex[:16]}'
+    today_canary = f'ELECTRON_VAULT_CANARY_{uuid.uuid4().hex[:16]}'
+    audit.register_value(f'electron-vault-today-{uuid.uuid4().hex[:8]}', today_canary)
+    audit.register_value(f'electron-vault-pw-{uuid.uuid4().hex[:8]}', vault_password)
+
+    with tempfile.TemporaryDirectory(prefix='ios-ev-seed-') as tmp_dir:
+        out_path = Path(tmp_dir) / 'seed.json'
+        cmd = [
+            'node',
+            '--no-use-env-proxy',
+            '--import',
+            './apps/electron/scripts/node-test-ts-resolve.mjs',
+            str(seed_script),
+            '--ready-file',
+            str(args.ready_file.resolve()),
+            '--password',
+            vault_password,
+            '--canary',
+            today_canary,
+            '--out',
+            str(out_path),
+        ]
+        subprocess.run(cmd, cwd=lody_root, env=env, check=True, text=True, capture_output=True)
+        seed = json.loads(out_path.read_text(encoding='utf-8'))
+
+    seed['password'] = vault_password
+    seed['canary'] = today_canary
+    audit.workspace = seed['workspaceId']
+    config['e2eeWorkspaceId'] = seed['workspaceId']
+    return seed
+
+
+def perform_electron_vault_restore(ui, udid, config, args, launch, start, seed):
+    """Restore the seeded Electron-format password Recovery Vault on booted Simulator and verify schema + Today UI."""
+    timeout = args.reply_timeout
+    ui.tap_id('workspace-menu')
+    ws_row = _wait_clearing_system_alerts(
+        ui,
+        lambda cur: _find_by_label(cur, seed['workspaceName']),
+        f"Workspace {seed['workspaceName']} missing from workspace switcher",
+        timeout=timeout,
+    )
+    ui.capture('05-workspace-switcher', reuse_state=True)
+    ui.tap_frame(ws_row['frame'], post_delay='.5')
+
+    import_btn = _wait_clearing_system_alerts(
+        ui,
+        lambda cur: _find_by_label(cur, 'Import Recovery File'),
+        'Locked gate Import Recovery File button did not appear',
+        timeout=timeout,
+    )
+    ui.capture('06-locked-gate', reuse_state=True)
+    ui.tap_frame(import_btn['frame'], post_delay='.5')
+
+    ui.element('e2ee-recovery-restore-button', timeout=timeout)
+    ui.capture('07-recovery-home', reuse_state=True)
+    ui.tap_id('e2ee-recovery-restore-button', post_delay='.5')
+
+    ui.wait(
+        lambda cur: find_element(cur, 'e2ee-recovery-open-password-field')
+        or find_element(cur, 'e2ee-recovery-open-password'),
+        'Password recovery controls did not appear',
+        timeout=timeout,
+    )
+    if not find_element(ui.state(), 'e2ee-recovery-open-password-field'):
+        ui.tap_id('e2ee-recovery-open-password', post_delay='.4')
+    ui.tap_id('e2ee-recovery-open-password-field', post_delay='.6')
+    ui.axe('type', seed['password'], recover=False)
+    ui.wait(
+        lambda cur: (find_element(cur, 'e2ee-recovery-submit-button') or {}).get('enabled'),
+        'Restore submit button stayed disabled',
+        timeout=15.0,
+    )
+    ui.capture('08-before-submit', reuse_state=True)
+    submit_at = local_log_timestamp()
+    ui.tap_id('e2ee-recovery-submit-button', post_delay='.5', recover=False)
+
+    ui.wait(
+        lambda cur: find_element(cur, 'e2ee-recovery-status-banner')
+        or find_element(cur, 'e2ee-recovery-workspace-status')
+        or is_home_visible(cur),
+        'Electron password Recovery Vault restore did not complete',
+        timeout=timeout,
+    )
+    require(not find_element(ui.state(), 'e2ee-recovery-action-error'), 'Unexpected recovery error banner after restore')
+    ui.capture('09-vault-restored', reuse_state=True)
+
+    for _ in range(4):
+        cur = ui.state()
+        if is_home_visible(cur):
+            break
+        back = next(
+            (
+                n for n in cur
+                if n.get('frame') and (
+                    n.get('AXUniqueId') == 'BackButton'
+                    or (n.get('type') == 'Button' and n.get('AXLabel') == 'Back')
+                )
+            ),
+            None,
+        )
+        if back:
+            ui.tap_frame(back['frame'], post_delay='.6')
+        else:
+            time.sleep(0.5)
+    _wait_clearing_system_alerts(ui, is_home_visible, 'Did not return to Home after recovery restore', timeout=timeout)
+    mode_info = check_mode(ui, launch, start, True, timeout)
+    ui.tap_id('home-tab-today', post_delay='.6')
+    ui.wait_for_text(seed['canary'], timeout=timeout)
+    ui.capture('10-today-canary', reuse_state=True)
+    submit_log = collect_simulator_log(udid, submit_at, ui.output / 'restore-submit.log')
+    log_text = Path(submit_log).read_text(encoding='utf-8')
+    require('attach failed [internal]' not in log_text and 'Code=internal' not in log_text, 'Unexpected internal error in log')
+
+    sim_tool.terminate_app(udid, BUNDLE_ID)
+    container = sim_tool.get_app_container(udid, BUNDLE_ID, 'data')
+    ws_hex = seed['workspaceId'].encode('utf-8').hex()
+    ns_dbs = list(container.glob(f'Library/Application Support/Lody-*/rust-repo/accounts/*/repo/namespaces/ns_{ws_hex}.sqlite3'))
+    require(ns_dbs, f"Missing namespace SQLite database for {seed['workspaceId']}")
+    ns_db = max(ns_dbs, key=lambda path: path.stat().st_mtime)
+    with closing(sqlite3.connect(f'{ns_db.as_uri()}?mode=ro', uri=True)) as db:
+        meta = dict(db.execute('SELECT k, v FROM v2_meta').fetchall())
+        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        lra1_oplog = db.execute("SELECT count(*) FROM v2_room_oplog WHERE hex(substr(payload, 1, 4)) = '4C524131'").fetchone()[0]
+        lra1_snap = db.execute("SELECT count(*) FROM v2_room_snapshots WHERE hex(substr(snapshot, 1, 4)) = '4C524131'").fetchone()[0]
+    require(meta.get('schema_version') == 1, f'Expected new E2EE workspace schema_version == 1, got {meta}')
+    require('v2_at_rest' not in tables, f'Unexpected v2_at_rest table in new schema_version 1 db: {tables}')
+    require(lra1_oplog == 0 and lra1_snap == 0, 'Unexpected LRA1 sealed rows in new workspace db')
+    return {
+        'workspaceId': seed['workspaceId'],
+        'trustSource': seed['trustSource'],
+        'canaryRendered': seed['canary'],
+        'todayDate': seed['todayDate'],
+        'modeInfo': mode_info,
+        'schemaVersion': meta.get('schema_version'),
+        'lra1Rows': lra1_oplog + lra1_snap,
+    }
+
+
 def _sign_out_via_settings(ui):
     """Best-effort UI sign out when Keychain held an older session during --reset-app."""
     for target in ('home-tab-settings', 'account', 'logout'):
@@ -1067,13 +1233,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     live = args.scenario in LIVE
     encrypted = args.scenario in ENCRYPTED
-    if (live or args.split_origins) and args.engine != 'rust':
-        parser.error('live scenarios and --split-origins require --engine rust')
+    vault_restore = args.scenario == ELECTRON_VAULT_SCENARIO
+    if (live or vault_restore or args.split_origins) and args.engine != 'rust':
+        parser.error('live scenarios, e2ee-electron-vault, and --split-origins require --engine rust')
     if (args.split_origins or encrypted) and not args.access_log:
         parser.error('--split-origins and encrypted scenarios require --access-log')
     if encrypted and (not args.lody_root or args.session_id):
         parser.error('encrypted scenarios create their own session and require --lody-root')
-    if live:
+    if vault_restore and not args.ready_file:
+        parser.error('e2ee-electron-vault requires --ready-file')
+    if live or vault_restore:
         args.reset_app = True
     history = args.scenario == 'rust-history'
     if history and (args.engine != 'rust' or not args.session_id or not args.nonce):
@@ -1121,13 +1290,19 @@ def main(argv=None):
         report['backend'] = config['backend']
 
         audit = None
-        if live or args.split_origins:
+        seed = None
+        if live or vault_restore or args.split_origins:
             origins(config, args.split_origins)
             initial = fetch_backend_state(config['stateUrl'], config['caPath'])['body']
             audit = Evidence(config, args, initial)
             if encrypted:
-                require(config['e2eeWorkspaceId'] and config['userId'] and initial['workspaces']['e2ee'] is None,
-                        'Start a fresh server with --no-seed-e2ee')
+                if vault_restore:
+                    require(config['userId'] and initial['workspaces']['e2ee'] is None,
+                            'Start a fresh server with --no-seed-e2ee')
+                    seed = run_step('seed_electron_vault', lambda: seed_electron_vault(args, config, audit))
+                else:
+                    require(config['e2eeWorkspaceId'] and config['userId'] and initial['workspaces']['e2ee'] is None,
+                            'Start a fresh server with --no-seed-e2ee')
 
         with lease_cm as active_udid, ExitStack() as resources:
             udid = active_udid
@@ -1177,13 +1352,22 @@ def main(argv=None):
 
             login_detail = run_step('login_smoke', lambda: perform_login(ui, config, timeout=args.login_timeout))
             if args.engine == 'rust':
-                if args.reset_app and (live or args.scenario == 'chat-roundtrip') and not login_detail['signedInViaUI']:
+                if args.reset_app and (live or vault_restore or args.scenario == 'chat-roundtrip') and not login_detail['signedInViaUI']:
                     raise AssertionError('A reset Rust round trip must sign in through the email form')
                 run_step('rust_startup', lambda: wait_for_rust_startup(
                     udid, launch, launch_start_log, output_dir / 'simulator.log', args.login_timeout
                 ))
                 ui.capture('04-rust-ready')
-            if encrypted:
+            if vault_restore:
+                restore_detail = run_step(
+                    'electron_vault_restore',
+                    lambda: perform_electron_vault_restore(ui, udid, config, args, launch, launch_start_log, seed),
+                )
+                report['electronVaultRestore'] = restore_detail
+                final = fetch_backend_state(config['stateUrl'], config['caPath'])
+                report['backendStateSnapshot'] = final
+                run_step('wire_canary', lambda: audit.scan_vault(final['body'], seed['workspaceId'], seed['todayDate']))
+            elif encrypted:
                 run_step('create_unlock_pair', lambda: create_and_pair(ui, config, args, audit, resources, launch, launch_start_log))
             if history:
                 run_step('rust_history', lambda: perform_rust_history(ui, args, launch, launch_start_log))

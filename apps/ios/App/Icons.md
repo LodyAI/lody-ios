@@ -36,3 +36,19 @@ preview_dir=apps/ios/App/Icons.xcassets
 "$icon_tool" apps/ios/App/Aqua.icon --export-image --output-file "$preview_dir/AppIconPreview-Aqua.imageset/dark.png" --platform iOS --rendition Dark --width 256 --height 256 --scale 1
 cp apps/ios/App/Images.xcassets/AppIcon.appiconset/App-Icon-1024x1024@1x.png "$preview_dir/AppIconPreview-default.imageset/default.png"
 ```
+
+## Live Activity mark
+
+The Dynamic Island and Lock Screen Live Activity draw the mark of the chosen icon.
+`LodyAppIcon` mirrors the current icon name into the App Group (`LodyAppIconMark`)
+and redraws running activities; the widget maps it to `LodyLogo` or `LodyLogoAqua`
+in its own asset catalog. A new alternate icon needs a mark there and an entry in
+`LodyAppIconMark.asset`. Regenerate the Aqua mark from the dark preview:
+
+```sh
+mark_dir=apps/ios/Extensions/LiveActivity/Assets.xcassets/LodyLogoAqua.imageset
+src=apps/ios/App/Icons.xcassets/AppIconPreview-Aqua.imageset/dark.png
+sips -z 22 22 "$src" --out "$mark_dir/lody-logo-aqua.png"
+sips -z 44 44 "$src" --out "$mark_dir/lody-logo-aqua@2x.png"
+sips -z 66 66 "$src" --out "$mark_dir/lody-logo-aqua@3x.png"
+```

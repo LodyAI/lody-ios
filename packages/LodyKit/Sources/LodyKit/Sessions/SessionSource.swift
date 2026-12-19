@@ -200,13 +200,20 @@ final class SessionSource {
 @MainActor
 enum SessionPublished {
   private static var cache: (key: String, catalog: SessionCatalog)?
+  private static var stateCache: (authJSON: String, catalogJSON: String, state: SessionListState)?
 
   @MainActor
   static func seed(userId: String, workspaceId: String, revision: Int, catalog: SessionCatalog) {
     cache = ("\(userId):\(workspaceId):\(revision)", catalog)
+    stateCache = nil
   }
 
   static func state() -> SessionListState {
+    let authJSON = AuthSession.published.json
+    let catalogJSON = CatalogSession.published.json
+    if let stateCache, stateCache.authJSON == authJSON, stateCache.catalogJSON == catalogJSON {
+      return stateCache.state
+    }
     struct Auth: Decodable {
       var account: AuthAccount?
       var initialWorkspace: String?
@@ -225,16 +232,23 @@ enum SessionPublished {
       var presence: Lossy<Scoped>?
       var pendingSessions: [Lossy<SessionItem>]?
     }
-    let auth = try? JSONDecoder().decode(Auth.self, from: Data(AuthSession.published.json.utf8))
-    guard let account = auth?.account else { return SessionListState() }
-    let published = try? JSONDecoder().decode(Catalog.self, from: Data(CatalogSession.published.json.utf8))
+    let auth = try? JSONDecoder().decode(Auth.self, from: Data(authJSON.utf8))
+    guard let account = auth?.account else {
+      let empty = SessionListState()
+      stateCache = (authJSON, catalogJSON, empty)
+      return empty
+    }
+    let published = try? JSONDecoder().decode(Catalog.self, from: Data(catalogJSON.utf8))
     let scoped = published?.userId == account.user.id
     let selected = scoped ? published?.workspaceId : auth?.initialWorkspace
     let workspace = account.workspaces.first { $0.id == selected } ?? account.workspaces.first
     var state = SessionListState(
       userId: account.user.id, accountEmail: account.user.email, workspaceId: workspace?.id ?? "", loading: !scoped, workspaces: account.workspaces
     )
-    guard scoped, let published else { return state }
+    guard scoped, let published else {
+      stateCache = (authJSON, catalogJSON, state)
+      return state
+    }
     state.loading = published.loading ?? false
     state.connected = published.connected ?? true
     if let scoped = published.presence?.value, scoped.workspaceId == published.workspaceId {
@@ -254,12 +268,17 @@ enum SessionPublished {
     let pending = (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
     state.pendingSessionIds = pending.map(\.id)
     state.catalog.sessions += pending
+    stateCache = (authJSON, catalogJSON, state)
     return state
   }
 
   static func raw(_ id: String) -> String? {
-    let saved = try? JSONSerialization.jsonObject(with: Data(CatalogSession.published.raw.utf8)) as? [String: Any]
-    if let found = SessionSource.rawSession(in: (saved?["catalog"] as? [String: Any])?["sessions"], id) { return found }
+    if let lookedUp = CatalogSession.published.lookupRawSession(id) {
+      if let found = lookedUp { return found }
+    } else {
+      let saved = try? JSONSerialization.jsonObject(with: Data(CatalogSession.published.raw.utf8)) as? [String: Any]
+      if let found = SessionSource.rawSession(in: (saved?["catalog"] as? [String: Any])?["sessions"], id) { return found }
+    }
     let state = try? JSONSerialization.jsonObject(with: Data(CatalogSession.published.json.utf8)) as? [String: Any]
     return SessionSource.rawSession(in: state?["pendingSessions"], id)
   }
@@ -279,8 +298,7 @@ enum SessionCatalogPreview {
   }
   private static func pendingSessions() -> [OutboxValue] {
     guard let base else { return [] }
-    let existing = Dictionary(uniqueKeysWithValues: base.catalog.sessions.map { ($0.id, "") })
-    return OutboxSession.shared.pendingSessions(user: base.userId, workspace: base.workspaceId, excluding: existing)
+    return OutboxSession.shared.pendingSessions(user: base.userId, workspace: base.workspaceId, excluding: Set(base.catalog.sessions.map(\.id)))
   }
   private(set) static var catalogJSON = ""
   private static var sessions: [Any] = []

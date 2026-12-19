@@ -70,6 +70,8 @@ import {
 } from '../session';
 import { wakeSessionReads } from '../session-read';
 import {
+  flushCatalogPublish,
+  projectMetaReplica,
   scopedWorkspaceGrant,
   type MetaReplica,
   type RuntimeContext,
@@ -202,19 +204,14 @@ export function registerSessions(
     requireWritableWorkspace(args.workspaceId);
     return metaRead(args, healthy);
   }
-  function republish(replica: MetaReplica, rooms?: readonly string[]) {
-    if (state.metaReplica !== replica) return;
-    if (rooms?.length && ctx.projectMetaRooms) {
-      ctx.projectMetaRooms(replica.flock, rooms);
-    } else if (ctx.projectMeta) {
-      ctx.projectMeta(replica.flock);
-    } else {
-      state.catalogs.set(
-        'meta',
-        projectRows(replica.flock.scan({ includeRaw: false }), 'meta'),
-      );
-    }
-    ctx.publish();
+  function freshMetaSessions(replica: MetaReplica) {
+    if (!ctx.projectMetaRooms || state.metaReplica !== replica)
+      return undefined;
+    const before = state.catalogs.get('meta');
+    ctx.projectMetaRooms(replica.flock, []);
+    const after = state.catalogs.get('meta');
+    if (after !== before) ctx.publish();
+    return after?.sessions;
   }
   const forkAttempts = new Map<string, ForkOutcome>();
   const delaySignal = (ms: number, signal: AbortSignal) =>
@@ -329,22 +326,8 @@ export function registerSessions(
   }
   function publishForkTargetRoom(workspaceId: string, targetSessionId: string) {
     if (state.workspace !== workspaceId || !state.metaReplica) return;
-    const targetRoom = `session-${targetSessionId}`;
-    if (ctx.projectMetaRooms) {
-      ctx.projectMetaRooms(state.metaReplica.flock, [targetRoom]);
-    } else if (ctx.projectMeta) {
-      ctx.projectMeta(state.metaReplica.flock);
-    } else {
-      state.catalogs.set(
-        'meta',
-        projectRows(
-          state.metaReplica.flock.scan({ includeRaw: false }),
-          'meta',
-        ),
-      );
-    }
-    if (ctx.flushPublish) ctx.flushPublish();
-    else ctx.publish();
+    projectMetaReplica(ctx, state.metaReplica, [`session-${targetSessionId}`]);
+    flushCatalogPublish(ctx);
   }
   async function waitForForkSettlement(
     workspaceId: string,
@@ -384,47 +367,57 @@ export function registerSessions(
     await actOnPendingInput(sessionId, inputId, 'forget');
     return {};
   });
-  channel.handle('retryPendingInput', async ({ sessionId, inputId }) => {
-    if (!state.workspace || !state.userId) throw new Error('workspace_changed');
-    const workspace = state.workspace,
-      userId = state.userId;
-    return actOnPendingInput(sessionId, inputId, 'retry', () => {
-      if (state.workspace !== workspace || state.userId !== userId)
+  channel.handle(
+    'retryPendingInput',
+    async ({ sessionId, inputId, readOnly }) => {
+      if (!state.workspace || !state.userId)
         throw new Error('workspace_changed');
-      const replica = state.metaReplica;
-      if (!replica) throw new Error('metadata_not_ready');
-      const room = `session-${sessionId}`;
-      const meta = sessionActionMeta(
-        replica.flock.get(['m', room]),
-        replica.flock.scan({ prefix: ['m', room] }),
-        replica.flock.get(['e', room]),
+      const workspace = state.workspace,
+        userId = state.userId;
+      return actOnPendingInput(
+        sessionId,
+        inputId,
+        'retry',
+        () => {
+          if (state.workspace !== workspace || state.userId !== userId)
+            throw new Error('workspace_changed');
+          const replica = state.metaReplica;
+          if (!replica) throw new Error('metadata_not_ready');
+          const room = `session-${sessionId}`;
+          const meta = sessionActionMeta(
+            replica.flock.get(['m', room]),
+            replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
+            replica.flock.get(['e', room]),
+          );
+          if (
+            !meta ||
+            meta.isArchived ||
+            !meta.machineId ||
+            (meta.historyBackend &&
+              meta.historyBackend !== 'loro' &&
+              meta.historyBackend !== 'roost')
+          )
+            throw new Error('session_not_ready');
+          return {
+            userId,
+            machineId: meta.machineId,
+            latestUserMsgId:
+              typeof meta.latestUserMsgId === 'string'
+                ? meta.latestUserMsgId
+                : undefined,
+            missingHistory:
+              meta.lastMissingHistoryUserMsgId === inputId ||
+              meta.missingHistoryUserMsgIds?.[inputId] === true,
+            historyBackend:
+              meta.historyBackend === 'roost'
+                ? ('roost' as const)
+                : ('loro' as const),
+          };
+        },
+        { readOnly },
       );
-      if (
-        !meta ||
-        meta.isArchived ||
-        !meta.machineId ||
-        (meta.historyBackend &&
-          meta.historyBackend !== 'loro' &&
-          meta.historyBackend !== 'roost')
-      )
-        throw new Error('session_not_ready');
-      return {
-        userId,
-        machineId: meta.machineId,
-        latestUserMsgId:
-          typeof meta.latestUserMsgId === 'string'
-            ? meta.latestUserMsgId
-            : undefined,
-        missingHistory:
-          meta.lastMissingHistoryUserMsgId === inputId ||
-          meta.missingHistoryUserMsgIds?.[inputId] === true,
-        historyBackend:
-          meta.historyBackend === 'roost'
-            ? ('roost' as const)
-            : ('loro' as const),
-      };
-    });
-  });
+    },
+  );
   channel.handle('forkSession', async (args) => {
     const first = await readyMeta(args.workspaceId, {
       wait: args.action === 'read',
@@ -592,7 +585,10 @@ export function registerSessions(
       const room = `session-${id}`;
       if (replica.flock.get(['e', room]) === false) return undefined;
       const base = replica.flock.get(['m', room]);
-      const rows = replica.flock.scan({ prefix: ['m', room] });
+      const rows = replica.flock.scan({
+        prefix: ['m', room],
+        includeRaw: false,
+      });
       if (!base && !rows.length) return undefined;
       const value = {
         ...(base && typeof base === 'object' && !Array.isArray(base)
@@ -777,7 +773,8 @@ export function registerSessions(
         () => ctx.warmSession?.(args.sessionId),
       );
       if (result.state === 'created') {
-        republish(replica, [`session-${args.sessionId}`]);
+        projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+        ctx.publish();
         wakeSessionReads();
       }
       return result;
@@ -894,7 +891,8 @@ export function registerSessions(
         () => ctx.warmSession?.(args.sessionId),
       );
       if (result.state === 'created') {
-        republish(replica, [`session-${args.sessionId}`]);
+        projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+        ctx.publish();
         wakeSessionReads();
       }
       return result;
@@ -908,37 +906,63 @@ export function registerSessions(
     const replica = metaWrite(args, true);
     const sessionIds = await deleteSession(args, replica);
     if (state.metaReplica === replica) releaseDeletedSessions(sessionIds);
-    republish(replica);
+    projectMetaReplica(
+      ctx,
+      replica,
+      sessionIds.map((id) => `session-${id}`),
+    );
+    flushCatalogPublish(ctx);
     return { sessionIds };
   });
   channel.handle('archiveSession', async (args) => {
     const replica = metaWrite(args);
-    await archiveSession(args, replica, state.machineReplicas, getGrant);
-    republish(replica);
+    await archiveSession(args, replica, state.machineReplicas, getGrant, {
+      sessions: freshMetaSessions(replica),
+      onMetaCommitted: (ids) => {
+        projectMetaReplica(
+          ctx,
+          replica,
+          ids.map((id) => `session-${id}`),
+        );
+        flushCatalogPublish(ctx);
+      },
+    });
     return {};
   });
   channel.handle('setTabClosed', async (args) => {
     const replica = metaWrite(args);
     await setTabClosed(args, replica);
-    republish(replica);
+    projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+    flushCatalogPublish(ctx);
     return {};
   });
   channel.handle('setCollaborationStopped', async (args) => {
     const replica = metaWrite(args);
-    await setCollaborationStopped(args, replica);
-    republish(replica);
+    const sessionIds = await setCollaborationStopped(
+      args,
+      replica,
+      freshMetaSessions(replica),
+    );
+    projectMetaReplica(
+      ctx,
+      replica,
+      sessionIds.map((id) => `session-${id}`),
+    );
+    flushCatalogPublish(ctx);
     return {};
   });
   channel.handle('unlinkPullRequest', async (args) => {
     const replica = metaWrite(args);
     await unlinkPullRequest(args, replica);
-    republish(replica);
+    projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+    flushCatalogPublish(ctx);
     return {};
   });
   channel.handle('pinSession', async (args) => {
     const replica = metaWrite(args);
     await pinSession(args, replica);
-    republish(replica);
+    projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+    flushCatalogPublish(ctx);
     return {};
   });
   channel.handle('markSessionRead', async (args) => {
@@ -949,9 +973,10 @@ export function registerSessions(
         state.metaReplica === replica &&
         ctx.patchMetaSession?.(replica.flock, args.sessionId, patch)
       ) {
-        ctx.publish();
+        flushCatalogPublish(ctx);
       } else {
-        republish(replica);
+        projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+        flushCatalogPublish(ctx);
       }
     }
     return {};
@@ -959,13 +984,15 @@ export function registerSessions(
   channel.handle('markSessionUnread', async (args) => {
     const replica = metaWrite(args);
     await markSessionUnread(args, replica);
-    republish(replica);
+    projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+    flushCatalogPublish(ctx);
     return {};
   });
   channel.handle('renameSession', async (args) => {
     const replica = metaWrite(args);
     await renameSession(args, replica);
-    republish(replica);
+    projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+    flushCatalogPublish(ctx);
     return {};
   });
   channel.handle('generateSessionTitle', async (args) => {
@@ -1032,14 +1059,15 @@ export function registerSessions(
   channel.handle('setSessionOwner', async (args) => {
     const replica = metaWrite(args);
     await setSessionOwner(args, replica);
-    republish(replica);
+    projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+    flushCatalogPublish(ctx);
     return {};
   });
   /** Metadata may be one legacy object or per-field rows; see `sessionActionMeta`. */
   function metaOf(flock: MetaReplica['flock'], room: string) {
     return sessionActionMeta(
       flock.get(['m', room]),
-      flock.scan({ prefix: ['m', room] }),
+      flock.scan({ prefix: ['m', room], includeRaw: false }),
       flock.get(['e', room]),
     );
   }
@@ -1208,7 +1236,7 @@ export function registerSessions(
     const flock = state.metaReplica.flock;
     const meta = sessionActionMeta(
       flock.get(['m', room]),
-      flock.scan({ prefix: ['m', room] }),
+      flock.scan({ prefix: ['m', room], includeRaw: false }),
       flock.get(['e', room]),
     );
     if (!meta) {
@@ -1286,7 +1314,7 @@ export function registerSessions(
     const flock = state.metaReplica.flock;
     const meta = sessionActionMeta(
       flock.get(['m', room]),
-      flock.scan({ prefix: ['m', room] }),
+      flock.scan({ prefix: ['m', room], includeRaw: false }),
       flock.get(['e', room]),
     );
     if (!meta) return { state: 'not_sent', reason: 'session_not_ready' };

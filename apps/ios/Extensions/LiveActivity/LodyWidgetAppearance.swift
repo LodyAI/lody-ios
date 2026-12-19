@@ -17,14 +17,14 @@ struct LodyLogoMark: View {
 
     var body: some View {
         if #available(iOS 18.0, *) {
-            Image("LodyLogo", bundle: .main)
+            Image(LodyAppIconMark.asset, bundle: .main)
                 .renderingMode(.original)
                 .resizable()
                 .widgetAccentedRenderingMode(.fullColor)
                 .scaledToFit()
                 .frame(width: size, height: size)
         } else {
-            Image("LodyLogo", bundle: .main)
+            Image(LodyAppIconMark.asset, bundle: .main)
                 .renderingMode(.original)
                 .resizable()
                 .scaledToFit()

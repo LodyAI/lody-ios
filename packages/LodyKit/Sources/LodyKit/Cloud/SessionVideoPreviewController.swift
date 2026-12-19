@@ -144,6 +144,7 @@ final class SessionVideoPreviewController: UIViewController {
 
   private func mountPlayer(url: URL) {
     teardownPlayer()
+    MessageSpeaker.shared.stop()
     try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     try? AVAudioSession.sharedInstance().setActive(true)
 
@@ -349,6 +350,7 @@ final class FileVideoPreviewController: UIViewController {
 
   private func mountPlayer(url: URL) {
     teardownPlayer()
+    MessageSpeaker.shared.stop()
     try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     try? AVAudioSession.sharedInstance().setActive(true)
 

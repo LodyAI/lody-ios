@@ -95,7 +95,7 @@ enum SessionRows {
     row.menuActions = menu
     row.preview = "session"
     row.branch = session.branchName ?? ""
-    row.prStatus = session.pullRequests.last?.status ?? ""
+    row.prStatus = session.pullRequests.last?.displayStatus ?? ""
     row.prCI = PullRequestCI(session.pullRequests.last?.ci)?.rawValue ?? ""
     return row
   }
@@ -327,16 +327,53 @@ enum SessionRows {
 
 
 enum DirectoryTabs {
+  struct Projection: Equatable, Sendable {
+    let rootId: String
+    let open: [SessionItem]
+    let closed: [SessionItem]
+  }
+
+  static func project(current: SessionItem, all: [SessionItem]) -> Projection {
+    let parentById = parentIndex(all)
+    let owner = rootId(for: current.id, parentById: parentById)
+    var family: [SessionItem] = []
+    for item in all where !item.archived && item.childSessionPlacement != "side-panel" && item.machineId == current.machineId {
+      let itemRoot = parentById[item.id] == nil ? item.id : rootId(for: item.id, parentById: parentById)
+      if itemRoot == owner {
+        family.append(item)
+      }
+    }
+    family.sort { left, right in
+      if left.id != right.id && left.id == owner { return true }
+      if right.id == owner { return false }
+      if left.createdAt != right.createdAt { return left.createdAt < right.createdAt }
+      return left.id < right.id
+    }
+    var open: [SessionItem] = []
+    var closed: [SessionItem] = []
+    for item in family {
+      if item.isTabClosed {
+        closed.append(item)
+      } else {
+        open.append(item)
+      }
+    }
+    return Projection(rootId: owner, open: open, closed: closed)
+  }
+
   static func sessions(current: SessionItem, all: [SessionItem]) -> [SessionItem] {
-    family(current: current, all: all).filter { !$0.isTabClosed }
+    project(current: current, all: all).open
   }
 
   static func closed(current: SessionItem, all: [SessionItem]) -> [SessionItem] {
-    family(current: current, all: all).filter { $0.isTabClosed }
+    project(current: current, all: all).closed
   }
 
   static func root(_ current: SessionItem, all: [SessionItem]) -> String {
-    root(current, indexed: Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
+    if current.parentSessionId == nil || current.parentSessionId?.isEmpty == true {
+      return current.id
+    }
+    return rootId(for: current.id, parentById: parentIndex(all))
   }
 
   static func root(_ current: SessionItem, indexed: [String: SessionItem]) -> String {
@@ -349,16 +386,27 @@ enum DirectoryTabs {
     return current.id
   }
 
-  private static func family(current: SessionItem, all: [SessionItem]) -> [SessionItem] {
-    let indexed = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let owner = root(current, indexed: indexed)
-    return all.filter { !$0.archived && $0.childSessionPlacement != "side-panel" && $0.machineId == current.machineId && root($0, indexed: indexed) == owner }
-      .sorted { left, right in
-        if left.id != right.id && left.id == owner { return true }
-        if right.id == owner { return false }
-        if left.createdAt != right.createdAt { return left.createdAt < right.createdAt }
-        return left.id < right.id
+  private static func parentIndex(_ all: [SessionItem]) -> [String: String] {
+    var parents: [String: String] = [:]
+    var seen = Set<String>()
+    for item in all {
+      guard seen.insert(item.id).inserted else { continue }
+      if let parent = item.parentSessionId, !parent.isEmpty {
+        parents[item.id] = parent
       }
+    }
+    return parents
+  }
+
+  private static func rootId(for startId: String, parentById: [String: String]) -> String {
+    guard parentById[startId] != nil else { return startId }
+    var id = startId
+    var seen = Set<String>()
+    while seen.insert(id).inserted {
+      guard let parent = parentById[id] else { return id }
+      id = parent
+    }
+    return startId
   }
 
   static func hasBackgroundUnread(_ sessions: [SessionItem], currentId: String) -> Bool {

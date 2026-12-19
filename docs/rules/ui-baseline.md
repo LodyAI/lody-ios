@@ -20,7 +20,7 @@ Read before changing any native UI: text, colour, canvases, touch targets, group
 
 - A choice reads as a choice without a border or fill: its value carries a small tertiary chevron right after it. Form menus use `UIButton.lodyFormPicker`, styled `⌃⌄` by `LodyFormRow(picker: true)` and, on a line of its own, by `LodyFormGroup`; run-config rows that expand in place use `chevron.down`, turned while open. A fixed value (the conversation's locked Agent) has no chevron and reads in secondary ink.
 
-- `LodyGroupedList` system-row pages default to flat rail rows; CreateSession and its pickers opt back into inset-grouped rows with `setGrouped(true)`.
+- `LodyGroupedList` system-row pages default to flat rail rows; CreateSession and its pickers opt back into inset-grouped rows with `setGrouped(true)`. Flat rail rows draw their row switch at 0.82 scale (`RowSwitchHost`) to match the 15-point titles, keeping a 44-point touch target; inset-grouped rows and form toggles keep the system size.
 
 - Navigating native list rows retain selection until the owning controller returns. Deselect alongside the navigation transition and restore selection when an interactive return is cancelled; ordinary action rows deselect immediately. Diffable snapshots preserve selection themselves; never reselect a captured row in snapshot completion, which can run after return-time deselection.
 
@@ -29,3 +29,8 @@ Read before changing any native UI: text, colour, canvases, touch targets, group
 - Pages write bar items to the hosting `LodyPageController.navigationItem`. Bottom toolbars appear only while their page is top; item updates wait for the running transition. Remove observers when their owner goes away; UIKit work runs on the main actor.
 
 - `LodyFormController` editors use inline-label `LodyFormRow` rows in hairline-separated `LodyFormGroup` groups on `lodyGround`.
+
+- Scroll performance and thermal invariants:
+  - Never use `CALayer.mask` on opaque scrolling canvases (`LodyEdgeFade`, `SessionHeaderTint` removed, `ChatPlanCell` preview fade, `ConversationTabStrip` with `fadeColor`); paint a direct `CAGradientLayer` overlay instead to avoid offscreen GPU passes at 120Hz. Only translucent Liquid Glass sheets with `fadeColor == nil` may use a conditional alpha mask while overflowing.
+  - Keep scrolling list cells (`ChatListView`, `ProjectsListController`) pure UIKit—never embed `UIHostingConfiguration` / `UIHostingController` inside scrolling cells, and lazily instantiate SwiftUI hosts (e.g. `ChatMessageContent.numericText`) only for the specific row kinds that need them.
+  - Interactive scroll links and short transitions use `LodyFrameRate.high` (80–120Hz ProMotion); ambient continuous animations stay thermally capped (`LodyWorkingGrid` 24fps, `ChatFadeLabelView` shine 30fps, `ChatComposerProgressView` 20–30fps) and pause when offscreen, hidden, detached, or backgrounded.

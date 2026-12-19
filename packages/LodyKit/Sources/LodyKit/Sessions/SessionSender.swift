@@ -17,6 +17,7 @@ final class SessionSender {
   private let store: OutboxStore?
   private let dispatcher: OutboxDispatcher
   private let inflight: OutboxInflight
+  private let now: @MainActor () -> Double
   private(set) var inputs = Inputs()
   private var observers: [NSObjectProtocol] = []
   private var clearToken = 0
@@ -26,10 +27,16 @@ final class SessionSender {
   private var progress: [String: OutboxValue] = [:]
   private var progressKey = ""
 
-  init(sessionId: String, store: OutboxStore?, services: OutboxServices, inflight: OutboxInflight) {
+  init(
+    sessionId: String,
+    store: OutboxStore?,
+    services: OutboxServices,
+    inflight: OutboxInflight
+  ) {
     self.sessionId = sessionId
     self.store = store
     self.inflight = inflight
+    self.now = services.now
     dispatcher = OutboxDispatcher(services: services, inflight: inflight, foreground: sessionId) { String(localized: String.LocalizationValue($0), bundle: .lody) }
     previous = record
     dispatcher.settled = { [weak self] in self?.changed?() }
@@ -55,14 +62,12 @@ final class SessionSender {
 
   var sending: Bool {
     guard let record else { return false }
-    let guideUploaded = record.send["guide"]?.truthy == true && record.phase == "uploaded"
-    return !["failed", "accepted", "queued"].contains(record.phase) && !guideUploaded
+    return record.typedPhase != .failed && !record.releasesComposer
   }
 
   var awaitingReply: Bool {
-    guard let record, record.creation == nil else { return false }
-    if record.phase == "accepted", record.send["rpcAccepted"] == .bool(false) { return false }
-    return ["accepted", "uploaded"].contains(record.phase)
+    guard let record else { return false }
+    return record.isOptimisticallyWorking(now: now())
   }
 
   var canSend: Bool {
@@ -72,13 +77,16 @@ final class SessionSender {
 
   var pendingSendJSON: String {
     guard let record else { return "" }
-    let phase = record.phase, live = inputs.context.live
-    var send = record.send
-    if phase == "sending" { send["uploadProgress"] = .object(progress) }
-    let queued = phase == "queued" || !["accepted", "uploaded", "failed"].contains(phase)
+    let phase = record.typedPhase, live = inputs.context.live
+    let projected = (phase == .accepted && record.isRpcAccepted && !record.isOptimisticallyWorking(now: now()))
+      ? record.accepting(.unconfirmed)
+      : record
+    var send = projected.send
+    if phase == .sending { send["uploadProgress"] = .object(progress) }
+    let queued = phase == .queued || (phase != .accepted && phase != .uploaded && phase != .failed)
     send["queue"] = .bool(record.send["queue"] == .bool(true) && queued)
     let status: String
-    if phase == "failed", record.creation != nil,
+    if phase == .failed, record.creation != nil,
        let reason = record.send["reason"]?.string, !reason.isEmpty {
       status = String.localizedStringWithFormat(
         String(localized: "send.status.creationFailedEdit", bundle: .lody), reason)
@@ -86,8 +94,8 @@ final class SessionSender {
       status = String(localized: String.LocalizationValue(OutboxForeground.statusKey(record.send, live: live)), bundle: .lody)
     }
     send["status"] = .string(status)
-    send["reconnect"] = .bool(phase == "waiting" && !live)
-    send["failed"] = .bool(phase == "failed")
+    send["reconnect"] = .bool(phase == .waiting && !live)
+    send["failed"] = .bool(phase == .failed)
     send["reconciling"] = .bool(inflight.isReconciling(sessionId))
     return Self.encode(.object(send))
   }
@@ -128,14 +136,25 @@ final class SessionSender {
     let put = store.put(draft)
     Task { @MainActor in
       guard case .failure = await put.result else { return }
-      store.put(draft.with(phase: "failed", reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+      store.put(draft.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+    }
+  }
+
+  private func mutateUncertain(_ inputId: String, mutation: (OutboxRecord) -> OutboxReconcileMutation) async throws {
+    guard let store, let record, record.sendId == inputId else { return }
+    guard record.typedPhase?.isUncertain == true, !dispatching else { throw OutboxError.scopeExpired }
+    switch mutation(record) {
+    case .remove:
+      try await store.remove(sessionId).value
+    case .update(let next):
+      try await store.put(next).value
+    case .unchanged:
+      break
     }
   }
 
   func discardPending(_ inputId: String) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
-    try await store.remove(sessionId).value
+    try await mutateUncertain(inputId) { _ in .remove }
   }
 
   func discardMatching(_ inputId: String) {
@@ -143,52 +162,18 @@ final class SessionSender {
     store.remove(sessionId)
   }
 
-  func confirmPending(_ inputId: String) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
-    // Durable handoff is confirmed; unlock the composer without inferring an active running timer.
-    var next = record.with(phase: "accepted")
-    next.send["reason"] = nil
-    next.send["rpcAccepted"] = .bool(false)
-    try await store.put(next).value
-  }
-
-  func markQueued(_ inputId: String) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
-    var next = record.with(phase: "queued")
-    next.send["reason"] = nil
-    next.send["queue"] = .bool(true)
-    try await store.put(next).value
-  }
-
-  func markNotSaved(_ inputId: String) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
-    // Authoritative server check proved the write never landed; unlock and keep payload retryable.
-    let next = record.with(phase: "failed", reason: "not_saved")
-    try await store.put(next).value
-  }
-
-  func markTerminal(_ inputId: String, replacementId: String = UUID().uuidString) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
-    // Never replay a tombstoned input ID; mint a fresh UUID while preserving draft content.
-    var next = record.with(phase: "failed", reason: "input_already_terminal")
-    next.send["id"] = .string(replacementId)
-    try await store.put(next).value
+  func applyReconcileResult(_ result: RuntimeContract.RetryPendingInputResultState, for inputId: String) async throws {
+    try await mutateUncertain(inputId) { $0.applyingReconcileResult(result) }
   }
 
   func retry(_ id: String) {
-    guard let store, let record, record.sendId == id, record.phase == "failed", canSend else { return }
-    var next = record.with(phase: "waiting")
-    next.send["reason"] = nil
-    next.send["reasonCode"] = nil
-    store.put(next)
+    guard let store, let record, record.sendId == id, record.typedPhase == .failed, canSend else { return }
+    if cleared == id { cleared = "" }
+    store.put(record.resettingToWaiting())
   }
 
   func discardFailedCreation(_ id: String) {
-    guard let store, let record, record.sendId == id, record.phase == "failed", record.creation != nil, !dispatching else { return }
+    guard let store, let record, record.sendId == id, record.typedPhase == .failed, record.creation != nil, !dispatching else { return }
     store.remove(sessionId)
   }
 
@@ -211,9 +196,8 @@ final class SessionSender {
       clear(previous)
     }
     if let record {
-      let guideUploaded = record.send["guide"]?.truthy == true && record.phase == "uploaded"
-      let uploaded = guideUploaded || (record.phase == "uploaded" && previous?.sendId == record.sendId && previous?.phase == "sending")
-      if ["accepted", "queued"].contains(record.phase) || uploaded { clear(record) }
+      let uploadedFromSending = record.typedPhase == .uploaded && previous?.sendId == record.sendId && previous?.typedPhase == .sending
+      if record.releasesComposer || uploadedFromSending { clear(record) }
     }
     previous = record
     changed?()

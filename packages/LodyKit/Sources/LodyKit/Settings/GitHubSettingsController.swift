@@ -1,8 +1,14 @@
 import UIKit
 
+/// Settings › Git integrations › GitHub. The overview carries who acts for you, the GitHub App and
+/// one Repositories row; the (possibly long) switch list is its own pushed page with search.
 @MainActor
 class GitHubSettingsController: UIViewController {
+  enum Page { case overview, repositories }
+
   let list = LodyGroupedList(frame: .zero)
+  private let page: Page
+  private var appeared = false
   private let service: GitHubSettingsService
   private let fixedWorkspace: String?
   private let changed: @MainActor () -> Void
@@ -34,17 +40,19 @@ class GitHubSettingsController: UIViewController {
   }
 
   init(
+    page: Page = .overview,
     workspace: String? = nil,
     service: @escaping GitHubSettingsService = GitHubSettingsController.cloud,
     changed: @escaping @MainActor () -> Void = { CatalogSession.shared.refresh() },
     open: @escaping @MainActor (URL) async -> Void = { _ = await UIApplication.shared.open($0) }
   ) {
+    self.page = page
     fixedWorkspace = workspace
     self.service = service
     self.changed = changed
     self.open = open
     super.init(nibName: nil, bundle: nil)
-    title = "GitHub"
+    title = page == .overview ? "GitHub" : GitHubSettingsSections.text("repositories")
   }
 
   @available(*, unavailable)
@@ -84,8 +92,15 @@ class GitHubSettingsController: UIViewController {
   override func didMove(toParent parent: UIViewController?) {
     super.didMove(toParent: parent)
     // Hosted pages write their bar items, including search, to the hosting page's item.
-    guard let item = parent?.navigationItem else { return }
+    guard page == .repositories, let item = parent?.navigationItem else { return }
     LodyNavigationHeader.of(item).search = search
+  }
+
+  /// Returning from the repositories page re-reads, so the overview's count follows its switches.
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    if appeared, page == .overview, !writing { read() }
+    appeared = true
   }
 
   private func syncScope() {
@@ -216,7 +231,13 @@ class GitHubSettingsController: UIViewController {
     list.setLoading(state.loading)
     list.setNotice(state.notice)
     list.setUnavailable(state.unavailable)
-    list.setSections(shown.map { GitHubSettingsSections.make($0, enabled: !writing && !blocked, query: query) } ?? [])
+    let enabled = !writing && !blocked
+    switch page {
+    case .overview:
+      list.setSections(GitHubSettingsSections.overview(shown, enabled: enabled))
+    case .repositories:
+      list.setSections(shown.map { GitHubSettingsSections.make($0, enabled: enabled, query: query) } ?? [])
+    }
   }
 
   /// The last read value with the in-flight switch applied.
@@ -238,6 +259,9 @@ class GitHubSettingsController: UIViewController {
       read()
     case "noticeAction", "unavailableAction":
       read()
+    case "rowPress" where id == "repositories" && page == .overview:
+      let next = GitHubSettingsController(page: .repositories, workspace: fixedWorkspace, service: service, changed: changed, open: open)
+      LodyShell.shared.pushNative(next, title: GitHubSettingsSections.text("repositories"), from: self)
     case "rowPress" where id == "install" && value?.canManage == true:
       perform(GitHubSettingsRequest(workspaceId: workspace, action: "install"))
     case "rowToggle":

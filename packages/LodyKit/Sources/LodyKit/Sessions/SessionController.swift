@@ -62,6 +62,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var openingFiles: Set<String> = []
   /// PR pages open from this conversation (`owner/repo#number`, lowercased) until their page closes.
   var openPullRequests: Set<String> = []
+  /// Merge-queue flags of those open PR pages, refreshed on every action-bar render.
+  var pullRequestQueueWatches: [String: PullRequestQueueWatch] = [:]
   var mentions: MentionCatalogStore?
   var mentionSequence = 0
   var editable = ""
@@ -132,6 +134,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   /// Latched once before `markViewed()` clears unread state so unread openings anchor to the last user bubble.
   private var capturedEntryUnread = false
   private var sentSeenFailures: [String: String] = [:]
+  var lastCreationRuntimeLive = false
   private struct OperationMapsCacheKey: Equatable {
     let scope: String
     let revision: Int
@@ -141,6 +144,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     let titles: [String: String]
     let agentTypes: [String: String]
     let cliTypes: [String: String]
+    let roleIds: [String: String]
     let roots: [String: String]
     let opened: Set<String>
 
@@ -152,12 +156,17 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       agentTypes.reserveCapacity(count)
       var cliTypes: [String: String] = [:]
       cliTypes.reserveCapacity(count)
+      var roleIds: [String: String] = [:]
+      roleIds.reserveCapacity(count)
       var opened: Set<String> = []
       for session in sessions {
         if indexed[session.id] == nil {
           indexed[session.id] = session
           agentTypes[session.id] = session.agentType
           cliTypes[session.id] = session.cliType
+          if let roleId = session.agentRoleId, !roleId.isEmpty {
+            roleIds[session.id] = roleId
+          }
         }
         if session.parentSessionId == nil && session.openedBySessionId != nil {
           opened.insert(session.id)
@@ -179,11 +188,12 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
           roots[id] = id
         }
       }
-      return OperationMaps(titles: titles, agentTypes: agentTypes, cliTypes: cliTypes, roots: roots, opened: opened)
+      return OperationMaps(titles: titles, agentTypes: agentTypes, cliTypes: cliTypes, roleIds: roleIds, roots: roots, opened: opened)
     }
   }
   private static var sharedOperationMaps: (key: OperationMapsCacheKey, maps: OperationMaps)?
   private var appliedOperationMapsKey: OperationMapsCacheKey?
+  private var operationRoleIds: [String: String] = [:]
 
   init(sessionId: String, findQuery: String = "", choice: ModelChoice? = nil, source: SessionSource = .live,
        feed: SessionFeedService = .live, environment: SessionSendEnvironment = .live, permission: PermissionService = .live,
@@ -351,6 +361,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     observers.append(observeCreationOptions())
     observers.append(observeAgentRoles())
     observers.append(observeMcpCatalog())
+    observers.append(observePromptSuggestions())
     render()
   }
 
@@ -387,6 +398,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     #endif
     browsingVisible = false
+    MessageSpeaker.shared.stop()
     stopQueueEditLeaseRenewal()
     feed?.setAutoReconnectActive(false)
     displayErrorScheduler.cancel()
@@ -448,6 +460,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       tabSeenFailures = [:]
       loadTabViews()
     }
+    let tabsProjection = resolvedDirectoryTabs(for: session, state: state, draft: draft)
     if !draft {
       if !capturedEntryUnread {
         capturedEntryUnread = true
@@ -456,7 +469,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
           chat.anchorUnreadLastUser = true
         }
       }
-      markViewed()
+      markViewed(state: state, session: session, tabs: tabsProjection)
       prepareSimulator(state, session)
       startFeed(state)
     }
@@ -469,11 +482,11 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       chat.applyRows()
     }
     chat.setNavigationTitle(session.title)
-    let tabSessions = draft ? state.catalog.sessions + [session] : state.catalog.sessions
-    let tabs = DirectoryTabs.sessions(current: session, all: tabSessions)
+    let tabs = tabsProjection.open
     chat.setDirectoryTabs("", symbol: "")
     chat.setNavigationMachine(state.catalog.machineNames[session.machineId] ?? "")
-    chat.setNavigationMachineState(state.presence.status(of: session.machineId))
+    chat.setNavigationMachineState(composerModel.navigationStatus(
+      machine: session.machineId, presence: state.presence.status(of: session.machineId)))
     let viewedTabs = tabs.map { session in
       var viewed = session
       if let at = tabViews[session.id] { viewed.lastViewedMessageAt = max(viewed.lastViewedMessageAt ?? -.infinity, at) }
@@ -484,7 +497,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     tabsButton.accessibilityLabel = String(format: String(localized: "session.tabs.count", bundle: .lody), tabs.count)
     // The trailing directory button opens the panel below the header.
     directoryTabs = tabs
-    closedDirectoryTabs = DirectoryTabs.closed(current: session, all: tabSessions)
+    closedDirectoryTabs = tabsProjection.closed
     if let panel = ChatTabsOverlay.shown(in: (parent ?? self).view) {
       panel.state.tabs = tabItems(directoryTabs)
       panel.state.closed = tabItems(closedDirectoryTabs)
@@ -505,20 +518,47 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
         if let cacheKey { Self.sharedOperationMaps = (cacheKey, maps) }
       }
       appliedOperationMapsKey = cacheKey
-      if chat.operationCurrentID != sessionId || chat.operationTitles != maps.titles || chat.operationAgentTypes != maps.agentTypes || chat.operationCLITypes != maps.cliTypes || chat.operationRoots != maps.roots || chat.operationOpened != maps.opened {
+      let roleBadges = Self.resolveRoleBadges(roleIds: maps.roleIds, roles: composerModel.loadedRoles)
+      operationRoleIds = maps.roleIds
+      if chat.operationCurrentID != sessionId || chat.operationTitles != maps.titles || chat.operationAgentTypes != maps.agentTypes || chat.operationCLITypes != maps.cliTypes || chat.operationRoleBadges != roleBadges || chat.operationRoots != maps.roots || chat.operationOpened != maps.opened {
         chat.operationCurrentID = sessionId
         chat.operationRoots = maps.roots
         chat.operationOpened = maps.opened
         chat.operationAgentTypes = maps.agentTypes
         chat.operationCLITypes = maps.cliTypes
+        chat.operationRoleBadges = roleBadges
         chat.operationTitles = maps.titles
         chat.applyRows()
       }
     }
+    syncOperationRoleBadges()
     renderMentions(state, session)
     renderFeed(session)
     renderAutomation()
     updateHeaderButtons()
+  }
+
+  private static func resolveRoleBadges(
+    roleIds: [String: String],
+    roles: [RuntimeContract.AgentRoleItem]
+  ) -> [String: ChatSessionRoleBadge] {
+    guard !roleIds.isEmpty, !roles.isEmpty else { return [:] }
+    let byId = Dictionary(roles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var result: [String: ChatSessionRoleBadge] = [:]
+    for (sessionId, roleId) in roleIds {
+      guard let role = byId[roleId] else { continue }
+      let name = role.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !name.isEmpty else { continue }
+      result[sessionId] = ChatSessionRoleBadge(name: name, emoji: role.emoji)
+    }
+    return result
+  }
+
+  func syncOperationRoleBadges() {
+    let badges = Self.resolveRoleBadges(roleIds: operationRoleIds, roles: composerModel.loadedRoles)
+    guard chat.operationRoleBadges != badges else { return }
+    chat.operationRoleBadges = badges
+    chat.applyRows()
   }
 
   private func startFeed(_ state: SessionListState) {
@@ -590,6 +630,41 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var directoryTabs: [SessionItem] = []
   private var closedDirectoryTabs: [SessionItem] = []
   private var changingTab = false
+
+  private struct DirectoryTabsCacheKey: Equatable {
+    let scope: String
+    let revision: Int
+    let sessionId: String
+    let pendingIds: [String]
+    let draftSession: SessionItem?
+  }
+
+  private var cachedDirectoryTabs: (key: DirectoryTabsCacheKey, projection: DirectoryTabs.Projection)?
+
+  private func resolvedDirectoryTabs(
+    for session: SessionItem,
+    state: SessionListState,
+    draft: Bool
+  ) -> DirectoryTabs.Projection {
+    let cacheKey = state.catalogRevision.map {
+      DirectoryTabsCacheKey(
+        scope: state.key,
+        revision: $0,
+        sessionId: session.id,
+        pendingIds: state.pendingSessionIds,
+        draftSession: draft ? session : nil
+      )
+    }
+    if let cacheKey, let cached = cachedDirectoryTabs, cached.key == cacheKey {
+      return cached.projection
+    }
+    let tabSessions = draft ? state.catalog.sessions + [session] : state.catalog.sessions
+    let projection = DirectoryTabs.project(current: session, all: tabSessions)
+    if let cacheKey {
+      cachedDirectoryTabs = (cacheKey, projection)
+    }
+    return projection
+  }
 
   private func tabItems(_ tabs: [SessionItem]) -> [ChatTabItem] {
     tabs.map { session in
@@ -1002,9 +1077,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     chat.titleButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     // Let UIKit shape the existing soft scroll edge around the page-owned controls.
     LodyScrollEdges.shape(pageHeader, around: chat.collection, edge: .top)
-    let tint = SessionHeaderTint()
-    tint.isUserInteractionEnabled = false
-    tint.backgroundColor = UIColor.lodyBackground.withAlphaComponent(0.55)
+    // Canvas tint only: UIKit retains ownership of the underlying soft-edge blur.
+    let tint = LodyEdgeFade(edge: .top, color: .lodyBackground, opacity: 0.55, fadeHeight: 32, curve: .linear)
     tint.translatesAutoresizingMaskIntoConstraints = false
     moreMenuAnchor.backgroundColor = .clear
     moreMenuAnchor.isUserInteractionEnabled = false
@@ -1209,14 +1283,19 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
   }
 
-  private func markViewed() {
+  private func markViewed(
+    state providedState: SessionListState? = nil,
+    session providedSession: SessionItem? = nil,
+    tabs providedTabs: DirectoryTabs.Projection? = nil
+  ) {
     guard browsingVisible, UIApplication.shared.applicationState == .active, view.window != nil else { return }
-    let state = source.state
-    guard let session = state.catalog.session(sessionId), !session.isTabClosed else { return }
+    let state = providedState ?? source.state
+    guard let session = providedSession ?? state.catalog.session(sessionId), !session.isTabClosed else { return }
+    let tabs = providedTabs ?? resolvedDirectoryTabs(for: session, state: state, draft: false)
     if persistsDraft {
-      SessionTabSelection().remember(session, all: state.catalog.sessions, user: state.userId, workspace: state.workspaceId)
+      SessionTabSelection().remember(session, tabs: tabs, user: state.userId, workspace: state.workspaceId)
     }
-    sendReadReceipts(state, session)
+    sendReadReceipts(state, session, rootId: tabs.rootId)
     var updated = false
     if session.latestTurnFailed, let failed = session.lastFailedUserMsgId, tabSeenFailures[sessionId] != failed {
       tabSeenFailures[sessionId] = failed
@@ -1237,8 +1316,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   /// snooze on its root conversation, which only a receipt past the wake-up time clears
   /// (`StatusViewRead`), and acknowledges an unseen failed latest turn (`lastSeenFailedUserMsgId`).
   /// Each receipt is sent once per value; a failed one is retried on a later visit.
-  private func sendReadReceipts(_ state: SessionListState, _ session: SessionItem) {
-    let rootId = DirectoryTabs.root(session, all: state.catalog.sessions)
+  private func sendReadReceipts(_ state: SessionListState, _ session: SessionItem, rootId providedRootId: String? = nil) {
+    let rootId = providedRootId ?? DirectoryTabs.root(session, all: state.catalog.sessions)
     guard let root = state.catalog.session(rootId) else { return }
     let receipts = StatusViewRead.receipts(
       page: session, root: root, rootRow: statusActions.row(rootId), now: StatusViewActions.now
@@ -1396,22 +1475,5 @@ private final class SessionRootView: UIView {
       return ordered
     }
     set {}
-  }
-}
-
-/// Canvas tint only: UIKit retains ownership of the underlying soft-edge blur.
-@MainActor
-private final class SessionHeaderTint: UIView {
-  private let fade = CAGradientLayer()
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    fade.frame = bounds
-    fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-    fade.locations = [0, NSNumber(value: Double(max(0, bounds.height - 32) / max(1, bounds.height))), 1]
-    layer.mask = fade
-    CATransaction.commit()
   }
 }

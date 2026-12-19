@@ -102,6 +102,7 @@ final class AuthSession {
 
   private var initialWorkspace = ""
   private var initialCatalog: String?
+  private var initialCatalogDigest: SavedCatalogDigest?
   private var catalogRevision = 0
   private var error: String?
   private var verificationSent = false
@@ -112,7 +113,13 @@ final class AuthSession {
   private let providers = NativeAuthProviders()
 
   var catalogScope: AuthCatalogScope {
-    AuthCatalogScope(account: account, localReady: localReady, initialWorkspace: initialWorkspace, initialCatalog: initialCatalog)
+    AuthCatalogScope(
+      account: account,
+      localReady: localReady,
+      initialWorkspace: initialWorkspace,
+      initialCatalog: initialCatalog,
+      initialCatalogDigest: initialCatalogDigest
+    )
   }
 
   func start() {
@@ -258,6 +265,11 @@ final class AuthSession {
     suspendWorkspaceAccess(accountId: accountId, id: id)
     do { try E2EEKeychain.shared.clearScope(accountId: accountId, workspaceId: id) }
     catch { DiagnosticsStore.shared.record("e2ee", "workspace_custody_remove_failed") }
+    do {
+      try KeychainKekCustody.shared.deleteKek(
+        accountId: accountId, namespace: id, keyId: "e2ee-dek-v1"
+      )
+    } catch { DiagnosticsStore.shared.record("e2ee", "workspace_rust_custody_remove_failed") }
     await commitWorkspaceChange(fence, clearStreamsGrant: true) {
       $0.removeAll { $0.id == id }
     }
@@ -322,8 +334,9 @@ final class AuthSession {
     publish()
   }
 
-  private func setCatalog(_ raw: String?) {
+  private func setCatalog(_ raw: String?, digest: SavedCatalogDigest? = nil) {
     initialCatalog = raw
+    initialCatalogDigest = raw == nil ? nil : digest
     catalogRevision += 1
   }
 
@@ -348,7 +361,11 @@ final class AuthSession {
   private func hydrateAndRefresh(_ id: Int) async throws {
     let started = ProcessInfo.processInfo.systemUptime
     let token = try AuthKeychain.read()
-    let boot = (try? await Self.onStore { try $0.startup() }) ?? [:]
+    let startup: (boot: [String: String], catalogDigest: SavedCatalogDigest?) = (try? await Self.onStore { store in
+      let boot = try store.startup()
+      return (boot, SavedCatalogDigest.decode(boot["catalog"]))
+    }) ?? ([:], nil)
+    let boot = startup.boot
     guard active(id) else { return }
     if let token, let saved = AuthAccount.decode(boot["account"]) {
       #if DEBUG
@@ -357,7 +374,7 @@ final class AuthSession {
       update(id) {
         state.replace(Session(account: saved, credential: token))
         initialWorkspace = boot["workspace"] ?? ""
-        setCatalog(boot["catalog"])
+        setCatalog(boot["catalog"], digest: startup.catalogDigest)
       }
     } else {
       update(id) { state.replace(state.session) }
@@ -452,6 +469,7 @@ final class AuthSession {
     stopRuntime?()
     ShareStore.clear()
     SealedNotificationKeys.clear()
+    PromptSuggestionsStore.shared.clearAll()
     try await Self.onStore { try $0.clear() }
     await clearRuntimeStorage?()
   }

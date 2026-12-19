@@ -84,10 +84,34 @@ enum GitHubSettingsSections {
     return url
   }
 
-  /// The page reads top-down: who acts on GitHub for you, managing the workspace's GitHub App,
-  /// then the (possibly long) list of repositories it may use, as native switches with the
-  /// owner's logo.
-  /// A search keeps only the matching repositories.
+  /// The overview reads top-down: who acts on GitHub for you, managing the workspace's GitHub
+  /// App, then one row that opens the repository switches and says how many are on.
+  static func overview(_ value: GitHubSettings?, enabled: Bool) -> [LodyListSection] {
+    var sections = [personalSection(value?.personal, enabled: enabled)]
+    if let install = installSection(value, enabled: enabled) { sections.append(install) }
+    var row = LodyListRow()
+    row.id = "repositories"
+    row.title = text("repositories")
+    row.image = "square.stack.3d.up"
+    row.action = true
+    row.navigates = true
+    row.disclosure = true
+    if let value {
+      if let repositories = value.repositories {
+        if !repositories.isEmpty { row.value = "\(repositories.filter(\.enabled).count)/\(repositories.count)" }
+      } else {
+        row.subtitle = text("repoUnavailable")
+      }
+    }
+    var section = LodyListSection()
+    section.id = "repositories-entry"
+    section.rows = [row]
+    sections.append(section)
+    return sections
+  }
+
+  /// The repositories page: the workspace's repositories as native switches with the owner's
+  /// logo, and who may change them below. A search keeps only the matching repositories.
   static func make(_ value: GitHubSettings?, enabled: Bool, query: String = "") -> [LodyListSection] {
     let canManage = value?.canManage == true
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,18 +122,7 @@ enum GitHubSettingsSections {
       section.footer = matches.isEmpty ? String(format: text("noMatches"), needle) : ""
       return [section]
     }
-    var sections = [personalSection(value?.personal, enabled: enabled)]
-    if canManage {
-      var row = LodyListRow()
-      row.id = "install"
-      row.title = text("manageApp")
-      row.imageAsset = "lody.icon.github"
-      row.trailingSymbol = "arrow.up.right"
-      row.action = enabled
-      var section = SettingsText.footer("installation", text("browserHint"))
-      section.rows = [row]
-      sections.append(section)
-    }
+    var sections: [LodyListSection] = []
     if let value, value.repositories == nil {
       var row = LodyListRow()
       row.id = "repo-unavailable"
@@ -129,6 +142,19 @@ enum GitHubSettingsSections {
       sections.append(section)
     }
     return sections
+  }
+
+  private static func installSection(_ value: GitHubSettings?, enabled: Bool) -> LodyListSection? {
+    guard value?.canManage == true else { return nil }
+    var row = LodyListRow()
+    row.id = "install"
+    row.title = text("manageApp")
+    row.imageAsset = "lody.icon.github"
+    row.trailingSymbol = "arrow.up.right"
+    row.action = enabled
+    var section = SettingsText.footer("installation", text("browserHint"))
+    section.rows = [row]
+    return section
   }
 
   private static func personalSection(_ personal: GitHubPersonal?, enabled: Bool) -> LodyListSection {

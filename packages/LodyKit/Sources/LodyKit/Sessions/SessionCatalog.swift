@@ -6,8 +6,13 @@ struct SessionPullRequest: Decodable, Equatable, Sendable {
   var status: String
   var ci: String?
   var url: String? = nil
-  /// GitHub merge state: `c` clean, `b` blocked, `d` conflicts, `h` behind, `u` unstable.
+  /// GitHub merge state: `c` clean, `b` blocked, `d` conflicts, `h` behind, `u` unstable,
+  /// `q` waiting in the merge queue.
   var merge: String? = nil
+
+  /// Web `resolveSessionPullRequestDisplayStatus`: `queued` only for an open PR in GitHub's merge
+  /// queue; merged, closed and draft always win over a stale queue mark.
+  var displayStatus: String { status == "open" && merge == "q" ? "queued" : status }
 
   var resolvedURL: String {
     url ?? "https://github.com/\(repository)/pull/\(number)"
@@ -75,8 +80,12 @@ struct SessionItem: Equatable, Sendable {
   var userId: String?
   /// The agent config (ACP provider) the session runs; picks its model capability.
   var agentConfigId: String?
+  /// Agent Role provenance written on session creation (`SessionMeta.agentRoleId`).
+  var agentRoleId: String?
   var projectId = ""
-  var createdAt = ""
+  var createdAt = "" {
+    didSet { cachedCreatedAtMs.value = Self.parse(createdAt) }
+  }
   var openedBySessionId: String?
   var openedByRootSessionId: String?
   var childSessionPlacement: String?
@@ -123,15 +132,30 @@ struct SessionItem: Equatable, Sendable {
   var projectRun: SessionProjectRun?
   /// A local creation the catalog has not read back yet (Outbox); the runtime layout cannot list it.
   var pending = false
+  /// Cached parsed epoch-ms for `createdAt`, excluded from `Equatable` so decoded and constructed items match.
+  var cachedCreatedAtMs = IgnoredInEquality<Double?>(nil)
 
-  var activityAt: Double { lastMessageAt ?? SessionItem.parse(createdAt) }
+  struct IgnoredInEquality<Value: Sendable>: Equatable, Sendable {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+    static func == (_: Self, _: Self) -> Bool { true }
+  }
+
+  var activityAt: Double {
+    if let lastMessageAt { return lastMessageAt }
+    if let cached = cachedCreatedAtMs.value { return cached }
+    return createdAt.isEmpty ? .nan : Self.parse(createdAt) ?? .nan
+  }
 
   /// The message time that drives unread (shared `resolveSessionEffectiveUnreadAt`).
   var unreadAt: Double? { unreadQuiet ? nil : unreadMessageAt ?? lastMessageAt }
 
-  private static func parse(_ value: String) -> Double {
-    let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-    guard let date = (try? precise.parse(value)) ?? (try? Date.ISO8601FormatStyle().parse(value)) else { return .nan }
+  private static let isoFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+  private static let isoPlain = Date.ISO8601FormatStyle()
+
+  private static func parse(_ value: String) -> Double? {
+    guard !value.isEmpty else { return nil }
+    guard let date = (try? isoFractional.parse(value)) ?? (try? isoPlain.parse(value)) else { return nil }
     return date.timeIntervalSince1970 * 1000
   }
 }
@@ -144,6 +168,14 @@ extension SessionItem {
     guard !isTabClosed, !archived, let failed = lastFailedUserMsgId else { return false }
     guard failed == lastHandledUserMsgId else { return false }
     return lastSeenFailedUserMsgId != failed && localSeenFailedUserMsgId != failed
+  }
+
+  var outboxWatermarks: CatalogSessionWatermarks {
+    CatalogSessionWatermarks(
+      latestUserMsgId: latestUserMsgId,
+      lastHandledUserMsgId: lastHandledUserMsgId,
+      lastFailedUserMsgId: lastFailedUserMsgId
+    )
   }
 }
 
@@ -169,7 +201,7 @@ extension SessionItem: Decodable {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
     case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
-    case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
+    case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId, agentRoleId
     case workspaceDirty, workspaceUnpushed, autoDelivery, projectRun
   }
 
@@ -196,8 +228,10 @@ extension SessionItem: Decodable {
     pinned = value(.pinned) ?? false
     userId = present(value(.userId))
     agentConfigId = present(value(.agentConfigId))
+    agentRoleId = present(value(.agentRoleId))
     projectId = value(.projectId) ?? ""
     createdAt = value(.createdAt) ?? ""
+    cachedCreatedAtMs = IgnoredInEquality(Self.parse(createdAt))
     openedBySessionId = present(value(.openedBySessionId))
     openedByRootSessionId = present(value(.openedByRootSessionId))
     parentSessionId = present(value(.parentSessionId))
@@ -297,9 +331,8 @@ struct SessionCatalog: Equatable, Sendable {
 
   func session(_ id: String) -> SessionItem? { sessions.first { $0.id == id } }
 
-  var latestUserMessages: [String: String] {
-    Dictionary(sessions.map { ($0.id, $0.latestUserMsgId ?? "") },
-               uniquingKeysWith: { first, _ in first })
+  var sessionWatermarks: [String: CatalogSessionWatermarks] {
+    Dictionary(sessions.map { ($0.id, $0.outboxWatermarks) }, uniquingKeysWith: { first, _ in first })
   }
 
   var repos: [String: String] {

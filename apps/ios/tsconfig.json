@@ -17,5 +17,5 @@
       "acorn-jsx": ["../../node_modules/acorn-jsx"]
     }
   },
-  "include": ["runtime/decoder/**/*.ts", "runtime/genui/**/*.ts"]
+  "include": ["runtime/genui/**/*.ts"]
 }

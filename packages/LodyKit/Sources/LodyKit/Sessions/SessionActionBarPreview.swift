@@ -53,7 +53,7 @@ enum SessionActionBarPreview {
       "bar-context": ("open", "s", "c"), "bar-merge": ("open", "s", "c"), "bar-unpushed": ("open", "s", "c"),
       "bar-merged": ("merged", "s", "c"), "bar-closed": ("closed", nil, nil),
       "bar-ready-pending": ("open", nil, nil), "bar-merge-pending": ("merged", "s", "c"),
-      "bar-crowded": ("open", "f", "d"),
+      "bar-crowded": ("open", "f", "d"), "bar-queued": ("open", "s", "q"),
     ]
     if let (status, ci, merge) = states[scenario] {
       session.pullRequests = [.init(repository: repo, number: 128, status: status, ci: ci, merge: merge)]

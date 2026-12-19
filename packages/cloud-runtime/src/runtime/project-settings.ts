@@ -1,4 +1,4 @@
-import { Flock } from '@loro-dev/flock-wasm/base64';
+import { Flock, type ExportBundle } from '@loro-dev/flock-wasm/base64';
 import type { z } from 'zod/v4';
 import type {
   ProjectDefaultMcpState as ProjectDefaultMcpStateSchema,
@@ -10,7 +10,6 @@ import type {
   ProjectSettingsResult,
   WorktreeScriptConfig as WorktreeScriptConfigSchema,
 } from '../contract/projects.ts';
-import { encodeFrame } from '../frames.ts';
 import { stageFlockAppend } from './flock-stage.ts';
 import { projectControl } from './local-projects.ts';
 import { mcpCatalogFromRows, type WorkspaceMcpFallback } from './mcp.ts';
@@ -77,7 +76,7 @@ function machineRecord(
   const root = object(meta.get(['m', `machine-${machineId}`]));
   const merged: Record<string, unknown> = { ...root };
   const prefix = `machine-${machineId}`;
-  for (const row of meta.scan({ includeRaw: false })) {
+  for (const row of meta.scan({ prefix: ['m', prefix], includeRaw: false })) {
     if (
       row.key.length === 3 &&
       row.key[0] === 'm' &&
@@ -313,12 +312,22 @@ type MetaSessionForHistory = {
 function scanMetaSessionsForHistory(meta: Flock): MetaSessionForHistory[] {
   const active = new Set<string>();
   const fieldsById = new Map<string, Record<string, unknown>>();
-  for (const row of meta.scan({ includeRaw: false })) {
+  for (const row of meta.scan({
+    start: { kind: 'inclusive', key: ['e', 'session-'] },
+    end: { kind: 'exclusive', key: ['e', 'session.'] },
+    includeRaw: false,
+  })) {
     const id = text(row.key[1]);
     if (row.key[0] === 'e' && row.value === true && id.startsWith('session-')) {
       active.add(id);
-      continue;
     }
+  }
+  for (const row of meta.scan({
+    start: { kind: 'inclusive', key: ['m', 'session-'] },
+    end: { kind: 'exclusive', key: ['m', 'session.'] },
+    includeRaw: false,
+  })) {
+    const id = text(row.key[1]);
     if (
       row.key[0] !== 'm' ||
       !id.startsWith('session-') ||
@@ -512,7 +521,10 @@ function listMachineHistoryProviders(
   }[] = [];
   const seenConfigIds = new Set<string>();
   if (machineFlock) {
-    for (const row of machineFlock.scan({ includeRaw: false })) {
+    for (const row of machineFlock.scan({
+      prefix: ['agentConfig'],
+      includeRaw: false,
+    })) {
       if (row.key.length !== 2 || row.key[0] !== 'agentConfig') continue;
       const value = object(row.value);
       const id = text(row.key[1]);
@@ -524,7 +536,11 @@ function listMachineHistoryProviders(
       configs.push({ id, name: text(value.name), cliType, agentType });
     }
   }
-  for (const row of meta.scan({ includeRaw: false })) {
+  for (const row of meta.scan({
+    start: { kind: 'inclusive', key: ['m', 'agent-'] },
+    end: { kind: 'exclusive', key: ['m', 'agent.'] },
+    includeRaw: false,
+  })) {
     const keyId = text(row.key[1]);
     if (
       row.key.length !== 2 ||
@@ -666,7 +682,11 @@ export async function runProjectSettings(
     workspaceMode?: 'plaintext' | 'e2ee';
     grant: Grant;
     checkScope: () => void;
-    onWorkspaceWritten?: (flock: Flock, created: boolean) => void;
+    onWorkspaceWritten?: (
+      flock: Flock,
+      created: boolean,
+      delta?: ExportBundle,
+    ) => void;
     onStreamDiscovered?: () => void;
   },
 ): Promise<Result> {
@@ -738,7 +758,16 @@ export async function runProjectSettings(
     let workspaceRows: Iterable<{ key: unknown[]; value?: unknown }> = [];
     const liveWorkspace = options.workspaceReplica();
     if (liveWorkspace?.synced && !liveWorkspace.missing) {
-      workspaceRows = liveWorkspace.flock.scan();
+      workspaceRows = [
+        ...liveWorkspace.flock.scan({
+          prefix: ['mcpServer'],
+          includeRaw: false,
+        }),
+        ...liveWorkspace.flock.scan({
+          prefix: ['projectMcpDefault'],
+          includeRaw: false,
+        }),
+      ];
     } else {
       try {
         const replica = await openSettings(
@@ -748,7 +777,13 @@ export async function runProjectSettings(
           { cached: true },
         );
         if (liveWorkspace?.missing) options.onStreamDiscovered?.();
-        workspaceRows = replica.flock.scan();
+        workspaceRows = [
+          ...replica.flock.scan({ prefix: ['mcpServer'], includeRaw: false }),
+          ...replica.flock.scan({
+            prefix: ['projectMcpDefault'],
+            includeRaw: false,
+          }),
+        ];
       } catch (error) {
         if (!(error instanceof Error && error.message === 'not_found')) {
           throw error;
@@ -823,54 +858,53 @@ export async function runProjectSettings(
     let client: Awaited<ReturnType<typeof clientFor>>;
     let missing = false;
     try {
-      const opened = await openSettings(stream, grant, signal);
+      const opened = await openSettings(stream, grant, signal, {
+        cached: true,
+      });
       flock = opened.flock;
       client = opened.client;
     } catch (error) {
       if (error instanceof Error && error.message === 'not_found') {
         missing = true;
-        flock = new Flock(`lody-mobile-mcp-${crypto.randomUUID()}`);
+        flock = new Flock('lody-mobile-mcp-reader');
         client = await clientFor(stream, grant);
       } else {
         throw error;
       }
     }
     checkScope();
-    const version = flock.version();
-    flock.set(['projectMcpDefault', keyInfo.rawKey], { ids: normalizedIds });
-    flock.commit();
-    signal.throwIfAborted();
-    checkScope();
+    let delta: ExportBundle;
     try {
-      if (missing) {
-        const created = await client.create({
-          contentType: 'application/octet-stream',
-        });
-        if (!created.ok) {
-          throw new Error(
-            created.result.code === 'forbidden'
-              ? 'project_mcp_forbidden'
-              : 'project_mcp_write_unknown',
-          );
-        }
-        signal.throwIfAborted();
-        checkScope();
-      }
-      const saved = await client.append({
-        part: {
-          contentType: 'application/octet-stream',
-          body: encodeFrame(
-            new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
-          ),
+      delta = await stageFlockAppend(
+        flock,
+        client,
+        (staged) => {
+          staged.set(['projectMcpDefault', keyInfo.rawKey], {
+            ids: normalizedIds,
+          });
         },
-      });
-      if (!saved.ok) {
-        throw new Error(
-          saved.result.code === 'forbidden'
-            ? 'project_mcp_forbidden'
-            : 'project_mcp_write_unknown',
-        );
-      }
+        {
+          peerKey: stream,
+          beforeAppend: async () => {
+            signal.throwIfAborted();
+            checkScope();
+            if (missing) {
+              const created = await client.create({
+                contentType: 'application/octet-stream',
+              });
+              if (!created.ok) {
+                throw new Error(
+                  created.result.code === 'forbidden'
+                    ? 'project_mcp_forbidden'
+                    : 'project_mcp_write_unknown',
+                );
+              }
+              signal.throwIfAborted();
+              checkScope();
+            }
+          },
+        },
+      );
     } catch (error) {
       if (
         error instanceof Error &&
@@ -879,11 +913,14 @@ export async function runProjectSettings(
       ) {
         throw error;
       }
+      if (error instanceof Error && error.message === 'forbidden') {
+        throw new Error('project_mcp_forbidden');
+      }
       throw new Error('project_mcp_write_unknown');
     }
     checkScope();
     forgetSettings(stream);
-    options.onWorkspaceWritten?.(flock, missing);
+    options.onWorkspaceWritten?.(flock, missing, delta);
     const ownerId =
       request.projectKind === 'local' && request.machineId
         ? machineOwner(meta, request.machineId)
@@ -891,7 +928,10 @@ export async function runProjectSettings(
     return {
       outcome: 'defaultMcp',
       state: resolveDefaultMcpState({
-        workspaceRows: flock.scan(),
+        workspaceRows: [
+          ...flock.scan({ prefix: ['mcpServer'], includeRaw: false }),
+          ...flock.scan({ prefix: ['projectMcpDefault'], includeRaw: false }),
+        ],
         machineDefaultIds:
           request.projectKind === 'local' && request.machineId
             ? readMachineMcpDefault(machineFlocks.get(request.machineId))

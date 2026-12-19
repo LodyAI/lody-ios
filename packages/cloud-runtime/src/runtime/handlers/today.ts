@@ -1,3 +1,4 @@
+import { ContractError } from '../channel.ts';
 import { createTodayManager } from '../today.ts';
 import type { RuntimeContext } from './context.ts';
 
@@ -35,6 +36,13 @@ export function registerToday(ctx: RuntimeContext) {
   channel.handle('todayAppendSession', (args) =>
     manager.appendSessionToToday(args),
   );
+  channel.handle('todayResolveImage', () => {
+    throw new ContractError(
+      'unavailable',
+      false,
+      'Today image resolution requires the native Rust runtime',
+    );
+  });
 
   return {
     closeAll: () => manager.closeAll(),

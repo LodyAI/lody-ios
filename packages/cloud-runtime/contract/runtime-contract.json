@@ -226,6 +226,11 @@
       "result": "GenerateSessionTitleResult",
       "timeoutMs": 70000
     },
+    "gitHosts": {
+      "params": "GitHostsParams",
+      "result": "GitHostsResult",
+      "timeoutMs": 90000
+    },
     "hello": {
       "params": "HelloParams",
       "result": "HelloResult",
@@ -368,7 +373,7 @@
       "timeoutMs": 10000
     },
     "retryPendingInput": {
-      "params": "ForgetPendingInputParams",
+      "params": "RetryPendingInputParams",
       "result": "RetryPendingInputResult",
       "timeoutMs": 60000
     },
@@ -493,6 +498,11 @@
       "result": "TodayPageSnapshotPayload",
       "timeoutMs": 30000
     },
+    "todayResolveImage": {
+      "params": "TodayResolveImageParams",
+      "result": "TodayResolveImageResult",
+      "timeoutMs": 30000
+    },
     "turnDiff": {
       "params": "TurnDiffParams",
       "result": "DiffResult",
@@ -565,6 +575,7 @@
     "e2eeStateChanged": "E2eeStateEvent",
     "machinePresence": "MachinePresence",
     "mcpCatalogChanged": "Empty",
+    "promptSuggestions": "PromptSuggestionsEvent",
     "session": "SessionEvent",
     "sessionCache": "SessionCacheEvent",
     "sessionSubscriptions": "SessionSubscriptionsEvent",
@@ -2315,7 +2326,9 @@
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
-            }
+            },
+            "nextCursor": { "type": "string", "minLength": 1 },
+            "coverage": { "$ref": "PageCoverage" }
           },
           "required": ["status", "base", "path", "old", "new"]
         },
@@ -2358,7 +2371,9 @@
             "required": ["name", "type"]
           }
         },
-        "truncated": { "type": "boolean" }
+        "truncated": { "type": "boolean" },
+        "nextCursor": { "type": "string", "minLength": 1 },
+        "coverage": { "$ref": "PageCoverage" }
       },
       "required": ["entries", "truncated"]
     },
@@ -3305,7 +3320,9 @@
         "ok": { "type": "boolean" },
         "workspaceId": { "type": "string" },
         "genesisHash": { "type": "string" },
+        "vaultId": { "type": "string" },
         "bundleJson": { "type": "string" },
+        "recoveryFileB64": { "type": "string" },
         "fileName": { "type": "string" },
         "summary": { "type": "string" },
         "errorCode": { "type": "string" },
@@ -3698,7 +3715,8 @@
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "path": { "type": "string" },
-        "scope": { "$ref": "DiffScope" }
+        "scope": { "$ref": "DiffScope" },
+        "cursor": { "type": "string", "minLength": 1 }
       },
       "required": ["sessionId", "path"]
     },
@@ -3844,6 +3862,179 @@
           "required": ["state", "code"]
         }
       ]
+    },
+    "GitHostAuthMode": {
+      "type": "string",
+      "enum": ["auto", "pat", "env", "cli"]
+    },
+    "GitHostCandidate": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string" },
+        "sshHosts": { "type": "array", "items": { "type": "string" } },
+        "sources": { "type": "array", "items": { "type": "string" } },
+        "projectNames": { "type": "array", "items": { "type": "string" } },
+        "hasCredential": { "type": "boolean" },
+        "probeStatus": { "type": "string" },
+        "account": { "type": "string" },
+        "alreadyConfigured": { "type": "boolean" }
+      },
+      "required": [
+        "id",
+        "baseUrl",
+        "sshHosts",
+        "sources",
+        "projectNames",
+        "hasCredential",
+        "probeStatus",
+        "alreadyConfigured"
+      ]
+    },
+    "GitHostInput": {
+      "type": "object",
+      "properties": {
+        "baseUrl": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sshHosts": {
+          "maxItems": 32,
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "authMode": { "$ref": "GitHostAuthMode" },
+        "envVar": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "token": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "clearToken": { "type": "boolean" }
+      },
+      "required": ["baseUrl", "authMode"]
+    },
+    "GitHostMachine": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "os": { "type": "string" },
+        "online": { "type": "boolean" },
+        "outdated": { "type": "boolean" }
+      },
+      "required": ["id", "name", "os", "online", "outdated"]
+    },
+    "GitHostsParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "machines" }
+          },
+          "required": ["workspaceId", "userId", "action"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list" },
+            "machineId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["workspaceId", "userId", "action", "machineId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "upsert" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "input": { "$ref": "GitHostInput" }
+          },
+          "required": ["workspaceId", "userId", "action", "machineId", "input"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "test" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "instanceId": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "instanceId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "remove" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "instanceId": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "instanceId"
+          ]
+        }
+      ]
+    },
+    "GitHostsResult": {
+      "type": "object",
+      "properties": {
+        "machines": { "type": "array", "items": { "$ref": "GitHostMachine" } },
+        "hosts": { "type": "array", "items": { "$ref": "GitHostSummary" } },
+        "discovered": {
+          "type": "array",
+          "items": { "$ref": "GitHostCandidate" }
+        },
+        "host": { "$ref": "GitHostSummary" },
+        "testResult": { "$ref": "GitHostTestResult" },
+        "error": { "type": "string" }
+      }
+    },
+    "GitHostSummary": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string" },
+        "sshHosts": { "type": "array", "items": { "type": "string" } },
+        "authMode": { "$ref": "GitHostAuthMode" },
+        "envVar": { "type": "string" },
+        "source": { "type": "string" },
+        "hasToken": { "type": "boolean" },
+        "status": { "type": "string" },
+        "account": { "type": "string" },
+        "serverVersion": { "type": "string" },
+        "lastError": { "type": "string" },
+        "checkedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["id", "baseUrl", "authMode", "source", "hasToken", "status"]
+    },
+    "GitHostTestResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "status": { "type": "string" },
+        "account": { "type": "string" },
+        "serverVersion": { "type": "string" },
+        "error": { "type": "string" }
+      },
+      "required": ["ok", "status"]
     },
     "GitHubMentionsParams": {
       "type": "object",
@@ -4166,7 +4357,9 @@
         "workspaceId": { "type": "string", "minLength": 1 },
         "sessionId": { "type": "string", "minLength": 1 },
         "relativePath": { "type": "string" },
-        "userId": { "type": "string" }
+        "userId": { "type": "string" },
+        "cursor": { "type": "string", "minLength": 1 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 128 }
       },
       "required": ["workspaceId", "sessionId", "relativePath", "userId"]
     },
@@ -4749,6 +4942,10 @@
         "historyAnchorId": { "type": "string", "minLength": 1 }
       },
       "required": ["sessionId"]
+    },
+    "PageCoverage": {
+      "type": "string",
+      "enum": ["complete", "partial", "limited"]
     },
     "ParentConversationCandidatesParams": {
       "type": "object",
@@ -5558,6 +5755,26 @@
         }
       ]
     },
+    "PromptSuggestionEntry": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 16384 }
+      },
+      "required": ["machineId", "sessionId", "text"]
+    },
+    "PromptSuggestionsEvent": {
+      "type": "object",
+      "properties": {
+        "suggestions": {
+          "maxItems": 512,
+          "type": "array",
+          "items": { "$ref": "PromptSuggestionEntry" }
+        }
+      },
+      "required": ["suggestions"]
+    },
     "ProviderAuthField": {
       "type": "object",
       "properties": {
@@ -6315,6 +6532,15 @@
         "historyAnchorId": { "type": "string", "minLength": 1 }
       },
       "required": ["ids", "current", "reserved"]
+    },
+    "RetryPendingInputParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "inputId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "readOnly": { "type": "boolean" }
+      },
+      "required": ["sessionId", "inputId"]
     },
     "RetryPendingInputResult": {
       "type": "object",
@@ -7238,6 +7464,50 @@
           "type": "object",
           "properties": {
             "workspaceId": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string", "const": "rpcContext" },
+            "args": {
+              "type": "object",
+              "properties": {
+                "intent": {
+                  "type": "object",
+                  "properties": {
+                    "workspaceId": { "type": "string", "minLength": 1 }
+                  },
+                  "required": ["workspaceId"]
+                }
+              },
+              "required": ["intent"]
+            }
+          },
+          "required": ["workspaceId", "operation", "args"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string", "const": "rpcIdentity" },
+            "args": {
+              "type": "object",
+              "properties": {
+                "intent": {
+                  "type": "object",
+                  "properties": {
+                    "workspaceId": { "type": "string", "minLength": 1 },
+                    "callerDeviceId": { "type": "string", "minLength": 1 },
+                    "popPublicKey": { "type": "string", "minLength": 1 }
+                  },
+                  "required": ["workspaceId", "callerDeviceId", "popPublicKey"]
+                }
+              },
+              "required": ["intent"]
+            }
+          },
+          "required": ["workspaceId", "operation", "args"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
             "operation": { "type": "string", "const": "previewToken" },
             "args": {
               "type": "object",
@@ -8059,6 +8329,45 @@
       },
       "required": ["workspaceId", "userId", "date", "rootId"]
     },
+    "TodayImage": {
+      "type": "object",
+      "properties": {
+        "assetId": { "type": "string", "minLength": 1 },
+        "transport": { "$ref": "TodayImageTransport" },
+        "machineId": { "type": "string" },
+        "mime": { "type": "string", "minLength": 1 },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "width": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "height": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "displayWidth": { "type": "number", "exclusiveMinimum": 0 },
+        "displayHeight": { "type": "number", "exclusiveMinimum": 0 },
+        "alt": { "type": "string" },
+        "encrypted": { "type": "boolean" },
+        "thumbhash": { "type": "string" }
+      },
+      "required": [
+        "assetId",
+        "transport",
+        "mime",
+        "bytes",
+        "width",
+        "height",
+        "encrypted"
+      ]
+    },
+    "TodayImageTransport": { "type": "string", "enum": ["cloud", "local"] },
     "TodayListDatesParams": {
       "type": "object",
       "properties": {
@@ -8092,6 +8401,7 @@
       },
       "required": ["start", "kind", "id"]
     },
+    "TodayNodeKind": { "type": "string", "enum": ["text", "code", "table"] },
     "TodayOpenPageParams": {
       "type": "object",
       "properties": {
@@ -8137,6 +8447,21 @@
       "type": "string",
       "enum": ["page-start", "page-end", "after", "text"]
     },
+    "TodayResolveImageParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "nodeId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["workspaceId", "userId", "date", "nodeId"]
+    },
+    "TodayResolveImageResult": {
+      "type": "object",
+      "properties": { "path": { "type": "string", "minLength": 1 } },
+      "required": ["path"]
+    },
     "TodayRow": {
       "type": "object",
       "properties": {
@@ -8156,7 +8481,11 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
-        "todo": { "$ref": "TodayTodoState" }
+        "todo": { "$ref": "TodayTodoState" },
+        "kind": { "$ref": "TodayNodeKind" },
+        "lang": { "type": "string" },
+        "table": { "$ref": "TodayTable" },
+        "image": { "$ref": "TodayImage" }
       },
       "required": [
         "id",
@@ -8212,13 +8541,35 @@
       "type": "string",
       "enum": ["idle", "syncing", "live", "offline"]
     },
+    "TodayTable": {
+      "type": "object",
+      "properties": {
+        "header": { "type": "array", "items": { "type": "string" } },
+        "align": {
+          "type": "array",
+          "items": {
+            "anyOf": [{ "$ref": "TodayTableAlign" }, { "type": "null" }]
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "required": ["header", "align", "rows"]
+    },
+    "TodayTableAlign": {
+      "type": "string",
+      "enum": ["left", "center", "right"]
+    },
     "TodayTodoState": { "type": "string", "enum": ["todo", "done"] },
     "TurnDiffParams": {
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "entryId": { "type": "string", "minLength": 1 },
-        "path": { "type": "string" }
+        "path": { "type": "string" },
+        "cursor": { "type": "string", "minLength": 1 }
       },
       "required": ["sessionId", "entryId", "path"]
     },
@@ -8261,7 +8612,9 @@
                 },
                 "required": ["path"]
               }
-            }
+            },
+            "nextCursor": { "type": "string", "minLength": 1 },
+            "coverage": { "$ref": "PageCoverage" }
           },
           "required": ["status", "base", "files"]
         },
@@ -8280,7 +8633,9 @@
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
-        "scope": { "$ref": "DiffScope" }
+        "scope": { "$ref": "DiffScope" },
+        "cursor": { "type": "string", "minLength": 1 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 128 }
       },
       "required": ["sessionId"]
     },

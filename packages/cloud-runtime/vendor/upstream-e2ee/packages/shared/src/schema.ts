@@ -235,6 +235,8 @@ export type AgentConfigMeta = {
   brandId?: AgentBrandId;
   /** Published by the machine in place of the account fields; see `resolveAgentAccountKind`. */
   accountKind?: import('./agent-account-profile').AgentAccountKind;
+  /** Display only. A published row omits executable paths even when one is configured. */
+  usesManagedRuntime?: true;
   /** Published by the machine: the Agent cannot run until the machine's owner reviews it. */
   needsReview?: true;
 };
@@ -1109,6 +1111,12 @@ export type MachineMeta = {
   supportsLocalProjectHistoryRpc?: boolean;
   /** Versioned daemon protocols available to remote and local clients. */
   protocolCapabilities?: MachineProtocolCapabilities;
+  /**
+   * Encrypted Workspace Meta hint for E2EE Code Collab v3 (`hostInstance`,
+   * `capabilityGeneration`, `capabilities`). Never an authorization credential:
+   * every E2EE v3 RPC is authenticated via the signed E2EE Feature RPC chain.
+   */
+  codeCollabV3E2eeContext?: import('./e2ee-rpc').E2eeCodeCollabV3ContextSnapshot;
   /**
    * IANA zone of the machine's clock, e.g. `Asia/Shanghai` (under 50 bytes,
    * rewritten only at registration). Schedules owned by this machine are

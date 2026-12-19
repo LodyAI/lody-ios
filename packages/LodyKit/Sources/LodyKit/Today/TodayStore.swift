@@ -12,19 +12,21 @@ final class TodayCoordinator {
     accountUserId: String,
     ownerUserId: String,
     anchorDate: String?,
+    focus: String? = nil,
     source: SessionSource = .live,
     service: TodayService = .live,
     from presenter: UIViewController?
   ) {
+    let targetDate = anchorDate ?? TodayDateHelper.localToday()
     let store = TodayStore(
       workspaceId: workspaceId,
       accountUserId: accountUserId,
       ownerUserId: ownerUserId,
-      anchorDate: anchorDate ?? TodayDateHelper.localToday(),
+      anchorDate: targetDate,
       source: source,
       service: service
     )
-    let controller = TodayStreamController(store: store)
+    let controller = TodayStreamController(store: store, initialFocus: focus.map { (date: targetDate, focus: $0) })
     if let presenter {
       LodyShell.shared.pushNative(controller, title: String(localized: "today.title", bundle: .lody), from: presenter)
     } else {
@@ -32,7 +34,7 @@ final class TodayCoordinator {
     }
   }
 
-  func openDeepLink(workspaceId: String, ownerUserId: String, date: String) {
+  func openDeepLink(workspaceId: String, ownerUserId: String, date: String, focus: String? = nil) {
     let state = SessionSource.live.state
     guard !state.userId.isEmpty else { return }
     if state.workspaceId != workspaceId {
@@ -40,9 +42,9 @@ final class TodayCoordinator {
       CatalogSession.shared.selectWorkspace(workspaceId)
     }
     if HomeController.current != nil {
-      LodyShell.shared.openTodayFromExternal(ownerUserId: ownerUserId, anchorDate: date)
+      LodyShell.shared.openTodayFromExternal(ownerUserId: ownerUserId, anchorDate: date, focus: focus)
     } else {
-      openStream(workspaceId: workspaceId, accountUserId: state.userId, ownerUserId: ownerUserId, anchorDate: date, from: nil)
+      openStream(workspaceId: workspaceId, accountUserId: state.userId, ownerUserId: ownerUserId, anchorDate: date, focus: focus, from: nil)
     }
   }
 
@@ -405,6 +407,22 @@ final class TodayStore {
 
   func runCommand(date: String, command: RuntimeContract.TodayCommand) async -> TodayPageModel? {
     await commandOutcome(date: date, command: command)?.page
+  }
+
+  /// Resolves the image of `nodeId` on `date` to a local file path via `today_resolve_image`,
+  /// ensuring the page is opened first so the Rust manager has the node loaded.
+  func resolveImage(date: String, nodeId: String) async throws -> String {
+    guard isPlaintext else {
+      throw DataRuntime.failure("unavailable", "Today images require a plaintext workspace")
+    }
+    let generation = loadGeneration
+    if slots[date]?.open != true {
+      await ensureLoadedNow(dates: [date])
+    }
+    guard loadGeneration == generation, isPlaintext, !Task.isCancelled else {
+      throw CancellationError()
+    }
+    return try await service.resolveImage(workspaceId, ownerUserId, date, nodeId)
   }
 
   private func commandOutcome(date: String, command: RuntimeContract.TodayCommand, notifyFocus: Bool = true) async -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?)? {
@@ -805,17 +823,45 @@ final class TodayStore {
         self.reconcileWorkspaceAccess()
       }
     })
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeDidSwitchBackendLive, object: nil, queue: .main) { [weak self] note in
+      let switchedWorkspaceId = note.userInfo?["workspaceId"] as? String
+      MainActor.assumeIsolated {
+        guard let self, switchedWorkspaceId == nil || switchedWorkspaceId == self.workspaceId else { return }
+        self.reopenOpenPagesForLiveBackend()
+      }
+    })
     for name in source.changes {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           guard let self else { return }
-          self.sessionSnapshot = TodaySessionSnapshot(source: self.source)
+          let state = self.source.state
+          let readOnly = StatusViewActions.readOnly(state)
+          let unchanged = state.catalogRevision != nil
+            && state.catalogRevision == self.sessionSnapshot.revision
+            && state.workspaceId == self.sessionSnapshot.workspaceId
+            && readOnly == self.sessionSnapshot.readOnly
+            && state.pendingSessionIds == self.sessionSnapshot.pendingSessionIds
+          guard !unchanged else { return }
+          self.sessionSnapshot = TodaySessionSnapshot(state: state)
           self.sessionSnapshotVersion += 1
           self.setDates([], for: \.failed)
           self.onChange?(.sessions)
         }
       })
     }
+  }
+
+  private func reopenOpenPagesForLiveBackend() {
+    guard isPlaintext else { return }
+    let datesToReopen = streamDates.filter { slots[$0]?.open == true || slots[$0]?.load != nil }
+    guard !datesToReopen.isEmpty else { return }
+    for date in datesToReopen {
+      slots[date]?.load?.cancel()
+      slots[date]?.load = nil
+      slots[date]?.open = false
+      slots[date]?.failed = false
+    }
+    enqueueLoads(datesToReopen, prioritize: true)
   }
 
   private func reconcileWorkspaceAccess() {

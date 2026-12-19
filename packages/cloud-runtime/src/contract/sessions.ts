@@ -306,6 +306,15 @@ export const ForgetPendingInputParams = z
   .object({ sessionId, inputId: z.string().min(1).max(256) })
   .meta({ id: 'ForgetPendingInputParams' });
 
+export const RetryPendingInputParams = z
+  .object({
+    sessionId,
+    inputId: z.string().min(1).max(256),
+    /** True for post-handoff inspection: read-only, non-blocking, never mutates dispatch pointers or re-fires dispatch-turn RPC. */
+    readOnly: z.boolean().optional(),
+  })
+  .meta({ id: 'RetryPendingInputParams' });
+
 export const RetryPendingInputResult = z
   .object({
     state: z.enum([

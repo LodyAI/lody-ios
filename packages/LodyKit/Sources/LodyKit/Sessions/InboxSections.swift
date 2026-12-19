@@ -53,12 +53,16 @@ enum InboxSections {
       .filter { !$0.archived || !term.isEmpty }
       .filter { term.isEmpty || "\($0.title) \(place($0, names))".lowercased().contains(term) }
       .sorted(by: SessionRows.byActivity)
-    var buckets: [String: [SessionItem]] = [:]
-    for family in SessionRows.tree(visible, all: catalog.sessions) {
-      buckets[group(family.session, now: now), default: []] += [family.session] + family.children
+    let indexed = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let attention = SessionRows.conversationAttention(catalog.sessions, indexed: indexed)
+    let todayStart = todayStartMs(now: now)
+    var buckets: [String: [SessionRows.Family]] = [:]
+    for family in SessionRows.tree(visible, indexed: indexed) {
+      buckets[group(family.session, todayStart: todayStart), default: []].append(family)
     }
     return groups.compactMap { id in
-      let rows = SessionRows.treeRows(buckets[id] ?? [], all: catalog.sessions) { session in
+      guard let families = buckets[id], !families.isEmpty else { return nil }
+      let rows = SessionRows.treeRows(families, attention: attention) { session in
         var row = SessionRows.row(session, projectName: place(session, names), now: now)
         let state = SessionState(session)
         row.diff = [:]
@@ -80,37 +84,49 @@ enum InboxSections {
   static func home(
     _ catalog: SessionCatalog, grouping: HomeGrouping, owner: String? = nil, layout: StatusViewLayout? = nil,
     settledExpanded: Bool = false, now: Double = LodyRelativeTime.now(),
-    projects: ProjectGroups? = nil
+    projects: ProjectGroups? = nil, filter: HomeChatFilter = HomeChatFilter()
   ) -> [LodyListSection] {
-    var home = HomeRows(catalog, now: now, owner: owner, layout: layout)
+    let needsFamilies = !(grouping == .status && layout != nil)
+    let indexedSessions = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let effectiveLayout = layout.map { filter.filtered($0, sessions: indexedSessions) }
+    var home = HomeRows(catalog, now: now, owner: owner, layout: effectiveLayout, buildFamilies: needsFamilies, filter: filter, preindexed: indexedSessions)
     let pinned: [LodyListSection]
-    if let layout {
+    if let layout = effectiveLayout {
       pinned = pinnedArea(layout, home: home, sections: catalog.pinSections.map(\.id))
-      var ids = layout.pinnedIds
-      if grouping != .status {
-        for row in layout.settled { ids.formUnion(row.family.map(\.id)) }
+      if grouping == .status {
+        let pending = pendingFamilies(catalog, home: home, owner: owner, pinnedIds: layout.pinnedIds, filter: filter)
+        return pinned + tiers(layout, home: home, pending: pending, settledExpanded: settledExpanded)
       }
+      var ids = layout.pinnedIds
+      for row in layout.settled { ids.formUnion(row.family.map(\.id)) }
       if !ids.isEmpty {
         home.families.removeAll { ids.contains($0.session.id) }
         for i in home.families.indices {
           home.families[i].children.removeAll { ids.contains($0.id) }
         }
       }
-      if grouping == .status {
-        let pending = home.families.filter { $0.session.pending && home.index[$0.session.id] == nil }
-        return pinned + tiers(layout, home: home, pending: pending, settledExpanded: settledExpanded)
-      }
     } else {
       // Older catalogs pin whole families by flag and fall back to time buckets.
       func isPinned(_ family: SessionRows.Family) -> Bool { family.session.pinned || family.children.contains(where: \.pinned) }
       let pins = home.families.filter(isPinned)
-      pinned = pins.isEmpty ? [] : [
-        section(pinnedId, header: String(localized: "inbox.section.pinned", bundle: .lody), rows: home.rows(pins))
+      var pinRows = home.rows(pins)
+      if !filter.isEmpty {
+        let totalPinned = catalog.sessions.filter { !$0.archived && !SessionRows.isTab($0) && $0.pinned && (owner == nil || $0.userId == owner) }
+        let hiddenPinned = totalPinned.filter { !filter.matches($0) }.count
+        if hiddenPinned > 0 {
+          var hidden = LodyListRow()
+          hidden.id = hiddenRowPrefix + pinnedId
+          hidden.title = String.localizedStringWithFormat(String(localized: "home.pins.hidden", bundle: .lody), hiddenPinned)
+          pinRows.append(hidden)
+        }
+      }
+      pinned = pinRows.isEmpty ? [] : [
+        section(pinnedId, header: String(localized: "inbox.section.pinned", bundle: .lody), rows: pinRows)
       ]
       home.families.removeAll(where: isPinned)
     }
     var sections = pinned + (grouping == .project ? (projects ?? ProjectGroups()).sections(home) : timeline(home))
-    if let layout, !layout.settled.isEmpty {
+    if let layout = effectiveLayout, !layout.settled.isEmpty {
       sections.append(settledSection(layout, home: home, expanded: settledExpanded))
     }
     return sections
@@ -223,12 +239,38 @@ enum InboxSections {
   /// Rows in the layout's order. Session content (title, project, PR, status mark) comes from the
   /// catalog; unread, activity time, the Later countdown and the offered actions come from the
   /// layout row. Rows the catalog does not have are skipped.
+  private static func pendingFamilies(
+    _ catalog: SessionCatalog, home: HomeRows, owner: String?, pinnedIds: Set<String>, filter: HomeChatFilter
+  ) -> [SessionRows.Family] {
+    guard catalog.sessions.contains(where: { !$0.archived && $0.pending && !pinnedIds.contains($0.id) && home.index[$0.id] == nil }) else {
+      return []
+    }
+    var visible = catalog.sessions.filter { !$0.archived }.sorted { $0.activityAt > $1.activityAt }
+    if !filter.isEmpty {
+      visible = visible.filter { filter.matches($0) }
+    }
+    var families = SessionRows.tree(visible, indexed: home.sessions, parents: catalog.statusView?.parents)
+    if let owner, filter.ownerIds.isEmpty {
+      families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }
+    }
+    if !pinnedIds.isEmpty {
+      families.removeAll { pinnedIds.contains($0.session.id) }
+      for i in families.indices {
+        families[i].children.removeAll { pinnedIds.contains($0.id) }
+      }
+    }
+    return families.filter { $0.session.pending && home.index[$0.session.id] == nil }
+  }
+
   private static func layoutRows(
     _ rows: [StatusViewRow], home: HomeRows, maxRoots: Int = .max, customPin: Bool = false
   ) -> [LodyListRow] {
-    let families: [SessionRows.Family] = rows.compactMap { row in
-      guard let session = home.sessions[row.id] else { return nil }
-      return (session, row.children.flatMap(\.family).compactMap { home.sessions[$0.id] })
+    var families: [SessionRows.Family] = []
+    if maxRoots < .max { families.reserveCapacity(min(rows.count, maxRoots)) }
+    for row in rows {
+      guard let session = home.sessions[row.id] else { continue }
+      families.append((session, row.children.flatMap(\.family).compactMap { home.sessions[$0.id] }))
+      if families.count >= maxRoots { break }
     }
     return home.rows(families, maxRoots: maxRoots).map { row in
       guard let source = home.index[row.id], let session = home.sessions[row.id] else { return row }
@@ -319,15 +361,19 @@ enum InboxSections {
 
   /// The view menu's Archived switch: only archived chats, in activity buckets, newest first.
   /// No Pinned group; rows offer unarchive as their swipe action.
-  static func archived(_ catalog: SessionCatalog, owner: String? = nil, now: Double = LodyRelativeTime.now()) -> [LodyListSection] {
-    timeline(HomeRows(catalog, now: now, owner: owner, archived: true))
+  static func archived(
+    _ catalog: SessionCatalog, owner: String? = nil, now: Double = LodyRelativeTime.now(),
+    filter: HomeChatFilter = HomeChatFilter()
+  ) -> [LodyListSection] {
+    timeline(HomeRows(catalog, now: now, owner: owner, archived: true, filter: filter))
   }
 
   /// Activity buckets only (no pinned / status groups).
   private static func timeline(_ home: HomeRows) -> [LodyListSection] {
+    let todayStart = todayStartMs(now: home.now)
     var buckets: [String: [SessionRows.Family]] = [:]
     for family in home.families {
-      buckets[activityBucket(family.session.activityAt, now: home.now), default: []].append(family)
+      buckets[activityBucket(family.session.activityAt, todayStart: todayStart), default: []].append(family)
     }
     return ["today", "yesterday", "week", "month", "older"].compactMap { id in
       guard let sessions = buckets[id], !sessions.isEmpty else { return nil }
@@ -423,18 +469,31 @@ enum InboxSections {
     let sessions: [String: SessionItem]
 
     /// `archived` lists only archived chats (the view menu's Archived switch) instead of open ones.
-    init(_ catalog: SessionCatalog, now: Double, owner: String? = nil, layout: StatusViewLayout? = nil, archived: Bool = false) {
+    init(
+      _ catalog: SessionCatalog, now: Double, owner: String? = nil, layout: StatusViewLayout? = nil,
+      archived: Bool = false, buildFamilies: Bool = true, filter: HomeChatFilter = HomeChatFilter(),
+      preindexed: [String: SessionItem]? = nil
+    ) {
       index = layout?.index ?? [:]
-      let indexed = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      let indexed = preindexed ?? Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      // Compute Tab attention on the unfiltered catalog so internal Tabs preserve status marks through filters.
       attention = SessionRows.conversationAttention(catalog.sessions, indexed: indexed)
       sessions = indexed
       self.now = now
       names = InboxSections.projectNames(catalog)
       repositories = Dictionary(catalog.projects.compactMap { project in project.repoFullName.map { (project.id, $0) } }, uniquingKeysWith: { first, _ in first })
-      let visible = catalog.sessions.filter { $0.archived == archived }.sorted { $0.activityAt > $1.activityAt }
+      guard buildFamilies else {
+        families = []
+        return
+      }
+      var visible = catalog.sessions.filter { $0.archived == archived }.sorted { $0.activityAt > $1.activityAt }
+      if !filter.isEmpty {
+        // Per-session filtering: cross-machine / cross-owner matching children promote standalone if their opener is filtered out.
+        visible = visible.filter { filter.matches($0) }
+      }
       families = SessionRows.tree(visible, indexed: indexed, parents: archived ? nil : catalog.statusView?.parents)
-      // Determine ownership on the complete family, before removing pinned members.
-      if let owner {
+      // Determine My tasks ownership on the complete family when no explicit multi-select owner filter is active.
+      if let owner, filter.ownerIds.isEmpty {
         families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }
       }
     }
@@ -552,21 +611,28 @@ enum InboxSections {
   }
 
   static func activityBucket(_ value: Double, now: Double, calendar: Calendar = .current) -> String {
-    let today = calendar.startOfDay(for: Date(timeIntervalSince1970: now / 1000)).timeIntervalSince1970 * 1000
-    if value.isNaN || value >= today { return "today" }
-    if value >= today - day { return "yesterday" }
-    if value >= today - 7 * day { return "week" }
-    if value >= today - 30 * day { return "month" }
+    activityBucket(value, todayStart: todayStartMs(now: now, calendar: calendar))
+  }
+
+  private static func todayStartMs(now: Double, calendar: Calendar = .current) -> Double {
+    calendar.startOfDay(for: Date(timeIntervalSince1970: now / 1000)).timeIntervalSince1970 * 1000
+  }
+
+  private static func activityBucket(_ value: Double, todayStart: Double) -> String {
+    if value.isNaN || value >= todayStart { return "today" }
+    if value >= todayStart - day { return "yesterday" }
+    if value >= todayStart - 7 * day { return "week" }
+    if value >= todayStart - 30 * day { return "month" }
     return "older"
   }
 
-  private static func group(_ session: SessionItem, now: Double) -> String {
+  private static func group(_ session: SessionItem, todayStart: Double) -> String {
     if session.pinned { return pinnedId }
     let state = SessionState(session)
     if state == .attention || state == .failed { return "attention" }
     if state == .live { return "live" }
     if SessionRows.isUnread(session) { return "unread" }
-    return activityBucket(session.activityAt, now: now)
+    return activityBucket(session.activityAt, todayStart: todayStart)
   }
 
   fileprivate static func projectNames(_ catalog: SessionCatalog) -> [String: String] {

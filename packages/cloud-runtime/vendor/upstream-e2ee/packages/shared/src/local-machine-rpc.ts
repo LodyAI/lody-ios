@@ -12,6 +12,23 @@ import {
   CodeCollabReadBlobResponseSchema,
 } from './code-collab-diff';
 import {
+  CODE_COLLAB_V3_MAX_MESSAGE_BYTES,
+  CodeCollabV3ContextRequestSchema,
+  CodeCollabV3ContextResponseSchema,
+  CodeCollabV3DiffReadRequestSchema,
+  CodeCollabV3DiffReadResponseSchema,
+  CodeCollabV3DiffRequestSchema,
+  CodeCollabV3DiffResponseSchema,
+  CodeCollabV3QueryRequestSchema,
+  CodeCollabV3QueryResponseSchema,
+  CodeCollabV3ReadRequestSchema,
+  CodeCollabV3ReadResponseSchema,
+  CodeCollabV3SaveRequestSchema,
+  CodeCollabV3SaveResponseSchema,
+  isCodeCollabV3Method,
+  measureCodeCollabV3MessageBytes,
+} from './code-collab-v3';
+import {
   AndroidEmulatorCommandSchema,
   AndroidEmulatorRequestSchema,
   AndroidEmulatorResponseSchema,
@@ -215,11 +232,11 @@ export const SorbetCustomProviderProtocolSchema = z.enum([
   'openai-responses',
   'openai-completions',
 ]);
-export const SORBET_CUSTOM_PROVIDER_MODELS_MAX_COUNT = 200;
+export const SORBET_CUSTOM_PROVIDER_MODELS_MAX_COUNT = 10_000;
 const SorbetCustomProviderModelSchema = z
   .object({
-    id: z.string().trim().min(1).max(200),
-    name: z.string().trim().min(1).max(200).optional(),
+    id: z.string().trim().min(1).max(1024),
+    name: z.string().trim().min(1).max(1024).optional(),
   })
   .strict();
 export const SorbetCustomProviderInputSchema = z
@@ -655,7 +672,12 @@ export const LocalMachineRpcRequestSchema = z.discriminatedUnion('method', [
   }).strict(),
   BaseLocalMachineRpcRequestSchema.extend({
     method: z.literal('machine/acp-binary-status'),
-    params: z.object({ agentType: z.string().trim().min(1) }).strict(),
+    params: z
+      .object({
+        agentType: z.string().trim().min(1),
+        includeRuntimeUpdate: z.literal(true).optional(),
+      })
+      .strict(),
   }).strict(),
   BaseLocalMachineRpcRequestSchema.extend({
     method: z.literal('session/live-status'),
@@ -827,6 +849,30 @@ export const LocalMachineRpcRequestSchema = z.discriminatedUnion('method', [
   BaseLocalMachineRpcRequestSchema.extend({
     method: z.literal('code-collab/check-paths'),
     params: CodeCollabV2CheckPathsRequestSchema,
+  }).strict(),
+  BaseLocalMachineRpcRequestSchema.extend({
+    method: z.literal('code-collab/v3-context'),
+    params: CodeCollabV3ContextRequestSchema,
+  }).strict(),
+  BaseLocalMachineRpcRequestSchema.extend({
+    method: z.literal('code-collab/v3-query'),
+    params: CodeCollabV3QueryRequestSchema,
+  }).strict(),
+  BaseLocalMachineRpcRequestSchema.extend({
+    method: z.literal('code-collab/v3-read'),
+    params: CodeCollabV3ReadRequestSchema,
+  }).strict(),
+  BaseLocalMachineRpcRequestSchema.extend({
+    method: z.literal('code-collab/v3-diff'),
+    params: CodeCollabV3DiffRequestSchema,
+  }).strict(),
+  BaseLocalMachineRpcRequestSchema.extend({
+    method: z.literal('code-collab/v3-diff-read'),
+    params: CodeCollabV3DiffReadRequestSchema,
+  }).strict(),
+  BaseLocalMachineRpcRequestSchema.extend({
+    method: z.literal('code-collab/v3-save'),
+    params: CodeCollabV3SaveRequestSchema,
   }).strict(),
   BaseLocalMachineRpcRequestSchema.extend({
     method: z.literal('code-collab/lsp-definition'),
@@ -1190,6 +1236,12 @@ export const LocalMachineRpcResultSchema = z.union([
   CodeCollabV2CheckPathsOkSchema,
   CodeCollabV2LspUnsupportedSchema,
   CodeCollabV2ErrorSchema,
+  CodeCollabV3ContextResponseSchema,
+  CodeCollabV3QueryResponseSchema,
+  CodeCollabV3ReadResponseSchema,
+  CodeCollabV3DiffResponseSchema,
+  CodeCollabV3DiffReadResponseSchema,
+  CodeCollabV3SaveResponseSchema,
   FilePreviewV3ResponseSchema,
   LocalFileResolutionSchema,
   SessionCancelResponseSchema,
@@ -1313,6 +1365,7 @@ export const LocalMachineRpcProxyRequestSchema = z
   .object({
     requesterUserId: z.string().trim().min(1),
     requesterMachineId: z.string().trim().min(1),
+    verifiedSessionControl: z.literal(true).optional(),
     deadlineAtMs: z.number().int().positive().optional(),
     request: LocalMachineRpcRequestSchema,
   })
@@ -1352,3 +1405,4 @@ export function safeParseLocalMachineRpcProxyRequest(
 }
 
 export { FilePreviewV3ErrorSchema } from './file-preview';
+export { CODE_COLLAB_V3_MAX_MESSAGE_BYTES, isCodeCollabV3Method, measureCodeCollabV3MessageBytes };

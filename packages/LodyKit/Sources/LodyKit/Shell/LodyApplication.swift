@@ -31,7 +31,7 @@ public final class LodyApplication {
     push.applicationDidBecomeActive(.shared)
     let auth = AuthSession.shared.snapshot
     shares.requestWake(ready: auth.localReady && !auth.busy)
-    if !LodyUIVerify.enabled { activities.handleDidBecomeActive(); presentEncryptionLink() }
+    if !LodyUIVerify.enabled { LodyAppIcon.publishMark(); activities.handleDidBecomeActive(); presentEncryptionLink() }
   }
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
   public func pushRegistrationFailed() { DiagnosticsStore.shared.record("notification", "apns_registration_failed") }
@@ -48,6 +48,7 @@ public final class LodyApplication {
   private var pendingEncryptionLink: EncryptionLink?
   private weak var encryptionPage: LodyPageController?
   private var linkTimeoutTask: Task<Void, Never>?
+  private var lastRuntimeLive = false
   private let shares = NativeShareCoordinator()
 
   private func configureCacheVault() {
@@ -118,12 +119,16 @@ public final class LodyApplication {
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
-      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
-      let live = note.userInfo?["state"] as? String == "live"
-      guard optionsChanged || live else { return }
+      let info = note.userInfo
+      guard info?["session"] == nil && info?["sessionId"] == nil else { return }
+      let optionsChanged = info?["creationOptionsChanged"] as? Bool == true
+      let live = info?["state"] as? String == "live"
       MainActor.assumeIsolated {
-        guard !LodyUIVerify.enabled else { return }
-        self?.shares.refreshSnapshot()
+        guard let self else { return }
+        let becameLive = live && !self.lastRuntimeLive
+        self.lastRuntimeLive = live
+        guard optionsChanged || becameLive, !LodyUIVerify.enabled else { return }
+        self.shares.refreshSnapshot()
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyRolesChanged, object: nil, queue: .main) { [weak self] _ in
@@ -137,6 +142,12 @@ public final class LodyApplication {
         guard !LodyUIVerify.enabled else { return }
         self?.runtime.applyBackendPreference()
         self?.activities.refresh()
+      }
+    })
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyAppIconDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard !LodyUIVerify.enabled else { return }
+        self?.activities.redrawMark()
       }
     })
     PushNotifications.shared.onClickAvailable = { [weak self] in self?.reconcile() }
@@ -154,7 +165,7 @@ public final class LodyApplication {
     switch AppLink.parse(url.absoluteString) {
     case .session(let workspace, let session):
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: url)
-    case .e2eeInvite, .e2eePairing:
+    case .today, .e2eeInvite, .e2eePairing:
       open(url)
     default:
       UIApplication.shared.open(url)
@@ -171,8 +182,8 @@ public final class LodyApplication {
     case .session(let workspace, let session):
       let fallback = url.scheme?.lowercased() == "https" ? url : nil
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: fallback)
-    case .today(let workspace, let userId, let date):
-      TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date)
+    case .today(let workspace, let userId, let date, let focus):
+      TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date, focus: focus)
     case .e2eeInvite, .e2eePairing:
       pendingEncryptionLink = EncryptionLink(destination: destination, recipient: AuthSession.shared.snapshot.account?.user.id)
       presentEncryptionLink()

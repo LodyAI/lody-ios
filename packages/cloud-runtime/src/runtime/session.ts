@@ -10,7 +10,13 @@ import {
   splitMessageQuotes,
   type MessageQuoteSpan,
 } from '../protocol/message-quotes.ts';
-import { LoroDoc, LoroMap, LoroList, LoroText } from 'loro-crdt/base64';
+import {
+  LoroDoc,
+  LoroMap,
+  LoroList,
+  LoroText,
+  type VersionVector,
+} from 'loro-crdt/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
 import { decompress } from 'fzstd';
 import { decodeFrames, encodeFrame } from '../frames';
@@ -191,6 +197,7 @@ type SessionState = {
   docDirty?: boolean;
   recovery?: {
     inputId: string;
+    readOnly: boolean;
     controller: AbortController;
     promise: Promise<RetryPendingInputResult>;
   };
@@ -795,29 +802,29 @@ async function persistRoostControlReceipt(
   ) {
     return;
   }
-  const before = state.doc.version();
-  const staged = forkStagedSessionDoc(state.doc);
-  let update: Uint8Array;
-  try {
-    staged.getMap('humanInputReceipts').set(turnId, { userId: trimmed });
-    if (steerTargetId) {
-      staged
-        .getMap('lodySteerLinks')
-        .set(turnId, { targetId: steerTargetId, mode: 'native' });
-    }
-    staged.commit();
-    update = staged.export({ mode: 'update', from: before });
-  } finally {
-    staged.free();
-  }
-  const saved = await state.client.append({
-    part: {
-      contentType: 'application/octet-stream',
-      body: encodeFrame(update),
+  await stageSessionDocWrite(
+    state.doc,
+    async ({ staged, before, markAppending, markCommitted }) => {
+      staged.getMap('humanInputReceipts').set(turnId, { userId: trimmed });
+      if (steerTargetId) {
+        staged
+          .getMap('lodySteerLinks')
+          .set(turnId, { targetId: steerTargetId, mode: 'native' });
+      }
+      staged.commit();
+      const update = staged.export({ mode: 'update', from: before });
+      markAppending();
+      const saved = await state.client.append({
+        part: {
+          contentType: 'application/octet-stream',
+          body: encodeFrame(update),
+        },
+      });
+      if (!saved.ok) throw new Error(saved.result.code);
+      state.doc.import(update);
+      markCommitted();
     },
-  });
-  if (!saved.ok) throw new Error(saved.result.code);
-  state.doc.import(update);
+  );
   persistSessionDocIfManaged(state);
 }
 
@@ -887,11 +894,169 @@ const sessionGrant = async (state: SessionState) => {
   if (!targetIsCurrent(state)) throw new Error('workspace_changed');
   return grant;
 };
-function forkStagedSessionDoc(doc: LoroDoc): LoroDoc {
-  const frontiers = doc.oplogFrontiers();
-  if (frontiers.length === 0) return doc.fork();
-  const snapshot = doc.export({ mode: 'shallow-snapshot', frontiers });
-  return LoroDoc.fromSnapshot(snapshot);
+type StagedSessionDocState = {
+  peerId: bigint;
+  staged: LoroDoc | undefined;
+  queue: Promise<void>;
+  active: boolean;
+  disposed: boolean;
+};
+
+const stagedSessionDocs = new WeakMap<LoroDoc, StagedSessionDocState>();
+
+function randomSessionStagingPeerId(excludePeerId: string): bigint {
+  const words = new Uint32Array(2);
+  for (;;) {
+    crypto.getRandomValues(words);
+    const id = (BigInt(words[0]!) << 32n) | BigInt(words[1]!);
+    if (id !== 0n && id.toString() !== excludePeerId) return id;
+  }
+}
+
+function buildFreshStagedSessionDoc(live: LoroDoc, peerId: bigint): LoroDoc {
+  const frontiers = live.oplogFrontiers();
+  const staged =
+    frontiers.length === 0
+      ? new LoroDoc()
+      : LoroDoc.fromSnapshot(
+          live.export({ mode: 'shallow-snapshot', frontiers }),
+        );
+  staged.setPeerId(peerId);
+  return staged;
+}
+
+function getStagedSessionDocState(live: LoroDoc): StagedSessionDocState {
+  let entry = stagedSessionDocs.get(live);
+  if (!entry || entry.disposed) {
+    entry = {
+      peerId: randomSessionStagingPeerId(live.peerIdStr),
+      staged: undefined,
+      queue: Promise.resolve(),
+      active: false,
+      disposed: false,
+    };
+    stagedSessionDocs.set(live, entry);
+  }
+  return entry;
+}
+
+function syncStagedSessionDoc(
+  live: LoroDoc,
+  entry: StagedSessionDocState,
+): LoroDoc {
+  if (!entry.staged) {
+    entry.staged = buildFreshStagedSessionDoc(live, entry.peerId);
+    return entry.staged;
+  }
+  try {
+    const delta = live.export({
+      mode: 'update',
+      from: entry.staged.version(),
+    });
+    if (delta.length > 0) {
+      const status = entry.staged.import(delta);
+      if (status.pending && status.pending.size > 0) {
+        throw new Error('staged_pending');
+      }
+    }
+    return entry.staged;
+  } catch {
+    entry.staged.free();
+    entry.staged = buildFreshStagedSessionDoc(live, entry.peerId);
+    return entry.staged;
+  }
+}
+
+function invalidateStagedSessionDoc(
+  live: LoroDoc,
+  entry: StagedSessionDocState,
+  rotatePeer: boolean,
+): void {
+  if (entry.staged) {
+    entry.staged.free();
+    entry.staged = undefined;
+  }
+  if (rotatePeer) {
+    entry.peerId = randomSessionStagingPeerId(live.peerIdStr);
+  }
+}
+
+export function disposeStagedSessionDoc(live: LoroDoc): void {
+  const entry = stagedSessionDocs.get(live);
+  if (!entry) return;
+  entry.disposed = true;
+  stagedSessionDocs.delete(live);
+  if (!entry.active && entry.staged) {
+    entry.staged.free();
+    entry.staged = undefined;
+  }
+}
+
+/**
+ * Stages a LoroDoc mutation on a reusable per-doc shallow replica with one
+ * stable staging peer ID. Steady-state writes sync only O(delta) from `live`
+ * instead of cloning the full document on every send/edit/queue op, and never
+ * dirty `live` before server ACK. If an append fails or throws ambiguously,
+ * the staged replica is discarded and its staging peer ID is rotated so a lost
+ * ACK can never collide with a subsequent write.
+ */
+export function stageSessionDocWrite<T>(
+  live: LoroDoc,
+  work: (ctx: {
+    staged: LoroDoc;
+    before: VersionVector;
+    markAppending: () => void;
+    markCommitted: () => void;
+  }) => Promise<T>,
+): Promise<T> {
+  const entry = getStagedSessionDocState(live);
+  const run = entry.queue
+    .catch(() => {})
+    .then(async () => {
+      entry.active = true;
+      let appending = false;
+      let committed = false;
+      let staged: LoroDoc | undefined;
+      let opCountBefore = 0;
+      let pendingBefore = 0;
+      try {
+        staged = syncStagedSessionDoc(live, entry);
+        opCountBefore = staged.opCount();
+        pendingBefore = staged.getPendingTxnLength();
+        const before = live.version();
+        return await work({
+          staged,
+          before,
+          markAppending: () => {
+            appending = true;
+          },
+          markCommitted: () => {
+            committed = true;
+          },
+        });
+      } finally {
+        entry.active = false;
+        if (entry.disposed) {
+          if (entry.staged) {
+            entry.staged.free();
+            entry.staged = undefined;
+          }
+        } else if (!committed && staged) {
+          const mutated =
+            staged.opCount() !== opCountBefore ||
+            staged.getPendingTxnLength() !== pendingBefore;
+          if (appending || mutated) {
+            invalidateStagedSessionDoc(live, entry, appending);
+          }
+        }
+      }
+    });
+  const tail = run.then(
+    () => {},
+    () => {},
+  );
+  entry.queue = tail;
+  return run;
 }
 
 function releaseOwnedDoc(state: SessionState): void {
@@ -908,9 +1073,13 @@ function releaseOwnedDoc(state: SessionState): void {
       current.workspace === state.workspace &&
       (!current.repo || current.repo === state.repo)
     ) {
-      if (current.doc !== state.doc) disposeProjection(state.doc);
+      if (current.doc !== state.doc) {
+        disposeStagedSessionDoc(state.doc);
+        disposeProjection(state.doc);
+      }
       return;
     }
+    disposeStagedSessionDoc(state.doc);
     disposeProjection(state.doc);
     // Repo owns the LoroDoc instance: never call doc.free(); unload via repo
     // so persisted state flushes cleanly and cached room state drops without UAF.
@@ -921,6 +1090,7 @@ function releaseOwnedDoc(state: SessionState): void {
       if (unloads.get(state.id) === unload) unloads.delete(state.id);
     });
   } else {
+    disposeStagedSessionDoc(state.doc);
     disposeProjection(state.doc);
     state.doc.free();
   }
@@ -1067,12 +1237,13 @@ function queueRoostRead(state: SessionState, work: () => Promise<void>) {
 
 function raceWithAbort<T>(
   signal: AbortSignal,
-  promise: Promise<T>,
+  promise: Promise<T> | T,
   onLateResolve?: (value: T) => void,
 ): Promise<T> {
+  const pending = Promise.resolve(promise);
   if (signal.aborted) {
-    if (onLateResolve) void promise.then(onLateResolve, () => {});
-    else void promise.catch(() => {});
+    if (onLateResolve) void pending.then(onLateResolve, () => {});
+    else void pending.catch(() => {});
     return Promise.reject(signal.reason ?? new Error('cancelled'));
   }
   return new Promise<T>((resolve, reject) => {
@@ -1082,7 +1253,7 @@ function raceWithAbort<T>(
       reject(signal.reason ?? new Error('cancelled'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
+    pending.then(
       (value) => {
         signal.removeEventListener('abort', onAbort);
         if (settled) {
@@ -1107,6 +1278,7 @@ export async function actOnPendingInput(
   inputId: string,
   action: 'retry' | 'forget',
   recoveryTarget?: () => PendingInputRecoveryTarget,
+  options?: { readOnly?: boolean },
 ): Promise<RetryPendingInputResult> {
   const state = sessions.get(sessionId);
   if (!state || !targetIsCurrent(state)) throw new Error('workspace_changed');
@@ -1124,17 +1296,40 @@ export async function actOnPendingInput(
     return { state: 'pending' as const };
   }
   if (!recoveryTarget) throw new Error('session_not_ready');
+  const readOnly = Boolean(options?.readOnly);
   if (state.sending) throw new Error('send_in_progress');
   if (state.recovery) {
-    if (state.recovery.inputId !== inputId) throw new Error('send_in_progress');
-    return state.recovery.promise;
+    if (
+      state.recovery.inputId === inputId &&
+      state.recovery.readOnly === readOnly
+    ) {
+      return state.recovery.promise;
+    }
+    if (!readOnly && state.recovery.readOnly) {
+      state.recovery.controller.abort();
+      state.recovery = undefined;
+    } else {
+      throw new Error('send_in_progress');
+    }
   }
   const controller = new AbortController();
   const promise =
     backend === 'roost'
-      ? recoverRoostInput(state, inputId, recoveryTarget, controller.signal)
-      : recoverLoroInput(state, inputId, recoveryTarget, controller.signal);
-  const recovery = { inputId, controller, promise };
+      ? recoverRoostInput(
+          state,
+          inputId,
+          recoveryTarget,
+          controller.signal,
+          readOnly,
+        )
+      : recoverLoroInput(
+          state,
+          inputId,
+          recoveryTarget,
+          controller.signal,
+          readOnly,
+        );
+  const recovery = { inputId, readOnly, controller, promise };
   state.recovery = recovery;
   try {
     return await promise;
@@ -1147,7 +1342,7 @@ async function syncRemoteSessionDoc(
   state: SessionState,
   signal: AbortSignal,
   check: () => void,
-): Promise<LoroDoc> {
+): Promise<{ doc: LoroDoc; owned: boolean }> {
   const slice = createImportSlice(signal);
   // Repo-owned sessions sync the live repo-owned doc in place so we never pass
   // a different LoroDoc instance into the live room (which would tear down the
@@ -1167,7 +1362,7 @@ async function syncRemoteSessionDoc(
     );
     check();
     if (synced.ok) {
-      return state.doc.fork();
+      return { doc: state.doc, owned: false };
     }
     const err = synced.error as
       | { streamsCode?: string; code?: string; retryAfterMs?: number }
@@ -1183,56 +1378,57 @@ async function syncRemoteSessionDoc(
     state.ready &&
     state.syncedOffset !== undefined;
   if (canCatchUp) {
-    const incremental = state.doc.fork();
-    try {
-      let offset = state.syncedOffset!;
-      let cursor = state.syncedCursor;
-      let upToDate = false;
-      let size = 0;
-      let fallback = false;
-      for (let pages = 0; !upToDate; pages++) {
-        if (pages >= 100) throw new Error('session_limit');
-        check();
-        const next = await state.client.readOnce({ offset, cursor, signal });
-        check();
-        if (!next.ok) {
-          if (
-            [
-              'invalid_cursor',
-              'offset_out_of_range',
-              'not_found',
-              'gone',
-            ].includes(next.result.code)
-          ) {
-            fallback = true;
-            break;
-          }
-          throw new Error(next.result.code);
-        }
-        if (next.result.closed) throw new Error('stream_closed');
-        if (next.result.payload) {
-          size += next.result.payload.body.length;
-          if (size > 32 * 1024 * 1024) throw new Error('session_limit');
-          const frames = decodeFrames(next.result.payload.body);
-          for (let i = 0; i < frames.length; i += 1) {
-            if (i > 0 && slice.shouldYield()) {
-              await slice.yieldNow();
-              check();
-            }
-            incremental.import(frames[i]);
-          }
-        }
-        if (next.result.nextOffset === offset && !next.result.upToDate) {
+    let offset = state.syncedOffset!;
+    let cursor = state.syncedCursor;
+    let upToDate = false;
+    let size = 0;
+    let fallback = false;
+    const bufferedFrames: Uint8Array[] = [];
+    for (let pages = 0; !upToDate; pages++) {
+      if (pages >= 100) throw new Error('session_limit');
+      check();
+      const next = await state.client.readOnce({ offset, cursor, signal });
+      check();
+      if (!next.ok) {
+        if (
+          [
+            'invalid_cursor',
+            'offset_out_of_range',
+            'not_found',
+            'gone',
+          ].includes(next.result.code)
+        ) {
           fallback = true;
           break;
         }
-        ({ nextOffset: offset, cursor, upToDate } = next.result);
+        throw new Error(next.result.code);
       }
-      if (!fallback) return incremental;
-      incremental.free();
-    } catch (error) {
-      incremental.free();
-      throw error;
+      if (next.result.closed) throw new Error('stream_closed');
+      if (next.result.payload) {
+        size += next.result.payload.body.length;
+        if (size > 32 * 1024 * 1024) throw new Error('session_limit');
+        for (const frame of decodeFrames(next.result.payload.body)) {
+          bufferedFrames.push(frame);
+        }
+      }
+      if (next.result.nextOffset === offset && !next.result.upToDate) {
+        fallback = true;
+        break;
+      }
+      ({ nextOffset: offset, cursor, upToDate } = next.result);
+    }
+    if (!fallback) {
+      for (let i = 0; i < bufferedFrames.length; i += 1) {
+        if (i > 0 && slice.shouldYield()) {
+          await slice.yieldNow();
+          check();
+        }
+        state.doc.import(bufferedFrames[i]!);
+      }
+      state.syncedOffset = offset;
+      state.syncedCursor = cursor;
+      if (bufferedFrames.length > 0) scheduleEmit(state, state.status);
+      return { doc: state.doc, owned: false };
     }
   }
   const remote = new LoroDoc();
@@ -1283,7 +1479,7 @@ async function syncRemoteSessionDoc(
         throw new Error('stalled_cursor');
       ({ nextOffset: offset, cursor, upToDate } = next.result);
     }
-    return remote;
+    return { doc: remote, owned: true };
   } catch (error) {
     remote.free();
     throw error;
@@ -1292,6 +1488,7 @@ async function syncRemoteSessionDoc(
 
 function mergeConfirmedRemote(state: SessionState, remote: LoroDoc) {
   if (sessions.get(state.id) !== state || !targetIsCurrent(state)) return;
+  if (remote === state.doc) return;
   const delta = remote.export({ mode: 'update', from: state.doc.version() });
   if (delta.length) {
     state.doc.import(delta);
@@ -1299,11 +1496,26 @@ function mergeConfirmedRemote(state: SessionState, remote: LoroDoc) {
   }
 }
 
+/**
+ * Terminal user-turn statuses treated as already settled during pending-input recovery.
+ * Native transcript handoff (`SessionTranscriptFacts.settledUserStatuses`) additionally
+ * includes `'seen'` and `'processing'` once the live stream has acknowledged execution.
+ */
+const SETTLED_USER_TURN_STATUSES = new Set([
+  'handled',
+  'failed',
+  'canceled',
+  'completed',
+  'done',
+  'delivery_unknown',
+]);
+
 async function recoverRoostInput(
   state: SessionState,
   inputId: string,
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
+  readOnly = false,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
   if (target.missingHistory) {
@@ -1329,42 +1541,195 @@ async function recoverRoostInput(
   };
   check();
   if (!state.roostReader) throw new Error('session_not_ready');
-  const repairRoostDispatchPointer = async (
-    current: PendingInputRecoveryTarget,
-  ) => {
-    if (current.latestUserMsgId === inputId) return;
-    if (!(await isNewerRoostPointer(state, current.latestUserMsgId, inputId))) {
-      await state.markDispatch(state.id, inputId);
+  const repairRoostDispatchPointer = async (): Promise<
+    'repaired' | 'pending' | 'terminal'
+  > => {
+    let current = check();
+    if (current.missingHistory) return 'terminal';
+    if (current.latestUserMsgId === inputId) return 'repaired';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const observedLatest = current.latestUserMsgId;
+      let order: 'newer' | 'older' | 'unknown' = 'older';
+      if (observedLatest) {
+        let rawOrder = await raceWithAbort(
+          signal,
+          state
+            .roostReader!.compareTurnOrder(observedLatest, inputId)
+            .catch(() => null),
+        );
+        current = check();
+        if (current.missingHistory) return 'terminal';
+        if (current.latestUserMsgId === inputId) return 'repaired';
+        if (current.latestUserMsgId !== observedLatest) continue;
+        if (rawOrder === null) {
+          // :meta can arrive before :sh: syncs another device's newer turn; forward-sync it before deciding.
+          const pointerLookup = await raceWithAbort(
+            signal,
+            state
+              .roostReader!.lookupUserTurnById(observedLatest)
+              .catch(() => null),
+          );
+          current = check();
+          if (current.missingHistory) return 'terminal';
+          if (current.latestUserMsgId === inputId) return 'repaired';
+          if (current.latestUserMsgId !== observedLatest) continue;
+          if (pointerLookup?.status === 'pending_upload') {
+            order = 'newer';
+          } else if (pointerLookup?.status === 'confirmed') {
+            rawOrder = await raceWithAbort(
+              signal,
+              state
+                .roostReader!.compareTurnOrder(observedLatest, inputId)
+                .catch(() => null),
+            );
+            current = check();
+            if (current.missingHistory) return 'terminal';
+            if (current.latestUserMsgId === inputId) return 'repaired';
+            if (current.latestUserMsgId !== observedLatest) continue;
+            if (rawOrder === null) order = 'unknown';
+            else order = rawOrder > 0 ? 'newer' : 'older';
+          } else if (pointerLookup === null) {
+            order = 'unknown';
+          } else {
+            const localNewer = await raceWithAbort(
+              signal,
+              isNewerRoostPointer(state, observedLatest, inputId),
+            );
+            current = check();
+            if (current.missingHistory) return 'terminal';
+            if (current.latestUserMsgId === inputId) return 'repaired';
+            if (current.latestUserMsgId !== observedLatest) continue;
+            order = localNewer ? 'newer' : 'older';
+          }
+        } else {
+          order = rawOrder > 0 ? 'newer' : 'older';
+        }
+      }
+      if (order === 'newer') return 'repaired';
+      if (order === 'unknown') return 'pending';
+      await raceWithAbort(signal, state.markDispatch(state.id, inputId));
       check();
+      return 'repaired';
     }
+    return 'pending';
   };
   const classifyLookup = async (
     lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
-    current: PendingInputRecoveryTarget,
   ): Promise<RetryPendingInputResult | undefined> => {
     if (lookup.status === 'pending_upload') {
       return { state: 'pending' };
     }
     if (lookup.status !== 'confirmed') return undefined;
     const turn = lookup.turn as Record<string, any>;
-    const knownHistory = (state.roostWindow?.turns ??
-      state.roostMetadata ??
-      []) as Record<string, any>[];
-    if (
-      ['handled', 'failed', 'canceled'].includes(turn.status) ||
-      knownHistory.some(
-        (item) => item.role === 'assistant' && item.userTurnId === inputId,
-      )
-    ) {
+    let settled = SETTLED_USER_TURN_STATUSES.has(turn.status);
+    if (!settled) {
+      const knownHistory = (state.roostWindow?.turns ??
+        state.roostMetadata ??
+        []) as Record<string, any>[];
+      const userIndices = new Map<string, number>();
+      for (let i = 0; i < knownHistory.length; i += 1) {
+        const item = knownHistory[i];
+        if (item?.role === 'user' && typeof item.id === 'string' && item.id) {
+          userIndices.set(item.id, i);
+        }
+      }
+      const inputIndex = userIndices.get(inputId);
+      let precedingUserId = '';
+      let precedingUserIndex = -1;
+      const asyncAnchors: string[] = [];
+      for (let i = 0; i < knownHistory.length; i += 1) {
+        const item = knownHistory[i];
+        if (item?.role === 'user') {
+          precedingUserId = typeof item.id === 'string' ? item.id : '';
+          precedingUserIndex = precedingUserId ? i : -1;
+        } else if (item?.role === 'assistant') {
+          const explicitTarget =
+            typeof item.userTurnId === 'string' && item.userTurnId
+              ? item.userTurnId
+              : undefined;
+          if (explicitTarget) {
+            if (explicitTarget === inputId) {
+              settled = true;
+              break;
+            }
+            const targetIdx = userIndices.get(explicitTarget);
+            if (inputIndex !== undefined) {
+              if (targetIdx !== undefined) {
+                if (targetIdx > inputIndex) {
+                  settled = true;
+                  break;
+                }
+                // Explicit reply to an older turn (e.g. out-of-order A -> B -> reply(A)) never settles B.
+                continue;
+              }
+              asyncAnchors.push(explicitTarget);
+            } else {
+              asyncAnchors.push(explicitTarget);
+            }
+          } else {
+            if (precedingUserId === inputId) {
+              settled = true;
+              break;
+            }
+            if (inputIndex !== undefined) {
+              if (precedingUserIndex > inputIndex) {
+                settled = true;
+                break;
+              }
+            } else {
+              const anchor =
+                precedingUserId ||
+                (typeof item.id === 'string' && item.id ? item.id : '');
+              if (anchor) asyncAnchors.push(anchor);
+            }
+          }
+        }
+      }
+      if (!settled && asyncAnchors.length > 0 && state.roostReader) {
+        const seenAnchors = new Set<string>();
+        for (let i = asyncAnchors.length - 1; i >= 0; i -= 1) {
+          const anchor = asyncAnchors[i]!;
+          if (seenAnchors.has(anchor)) continue;
+          seenAnchors.add(anchor);
+          const order = await raceWithAbort(
+            signal,
+            state.roostReader
+              .compareTurnOrder(anchor, inputId)
+              .catch(() => null),
+          );
+          const fresh = check();
+          if (fresh.missingHistory) {
+            state.pendingRoostDispatches?.delete(inputId);
+            state.uncertainIds.delete(inputId);
+            return { state: 'terminal' };
+          }
+          if (order !== null && order > 0) {
+            settled = true;
+            break;
+          }
+        }
+      }
+    }
+    if (settled) {
       state.pendingRoostDispatches?.delete(inputId);
       state.uncertainIds.delete(inputId);
       return { state: 'settled' };
     }
-    if (['pending', 'seen'].includes(turn.status)) {
-      await repairRoostDispatchPointer(current);
+    if (!readOnly && ['pending', 'seen'].includes(turn.status)) {
+      const outcome = await repairRoostDispatchPointer();
+      if (outcome === 'terminal') {
+        state.pendingRoostDispatches?.delete(inputId);
+        state.uncertainIds.delete(inputId);
+        return { state: 'terminal' };
+      }
+      if (outcome === 'pending') {
+        return { state: 'pending' };
+      }
     }
-    state.pendingRoostDispatches?.delete(inputId);
-    state.uncertainIds.delete(inputId);
+    if (!readOnly) {
+      state.pendingRoostDispatches?.delete(inputId);
+      state.uncertainIds.delete(inputId);
+    }
     return { state: 'accepted' };
   };
   const initialLookup = await raceWithAbort(
@@ -1377,14 +1742,18 @@ async function recoverRoostInput(
     state.uncertainIds.delete(inputId);
     return { state: 'terminal' };
   }
-  const initialOutcome = await classifyLookup(initialLookup, currentAfterRead);
+  const initialOutcome = await classifyLookup(initialLookup);
   if (initialOutcome) return initialOutcome;
   // Check control stream mq for queued Roost sends before declaring not_saved.
   const releaseDoc = holdDoc(state);
   try {
-    const remote = await syncRemoteSessionDoc(state, signal, () => {
-      check();
-    });
+    const { doc: remote, owned } = await syncRemoteSessionDoc(
+      state,
+      signal,
+      () => {
+        check();
+      },
+    );
     try {
       const currentAfterSync = check();
       if (currentAfterSync.missingHistory) {
@@ -1403,13 +1772,19 @@ async function recoverRoostInput(
         if (queuedItem.userId && queuedItem.userId !== target.userId)
           throw new Error('input_owner_changed');
         mergeConfirmedRemote(state, remote);
-        await state.markDispatch(state.id, inputId, true);
-        state.pendingRoostDispatches?.delete(inputId);
-        state.uncertainIds.delete(inputId);
+        if (!readOnly) {
+          await raceWithAbort(
+            signal,
+            state.markDispatch(state.id, inputId, true),
+          );
+          check();
+          state.pendingRoostDispatches?.delete(inputId);
+          state.uncertainIds.delete(inputId);
+        }
         return { state: 'queued' };
       }
     } finally {
-      remote.free();
+      if (owned) remote.free();
     }
   } finally {
     releaseDoc();
@@ -1425,7 +1800,7 @@ async function recoverRoostInput(
     state.uncertainIds.delete(inputId);
     return { state: 'terminal' };
   }
-  const finalOutcome = await classifyLookup(finalLookup, currentAfterFinal);
+  const finalOutcome = await classifyLookup(finalLookup);
   if (finalOutcome) return finalOutcome;
   state.pendingRoostDispatches?.delete(inputId);
   state.uncertainIds.delete(inputId);
@@ -1438,6 +1813,7 @@ async function recoverLoroInput(
   inputId: string,
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
+  readOnly = false,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
   if (target.missingHistory) {
@@ -1463,9 +1839,13 @@ async function recoverLoroInput(
   };
   const releaseDoc = holdDoc(state);
   try {
-    const remote = await syncRemoteSessionDoc(state, syncSignal, () => {
-      check(syncSignal);
-    });
+    const { doc: remote, owned } = await syncRemoteSessionDoc(
+      state,
+      syncSignal,
+      () => {
+        check(syncSignal);
+      },
+    );
     try {
       const latestMeta = check(syncSignal);
       if (latestMeta.missingHistory) {
@@ -1476,20 +1856,37 @@ async function recoverLoroInput(
       const latest = latestMeta.latestUserMsgId;
       let entryIndex = -1;
       let latestIndex = -1;
+      const userIndexById = new Map<string, number>();
+      for (let i = 0; i < remoteHistory.length; i += 1) {
+        const raw = remoteHistory.get(i);
+        if (readString(readField(raw, 'role')) !== 'user') continue;
+        const rowId = readString(readField(raw, 'id'));
+        if (rowId) userIndexById.set(rowId, i);
+        if (entryIndex < 0 && rowId === inputId) entryIndex = i;
+        if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
+      }
       let hasAssistantReply = false;
       for (let i = 0; i < remoteHistory.length; i += 1) {
         const raw = remoteHistory.get(i);
-        const role = readString(readField(raw, 'role'));
-        if (role === 'user') {
-          const rowId = readString(readField(raw, 'id'));
-          if (entryIndex < 0 && rowId === inputId) entryIndex = i;
-          if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
-        } else if (
-          !hasAssistantReply &&
-          role === 'assistant' &&
-          readString(readField(raw, 'userTurnId')) === inputId
-        ) {
+        if (readString(readField(raw, 'role')) !== 'assistant') continue;
+        const explicitTarget = readString(readField(raw, 'userTurnId'));
+        if (explicitTarget) {
+          if (explicitTarget === inputId) {
+            hasAssistantReply = true;
+            break;
+          }
+          const targetIdx = userIndexById.get(explicitTarget);
+          if (
+            entryIndex >= 0 &&
+            targetIdx !== undefined &&
+            targetIdx > entryIndex
+          ) {
+            hasAssistantReply = true;
+            break;
+          }
+        } else if (entryIndex >= 0 && i > entryIndex) {
           hasAssistantReply = true;
+          break;
         }
       }
       const rawEntry =
@@ -1516,17 +1913,16 @@ async function recoverLoroInput(
         if (queuedItem.userId && queuedItem.userId !== target.userId)
           throw new Error('input_owner_changed');
         mergeConfirmedRemote(state, remote);
-        await state.markDispatch(state.id, inputId, true);
-        state.uncertainIds.delete(inputId);
+        if (!readOnly) {
+          await state.markDispatch(state.id, inputId, true);
+          state.uncertainIds.delete(inputId);
+        }
         return { state: 'queued' };
       }
       if (entry!.userId !== target.userId)
         throw new Error('input_owner_changed');
       mergeConfirmedRemote(state, remote);
-      if (
-        ['handled', 'failed', 'canceled'].includes(entry!.status) ||
-        hasAssistantReply
-      ) {
+      if (SETTLED_USER_TURN_STATUSES.has(entry!.status) || hasAssistantReply) {
         state.uncertainIds.delete(inputId);
         return { state: 'settled' };
       }
@@ -1535,9 +1931,15 @@ async function recoverLoroInput(
         return { state: 'accepted' };
       }
       if (queuedItem) {
-        await state.markDispatch(state.id, inputId, true);
-        state.uncertainIds.delete(inputId);
+        if (!readOnly) {
+          await state.markDispatch(state.id, inputId, true);
+          state.uncertainIds.delete(inputId);
+        }
         return { state: 'queued' };
+      }
+      if (readOnly) {
+        // Post-handoff read-only inspection never mutates latestUserMsgId, uncertainIds, or dispatch-turn RPC.
+        return { state: 'accepted' };
       }
       if (
         !['pending', 'seen'].includes(entry!.status) ||
@@ -1624,7 +2026,7 @@ async function recoverLoroInput(
         throw error ?? markError ?? new Error('dispatch_unconfirmed');
       }
     } finally {
-      remote.free();
+      if (owned) remote.free();
     }
   } finally {
     releaseDoc();
@@ -2478,6 +2880,7 @@ export async function openSession(
       const previous = state.doc;
       state.doc = LoroDoc.fromSnapshot(previous.export({ mode: 'snapshot' }));
       state.repo = undefined;
+      disposeStagedSessionDoc(previous);
       disposeProjection(previous);
     }
     void repo.unloadSessionDoc(id);
@@ -3432,8 +3835,12 @@ export async function sendTurn(
   )
     // The local entry or uncertain id may come from a lost append ACK. Never replay its write.
     return { id: args.id, state: 'unknown', reason: 'turn_already_exists' };
-  if (state.sending || state.recovery)
+  if (state.sending || (state.recovery && !state.recovery.readOnly))
     return { state: 'not_sent', reason: 'session_not_ready' };
+  if (state.recovery?.readOnly) {
+    state.recovery.controller.abort();
+    state.recovery = undefined;
+  }
   const quota = checkTurnQuota(args);
   if (quota.state === 'not_sent') return quota;
   if (typeof args.text !== 'string')
@@ -3971,43 +4378,47 @@ export async function sendTurn(
       const writeQueue = async (): Promise<SendTurnResult> => {
         if (!targetIsCurrent(state)) throw new Error('workspace_changed');
         sendSignal.throwIfAborted();
-        const before = state.doc.version();
-        const staged = forkStagedSessionDoc(state.doc);
-        let update: Uint8Array;
-        try {
-          staged
-            .getMap('humanInputReceipts')
-            .set(id, { userId: args.userId!.trim() });
-          const item = staged.getMovableList('mq').pushContainer(new LoroMap());
-          for (const [key, value] of Object.entries({
-            task: queueTaskPreview(text, attachments),
-            userId: args.userId,
-            userTurnId: id,
-            timestamp,
-            ...(e2eeIntent ? { e2eeIntent } : {}),
-          }))
-            item.set(key, value);
-          const config = item.setContainer('acpSessionConfig', new LoroMap());
-          for (const [key, value] of Object.entries({
-            ...inputConfig,
-            chainDepth: 0,
-          }))
-            if (value !== undefined) config.set(key, value);
-          staged.commit();
-          update = staged.export({ mode: 'update', from: before });
-        } finally {
-          staged.free();
-        }
-        sendSignal.throwIfAborted();
-        writeStarted = true;
-        const result = await state.client.append({
-          part: {
-            contentType: 'application/octet-stream',
-            body: encodeFrame(update),
+        await stageSessionDocWrite(
+          state.doc,
+          async ({ staged, before, markAppending, markCommitted }) => {
+            if (!targetIsCurrent(state)) throw new Error('workspace_changed');
+            sendSignal.throwIfAborted();
+            staged
+              .getMap('humanInputReceipts')
+              .set(id, { userId: args.userId!.trim() });
+            const item = staged
+              .getMovableList('mq')
+              .pushContainer(new LoroMap());
+            for (const [key, value] of Object.entries({
+              task: queueTaskPreview(text, attachments),
+              userId: args.userId,
+              userTurnId: id,
+              timestamp,
+              ...(e2eeIntent ? { e2eeIntent } : {}),
+            }))
+              item.set(key, value);
+            const config = item.setContainer('acpSessionConfig', new LoroMap());
+            for (const [key, value] of Object.entries({
+              ...inputConfig,
+              chainDepth: 0,
+            }))
+              if (value !== undefined) config.set(key, value);
+            staged.commit();
+            const update = staged.export({ mode: 'update', from: before });
+            sendSignal.throwIfAborted();
+            writeStarted = true;
+            markAppending();
+            const result = await state.client.append({
+              part: {
+                contentType: 'application/octet-stream',
+                body: encodeFrame(update),
+              },
+            });
+            if (!result.ok) throw new Error(result.result.code);
+            state.doc.import(update);
+            markCommitted();
           },
-        });
-        if (!result.ok) throw new Error(result.result.code);
-        state.doc.import(update);
+        );
         persistSessionDocIfManaged(state);
         state.uncertainIds.delete(id);
         uploaded = true;
@@ -4018,41 +4429,44 @@ export async function sendTurn(
       return await writeQueue();
     }
     sendSignal.throwIfAborted();
-    const before = state.doc.version();
-    const staged = forkStagedSessionDoc(state.doc);
-    let update: Uint8Array;
-    try {
-      staged
-        .getMap('humanInputReceipts')
-        .set(id, { userId: args.userId.trim() });
-      if (guide)
+    const senderUserId = args.userId;
+    await stageSessionDocWrite(
+      state.doc,
+      async ({ staged, before, markAppending, markCommitted }) => {
+        if (!targetIsCurrent(state)) throw new Error('workspace_changed');
+        sendSignal.throwIfAborted();
         staged
-          .getMap('lodySteerLinks')
-          .set(id, { targetId: guide.id, mode: 'native' });
-      appendUserTurn(
-        staged,
-        id,
-        text,
-        args.userId,
-        inputConfig,
-        timestamp,
-        guide ? 'pending_apply' : 'pending',
-        e2eeIntent,
-      );
-      update = staged.export({ mode: 'update', from: before });
-    } finally {
-      staged.free();
-    }
-    sendSignal.throwIfAborted();
-    writeStarted = true;
-    const result = await state.client.append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(update),
+          .getMap('humanInputReceipts')
+          .set(id, { userId: senderUserId.trim() });
+        if (guide)
+          staged
+            .getMap('lodySteerLinks')
+            .set(id, { targetId: guide.id, mode: 'native' });
+        appendUserTurn(
+          staged,
+          id,
+          text,
+          senderUserId,
+          inputConfig,
+          timestamp,
+          guide ? 'pending_apply' : 'pending',
+          e2eeIntent,
+        );
+        const update = staged.export({ mode: 'update', from: before });
+        sendSignal.throwIfAborted();
+        writeStarted = true;
+        markAppending();
+        const result = await state.client.append({
+          part: {
+            contentType: 'application/octet-stream',
+            body: encodeFrame(update),
+          },
+        });
+        if (!result.ok) throw new Error(result.result.code);
+        state.doc.import(update);
+        markCommitted();
       },
-    });
-    if (!result.ok) throw new Error(result.result.code);
-    state.doc.import(update);
+    );
     persistSessionDocIfManaged(state);
     state.uncertainIds.delete(id);
     uploaded = true;
@@ -4292,6 +4706,16 @@ export async function controlTurn(
         throw new Error('message_not_queued');
       if (args.interrupt && ((index !== 0 && item?.paused !== true) || entry))
         throw new Error('message_not_first');
+      const expectedConfigJson = canonicalJson(config);
+      const expectedQueueSnapshot: SteerQueueSnapshot = {
+        messageId: args.messageId,
+        itemTurnId,
+        paused: item?.paused === true,
+        userId,
+        timestamp,
+        task: item?.task,
+        configJson: expectedConfigJson,
+      };
       if (args.interrupt) {
         if (state.target?.backend === 'roost') {
           const roostTarget = currentRoostTarget(state);
@@ -4352,55 +4776,87 @@ export async function controlTurn(
                 inputConfig: cleanInterruptConfig,
               })
             : undefined;
-          const before = state.doc.version();
-          const stagedInterrupt = forkStagedSessionDoc(state.doc);
-          let interruptUpdate: Uint8Array;
-          try {
-            const stagedQueue = stagedInterrupt.getMovableList('mq');
-            if (index > 0 && paused) stagedQueue.move(index, 0);
-            const targetIndex = index > 0 && paused ? 0 : index;
-            const queued = stagedQueue.get(targetIndex);
-            if (!(queued instanceof LoroMap)) throw new Error('invalid_queue');
-            const queuedConfig = queued.get('acpSessionConfig');
-            if (!(queuedConfig instanceof LoroMap))
-              throw new Error('invalid_queue');
-            if (paused) {
-              queued.delete('paused');
-              queued.set('userTurnId', steerMessageId);
-            }
-            if (interruptIntent) {
-              queued.set('e2eeIntent', interruptIntent);
-            }
-            stagedInterrupt
-              .getMap('humanInputReceipts')
-              .set(steerMessageId, { userId: userId.trim() });
-            queuedConfig.delete('_lodyDeliveryKind');
-            queuedConfig.delete('_lodySteerTarget');
-            queuedConfig.delete('_lodySteerMode');
-            queuedConfig.delete('e2eeIntent');
-            stagedInterrupt.commit();
-            interruptUpdate = stagedInterrupt.export({
-              mode: 'update',
-              from: before,
-            });
-          } finally {
-            stagedInterrupt.free();
-          }
-          state.uncertainIds.add(itemTurnId);
-          const uploaded = await state.client.append({
-            part: {
-              contentType: 'application/octet-stream',
-              body: encodeFrame(interruptUpdate),
-            },
-          });
-          if (!uploaded.ok) {
-            if (isDeterministicNonExecutionCode(uploaded.result.code)) {
+          await stageSessionDocWrite(
+            state.doc,
+            async ({ staged, before, markAppending, markCommitted }) => {
+              if (active !== state || !targetIsCurrent(state))
+                throw new Error('workspace_changed');
+              const stagedQueue = staged.getMovableList('mq');
+              const stagedIndex = findQueueItemIndex(
+                stagedQueue,
+                args.messageId!,
+              );
+              if (stagedIndex < 0) throw new Error('message_not_queued');
+              const stagedHistory = staged.getList('history');
+              for (let i = stagedHistory.length - 1; i >= 0; i--) {
+                const hist = stagedHistory.get(i);
+                if (
+                  hist instanceof LoroMap &&
+                  (hist.get('id') === args.messageId ||
+                    hist.get('id') === steerMessageId)
+                ) {
+                  throw new Error('message_not_first');
+                }
+              }
+              const rawQueued = stagedQueue.get(stagedIndex);
+              if (!(rawQueued instanceof LoroMap))
+                throw new Error('invalid_queue');
+              const latestPaused = rawQueued.get('paused') === true;
+              if (stagedIndex !== 0 && !latestPaused)
+                throw new Error('message_not_first');
+              if (!queuedItemMatchesSnapshot(rawQueued, expectedQueueSnapshot))
+                throw new Error('message_not_queued');
+              const rawQueuedConfig = rawQueued.get('acpSessionConfig');
+              if (!(rawQueuedConfig instanceof LoroMap))
+                throw new Error('invalid_queue');
+              if (stagedIndex > 0 && latestPaused)
+                stagedQueue.move(stagedIndex, 0);
+              const targetIndex =
+                stagedIndex > 0 && latestPaused ? 0 : stagedIndex;
+              const queued = stagedQueue.get(targetIndex);
+              if (!(queued instanceof LoroMap))
+                throw new Error('invalid_queue');
+              const queuedConfig = queued.get('acpSessionConfig');
+              if (!(queuedConfig instanceof LoroMap))
+                throw new Error('invalid_queue');
+              if (latestPaused) {
+                queued.delete('paused');
+                queued.set('userTurnId', steerMessageId);
+              }
+              if (interruptIntent) {
+                queued.set('e2eeIntent', interruptIntent);
+              }
+              staged
+                .getMap('humanInputReceipts')
+                .set(steerMessageId, { userId: userId.trim() });
+              queuedConfig.delete('_lodyDeliveryKind');
+              queuedConfig.delete('_lodySteerTarget');
+              queuedConfig.delete('_lodySteerMode');
+              queuedConfig.delete('e2eeIntent');
+              staged.commit();
+              const interruptUpdate = staged.export({
+                mode: 'update',
+                from: before,
+              });
+              state.uncertainIds.add(itemTurnId);
+              markAppending();
+              const uploaded = await state.client.append({
+                part: {
+                  contentType: 'application/octet-stream',
+                  body: encodeFrame(interruptUpdate),
+                },
+              });
+              if (!uploaded.ok) {
+                if (isDeterministicNonExecutionCode(uploaded.result.code)) {
+                  state.uncertainIds.delete(itemTurnId);
+                }
+                throw new Error('steer_unconfirmed');
+              }
               state.uncertainIds.delete(itemTurnId);
-            }
-            throw new Error('steer_unconfirmed');
-          }
-          state.uncertainIds.delete(itemTurnId);
-          state.doc.import(interruptUpdate);
+              state.doc.import(interruptUpdate);
+              markCommitted();
+            },
+          );
           persistSessionDocIfManaged(state);
           if (steerMessageId !== itemTurnId) {
             state.interruptSteers.delete(interruptKey);
@@ -4507,7 +4963,22 @@ export async function controlTurn(
           }
           throw error;
         }
-        if (!targetIsCurrent(state)) throw new Error('workspace_changed');
+        if (active !== state || !targetIsCurrent(state))
+          throw new Error('workspace_changed');
+        const preAcceptQueue = state.doc.getMovableList('mq');
+        const preAcceptIndex = findQueueItemIndex(
+          preAcceptQueue,
+          args.messageId!,
+        );
+        if (
+          preAcceptIndex < 0 ||
+          !queuedItemMatchesSnapshot(
+            preAcceptQueue.get(preAcceptIndex),
+            expectedQueueSnapshot,
+          )
+        ) {
+          throw new Error('message_not_queued');
+        }
         try {
           await state.roostReader.acceptUserTurn(input);
         } catch (error) {
@@ -4528,34 +4999,50 @@ export async function controlTurn(
         if (!targetIsCurrent(state)) throw new Error('workspace_changed');
         const currentIndex = findQueueItemIndex(queue, args.messageId);
         if (currentIndex < 0) throw new Error('message_not_queued');
-        const beforeRemove = state.doc.version();
-        const stagedRemove = forkStagedSessionDoc(state.doc);
-        let removeUpdate: Uint8Array;
-        try {
-          stagedRemove.getMovableList('mq').delete(currentIndex, 1);
-          stagedRemove.commit();
-          removeUpdate = stagedRemove.export({
-            mode: 'update',
-            from: beforeRemove,
-          });
-        } finally {
-          stagedRemove.free();
-        }
-        state.uncertainIds.add(nativeSteerId);
-        const removed = await state.client.append({
-          part: {
-            contentType: 'application/octet-stream',
-            body: encodeFrame(removeUpdate),
-          },
-        });
-        if (!removed.ok) {
-          if (isDeterministicNonExecutionCode(removed.result.code)) {
+        await stageSessionDocWrite(
+          state.doc,
+          async ({ staged, before, markAppending, markCommitted }) => {
+            if (active !== state || !targetIsCurrent(state))
+              throw new Error('workspace_changed');
+            const stagedQueue = staged.getMovableList('mq');
+            const stagedIndex = findQueueItemIndex(
+              stagedQueue,
+              args.messageId!,
+            );
+            if (
+              stagedIndex < 0 ||
+              !queuedItemMatchesSnapshot(
+                stagedQueue.get(stagedIndex),
+                expectedQueueSnapshot,
+              )
+            ) {
+              throw new Error('message_not_queued');
+            }
+            stagedQueue.delete(stagedIndex, 1);
+            staged.commit();
+            const removeUpdate = staged.export({
+              mode: 'update',
+              from: before,
+            });
+            state.uncertainIds.add(nativeSteerId);
+            markAppending();
+            const removed = await state.client.append({
+              part: {
+                contentType: 'application/octet-stream',
+                body: encodeFrame(removeUpdate),
+              },
+            });
+            if (!removed.ok) {
+              if (isDeterministicNonExecutionCode(removed.result.code)) {
+                state.uncertainIds.delete(nativeSteerId);
+              }
+              throw new Error('steer_unconfirmed');
+            }
             state.uncertainIds.delete(nativeSteerId);
-          }
-          throw new Error('steer_unconfirmed');
-        }
-        state.uncertainIds.delete(nativeSteerId);
-        state.doc.import(removeUpdate);
+            state.doc.import(removeUpdate);
+            markCommitted();
+          },
+        );
         persistSessionDocIfManaged(state);
         scheduleEmit(state, state.status);
         return await steerTurn(state, args.machineId, {
@@ -4568,7 +5055,6 @@ export async function controlTurn(
           ...(steerIntent ? { e2eeIntent: steerIntent } : {}),
         });
       }
-      const before = state.doc.version();
       const nativeSteerId =
         item?.paused === true ? `queue-resend:${itemTurnId}` : itemTurnId;
       // Move the same id atomically. pending_apply is durable intent, not delivery.
@@ -4592,41 +5078,6 @@ export async function controlTurn(
       } else if (typeof entry?.e2eeIntent === 'string') {
         nativeSteerIntent = entry.e2eeIntent;
       }
-      const stagedNative = forkStagedSessionDoc(state.doc);
-      let nativeUpdate: Uint8Array;
-      try {
-        stagedNative
-          .getMap('humanInputReceipts')
-          .set(nativeSteerId, { userId: userId.trim() });
-        stagedNative.getMap('lodySteerLinks').set(nativeSteerId, {
-          targetId: args.turnId,
-          mode: 'native',
-        });
-        if (!entry) {
-          appendUserTurn(
-            stagedNative,
-            nativeSteerId,
-            item.task,
-            userId,
-            steerConfig,
-            timestamp,
-            'pending_apply',
-            nativeSteerIntent,
-          );
-        } else {
-          const stagedHistory = stagedNative.getList('history');
-          const pending = stagedHistory.get(entryIndex);
-          if (!(pending instanceof LoroMap)) throw new Error('invalid_history');
-          pending.set('status', 'pending_apply');
-          pending.set('read', false);
-          if (nativeSteerIntent) pending.set('e2eeIntent', nativeSteerIntent);
-        }
-        if (index >= 0) stagedNative.getMovableList('mq').delete(index, 1);
-        stagedNative.commit();
-        nativeUpdate = stagedNative.export({ mode: 'update', from: before });
-      } finally {
-        stagedNative.free();
-      }
       const previousSteerReceipt = state.steerReceipts?.get(nativeSteerId);
       const restorePreWriteSteerReceipt = () => {
         state.uncertainIds.delete(itemTurnId);
@@ -4638,40 +5089,136 @@ export async function controlTurn(
         }
         trackedSteerId = undefined;
       };
-      trackedSteerId = nativeSteerId;
-      state.steerReceipts ??= new Map();
-      state.steerReceipts.set(nativeSteerId, {
-        targetId: args.turnId,
-        state: 'confirming',
-      });
-      state.uncertainIds.add(itemTurnId);
-      state.uncertainIds.add(nativeSteerId);
-      let uploaded: Awaited<ReturnType<typeof state.client.append>>;
-      try {
-        uploaded = await state.client.append({
-          part: {
-            contentType: 'application/octet-stream',
-            body: encodeFrame(nativeUpdate),
-          },
-        });
-      } catch (error) {
-        if (
-          isControlReceiptReadOnlyError(error) ||
-          isRoostTerminalError(error)
-        ) {
-          restorePreWriteSteerReceipt();
-        }
-        throw error;
-      }
-      if (!uploaded.ok) {
-        if (isDeterministicNonExecutionCode(uploaded.result.code)) {
-          restorePreWriteSteerReceipt();
-        }
-        throw new Error('steer_unconfirmed');
-      }
-      state.uncertainIds.delete(itemTurnId);
-      state.uncertainIds.delete(nativeSteerId);
-      state.doc.import(nativeUpdate);
+      await stageSessionDocWrite(
+        state.doc,
+        async ({ staged, before, markAppending, markCommitted }) => {
+          if (active !== state || !targetIsCurrent(state))
+            throw new Error('workspace_changed');
+          const stagedQueue = staged.getMovableList('mq');
+          const stagedIndex = findQueueItemIndex(stagedQueue, args.messageId!);
+          const stagedHistory = staged.getList('history');
+          let stagedEntryIndex = -1;
+          let stagedEntry: LoroMap | undefined;
+          let hasAssistantForMessage = false;
+          for (let i = stagedHistory.length - 1; i >= 0; i--) {
+            const candidate = stagedHistory.get(i);
+            if (!(candidate instanceof LoroMap)) continue;
+            const candidateRole = candidate.get('role');
+            if (
+              candidateRole === 'assistant' &&
+              (candidate.get('userTurnId') === args.messageId ||
+                candidate.get('userTurnId') === nativeSteerId)
+            ) {
+              hasAssistantForMessage = true;
+              break;
+            }
+            if (
+              stagedEntryIndex < 0 &&
+              candidate.get('id') === args.messageId
+            ) {
+              stagedEntryIndex = i;
+              stagedEntry = candidate;
+            }
+          }
+          if (hasAssistantForMessage) throw new Error('message_not_queued');
+          if (!entry) {
+            if (stagedEntryIndex >= 0 || stagedIndex < 0)
+              throw new Error('message_not_queued');
+            const rawQueued = stagedQueue.get(stagedIndex);
+            if (!(rawQueued instanceof LoroMap))
+              throw new Error('invalid_queue');
+            if (!queuedItemMatchesSnapshot(rawQueued, expectedQueueSnapshot))
+              throw new Error('message_not_queued');
+          } else {
+            if (!stagedEntry) throw new Error('message_not_queued');
+            const stagedLinked = staged
+              .getMap('lodySteerLinks')
+              .get(args.messageId!);
+            const stagedInput = stagedEntry.get('inputConfig');
+            const stagedDeliveryKind =
+              stagedInput instanceof LoroMap
+                ? stagedInput.get('_lodyDeliveryKind')
+                : undefined;
+            const latestInputConfig =
+              stagedInput instanceof LoroMap
+                ? stagedInput.toJSON()
+                : stagedInput;
+            if (
+              stagedEntry.get('role') !== 'user' ||
+              stagedEntry.get('status') !== 'pending' ||
+              (stagedDeliveryKind !== 'steer' && !stagedLinked) ||
+              stagedEntry.get('userId') !== userId ||
+              stagedEntry.get('timestamp') !== timestamp ||
+              canonicalJson(latestInputConfig) !== expectedConfigJson
+            ) {
+              throw new Error('message_not_queued');
+            }
+          }
+          staged
+            .getMap('humanInputReceipts')
+            .set(nativeSteerId, { userId: userId.trim() });
+          staged.getMap('lodySteerLinks').set(nativeSteerId, {
+            targetId: args.turnId,
+            mode: 'native',
+          });
+          if (!entry) {
+            appendUserTurn(
+              staged,
+              nativeSteerId,
+              item.task,
+              userId,
+              steerConfig,
+              timestamp,
+              'pending_apply',
+              nativeSteerIntent,
+            );
+          } else {
+            stagedEntry!.set('status', 'pending_apply');
+            stagedEntry!.set('read', false);
+            if (nativeSteerIntent)
+              stagedEntry!.set('e2eeIntent', nativeSteerIntent);
+          }
+          if (stagedIndex >= 0) stagedQueue.delete(stagedIndex, 1);
+          staged.commit();
+          const nativeUpdate = staged.export({ mode: 'update', from: before });
+          trackedSteerId = nativeSteerId;
+          state.steerReceipts ??= new Map();
+          state.steerReceipts.set(nativeSteerId, {
+            targetId: args.turnId,
+            state: 'confirming',
+          });
+          state.uncertainIds.add(itemTurnId);
+          state.uncertainIds.add(nativeSteerId);
+          markAppending();
+          let uploaded: Awaited<ReturnType<typeof state.client.append>>;
+          try {
+            uploaded = await state.client.append({
+              part: {
+                contentType: 'application/octet-stream',
+                body: encodeFrame(nativeUpdate),
+              },
+            });
+          } catch (error) {
+            if (
+              isControlReceiptReadOnlyError(error) ||
+              isRoostTerminalError(error)
+            ) {
+              restorePreWriteSteerReceipt();
+            }
+            throw error;
+          }
+          if (!uploaded.ok) {
+            if (isDeterministicNonExecutionCode(uploaded.result.code)) {
+              restorePreWriteSteerReceipt();
+            }
+            throw new Error('steer_unconfirmed');
+          }
+          state.uncertainIds.delete(itemTurnId);
+          state.uncertainIds.delete(nativeSteerId);
+          state.doc.import(nativeUpdate);
+          markCommitted();
+        },
+      );
       persistSessionDocIfManaged(state);
       scheduleEmit(state, state.status);
       params = {
@@ -4730,47 +5277,48 @@ async function promoteUndeliveredSteer(
   machineId: string,
   params: Record<string, unknown>,
 ) {
-  const before = state.doc.version();
-  const staged = forkStagedSessionDoc(state.doc);
-  let promoted = false;
-  let update: Uint8Array | undefined;
-  try {
-    const history = staged.getList('history');
-    for (let i = 0; i < history.length; i++) {
-      const entry = history.get(i);
-      if (
-        entry instanceof LoroMap &&
-        entry.get('id') === params.userTurnId &&
-        entry.get('status') === 'pending_apply'
-      ) {
-        entry.set('status', 'pending');
-        entry.set('read', false);
-        promoted = true;
+  const promoted = await stageSessionDocWrite(
+    state.doc,
+    async ({ staged, before, markAppending, markCommitted }) => {
+      const history = staged.getList('history');
+      let changed = false;
+      for (let i = history.length - 1; i >= 0; i--) {
+        const entry = history.get(i);
+        if (
+          entry instanceof LoroMap &&
+          entry.get('id') === params.userTurnId &&
+          entry.get('status') === 'pending_apply'
+        ) {
+          entry.set('status', 'pending');
+          entry.set('read', false);
+          changed = true;
+          break;
+        }
       }
-    }
-    if (promoted) {
+      if (!changed) return false;
       staged.commit();
-      update = staged.export({ mode: 'update', from: before });
-    }
-  } finally {
-    staged.free();
-  }
-  if (!promoted || !update) return;
-  const uploaded = await state.client
-    .append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(update),
-      },
-    })
-    .catch(() => null);
-  if (
-    !uploaded?.ok ||
-    sessions.get(state.id) !== state ||
-    !targetIsCurrent(state)
-  )
-    return;
-  state.doc.import(update);
+      const update = staged.export({ mode: 'update', from: before });
+      markAppending();
+      const uploaded = await state.client
+        .append({
+          part: {
+            contentType: 'application/octet-stream',
+            body: encodeFrame(update),
+          },
+        })
+        .catch(() => null);
+      if (
+        !uploaded?.ok ||
+        sessions.get(state.id) !== state ||
+        !targetIsCurrent(state)
+      )
+        return false;
+      state.doc.import(update);
+      markCommitted();
+      return true;
+    },
+  );
+  if (!promoted) return;
   persistSessionDocIfManaged(state);
   scheduleEmit(state, state.status);
   await state.markDispatch(state.id, String(params.userTurnId)).catch(() => {});
@@ -4858,47 +5406,55 @@ async function steerTurn(
     if (state.target?.backend === 'roost') {
       return { state: 'applied' };
     }
-    const before = state.doc.version();
-    const staged = forkStagedSessionDoc(state.doc);
-    let update: Uint8Array | undefined;
-    try {
-      const history = staged.getList('history');
-      let changed = false;
-      for (let i = 0; i < history.length; i++) {
-        const entry = history.get(i);
-        if (
-          entry instanceof LoroMap &&
-          entry.get('id') === params.userTurnId &&
-          entry.get('status') === 'pending_apply'
-        ) {
-          entry.set('status', 'processing');
-          entry.set('read', true);
-          const input = entry.get('inputConfig');
-          if (input instanceof LoroMap) input.set('_lodyDeliveryKind', 'steer');
-          changed = true;
+    const committed = await stageSessionDocWrite(
+      state.doc,
+      async ({ staged, before, markAppending, markCommitted }) => {
+        if (!targetIsCurrent(state)) return false;
+        const history = staged.getList('history');
+        let changed = false;
+        for (let i = history.length - 1; i >= 0; i--) {
+          const entry = history.get(i);
+          if (
+            entry instanceof LoroMap &&
+            entry.get('id') === params.userTurnId &&
+            entry.get('status') === 'pending_apply'
+          ) {
+            entry.set('status', 'processing');
+            entry.set('read', true);
+            const input = entry.get('inputConfig');
+            if (input instanceof LoroMap)
+              input.set('_lodyDeliveryKind', 'steer');
+            changed = true;
+            break;
+          }
         }
-      }
-      if (changed) {
+        if (!changed) return false;
         staged.commit();
-        update = staged.export({ mode: 'update', from: before });
-      }
-    } finally {
-      staged.free();
-    }
-    if (update) {
-      // Delivery is confirmed even if this redundant display-status append fails.
-      // Import as remote update so StreamsCrdt never double-uploads.
-      state.doc.import(update);
+        const bytes = staged.export({ mode: 'update', from: before });
+        markAppending();
+        const appended = await state.client
+          .append({
+            part: {
+              contentType: 'application/octet-stream',
+              body: encodeFrame(bytes),
+            },
+          })
+          .catch(() => ({ ok: false as const }));
+        if (!appended.ok) {
+          // Delivery is already confirmed by RPC. Leave live doc untouched and
+          // let stageSessionDocWrite discard + rotate its staging peer so later
+          // writes never causally depend on an unpersisted op.
+          return false;
+        }
+        // Import as remote update so StreamsCrdt never double-uploads.
+        state.doc.import(bytes);
+        markCommitted();
+        return true;
+      },
+    );
+    if (committed) {
       persistSessionDocIfManaged(state);
       scheduleEmit(state, state.status);
-      await state.client
-        .append({
-          part: {
-            contentType: 'application/octet-stream',
-            body: encodeFrame(update),
-          },
-        })
-        .catch(() => {});
     }
     return { state: 'applied' };
   } finally {
@@ -5485,50 +6041,88 @@ export async function respondPermission(
   }> => {
     const releaseDoc = holdDoc(state);
     try {
-      let update: Uint8Array;
-      let storedOutcome = outcome;
       const cachedUnsent = state.unsent.get(key);
       if (
         cachedUnsent &&
         samePermissionOutcome(cachedUnsent.outcome, outcome)
       ) {
-        update = cachedUnsent.update;
-        storedOutcome = cachedUnsent.outcome as Record<string, unknown>;
-      } else {
-        storedOutcome = await signOutcomeIfNeeded();
-        const before = state.doc.version();
-        const staged = forkStagedSessionDoc(state.doc);
-        try {
+        const update = cachedUnsent.update;
+        const storedOutcome = cachedUnsent.outcome as Record<string, unknown>;
+        state.unsent.set(key, { update, outcome: storedOutcome });
+        const result = await state.client.append({
+          part: {
+            contentType: 'application/octet-stream',
+            body: encodeFrame(update),
+          },
+        });
+        if (!result.ok) {
+          state.unsent.set(key, { update, outcome: storedOutcome });
+          throw new Error('upload_failed');
+        }
+        state.doc.import(update);
+        persistSessionDocIfManaged(state);
+        state.unsent.delete(key);
+        if (active === state) scheduleEmit(state, 'live');
+        return { state: 'accepted' as const };
+      }
+      const storedOutcome = await signOutcomeIfNeeded();
+      const outcomeStatus = await stageSessionDocWrite(
+        state.doc,
+        async ({ staged, before, markAppending, markCommitted }) => {
+          if (!targetIsCurrent(state)) throw new Error('workspace_changed');
+          if (active !== state || !sessionControlsReady(state))
+            throw new Error('session_not_ready');
           const stagedItem = locateDocItem(staged, args.entryId, args.itemId);
-          if (!stagedItem) return { state: 'stale' as const };
+          if (!stagedItem) return 'stale' as const;
           const stagedRequest = stagedItem.get('permissionRequest');
+          const latest: any =
+            stagedRequest instanceof LoroMap
+              ? stagedRequest.toJSON()
+              : (stagedRequest ?? undefined);
+          if (!latest || latest.requestId !== args.requestId)
+            return 'stale' as const;
+          const latestOptions: any[] = Array.isArray(latest.options)
+            ? latest.options
+            : [];
+          if (!latestOptions.some((o) => o?.optionId === args.optionId))
+            return 'stale' as const;
+          if (latest.outcome != null) {
+            if (!samePermissionOutcome(latest.outcome, outcome))
+              return 'conflict' as const;
+            if (!state.unsent.has(key)) return 'already_accepted' as const;
+          }
           if (stagedRequest instanceof LoroMap)
             stagedRequest.set('outcome', storedOutcome);
           else
             stagedItem.set('permissionRequest', {
-              ...current,
+              ...latest,
               outcome: storedOutcome,
             });
           staged.commit();
-          update = staged.export({ mode: 'update', from: before });
-        } finally {
-          staged.free();
-        }
-      }
-      // Register before awaiting: a thrown transport error also needs explicit retry.
-      state.unsent.set(key, { update, outcome: storedOutcome });
-      const result = await state.client.append({
-        part: {
-          contentType: 'application/octet-stream',
-          body: encodeFrame(update),
+          const update = staged.export({ mode: 'update', from: before });
+          // Register before awaiting: a thrown transport error also needs explicit retry.
+          state.unsent.set(key, { update, outcome: storedOutcome });
+          markAppending();
+          const result = await state.client.append({
+            part: {
+              contentType: 'application/octet-stream',
+              body: encodeFrame(update),
+            },
+          });
+          if (!result.ok) {
+            // A user-initiated retry re-sends the staged update; nothing replays on its own.
+            state.unsent.set(key, { update, outcome: storedOutcome });
+            throw new Error('upload_failed');
+          }
+          state.doc.import(update);
+          markCommitted();
+          return 'accepted' as const;
         },
-      });
-      if (!result.ok) {
-        // A user-initiated retry re-sends the staged update; nothing replays on its own.
-        state.unsent.set(key, { update, outcome: storedOutcome });
-        throw new Error('upload_failed');
-      }
-      state.doc.import(update);
+      );
+      if (outcomeStatus === 'stale') return { state: 'stale' as const };
+      if (outcomeStatus === 'conflict') return { state: 'conflict' as const };
+      if (outcomeStatus === 'already_accepted')
+        return { state: 'accepted' as const };
       persistSessionDocIfManaged(state);
       state.unsent.delete(key);
       if (active === state) scheduleEmit(state, 'live');
@@ -5792,50 +6386,73 @@ export async function writeNoticeMeta(
       }
       const releaseDoc = holdDoc(state);
       try {
-        let update: Uint8Array;
         const cachedUnsent = state.unsent.get(key);
         if (
           cachedUnsent &&
           JSON.stringify(cachedUnsent.outcome) === JSON.stringify(args.patch)
         ) {
-          update = cachedUnsent.update;
-        } else {
-          const before = state.doc.version();
-          const staged = forkStagedSessionDoc(state.doc);
-          try {
-            const stagedItem = locateDocItem(staged, args.entryId, args.itemId);
-            if (!stagedItem) throw new Error('proposal_unavailable');
-            const stagedMeta = stagedItem.get('meta');
-            let stagedCurrent: Record<string, unknown> = {};
-            if (stagedMeta instanceof LoroMap) {
-              stagedCurrent = stagedMeta.toJSON() as Record<string, unknown>;
-            } else if (stagedMeta && typeof stagedMeta === 'object') {
-              stagedCurrent = stagedMeta as Record<string, unknown>;
-            }
-            if (stagedMeta instanceof LoroMap)
-              for (const [field, value] of Object.entries(args.patch))
-                stagedMeta.set(field, value);
-            else stagedItem.set('meta', { ...stagedCurrent, ...args.patch });
-            staged.commit();
-            update = staged.export({ mode: 'update', from: before });
-          } finally {
-            staged.free();
+          const update = cachedUnsent.update;
+          state.unsent.set(key, { update, outcome: args.patch });
+          const result = await state.client.append({
+            part: {
+              contentType: 'application/octet-stream',
+              body: encodeFrame(update),
+            },
+          });
+          if (!result.ok) throw new Error('upload_failed');
+          state.doc.import(update);
+          persistSessionDocIfManaged(state);
+          if (state.unsent.get(key)?.update === update) {
+            state.unsent.delete(key);
           }
+          if (active === state) scheduleEmit(state, 'live');
+        } else {
+          let committedUpdate: Uint8Array | undefined;
+          await stageSessionDocWrite(
+            state.doc,
+            async ({ staged, before, markAppending, markCommitted }) => {
+              const stagedItem = locateDocItem(
+                staged,
+                args.entryId,
+                args.itemId,
+              );
+              if (!stagedItem) throw new Error('proposal_unavailable');
+              const stagedMeta = stagedItem.get('meta');
+              let stagedCurrent: Record<string, unknown> = {};
+              if (stagedMeta instanceof LoroMap) {
+                stagedCurrent = stagedMeta.toJSON() as Record<string, unknown>;
+              } else if (stagedMeta && typeof stagedMeta === 'object') {
+                stagedCurrent = stagedMeta as Record<string, unknown>;
+              }
+              if (stagedMeta instanceof LoroMap)
+                for (const [field, value] of Object.entries(args.patch))
+                  stagedMeta.set(field, value);
+              else stagedItem.set('meta', { ...stagedCurrent, ...args.patch });
+              staged.commit();
+              const update = staged.export({ mode: 'update', from: before });
+              committedUpdate = update;
+              state.unsent.set(key, { update, outcome: args.patch });
+              markAppending();
+              const result = await state.client.append({
+                part: {
+                  contentType: 'application/octet-stream',
+                  body: encodeFrame(update),
+                },
+              });
+              if (!result.ok) throw new Error('upload_failed');
+              state.doc.import(update);
+              markCommitted();
+            },
+          );
+          persistSessionDocIfManaged(state);
+          if (
+            committedUpdate &&
+            state.unsent.get(key)?.update === committedUpdate
+          ) {
+            state.unsent.delete(key);
+          }
+          if (active === state) scheduleEmit(state, 'live');
         }
-        state.unsent.set(key, { update, outcome: args.patch });
-        const result = await state.client.append({
-          part: {
-            contentType: 'application/octet-stream',
-            body: encodeFrame(update),
-          },
-        });
-        if (!result.ok) throw new Error('upload_failed');
-        state.doc.import(update);
-        persistSessionDocIfManaged(state);
-        if (state.unsent.get(key)?.update === update) {
-          state.unsent.delete(key);
-        }
-        if (active === state) scheduleEmit(state, 'live');
       } finally {
         releaseDoc();
       }
@@ -5848,6 +6465,58 @@ export async function writeNoticeMeta(
       state.inFlightNotices.delete(key);
     }
   }
+}
+
+function canonicalJson(value: unknown): string {
+  const normalize = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(normalize);
+    if (v && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(v as Record<string, unknown>).sort()) {
+        const child = (v as Record<string, unknown>)[key];
+        if (child !== undefined) out[key] = normalize(child);
+      }
+      return out;
+    }
+    return v;
+  };
+  return JSON.stringify(normalize(value));
+}
+
+type SteerQueueSnapshot = {
+  messageId: string;
+  itemTurnId: string;
+  paused: boolean;
+  userId: string;
+  timestamp: string;
+  task: unknown;
+  configJson: string;
+};
+
+function queuedItemMatchesSnapshot(
+  rawQueued: unknown,
+  expected: SteerQueueSnapshot,
+): boolean {
+  if (!(rawQueued instanceof LoroMap)) return false;
+  const latestPaused = rawQueued.get('paused') === true;
+  const latestTurnIdRaw = rawQueued.get('userTurnId');
+  const latestTurnId =
+    typeof latestTurnIdRaw === 'string' && latestTurnIdRaw.trim()
+      ? latestTurnIdRaw.trim()
+      : expected.messageId;
+  if (
+    latestPaused !== expected.paused ||
+    latestTurnId !== expected.itemTurnId ||
+    rawQueued.get('userId') !== expected.userId ||
+    rawQueued.get('timestamp') !== expected.timestamp ||
+    rawQueued.get('task') !== expected.task
+  ) {
+    return false;
+  }
+  const rawConfig = rawQueued.get('acpSessionConfig');
+  const latestConfig =
+    rawConfig instanceof LoroMap ? rawConfig.toJSON() : rawConfig;
+  return canonicalJson(latestConfig) === expected.configJson;
 }
 
 function findQueueItemIndex(
@@ -5940,32 +6609,39 @@ async function appendStagedQueueUpdate(
   if (!targetIsCurrent(state)) throw new Error('workspace_changed');
   const releaseDoc = holdDoc(state);
   try {
-    const before = state.doc.version();
-    const staged = forkStagedSessionDoc(state.doc);
-    let update: Uint8Array | undefined;
-    let outcome: { changed: boolean; turnId?: string };
-    try {
-      outcome = mutate(staged);
-      if (!outcome.changed)
-        return outcome.turnId === '__gone__' ? 'gone' : 'noop';
-      staged.commit();
-      update = staged.export({ mode: 'update', from: before });
-    } finally {
-      staged.free();
-    }
-    if (!update) return 'noop';
-    const result = await state.client.append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(update),
+    const stagedResult = await stageSessionDocWrite(
+      state.doc,
+      async ({ staged, before, markAppending, markCommitted }) => {
+        if (!targetIsCurrent(state)) throw new Error('workspace_changed');
+        const outcome = mutate(staged);
+        if (!outcome.changed) {
+          return {
+            status:
+              outcome.turnId === '__gone__'
+                ? ('gone' as const)
+                : ('noop' as const),
+          };
+        }
+        staged.commit();
+        const update = staged.export({ mode: 'update', from: before });
+        markAppending();
+        const result = await state.client.append({
+          part: {
+            contentType: 'application/octet-stream',
+            body: encodeFrame(update),
+          },
+        });
+        if (!result.ok) return { status: 'failed' as const };
+        state.doc.import(update);
+        markCommitted();
+        return { status: 'ok' as const, turnId: outcome.turnId };
       },
-    });
-    if (!result.ok) return 'failed';
-    state.doc.import(update);
+    );
+    if (stagedResult.status !== 'ok') return stagedResult.status;
     persistSessionDocIfManaged(state);
     if (options?.bumpQueueWatermark !== false) {
       await state
-        .markDispatch(state.id, outcome.turnId ?? state.id, true)
+        .markDispatch(state.id, stagedResult.turnId ?? state.id, true)
         .catch(() => undefined);
     }
     scheduleEmit(state, state.status);

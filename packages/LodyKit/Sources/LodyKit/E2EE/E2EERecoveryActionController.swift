@@ -16,17 +16,23 @@ final class E2EERecoveryActionModel: ObservableObject {
 
   private let workspaceId: String?
   private let perform: E2EERecoveryModel.Perform
+  private let saveFile: @MainActor (RuntimeContract.E2eeSaveFileParams) async -> RuntimeContract.E2eeSaveFileResult
   private let finished: @MainActor (E2EERecoveryModel.Notice?) -> Void
+  private var pendingSaveFile: RuntimeContract.E2eeSaveFileParams?
 
   init(
     draft: E2EERecoveryDraft,
     workspaceId: String?,
     perform: @escaping E2EERecoveryModel.Perform,
+    saveFile: @escaping @MainActor (RuntimeContract.E2eeSaveFileParams) async -> RuntimeContract.E2eeSaveFileResult = {
+      await E2EERecoveryFileSaver.shared.execute($0)
+    },
     finished: @escaping @MainActor (E2EERecoveryModel.Notice?) -> Void
   ) {
     self.draft = draft
     self.workspaceId = workspaceId
     self.perform = perform
+    self.saveFile = saveFile
     self.finished = finished
   }
 
@@ -39,12 +45,33 @@ final class E2EERecoveryActionModel: ObservableObject {
 
   func submit() async {
     guard draft.canSubmit else { return }
+    if let pendingSaveFile {
+      guard !isBusy else { return }
+      isBusy = true
+      error = nil
+      defer { isBusy = false }
+      let saved = await saveFile(pendingSaveFile)
+      if saved.ok {
+        self.pendingSaveFile = nil
+        finish(E2EERecoveryModel.Notice(text: draft.action.success))
+      } else {
+        let code = saved.errorCode ?? "e2ee_recovery_file_failed"
+        fail(code: code, message: E2EERecoveryMessage.text(code: code))
+      }
+      return
+    }
     await run(draft.request(workspaceId: workspaceId)) { [self] result in
       if draft.action == .managePasskeys, result.ok {
         passkeys = result.passkeys ?? []
       } else if result.ok {
+        pendingSaveFile = nil
         finish(E2EERecoveryModel.Notice(text: draft.action.success))
       } else {
+        if let dataBase64 = result.recoveryFileB64, !dataBase64.isEmpty,
+           result.errorCode?.hasPrefix("e2ee_recovery_file_") == true {
+          let fileName = result.fileName.flatMap { $0.isEmpty ? nil : $0 } ?? "lody-recovery.lodyrecovery"
+          pendingSaveFile = .init(fileName: fileName, dataBase64: dataBase64)
+        }
         fail(code: result.errorCode, message: E2EERecoveryMessage.text(result: result))
       }
     }

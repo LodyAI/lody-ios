@@ -272,6 +272,12 @@ struct SessionItemTarget: Equatable, Sendable {
 }
 
 struct SessionTranscriptFacts: Equatable, Sendable {
+  /// User-turn statuses that hand ownership cleanly from the local Outbox to the live transcript
+  /// (superset of `cloud-runtime` `SETTLED_USER_TURN_STATUSES`, adding `"seen"` and `"processing"`).
+  static let settledUserStatuses: Set<String> = [
+    "seen", "processing", "handled", "failed", "canceled", "completed", "done", "delivery_unknown",
+  ]
+
   static let recoverable: Set<String> = [
     "acp_provider_overloaded", "acp_upstream_api_error", "acp_internal_error", "acp_unknown_error",
     "agent_disconnected", "agent_no_output", "acp_not_ready",
@@ -300,11 +306,6 @@ struct SessionTranscriptFacts: Equatable, Sendable {
     catch { permissionError = error.localizedDescription }
     proposedPlan = Self.latestProposedPlan(entries)
     retryableError = Self.latestRetryableError(entries)
-    var assistantSeen = false
-    for entry in entries.reversed() {
-      if assistantSeen, let id = entry["id"] as? String { answered.insert(id) }
-      if entry["role"] as? String == "assistant" { assistantSeen = true }
-    }
     let latest = entries.lastIndex { $0["role"] as? String == "user" && $0["status"] as? String != "queued" }
     let goal = entries.last { ($0["items"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "goal" } }
     if let latest {
@@ -315,8 +316,14 @@ struct SessionTranscriptFacts: Equatable, Sendable {
         "\(preceding["finished"] as? Bool ?? false)", goal?["id"] as? String ?? "", "\(goal?["rev"] ?? "")",
       ].joined(separator: ":")
     }
+    var userIndices: [String: Int] = [:]
+    for (index, entry) in entries.enumerated() where entry["role"] as? String == "user" {
+      if let id = entry["id"] as? String { userIndices[id] = index }
+    }
     var preceding: String?
-    for entry in entries {
+    var highestAnsweredUserIndex = -1
+    var highestUnlinkedAssistantIndex = -1
+    for (index, entry) in entries.enumerated() {
       guard let id = entry["id"] as? String else { continue }
       entryIds.insert(id)
       if let delivery = entry["delivery"] as? String, !delivery.isEmpty { delivered.insert(id) }
@@ -327,13 +334,23 @@ struct SessionTranscriptFacts: Equatable, Sendable {
         if let status = entry["status"] as? String {
           if status == "queued" {
             queued.insert(id)
-          } else if ["seen", "processing", "handled", "failed", "canceled", "completed", "done", "delivery_unknown"].contains(status) {
+          } else if Self.settledUserStatuses.contains(status) {
             settled.insert(id)
           }
         }
       case "assistant":
         conversational = true
-        if let target = entry["userTurnId"] as? String ?? preceding { replied.insert(target) }
+        let explicitTarget = (entry["userTurnId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let explicitTarget {
+          replied.insert(explicitTarget)
+          answered.insert(explicitTarget)
+          if let targetIndex = userIndices[explicitTarget] {
+            highestAnsweredUserIndex = max(highestAnsweredUserIndex, targetIndex)
+          }
+        } else {
+          if let preceding { replied.insert(preceding) }
+          highestUnlinkedAssistantIndex = max(highestUnlinkedAssistantIndex, index)
+        }
         if entry["finished"] as? Bool == true || entry["endedAt"] is NSNumber {
           unfinishedTurnId = nil
         } else {
@@ -342,6 +359,9 @@ struct SessionTranscriptFacts: Equatable, Sendable {
       default:
         break
       }
+    }
+    for (userId, index) in userIndices where index <= highestAnsweredUserIndex || index < highestUnlinkedAssistantIndex {
+      answered.insert(userId)
     }
   }
 

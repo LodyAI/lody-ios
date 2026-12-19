@@ -23,7 +23,7 @@ final class NotificationService: UNNotificationServiceExtension {
     self.content = content
     // Encrypted workspace: the relay supplied generic text and a sealed frame. Decrypt locally;
     // any failure (or the lock-screen setting off) leaves the generic text untouched.
-    if request.content.userInfo["lodySealed"] != nil {
+    if SealedPush.payload(from: request.content.userInfo) != nil {
       if let opened = SealedPush.resolve(userInfo: request.content.userInfo) {
         content.title = opened.title
         content.body = opened.body

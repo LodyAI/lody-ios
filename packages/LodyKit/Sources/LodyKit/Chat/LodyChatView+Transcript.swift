@@ -146,7 +146,7 @@ extension LodyChatView {
     updateDeferredStreams()
     rendering = true
     lastRenderTime = CACurrentMediaTime()
-    let animating = Set(rows.values.filter { store.isAnimating(id: $0.id) }.map(\.entryID))
+    let animating = Set(store.animatingRowIDs().compactMap { rows[$0]?.entryID })
     stream.advance(animatingEntries: animating)
     let entries = stream.presentation
     let snapshots = pendingSnapshotEntries
@@ -189,7 +189,16 @@ extension LodyChatView {
     }
   }
 
-  func text(for row: ChatRow) -> NSAttributedString {
+  func decoratedText(for row: ChatRow) -> RowMeasurementCache.DecoratedText {
+    let key = RowMeasurementCache.AttributedKey(
+      rowText: row.text,
+      kind: row.kind,
+      references: row.references,
+      running: row.running
+    )
+    if let cached = rowCache.decoratedAttributed(for: row.id, key: key) {
+      return cached
+    }
     let scale = UIFont.dynamicScale(compatibleWith: traitCollection)
     let paragraph = NSMutableParagraphStyle()
     if row.kind == "delivery" { paragraph.alignment = .right }
@@ -200,14 +209,41 @@ extension LodyChatView {
     if row.kind == "tool_call" { paragraph.lineBreakMode = .byTruncatingTail }
     let displayText = row.kind == "tool_call"
       ? row.text.components(separatedBy: .newlines).joined(separator: " ") : row.text
-    let text = NSAttributedString(string: displayText, attributes: [
+    let base = NSAttributedString(string: displayText, attributes: [
       .font: font,
       .foregroundColor: textColor(for: row),
       .paragraphStyle: paragraph,
       .baselineOffset: (lineHeight - font.lineHeight) / 2,
     ])
-    if row.kind == "user" { return ChatUserMentions.decorate(text, references: row.references, repository: mentionRepository, traits: traitCollection) }
-    return text
+    let decorated: RowMeasurementCache.DecoratedText
+    if row.kind == "user" {
+      let result = ChatUserMentions.decorateWithMetadata(
+        base,
+        references: row.references,
+        repository: mentionRepository,
+        traits: traitCollection
+      )
+      decorated = RowMeasurementCache.DecoratedText(
+        attributed: result.attributed,
+        hasChipDecorations: result.hasChipDecorations
+      )
+    } else {
+      decorated = RowMeasurementCache.DecoratedText(attributed: base, hasChipDecorations: false)
+    }
+    rowCache.storeAttributed(decorated, for: row.id, key: key)
+    return decorated
+  }
+
+  func text(for row: ChatRow) -> NSAttributedString {
+    decoratedText(for: row).attributed
+  }
+
+  static func isDurationClockOnlyChange(old: ChatRow, new: ChatRow) -> Bool {
+    guard old.kind == "duration", new.kind == "duration" else { return false }
+    var normalized = old
+    normalized.text = new.text
+    normalized.workDurationMs = new.workDurationMs
+    return normalized == new
   }
 
   func applyOverlay() {
@@ -291,13 +327,19 @@ extension LodyChatView {
     let previousOffset = collection.contentOffset.y
     let previousBottomOffset = bottomOffset
     let previousHistoryStart = historyStartID
-    if composerHasAcknowledgedSend, let pendingSend,
-       transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
-       pendingSend.rows(entries: transcript.entries).isEmpty {
-      self.pendingSend = nil
+    let now = Date().timeIntervalSince1970 * 1000
+    if let pendingSend {
+      if pendingSendCleared && !decoding && pendingEntries == nil {
+        self.pendingSend = nil
+        pendingSendCleared = false
+      } else if composerHasAcknowledgedSend,
+                transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
+                pendingSend.rows(entries: transcript.entries, now: now).isEmpty {
+        self.pendingSend = nil
+        pendingSendCleared = false
+      }
     }
     updateComposerQueue()
-    let now = Date().timeIntervalSince1970 * 1000
     transcript.expandedWork = expandedWork
     transcript.expandedThoughts = expandedThoughts
     var projected = transcript.rows(
@@ -306,7 +348,10 @@ extension LodyChatView {
       now: now,
       turnStartedAt: turnStartedAt
     )
-    deferredRows = deferredRows.filter { id, _ in transcript.entries.contains { $0.id == id } }
+    if !deferredRows.isEmpty {
+      let validEntryIDs = Set(transcript.entries.map(\.id))
+      deferredRows = deferredRows.filter { validEntryIDs.contains($0.key) }
+    }
     if !deferredRows.isEmpty {
       let byEntry = Dictionary(grouping: projected, by: \.entryID)
       var deferredInserted = Set<String>()
@@ -325,6 +370,15 @@ extension LodyChatView {
 
     }
     projected = ChatOperationGrouping.rows(projected, roots: operationRoots, opened: operationOpened)
+    projected = ChatSettledPresentation.visible(
+      projected,
+      currentSessionID: operationCurrentID,
+      expanded: expandedSettledCards,
+      titles: operationTitles,
+      agentTypes: operationAgentTypes,
+      cliTypes: operationCLITypes,
+      roleBadges: operationRoleBadges
+    )
     for index in projected.indices where projected[index].kind == "proposed_plan" {
       if let state = planDecisionState, state.entryId == projected[index].entryID, state.itemId == projected[index].itemID {
         projected[index].planDecision = state
@@ -354,7 +408,7 @@ extension LodyChatView {
       }
     }
     if processEntryID.isEmpty, let pendingSend {
-      for row in pendingSend.rows(entries: transcript.entries) {
+      for row in pendingSend.rows(entries: transcript.entries, now: now) {
         if row.kind == "delivery", let index = projected.lastIndex(where: { $0.entryID == row.entryID }) {
           projected.insert(row, at: index + 1)
         } else {
@@ -396,31 +450,45 @@ extension LodyChatView {
         }
       }
     }
-    localAttachments = localAttachments.filter { key, _ in projected.contains { $0.entryID == key } }
-    projected = ChatPendingSend.hidingStatus(
-      projected,
-      inFlight: Set(projected.map(\.entryID).filter { ChatSendHandoff.isInFlight(id: $0) })
-    )
+    if !localAttachments.isEmpty {
+      let projectedEntryIDs = Set(projected.map(\.entryID))
+      localAttachments = localAttachments.filter { projectedEntryIDs.contains($0.key) }
+    }
+    if ChatSendHandoff.hasAnyActive {
+      projected = ChatPendingSend.hidingStatus(
+        projected,
+        inFlight: Set(projected.map(\.entryID).filter { ChatSendHandoff.isInFlight(id: $0) })
+      )
+    }
     // Keep a confirmed status in the layout while its height and opacity shrink.
     // Remove it only after the adjacent bubble has reached its final position.
-    let activeIDs = Set(projected.map(\.id))
-    for id in deliveryExits.keys where activeIDs.contains(id) {
-      deliveryExits[id] = nil
-      rowHeights[id] = nil
-    }
-    if hasPositionedContent && window != nil && !UIAccessibility.isReduceMotionEnabled {
-      for row in rows.values where row.kind == "delivery" && !activeIDs.contains(row.id) {
-        guard let index = projected.lastIndex(where: { $0.entryID == row.entryID }) else { continue }
-        if deliveryExits[row.id] == nil {
-          let width = transcriptItemWidth
-          let height = rowHeight(row, width: width)
-          deliveryExits[row.id] = height
-          rowHeights[row.id] = (height, 0, width)
-        }
-        if rowHeights[row.id] != nil { projected.insert(row, at: index + 1) }
+    if !deliveryExits.isEmpty {
+      let activeIDs = Set(projected.map(\.id))
+      for id in deliveryExits.keys where activeIDs.contains(id) {
+        deliveryExits[id] = nil
+        rowHeights[id] = nil
       }
     }
-    deliveryExits = deliveryExits.filter { id, _ in projected.contains { $0.id == id } }
+    if hasPositionedContent && window != nil && !UIAccessibility.isReduceMotionEnabled {
+      let hasOldDelivery = rows.values.contains { $0.kind == "delivery" }
+      if hasOldDelivery {
+        let activeIDs = Set(projected.map(\.id))
+        for row in rows.values where row.kind == "delivery" && !activeIDs.contains(row.id) {
+          guard let index = projected.lastIndex(where: { $0.entryID == row.entryID }) else { continue }
+          if deliveryExits[row.id] == nil {
+            let width = transcriptItemWidth
+            let height = rowHeight(row, width: width)
+            deliveryExits[row.id] = height
+            rowHeights[row.id] = (height, 0, width)
+          }
+          if rowHeights[row.id] != nil { projected.insert(row, at: index + 1) }
+        }
+      }
+    }
+    if !deliveryExits.isEmpty {
+      let projectedIDs = Set(projected.map(\.id))
+      deliveryExits = deliveryExits.filter { projectedIDs.contains($0.key) }
+    }
     let signedInUser = AuthSession.shared.snapshot.account?.user
     for index in projected.indices where !projected[index].author.isEmpty {
       if let agentAuthor = projected[index].agentAuthor {
@@ -448,21 +516,16 @@ extension LodyChatView {
         projected[index].authorImage = user.image ?? ""
       }
     }
-    workDurationBaselines = Dictionary(
-      projected.compactMap { row -> (String, (projectedAt: Double, durationMs: Int))? in
-        guard row.kind == "duration", row.running, let ms = row.workDurationMs else { return nil }
-        return (row.id, (projectedAt: now, durationMs: ms))
-      },
-      uniquingKeysWith: { _, last in last }
-    )
+    var nextBaselines: [String: (projectedAt: Double, durationMs: Int)] = [:]
+    for row in projected where row.kind == "duration" && row.running {
+      if let ms = row.workDurationMs {
+        nextBaselines[row.id] = (projectedAt: now, durationMs: ms)
+      }
+    }
+    workDurationBaselines = nextBaselines
     updateWorkDurationTimer(rows: projected)
-    let entryIDsToRetain = Set(projected.map(\.entryID))
-    expandedMessages.formIntersection(entryIDsToRetain)
-    expandedAttachments.formIntersection(entryIDsToRetain)
     if tabClosed { projected = [] }
-    let retainedIDs = Set(projected.map(\.id))
-    expandedPlans.formIntersection(retainedIDs)
-    awaitingPlansOpened.formIntersection(retainedIDs)
+    let preHistoryCount = projected.count
     projected = prepareHistory(projected)
     if !tabClosed, processEntryID.isEmpty, !automationNotes.isEmpty {
       for note in automationNotes {
@@ -474,6 +537,28 @@ extension LodyChatView {
           detail: note.detail,
           automationNote: note
         ))
+      }
+    }
+    let previousItemIDs = committedState.itemIDs
+    let previousSectionByItemID = committedState.sectionByItemID
+    let sameExactItemOrder = pendingSend == nil
+      && !previousItemIDs.isEmpty
+      && projected.count == previousItemIDs.count
+      && zip(projected, previousItemIDs).allSatisfy { $0.id == $1 }
+    let finalRetainedIDs: Set<String>? = sameExactItemOrder ? nil : Set(projected.map(\.id))
+    if !sameExactItemOrder {
+      if !expandedMessages.isEmpty || !expandedAttachments.isEmpty {
+        let entryIDsToRetain = Set(projected.map(\.entryID))
+        expandedMessages.formIntersection(entryIDsToRetain)
+        expandedAttachments.formIntersection(entryIDsToRetain)
+      }
+      if let ids = finalRetainedIDs, preHistoryCount == projected.count {
+        if !expandedPlans.isEmpty { expandedPlans.formIntersection(ids) }
+        if !awaitingPlansOpened.isEmpty { awaitingPlansOpened.formIntersection(ids) }
+      } else if !expandedPlans.isEmpty || !awaitingPlansOpened.isEmpty {
+        let ids = finalRetainedIDs ?? Set(projected.map(\.id))
+        expandedPlans.formIntersection(ids)
+        awaitingPlansOpened.formIntersection(ids)
       }
     }
     let insertingHistory = previousHistoryStart != nil && previousHistoryStart != historyStartID
@@ -505,9 +590,9 @@ extension LodyChatView {
     // Queue-promoted turns (native steer, interrupt-and-send, or FIFO drain)
     // land inline below the previous reply without jumping the viewport to a
     // blank reserved space.
-    let delivered = projected.last {
-      $0.kind == "user" && $0.entryID != handoffID && ChatSendHandoff.isWaiting(id: $0.entryID)
-    }
+    let delivered = ChatSendHandoff.hasAnyActive
+      ? projected.last { $0.kind == "user" && $0.entryID != handoffID && ChatSendHandoff.isWaiting(id: $0.entryID) }
+      : nil
     if delivered != nil {
       anchoredUserID = nil
     }
@@ -517,16 +602,20 @@ extension LodyChatView {
     let folding = completing && hasPositionedContent && !insertingHistory && catchingUpEntries.isEmpty
       && deferredRows[previousLive ?? ""] == nil && processEntryID.isEmpty && window != nil
       && projected.last(where: { $0.entryID != "__automation__" })?.entryID == previousLive
-    let toggled = toggleAnchor.flatMap { id in projected.contains { $0.id == id } ? id : nil }
+    let containsRowID: (String) -> Bool = { id in
+      if let finalRetainedIDs { return finalRetainedIDs.contains(id) }
+      return previousSectionByItemID[id] != nil
+    }
+    let toggled = toggleAnchor.flatMap { id in containsRowID(id) ? id : nil }
     toggleAnchor = nil
     let anchorID = toggled ?? (folding && following
       ? projected.last(where: { $0.entryID == previousLive && $0.kind == "text" })?.id
-      : collection.indexPathsForVisibleItems.sorted().compactMap { dataSource.itemIdentifier(for: $0) }.first(where: { id in projected.contains { $0.id == id } }))
+      : collection.indexPathsForVisibleItems.sorted().compactMap { dataSource.itemIdentifier(for: $0) }.first(where: containsRowID))
     let anchor = anchorID.flatMap { id -> (String, CGFloat)? in
       guard let index = dataSource.indexPath(for: id), let frame = collection.layoutAttributesForItem(at: index)?.frame else { return nil }
       return (id, frame.minY - previousOffset)
     }
-    guard Set(projected.map(\.id)).count == projected.count else {
+    if let finalRetainedIDs, finalRetainedIDs.count != projected.count {
       applying = false
       recordDuplicateRowError(in: projected)
       displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
@@ -552,72 +641,78 @@ extension LodyChatView {
       replyText = nil
     }
     self.liveEntryID = liveEntryID
-    let previous = rows
-    let previousSnapshot = dataSource.snapshot()
-    if !deferredRows.isEmpty, previousSnapshot.itemIdentifiers == projected.map(\.id),
-       projected.allSatisfy({ previous[$0.id] == $0 }) {
+    if !deferredRows.isEmpty, sameExactItemOrder,
+       projected.allSatisfy({ rows[$0.id] == $0 }) {
       applying = false
       updateBottomButton()
       return
     }
-    store.nonAnimatedRows = Set(projected.filter { catchingUpEntries.contains($0.entryID) }.map(\.id))
-    prepareRowHeights(projected, previous: previous, animate: !folding && delivered == nil)
+    if catchingUpEntries.isEmpty {
+      if !store.nonAnimatedRows.isEmpty { store.nonAnimatedRows.removeAll() }
+    } else {
+      store.nonAnimatedRows = Set(projected.filter { catchingUpEntries.contains($0.entryID) }.map(\.id))
+    }
+    let plan = committedState.commit(
+      projected: projected,
+      existingRows: rows,
+      pendingSendID: pendingSend?.id,
+      sameExactItemOrder: sameExactItemOrder
+    )
+    let previousChangedHeights = plan.sameExactItemOrder
+      ? rowCache.snapshotHeights(for: plan.changedItems.map(\.row.id))
+      : [:]
+    prepareRowHeights(plan.changedItems, retainedIDs: finalRetainedIDs, animate: !folding && delivered == nil)
     for (id, height) in deliveryExits where rowHeights[id] == nil {
       rowHeights[id] = (height, 0, transcriptItemWidth)
     }
-    retiringRows = previous
-    rows = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-    let settlingDelivery = hasPositionedContent && window != nil && !insertingHistory && catchingUpEntries.isEmpty
-      && previous.values.contains { row in row.kind == "delivery" && rows[row.id] == nil && entryIDsToRetain.contains(row.entryID) }
-    measurements = measurements.filter { retainedIDs.contains($0.key) }
-    store.retain(retainedIDs)
-    var snapshot = NSDiffableDataSourceSnapshot<String, String>()
-    let grouped = Dictionary(grouping: projected, by: \.entryID)
-    var seenEntryIDs = Set<String>()
-    var entryIDs = projected.map(\.entryID).filter { seenEntryIDs.insert($0).inserted }
-    if let pendingSend, !entryIDs.contains(pendingSend.id) { entryIDs.append(pendingSend.id) }
-    for id in entryIDs {
-      guard let entryRows = grouped[id], !entryRows.isEmpty else { continue }
-      if let duration = entryRows.firstIndex(where: { $0.kind == "duration" }) {
-        // The local timer already occupies the reply section. Server takeover
-        // replaces its contents without moving the timer across section insets.
-        if duration > 0 {
-          snapshot.appendSections([id])
-          snapshot.appendItems(entryRows[..<duration].map(\.id), toSection: id)
-        }
-        let replySection = entryRows[duration].id
-        snapshot.appendSections([replySection])
-        snapshot.appendItems(entryRows[duration...].map(\.id), toSection: replySection)
-      } else {
-        snapshot.appendSections([id])
-        snapshot.appendItems(entryRows.map(\.id), toSection: id)
+    let settlingDelivery: Bool
+    if !sameExactItemOrder && hasPositionedContent && window != nil && !insertingHistory && catchingUpEntries.isEmpty {
+      let retainedIDs = finalRetainedIDs ?? Set(projected.map(\.id))
+      let entryIDsToRetain = Set(projected.map(\.entryID))
+      settlingDelivery = rows.values.contains { row in
+        row.kind == "delivery" && !retainedIDs.contains(row.id) && entryIDsToRetain.contains(row.entryID)
       }
+    } else {
+      settlingDelivery = false
     }
-    let previousIDs = Set(previousSnapshot.itemIdentifiers)
-    var toReload: [String] = []
-    var toReconfigure: [String] = []
-    for row in projected {
-      guard previousIDs.contains(row.id), let old = previous[row.id], old != row else { continue }
-      let changedCellKind = Self.cellKind(for: old) != Self.cellKind(for: row)
-      let changedSection = previousSnapshot.sectionIdentifier(containingItem: row.id) != snapshot.sectionIdentifier(containingItem: row.id)
-      if changedCellKind || changedSection {
-        toReload.append(row.id)
-      } else {
-        toReconfigure.append(row.id)
+    if plan.sameExactItemOrder {
+      retiringRows = [:]
+      for item in plan.changedItems { rows[item.row.id] = item.row }
+    } else {
+      retiringRows = rows
+      rows = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    }
+    if !sameExactItemOrder || liveEntryID != previousLive {
+      var finishedAssistantIDs = Set<String>()
+      for entry in transcript.entries where entry.role == "assistant" && entry.finished && entry.holdOpen != true {
+        finishedAssistantIDs.insert(entry.id)
       }
+      var nextCopyable = Set<String>()
+      for row in projected where row.kind == "text" && !row.text.isEmpty && finishedAssistantIDs.contains(row.entryID) {
+        nextCopyable.insert(row.entryID)
+      }
+      copyableEntryIDs = nextCopyable
     }
-    if !toReload.isEmpty { snapshot.reloadItems(toReload) }
-    if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
+    if let finalRetainedIDs {
+      rowCache.retain(finalRetainedIDs)
+      store.retain(finalRetainedIDs)
+    }
+    let toReload = plan.toReload
+    let toReconfigure = plan.toReconfigure
     empty.isHidden = displayError != nil || (!tabClosed && !projected.isEmpty)
     let hasTrailingCardBelowStreaming = Self.hasTrailingCardAfterStreamingRow(projected)
     let wasAtBottom = !hasPositionedContent || previousBottomOffset - previousOffset <= 2
-    let updateLayout = { [self] in
-      // Queue/attachment removal changes the composer's intrinsic height and
-      // therefore the scroll inset used to calculate the flight destination.
-      self.layoutIfNeeded()
-      self.collection.collectionViewLayout.invalidateLayout()
-      self.collection.layoutIfNeeded()
-      self.updateBottomInset()
+    let commitViewportLayout = { [self] (layoutChanged: Bool, syncComposer: Bool) in
+      if syncComposer {
+        // Queue/attachment removal changes the composer's intrinsic height and
+        // therefore the scroll inset used to calculate the flight destination.
+        self.layoutIfNeeded()
+      }
+      if layoutChanged {
+        self.collection.collectionViewLayout.invalidateLayout()
+        self.collection.layoutIfNeeded()
+        self.updateBottomInset()
+      }
       if let target = unreadAnchorTarget {
         self.pinTrailingCardToBottom = false
         self.positionUnreadAnchor(entryID: target.entryID, rowID: target.rowID)
@@ -636,7 +731,7 @@ extension LodyChatView {
         self.pinTrailingCardToBottom = pinTrailingCard
         if pinTrailingCard {
           self.collection.setContentOffset(CGPoint(x: 0, y: self.bottomOffset), animated: false)
-        } else {
+        } else if layoutChanged {
           if !folding || !self.followsBottom { self.restoreAnchor(anchor) }
           if !self.followsBottom, let (id, offset) = anchor, let index = self.dataSource.indexPath(for: id), let frame = self.collection.layoutAttributesForItem(at: index)?.frame {
             self.historyAnchorError = max(self.historyAnchorError, abs(frame.minY - self.collection.contentOffset.y - offset))
@@ -645,10 +740,11 @@ extension LodyChatView {
         }
       }
       if !projected.isEmpty { self.hasPositionedContent = true }
-      if !self.rowHeights.isEmpty { self.startMotion() }
+      if layoutChanged && !self.rowHeights.isEmpty { self.startMotion() }
       self.updateBottomButton()
       self.deliverPendingContent()
     }
+    let updateLayout = { commitViewportLayout(true, true) }
     let finish = { [weak self] in
       // UIKit may invoke snapshot completion before its apply call returns.
       DispatchQueue.main.async { [weak self] in
@@ -658,6 +754,8 @@ extension LodyChatView {
         self.streamPerformanceProbe?.commit(milliseconds: (CACurrentMediaTime() - commitStart) * 1000)
         self.applying = false
         self.retiringRows.removeAll()
+        self.markdownSelectionsDirty = true
+        self.refreshMarkdownSelections()
         self.scrollToEditedMessage()
         self.catchingUpEntries.removeAll()
         self.store.nonAnimatedRows.removeAll()
@@ -678,6 +776,80 @@ extension LodyChatView {
         }
       }
     }
+    // Fast incremental path for live streaming commits where snapshot structure is unchanged and
+    // only text/thought/duration rows updated: update visible cells directly without building or
+    // diffing an NSDiffableDataSourceSnapshot, and skip invalidateLayout when height is unchanged.
+    let canFastUpdateMarkdown = hasPositionedContent
+      && !folding && !insertingHistory && catchingUpEntries.isEmpty
+      && plan.sameExactItemOrder
+      && toReload.isEmpty
+      && !toReconfigure.isEmpty
+      && toReconfigure.allSatisfy { id in
+        guard let kind = rows[id]?.kind else { return false }
+        return kind == "text" || kind == "thought" || kind == "duration"
+      }
+    if canFastUpdateMarkdown {
+      let itemWidth = transcriptItemWidth
+      var anyHeightChanged = !rowHeights.isEmpty
+      let changedByID = Dictionary(uniqueKeysWithValues: plan.changedItems.map { ($0.row.id, $0) })
+      for id in toReconfigure {
+        guard let row = rows[id] else { continue }
+        if row.kind == "duration" {
+          let oldHeight = previousChangedHeights[id]
+          let nextHeight = rowHeight(row, width: itemWidth)
+          if oldHeight == nil || abs(nextHeight - oldHeight!) > 0.5 {
+            anyHeightChanged = true
+          }
+          if let index = dataSource.indexPath(for: id),
+             let cell = collection.cellForItem(at: index) as? ChatCell {
+            if let old = changedByID[id]?.old, Self.isDurationClockOnlyChange(old: old, new: row) {
+              cell.updateDuration(row)
+            } else {
+              cell.configure(row, text: NSAttributedString(), hasChipDecorations: false)
+              if shareSelection != nil || hasUsedShareSelection {
+                applyShareSelection(to: cell, row: row)
+              }
+            }
+            if !anyHeightChanged {
+              cell.setNeedsLayout()
+              cell.layoutIfNeeded()
+            }
+          }
+          continue
+        }
+        let secondary = row.kind == "thought"
+        let textWidth = ChatCell.textWidth(row, width: itemWidth)
+        let markdown = store.view(id: id, text: row.text, secondary: secondary, streaming: row.streaming, width: textWidth)
+        let nextHeight = rowHeight(row, width: itemWidth)
+        let oldHeight = previousChangedHeights[id]
+        if oldHeight == nil || abs(nextHeight - oldHeight!) > 0.5 {
+          anyHeightChanged = true
+        }
+        if let index = dataSource.indexPath(for: id),
+           let cell = collection.cellForItem(at: index) as? ChatMarkdownCell {
+          cell.onLink = { [weak self] in self?.openMessageLink($0) }
+          cell.configure(row, markdown: markdown, previousKind: committedState.previousKind(for: id))
+          if shareSelection != nil || hasUsedShareSelection {
+            applyShareSelection(to: cell, row: row)
+          }
+          if !anyHeightChanged {
+            cell.setNeedsLayout()
+            cell.layoutIfNeeded()
+          }
+        }
+      }
+      commitViewportLayout(anyHeightChanged, false)
+      finish()
+      return
+    }
+    var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+    let sections = committedState.sections
+    snapshot.appendSections(sections.map(\.id))
+    for section in sections where !section.items.isEmpty {
+      snapshot.appendItems(section.items, toSection: section.id)
+    }
+    if !toReload.isEmpty { snapshot.reloadItems(toReload) }
+    if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
     if folding && !UIAccessibility.isReduceMotionEnabled {
       UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut]) {
         self.dataSource.apply(snapshot, animatingDifferences: true, completion: finish)
@@ -768,6 +940,12 @@ extension LodyChatView {
       workDurationTimer = nil
       return false
     }
+    if let pendingSend,
+       runningIDs.contains(pendingSend.id + ":duration"),
+       !pendingSend.isOptimisticallyWorking(now: now) {
+      applyRows()
+      return true
+    }
     var updatedAny = false
     for id in runningIDs {
       guard var row = rows[id] else { continue }
@@ -787,6 +965,7 @@ extension LodyChatView {
       rows[id] = row
       if textChanged {
         updatedAny = true
+        committedState.bumpVersion(for: id)
         if let indexPath = dataSource?.indexPath(for: id),
            let cell = collection.cellForItem(at: indexPath) as? ChatCell {
           cell.updateDuration(row)

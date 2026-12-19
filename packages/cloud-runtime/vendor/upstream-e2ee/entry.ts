@@ -35,4 +35,12 @@ export * as e2eeExecutionIntent from './packages/shared/src/e2ee-execution-inten
 export * as e2eeRemotePairing from './packages/shared/src/e2ee-remote-pairing.ts';
 export * as e2eeDeviceNotes from './packages/shared/src/e2ee-device-notes.ts';
 export * as e2eeDeviceSignature from './packages/shared/src/e2ee-device-signature.ts';
+import { clientCustodyAad } from './packages/e2ee-core/src/adapters/browser-custody/custody.ts';
+import { installedEpochKeyHeader } from './packages/e2ee-core/src/internal/keys/installed-keys.ts';
+import { rotationCandidateBindingPrefix } from './packages/e2ee-core/src/internal/keys/publisher.ts';
 export { getFunctionName, ConvexError } from './convex-shim.ts';
+export const e2eeInternal = {
+  clientCustodyAad,
+  installedEpochKeyHeader,
+  rotationCandidateBindingPrefix,
+};

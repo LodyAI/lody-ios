@@ -29,8 +29,23 @@ enum RuntimeStorageCleanup {
     custody.clearMemoryCache()
     // repo contains the replicated content. Its sibling e2ee.sqlite3 and its
     // WAL contain device material and must survive all account transitions.
+    let fm = FileManager.default
     let repo = root.appendingPathComponent("repo", isDirectory: true)
-    if FileManager.default.fileExists(atPath: repo.path) { try FileManager.default.removeItem(at: repo) }
+    if fm.fileExists(atPath: repo.path) { try fm.removeItem(at: repo) }
+    let accountsRoot = root.appendingPathComponent("accounts", isDirectory: true)
+    if fm.fileExists(atPath: accountsRoot.path) {
+      let entries = try fm.contentsOfDirectory(
+        at: accountsRoot,
+        includingPropertiesForKeys: [.isDirectoryKey],
+        options: [.skipsHiddenFiles]
+      )
+      for accountDir in entries {
+        let scopedRepo = accountDir.appendingPathComponent("repo", isDirectory: true)
+        if fm.fileExists(atPath: scopedRepo.path) {
+          try fm.removeItem(at: scopedRepo)
+        }
+      }
+    }
   }
 
   @MainActor
@@ -50,13 +65,24 @@ enum RuntimeStorageCleanup {
       RepoSqliteStore.queue.async {
         do { try RepoSqliteStore.shared.removeWorkspace(accountId: accountId, workspaceId: workspaceId) }
         catch { DiagnosticsStore.shared.record("runtime", "workspace_repo_remove_failed") }
-        do { try removeRustWorkspace(workspaceId, root: root) }
+        do {
+          try removeRustWorkspace(
+            workspaceId,
+            root: StorageProtection.rustRepoDirectory(accountId: accountId, root: root)
+          )
+          try removeRustWorkspace(workspaceId, root: root)
+        }
         catch { DiagnosticsStore.shared.record("runtime", "rust_workspace_remove_failed") }
         do {
           try custody.deleteKek(
             accountId: accountId, namespace: KeychainKekCustody.cacheNamespace, keyId: workspaceId
           )
         } catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_key_remove_failed") }
+        do {
+          try custody.deleteKek(
+            accountId: accountId, namespace: workspaceId, keyId: "e2ee-dek-v1"
+          )
+        } catch { DiagnosticsStore.shared.record("runtime", "workspace_kek_remove_failed") }
         continuation.resume()
       }
     }

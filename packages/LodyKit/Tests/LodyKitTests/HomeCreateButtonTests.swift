@@ -29,7 +29,10 @@ final class HomeCreateButtonTests: XCTestCase {
 
   private func latestToastMessage() -> String? {
     guard let window = LodyToastOverlay.shared.hostedWindow else { return nil }
-    return Self.descendants(window).compactMap { $0 as? LodyToastPillView }.last?.message
+    return Self.descendants(window)
+      .compactMap { $0 as? LodyToastPillView }
+      .last { $0.isUserInteractionEnabled && $0.alpha > 0.01 }?
+      .message
   }
 
   func testCompactCreateButtonStaysEnabledAcrossAllWorkspaceAndConnectionStates() throws {
@@ -426,19 +429,24 @@ final class HomeCreateButtonTests: XCTestCase {
 
     let collection = try XCTUnwrap(inbox.list.scrollView as? UICollectionView)
     // Completing the search continuation only makes the main-actor render runnable.
-    // Wait for the collection to apply it before inspecting its rows.
-    func waitForRows(_ count: Int) async throws -> Bool {
-      let clock = ContinuousClock()
-      let deadline = clock.now + .seconds(5)
-      repeat {
-        window.layoutIfNeeded()
-        if collection.numberOfSections > 0, collection.numberOfItems(inSection: 0) == count { return true }
-        try await Task.sleep(for: .milliseconds(10))
-      } while clock.now < deadline
-      return false
+    // Wait via `onRender` continuation for the collection to apply it before inspecting its rows.
+    func waitForRows(_ count: Int) async {
+      window.layoutIfNeeded()
+      if collection.numberOfSections > 0, collection.numberOfItems(inSection: 0) == count { return }
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        var resumed = false
+        inbox.onRender = {
+          window.layoutIfNeeded()
+          if !resumed, collection.numberOfSections > 0, collection.numberOfItems(inSection: 0) == count {
+            resumed = true
+            inbox.onRender = nil
+            done.resume()
+          }
+        }
+      }
     }
     await box.complete(call: 1, hits: InboxSearchHits(sessions: [(archivedOne.id, nil)]))
-    guard try await waitForRows(1) else { return XCTFail("Initial archived hit did not render") }
+    await waitForRows(1)
     XCTAssertEqual(collection.numberOfSections, 1)
     XCTAssertEqual(collection.numberOfItems(inSection: 0), 1)
     XCTAssertEqual(placeholderLabel?.isHidden, true)
@@ -480,7 +488,7 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(placeholderLabel?.isHidden, true, "Refreshing an existing query must not flash loading placeholder")
 
     await box.complete(call: 2, hits: InboxSearchHits(sessions: [(archivedOne.id, nil), (archivedTwo.id, nil)]))
-    guard try await waitForRows(2) else { return XCTFail("Refreshed archived hits did not render") }
+    await waitForRows(2)
     XCTAssertEqual(collection.numberOfItems(inSection: 0), 2, "Refreshed search should append the new archived hit")
     XCTAssertEqual(placeholderLabel?.isHidden, true)
   }
@@ -585,6 +593,534 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertNil(Self.findSessionController(in: home), "Deleting the root conversation must clear its unsent draft Tab")
   }
 
+  func testStatusViewHoldCoversSettleSnoozeMoveToFocusAndSetPinned() throws {
+    let opener = StatusViewRow(
+      id: "opener",
+      tier: .focus,
+      children: [
+        StatusViewRow(id: "child-1", tier: .focus, canManage: true, canPrefer: true),
+        StatusViewRow(id: "child-2", tier: .focus, canManage: true, canPrefer: true),
+      ],
+      activityAt: 2_000,
+      idle: true,
+      canManage: true,
+      canPrefer: true
+    )
+    let woken = StatusViewRow(id: "woken", tier: .focus, activityAt: 5_000, woken: true, canManage: true)
+    let existingLaterEarly = StatusViewRow(id: "later-early", tier: .later, snoozedUntil: 1_500, canManage: true)
+    let existingLaterLate = StatusViewRow(id: "later-late", tier: .later, snoozedUntil: 3_500, canManage: true)
+    let existingSettled = StatusViewRow(id: "settled-old", tier: .settled, activityAt: 1_000, canManage: true)
+    let base = StatusViewLayout(
+      focus: [woken, opener],
+      later: [existingLaterEarly, existingLaterLate],
+      settled: [existingSettled]
+    )
+
+    // 1. Settle root only: root moves to front of Settled, un-targeted children promote to Focus.
+    let settleHold = try XCTUnwrap(StatusViewHold(.settle(sessionId: "opener", includeOpened: false), base: base))
+    let heldSettle = settleHold.apply(to: base)
+    XCTAssertEqual(heldSettle.settled.map(\.id), ["opener", "settled-old"])
+    XCTAssertEqual(heldSettle.settled.first?.tier, .settled)
+    XCTAssertEqual(heldSettle.settled.first?.idle, false)
+    XCTAssertEqual(heldSettle.settled.first?.children.map(\.id), [])
+    XCTAssertEqual(heldSettle.focus.map(\.id), ["woken", "child-1", "child-2"])
+
+    // Hold releases only once published layout puts opener in settled (or moves it when acknowledged).
+    XCTAssertFalse(settleHold.released(by: base))
+    XCTAssertFalse(settleHold.released(by: base, acknowledged: true))
+    var unrelated = base
+    unrelated.settled.insert(StatusViewRow(id: "extra", tier: .settled), at: 0)
+    XCTAssertFalse(settleHold.released(by: unrelated, acknowledged: true))
+    XCTAssertTrue(settleHold.released(by: heldSettle, acknowledged: true))
+
+    // 2. Settle including opened children keeps descendants nested under settled root and clears pinned flag & override.
+    let settleWithChildren = try XCTUnwrap(StatusViewHold(.settle(sessionId: "opener", includeOpened: true), base: base))
+    let heldWithChildren = settleWithChildren.apply(to: base)
+    XCTAssertEqual(heldWithChildren.settled.first?.id, "opener")
+    XCTAssertEqual(heldWithChildren.settled.first?.children.map(\.id), ["child-1", "child-2"])
+    XCTAssertEqual(heldWithChildren.focus.map(\.id), ["woken"])
+    XCTAssertEqual(settleWithChildren.pinnedOverride(for: "opener"), false)
+    XCTAssertEqual(settleWithChildren.pinnedOverride(for: "child-1"), false)
+    XCTAssertEqual(settleWithChildren.pinnedOverride(for: "child-2"), false)
+    XCTAssertNil(settleWithChildren.pinnedOverride(for: "woken"))
+
+    var catalog = SessionCatalog(sessions: [
+      SessionItem(id: "opener", pinned: true),
+      SessionItem(id: "child-1", pinned: true),
+    ])
+    settleWithChildren.apply(to: &catalog)
+    XCTAssertEqual(catalog.session("opener")?.pinned, false)
+    XCTAssertEqual(catalog.session("child-1")?.pinned, false)
+
+    // 3. Snooze places row in ascending `snoozedUntil` order and checks timestamp before releasing re-snoozes.
+    let snoozeHold = try XCTUnwrap(StatusViewHold(.snooze(sessionId: "opener", until: 2_500, includeOpened: false), base: base))
+    let heldSnooze = snoozeHold.apply(to: base)
+    XCTAssertEqual(heldSnooze.later.map(\.id), ["later-early", "opener", "later-late"])
+    XCTAssertEqual(heldSnooze.later[1].snoozedUntil, 2_500)
+    XCTAssertEqual(heldSnooze.focus.map(\.id), ["woken", "child-1", "child-2"])
+    XCTAssertTrue(snoozeHold.released(by: heldSnooze))
+    XCTAssertNil(snoozeHold.pinnedOverride(for: "opener"))
+
+    // Re-snoozing from `heldSnooze` (2_500) to 4_000 is not yet landed in `heldSnooze`.
+    let resnooze = try XCTUnwrap(StatusViewHold(.snooze(sessionId: "opener", until: 4_000, includeOpened: false), base: heldSnooze))
+    XCTAssertFalse(resnooze.landed(in: heldSnooze))
+
+    // 4. MoveToFocus clears `.woken` and moves row to the front of Focus.
+    let focusHold = try XCTUnwrap(StatusViewHold(.moveToFocus(sessionId: "settled-old", includeOpened: false), base: base))
+    let heldFocus = focusHold.apply(to: base)
+    XCTAssertEqual(heldFocus.focus.first?.id, "settled-old")
+    XCTAssertEqual(heldFocus.settled.map(\.id), [])
+    XCTAssertTrue(focusHold.released(by: heldFocus))
+
+    let unwakeHold = try XCTUnwrap(StatusViewHold(.moveToFocus(sessionId: "woken", includeOpened: false), base: base))
+    XCTAssertFalse(unwakeHold.landed(in: base))
+    let heldUnwake = unwakeHold.apply(to: base)
+    XCTAssertEqual(heldUnwake.focus.first?.woken, false)
+    XCTAssertTrue(unwakeHold.released(by: heldUnwake))
+
+    // 5. SetPinned toggles pinned placement in layout and `pinned` in SessionCatalog.
+    let pinHold = try XCTUnwrap(StatusViewHold(.setPinned(sessionId: "opener", pinned: true), base: base))
+    let pinnedLayout = pinHold.apply(to: base)
+    XCTAssertEqual(pinnedLayout.pinned.first?.sectionId, nil)
+    XCTAssertEqual(pinnedLayout.pinned.first?.rows.map(\.id), ["opener"])
+    XCTAssertEqual(pinnedLayout.focus.map(\.id), ["woken"])
+    XCTAssertTrue(pinHold.released(by: pinnedLayout))
+    XCTAssertEqual(pinHold.pinnedOverride(for: "opener"), true)
+
+    var pinCatalog = SessionCatalog(sessions: [SessionItem(id: "opener", pinned: false)])
+    pinHold.apply(to: &pinCatalog)
+    XCTAssertEqual(pinCatalog.session("opener")?.pinned, true)
+
+    let unpinHold = try XCTUnwrap(StatusViewHold(.setPinned(sessionId: "opener", pinned: false), base: pinnedLayout))
+    let unpinnedLayout = unpinHold.apply(to: pinnedLayout)
+    XCTAssertEqual(unpinnedLayout.pinned.first?.rows.map(\.id), [])
+    XCTAssertEqual(unpinnedLayout.focus.first?.id, "opener")
+    XCTAssertTrue(unpinHold.released(by: unpinnedLayout))
+    XCTAssertEqual(unpinHold.pinnedOverride(for: "opener"), false)
+
+    // 6. Unpinning an independently pinned child nested under a pinned parent stays held until catalog confirms.
+    let nestedPinnedLayout = StatusViewLayout(
+      pinned: [
+        StatusViewPinnedSection(rows: [
+          StatusViewRow(
+            id: "opener",
+            tier: .focus,
+            children: [StatusViewRow(id: "child-1", tier: .focus, canManage: true, canPrefer: true)],
+            canManage: true,
+            canPrefer: true
+          ),
+        ]),
+      ]
+    )
+    let unpinNestedHold = try XCTUnwrap(StatusViewHold(.setPinned(sessionId: "child-1", pinned: false), base: nestedPinnedLayout))
+    let stillPinnedCatalog = SessionCatalog(sessions: [
+      SessionItem(id: "opener", pinned: true),
+      SessionItem(id: "child-1", pinned: true, openedBySessionId: "opener"),
+    ])
+    XCTAssertFalse(unpinNestedHold.released(by: nestedPinnedLayout, catalog: stillPinnedCatalog, acknowledged: true))
+    let confirmedUnpinnedCatalog = SessionCatalog(sessions: [
+      SessionItem(id: "opener", pinned: true),
+      SessionItem(id: "child-1", pinned: false, openedBySessionId: "opener"),
+    ])
+    XCTAssertTrue(unpinNestedHold.released(by: nestedPinnedLayout, catalog: confirmedUnpinnedCatalog))
+  }
+
+  func testArchiveHoldOptimisticallyUpdatesCatalogAndLayout() {
+    let root = SessionItem(id: "root", title: "Root")
+    let tab = SessionItem(id: "tab", title: "Tab", parentSessionId: "root")
+    let opened = SessionItem(id: "opened", title: "Opened", openedBySessionId: "root")
+    let other = SessionItem(id: "other", title: "Other")
+    let catalog = SessionCatalog(sessions: [root, tab, opened, other])
+    let layout = StatusViewLayout(
+      focus: [
+        StatusViewRow(
+          id: "root",
+          tier: .focus,
+          children: [
+            StatusViewRow(id: "opened", tier: .focus),
+            StatusViewRow(id: "nonTargeted", tier: .focus),
+          ]
+        ),
+        StatusViewRow(id: "other", tier: .focus),
+      ]
+    )
+
+    let hold = ArchiveHold(sessionId: "root", archived: true, catalog: catalog)
+    XCTAssertEqual(hold.ids, ["root", "tab", "opened"])
+    XCTAssertFalse(hold.released(by: catalog))
+
+    var optimisticCatalog = catalog
+    hold.apply(to: &optimisticCatalog)
+    XCTAssertEqual(optimisticCatalog.session("root")?.archived, true)
+    XCTAssertEqual(optimisticCatalog.session("tab")?.archived, true)
+    XCTAssertEqual(optimisticCatalog.session("opened")?.archived, true)
+    XCTAssertEqual(optimisticCatalog.session("other")?.archived, false)
+
+    let optimisticLayout = hold.apply(to: layout)
+    XCTAssertEqual(optimisticLayout.focus.map(\.id), ["nonTargeted", "other"])
+    XCTAssertTrue(hold.released(by: optimisticCatalog))
+
+    let unarchiveHold = ArchiveHold(sessionId: "root", archived: false, catalog: optimisticCatalog)
+    var unarchivedCatalog = optimisticCatalog
+    unarchiveHold.apply(to: &unarchivedCatalog)
+    XCTAssertEqual(unarchivedCatalog.session("root")?.archived, false)
+    XCTAssertEqual(unarchivedCatalog.session("tab")?.archived, false)
+    XCTAssertEqual(unarchivedCatalog.session("opened")?.archived, false)
+  }
+
+  func testInboxControllerAppliesAndRollsBackOptimisticSettleAndArchive() async throws {
+    let suffix = UUID().uuidString
+    let workspaceId = "ws-opt-\(suffix)"
+    let otherWorkspaceId = "ws-other-\(suffix)"
+    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
+    try WorkspaceModePins.shared.observe(otherWorkspaceId, mode: .plaintext)
+
+    let changed = Notification.Name("TestInboxOptimistic-\(suffix)")
+    let previousGrouping = HomeGrouping.stored
+    let previousScope = HomeScope.stored
+    let previousArchive = HomeArchive.shown
+    HomeGrouping.store(.status)
+    HomeScope.store(.mine)
+    HomeArchive.set(false)
+    defer {
+      HomeGrouping.store(previousGrouping)
+      HomeScope.store(previousScope)
+      HomeArchive.set(previousArchive)
+    }
+
+    let s1 = SessionItem(id: "s1", title: "Alpha", status: "idle", userId: "user-1", projectId: "proj-1", lastMessageAt: 1_700_000_200_000)
+    let s2 = SessionItem(id: "s2", title: "Beta", status: "idle", userId: "user-1", projectId: "proj-1", lastMessageAt: 1_700_000_100_000)
+    let baseLayout = StatusViewLayout(
+      focus: [
+        StatusViewRow(id: "s1", tier: .focus, activityAt: 1_700_000_200_000, canManage: true, canPrefer: true),
+        StatusViewRow(id: "s2", tier: .focus, activityAt: 1_700_000_100_000, canManage: true, canPrefer: true),
+      ],
+      later: [],
+      settled: []
+    )
+    var state = SessionListState(
+      userId: "user-1",
+      accountEmail: "tester@example.test",
+      workspaceId: workspaceId,
+      workspaces: [
+        AuthWorkspace(id: workspaceId, name: "Plain", slug: nil, image: nil, contentMode: .plaintext),
+        AuthWorkspace(id: otherWorkspaceId, name: "Other", slug: nil, image: nil, contentMode: .plaintext),
+      ],
+      catalog: SessionCatalog(
+        projects: [SessionProject(id: "proj-1", name: "Lody", rootPath: "/tmp/lody")],
+        sessions: [s1, s2],
+        machineIds: ["m1"],
+        statusView: StatusViewLayouts(mine: baseLayout, team: baseLayout, nowMs: 1_700_000_300_000)
+      )
+    )
+
+    let gate = CommandGateBox()
+    let source = SessionSource(
+      changes: [changed],
+      read: { state },
+      write: { _, _, _ in _ = try await gate.wait() },
+      statusCommand: { _, _, _ in try await gate.wait() }
+    )
+
+    let inbox = InboxController(source: source, searchDebounce: .zero) { _, _, _ in InboxSearchHits() }
+    let window = makeWindow(size: CGSize(width: 393, height: 852))
+    LodyShell.shared.start(in: window, content: inbox)
+    window.layoutIfNeeded()
+
+    let collection = try XCTUnwrap(inbox.list.scrollView as? UICollectionView)
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 2)
+
+    func waitForItems(_ count: Int) async {
+      window.layoutIfNeeded()
+      if collection.numberOfSections > 0, collection.numberOfItems(inSection: 0) == count { return }
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        var resumed = false
+        inbox.onRender = {
+          window.layoutIfNeeded()
+          if !resumed, collection.numberOfSections > 0, collection.numberOfItems(inSection: 0) == count {
+            resumed = true
+            inbox.onRender = nil
+            done.resume()
+          }
+        }
+      }
+    }
+
+    // 1. Trigger Settle via rowAction: row leaves Focus synchronously before statusCommand finishes.
+    inbox.list.chats.forwarded?("rowAction", ["id": "s1", "actionId": InboxSections.statusActions.settle])
+    window.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 1, "Optimistic settle must remove s1 from Focus synchronously")
+
+    await gate.failNext()
+    await waitForItems(2)
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 2, "Failed statusCommand must roll back optimistic settle")
+
+    // 2. Trigger Archive via rowAction: row leaves Focus synchronously before write finishes, and rolls back on throw.
+    inbox.list.chats.forwarded?("rowAction", ["id": "s1", "actionId": "archive"])
+    window.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 1, "Optimistic archive must remove s1 from Focus synchronously")
+
+    await gate.failNext()
+    await waitForItems(2)
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 2, "Failed archive write must roll back optimistic removal")
+
+    // 3. P1 Bug #1 regression: run() returns write count immediately upon RPC completion without waiting for the 5s safety timer.
+    LodyToastOverlay.shared.dismiss()
+    let started = ContinuousClock.now
+    let settleTask = inbox.holds.run(.settle(sessionId: "s1", includeOpened: false))
+    window.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 1)
+    await gate.waitForWaiter()
+    await gate.succeedNext(1)
+    let writes = await settleTask.value
+    XCTAssertEqual(writes, 1)
+    XCTAssertLessThan(ContinuousClock.now - started, .seconds(2), "Status command task must resolve immediately, not wait 5s")
+
+    // 4. Bug #7 regression: switching workspaces cancels holds and suppresses late archive toasts from the old workspace.
+    let archiveTask = inbox.holds.archive("s2", archived: true)
+    await gate.waitForWaiter()
+    state.workspaceId = otherWorkspaceId
+    NotificationCenter.default.post(name: changed, object: nil)
+    window.layoutIfNeeded()
+    LodyToastOverlay.shared.dismiss()
+    await gate.failNext()
+    await archiveTask.value
+    XCTAssertNil(latestToastMessage(), "Late archive failure in old workspace must not show a stale toast in the active workspace")
+
+    // 5. Astra P2 #4 regression: rapid unarchive after optimistic archive (before catalog confirms) sends archive(false).
+    state.workspaceId = workspaceId
+    NotificationCenter.default.post(name: changed, object: nil)
+    window.layoutIfNeeded()
+    let quickArchiveTask = inbox.holds.archive("s1", archived: true)
+    await gate.waitForWaiter()
+    XCTAssertEqual(inbox.holds.archived(of: "s1", in: state.key), true)
+    var writtenArchivedValues: [Bool] = []
+    let unarchiveDone = expectation(description: "SessionActions dispatches archive(false) using archivedState")
+    let standaloneSource = SessionSource(
+      changes: [changed],
+      read: { state },
+      write: { _, _, action in
+        if case let .archive(value) = action {
+          writtenArchivedValues.append(value)
+          unarchiveDone.fulfill()
+        }
+      },
+      statusCommand: { _, _, _ in 1 }
+    )
+    let standaloneActions = SessionActions(source: standaloneSource)
+    standaloneActions.archivedState = { id in inbox.holds.archived(of: id, in: state.key) }
+    standaloneActions.perform("archive", row: "s1", from: inbox)
+    await fulfillment(of: [unarchiveDone], timeout: 2.0)
+    XCTAssertEqual(writtenArchivedValues, [false], "Unarchiving while an optimistic archive hold is active must send archive(false), not invert stale raw false into true")
+    await gate.succeedNext(1)
+    await quickArchiveTask.value
+  }
+
+  func testHomeHoldStorePrunesBeforeApplyAndDetachesSafetyTimeout() async throws {
+    let suffix = UUID().uuidString
+    let workspaceId = "ws-store-\(suffix)"
+    let changed = Notification.Name("TestHoldStore-\(suffix)")
+    let s1 = SessionItem(id: "s1", title: "Alpha", pinned: false)
+    let child = SessionItem(id: "child", title: "Child", pinned: true, openedBySessionId: "s1")
+    let base = StatusViewLayout(
+      focus: [StatusViewRow(id: "s1", tier: .focus, children: [StatusViewRow(id: "child", tier: .focus)], canManage: true, canPrefer: true)],
+      settled: []
+    )
+    let state = SessionListState(
+      userId: "user-1",
+      workspaceId: workspaceId,
+      catalog: SessionCatalog(
+        sessions: [s1, child],
+        statusView: StatusViewLayouts(mine: base, team: base, nowMs: 1_000)
+      )
+    )
+    let gate = CommandGateBox()
+    let source = SessionSource(
+      changes: [changed],
+      read: { state },
+      write: { _, _, _ in },
+      statusCommand: { _, _, _ in try await gate.wait() }
+    )
+    let timeoutExpired = expectation(description: "Detached safety timeout fires when read-back never arrives")
+    var renderCount = 0
+    let store = HomeHoldStore(
+      source: source,
+      timeout: .milliseconds(30),
+      performStatus: { command in try? await source.statusCommand(workspaceId, command, .mine) },
+      onChange: {
+        renderCount += 1
+        if renderCount == 3 { timeoutExpired.fulfill() }
+      }
+    )
+
+    // Write succeeds immediately even while safety timeout is armed, then detached timer expires when catalog never reads back.
+    let task = store.run(.setPinned(sessionId: "s1", pinned: true))
+    await gate.waitForWaiter()
+    await gate.succeedNext(1)
+    let writes = await task.value
+    XCTAssertEqual(writes, 1)
+    await fulfillment(of: [timeoutExpired], timeout: 2.0)
+
+    // Prune-before-apply: projecting after timeout must prune the failed hold before touching catalog.
+    var postTimeoutCatalog = state.catalog
+    let projectedAfterTimeout = store.project(
+      catalog: &postTimeoutCatalog, publishedLayout: base, workspaceKey: state.key, scope: .mine
+    )
+    XCTAssertEqual(postTimeoutCatalog.session("s1")?.pinned, false)
+    XCTAssertEqual(projectedAfterTimeout?.focus.map(\.id), ["s1"])
+    XCTAssertNil(store.pinned(of: "s1", in: state.key, scope: .mine))
+
+    // Settle with includeOpened: true caches pinnedOverride(for:) for opened child too (Bug #3).
+    let settleTask = store.run(.settle(sessionId: "s1", includeOpened: true))
+    var settledCatalog = state.catalog
+    let settledLayout = store.project(
+      catalog: &settledCatalog, publishedLayout: base, workspaceKey: state.key, scope: .mine
+    )
+    XCTAssertEqual(settledLayout?.settled.first?.id, "s1")
+    XCTAssertEqual(store.pinned(of: "child", in: state.key, scope: .mine), false)
+    await gate.waitForWaiter()
+    await gate.succeedNext(1)
+    _ = await settleTask.value
+
+    // Astra P2 #3: Undo (`moveToFocus`) on a waiting-permission child already rendered in Focus still sends its write.
+    let undoTask = store.run(.moveToFocus(sessionId: "s1", includeOpened: false))
+    await gate.waitForWaiter()
+    await gate.succeedNext(1)
+    let undoWrites = await undoTask.value
+    XCTAssertEqual(undoWrites, 1)
+
+    // Astra P2 #2: Unpinning an independently pinned nested child runs even when layout looks non-pinned-root.
+    var bothPinnedCatalog = state.catalog
+    bothPinnedCatalog.sessions[0].pinned = true
+    bothPinnedCatalog.sessions[1].pinned = true
+    let nestedPinnedLayout = StatusViewLayout(
+      pinned: [
+        StatusViewPinnedSection(rows: [
+          StatusViewRow(
+            id: "s1",
+            tier: .focus,
+            children: [StatusViewRow(id: "child", tier: .focus, canManage: true, canPrefer: true)],
+            canManage: true,
+            canPrefer: true
+          ),
+        ]),
+      ]
+    )
+    var storePinnedState = bothPinnedCatalog
+    let nestedState = SessionListState(userId: "user-1", workspaceId: workspaceId, catalog: storePinnedState)
+    let nestedSource = SessionSource(
+      changes: [changed],
+      read: { nestedState },
+      write: { _, _, _ in },
+      statusCommand: { _, _, _ in try await gate.wait() }
+    )
+    let nestedStore = HomeHoldStore(
+      source: nestedSource,
+      performStatus: { command in try? await nestedSource.statusCommand(workspaceId, command, .mine) },
+      onChange: {}
+    )
+    let unpinNestedTask = nestedStore.run(.setPinned(sessionId: "child", pinned: false))
+    _ = nestedStore.project(catalog: &storePinnedState, publishedLayout: nestedPinnedLayout, workspaceKey: nestedState.key, scope: .mine)
+    XCTAssertEqual(nestedStore.pinned(of: "child", in: nestedState.key, scope: .mine), false)
+    await gate.waitForWaiter()
+    await gate.succeedNext(1)
+    let unpinWrites = await unpinNestedTask.value
+    XCTAssertEqual(unpinWrites, 1)
+  }
+
+  func testChatListViewPreservesCellInstancesAcrossHeaderUpdatesAndCrossSectionMoves() throws {
+    let window = makeWindow(size: CGSize(width: 393, height: 852))
+    let list = ChatListView(frame: window.bounds)
+    window.addSubview(list)
+    list.pinsGroupLabels = false
+
+    func makeRow(_ id: String, title: String, actions: [LodyListAction] = []) -> LodyListRow {
+      var row = LodyListRow()
+      row.id = id
+      row.title = title
+      row.actions = actions
+      row.action = true
+      row.navigates = true
+      return row
+    }
+
+    var settleAction = LodyListAction()
+    settleAction.id = InboxSections.statusActions.settle
+    settleAction.title = "Settle"
+    var focusAction = LodyListAction()
+    focusAction.id = InboxSections.statusActions.focus
+    focusAction.title = "Focus"
+
+    var focusSection = LodyListSection(id: "focus", header: "Focus", headerValue: "2", rows: [
+      makeRow("s1", title: "One", actions: [settleAction]),
+      makeRow("s2", title: "Two", actions: [settleAction]),
+    ])
+    focusSection.keepsEmpty = true
+    let pinnedSection = LodyListSection(id: "pinned", header: "Pinned", headerValue: "1", rows: [
+      makeRow("p1", title: "Pinned One"),
+    ])
+
+    UIView.performWithoutAnimation {
+      list.setSections([pinnedSection, focusSection])
+      window.layoutIfNeeded()
+    }
+
+    let cellS1Before = try XCTUnwrap(list.collection.cellForItem(at: IndexPath(item: 0, section: 1)))
+    let cellS2Before = try XCTUnwrap(list.collection.cellForItem(at: IndexPath(item: 1, section: 1)))
+    let headerFocusBefore = list.collection.supplementaryView(
+      forElementKind: UICollectionView.elementKindSectionHeader,
+      at: IndexPath(item: 0, section: 1)
+    )
+
+    // Choice 2A: same-section swipe action change on s1 reloads (`prepareForReuse` clears cell state),
+    // while header-only update preserves s2 and the header view in place.
+    cellS1Before.isHighlighted = true
+    cellS2Before.isHighlighted = true
+    focusSection.headerValue = "99"
+    focusSection.rows[0].actions = [focusAction]
+    UIView.performWithoutAnimation {
+      list.setSections([pinnedSection, focusSection])
+      window.layoutIfNeeded()
+    }
+
+    let cellS1AfterActionChange = try XCTUnwrap(list.collection.cellForItem(at: IndexPath(item: 0, section: 1)))
+    let cellS2AfterHeader = try XCTUnwrap(list.collection.cellForItem(at: IndexPath(item: 1, section: 1)))
+    XCTAssertFalse(cellS1AfterActionChange.isHighlighted, "Same-section swipe action change must run reloadItems/prepareForReuse to discard previous swipe state")
+    XCTAssertTrue(cellS2Before === cellS2AfterHeader, "Header update must preserve existing cell instance for s2")
+    XCTAssertTrue(cellS2AfterHeader.isHighlighted, "Header update must not run prepareForReuse on s2")
+    let headerFocusUnwrapped = try XCTUnwrap(headerFocusBefore)
+    let headerFocusAfter = try XCTUnwrap(list.collection.supplementaryView(
+      forElementKind: UICollectionView.elementKindSectionHeader,
+      at: IndexPath(item: 0, section: 1)
+    ))
+    XCTAssertTrue(headerFocusUnwrapped === headerFocusAfter, "Header count update must reconfigure header in-place without section reload")
+
+    // Moving session `s1` across sections from Focus to Pinned (even with swipe action changes)
+    // uses `reconfigureItems` so the cell instance moves cleanly without prepareForReuse,
+    // while same-section action change on s2 reloads cleanly in the same snapshot.
+    cellS1AfterActionChange.isHighlighted = true
+    cellS2AfterHeader.isHighlighted = true
+    var pinnedAfterMove = pinnedSection
+    pinnedAfterMove.headerValue = "2"
+    pinnedAfterMove.rows.append(makeRow("s1", title: "One", actions: [settleAction]))
+    var focusAfterMove = focusSection
+    focusAfterMove.headerValue = "1"
+    focusAfterMove.rows = [makeRow("s2", title: "Two", actions: [focusAction])]
+
+    UIView.performWithoutAnimation {
+      list.setSections([pinnedAfterMove, focusAfterMove])
+      window.layoutIfNeeded()
+    }
+
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 0), 2)
+    XCTAssertEqual(list.collection.numberOfItems(inSection: 1), 1)
+    let movedCell = try XCTUnwrap(list.collection.cellForItem(at: IndexPath(item: 1, section: 0)))
+    let replacedSameSectionCell = try XCTUnwrap(list.collection.cellForItem(at: IndexPath(item: 0, section: 1)))
+    XCTAssertTrue(cellS1AfterActionChange === movedCell, "Cross-section move must preserve existing cell instance via reconfigureItems")
+    XCTAssertTrue(movedCell.isHighlighted, "Cross-section move must use reconfigureItems without prepareForReuse")
+    XCTAssertFalse(replacedSameSectionCell.isHighlighted, "Same-section swipe action change must run reloadItems/prepareForReuse")
+  }
+
   private static func findSessionController(in controller: UIViewController) -> SessionController? {
     if let session = controller as? SessionController { return session }
     for child in controller.children {
@@ -646,4 +1182,49 @@ private actor SearchCallBox {
   }
 
   func startedCount() -> Int { started }
+}
+
+private actor CommandGateBox {
+  private struct DummyError: Error {}
+  private enum Outcome { case success(Int), failure }
+  private var waiters: [CheckedContinuation<Int, Error>] = []
+  private var waiterSignals: [CheckedContinuation<Void, Never>] = []
+  private var pending: [Outcome] = []
+
+  func wait() async throws -> Int {
+    if !pending.isEmpty {
+      switch pending.removeFirst() {
+      case .success(let value): return value
+      case .failure: throw DummyError()
+      }
+    }
+    return try await withCheckedThrowingContinuation { continuation in
+      waiters.append(continuation)
+      for signal in waiterSignals { signal.resume() }
+      waiterSignals.removeAll()
+    }
+  }
+
+  func waitForWaiter() async {
+    if !waiters.isEmpty { return }
+    await withCheckedContinuation { continuation in
+      waiterSignals.append(continuation)
+    }
+  }
+
+  func succeedNext(_ value: Int = 1) {
+    if !waiters.isEmpty {
+      waiters.removeFirst().resume(returning: value)
+    } else {
+      pending.append(.success(value))
+    }
+  }
+
+  func failNext() {
+    if !waiters.isEmpty {
+      waiters.removeFirst().resume(throwing: DummyError())
+    } else {
+      pending.append(.failure)
+    }
+  }
 }

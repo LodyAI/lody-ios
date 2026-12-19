@@ -1,6 +1,7 @@
 import type { Flock } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
 import { decodeFrames } from '../frames.ts';
+import { bumpFlockGeneration } from './flock-stage.ts';
 
 const byteOffset = (value: string | undefined) =>
   value && /^\d{1,20}$/.test(value) ? BigInt(value) : undefined;
@@ -95,12 +96,18 @@ export async function importCatalogUpdates(
   flock: Flock,
   bytes: Uint8Array,
   checkpoint: ReturnType<typeof catalogImportCheckpoint>,
+  onBundle?: (bundle: { entries?: Record<string, unknown> }) => void,
 ) {
   const decoder = new TextDecoder();
+  let imported = false;
   for (const frame of decodeFrames(bytes)) {
     await checkpoint();
-    flock.importJson(JSON.parse(decoder.decode(frame)));
+    const bundle = JSON.parse(decoder.decode(frame));
+    flock.importJson(bundle);
+    imported = true;
+    onBundle?.(bundle);
   }
+  if (imported) bumpFlockGeneration(flock);
   await checkpoint();
 }
 

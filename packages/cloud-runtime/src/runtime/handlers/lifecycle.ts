@@ -1,3 +1,4 @@
+import { setStreamsAppVersion } from '../network-ingress.ts';
 import { forgetSettings } from '../settings';
 import { forgetShortcuts } from '../prompt-shortcuts';
 import {
@@ -24,6 +25,8 @@ import {
   streamsWebSocketEnabled,
 } from '../live-read.ts';
 import { clearMachineControlNonceCaches } from '../machine-control';
+import { clearDiffCursors } from '../files';
+import { resetPlainCodeCollab } from '../plain-code-collab';
 import { resetSharedRpcReplies } from '../machine-rpc';
 import { sessionActionMeta } from '../fork-session';
 import {
@@ -51,7 +54,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
     if (exists === false) return { exists: false };
     const meta = sessionActionMeta(
       replica.flock.get(['m', roomId]),
-      replica.flock.scan({ prefix: ['m', roomId] }),
+      replica.flock.scan({ prefix: ['m', roomId], includeRaw: false }),
       exists,
     );
     return meta
@@ -120,7 +123,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
       const room = `session-${id}`;
       const meta = sessionActionMeta(
         replica.flock.get(['m', room]),
-        replica.flock.scan({ prefix: ['m', room] }),
+        replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
         replica.flock.get(['e', room]),
       );
       return !meta?.historyBackend || meta.historyBackend === 'loro';
@@ -236,6 +239,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
       deviceProfile,
       serviceLocator,
     }) => {
+      setStreamsAppVersion(deviceProfile?.appVersion);
       if (deviceProfile) {
         ctx.e2ee?.setDeviceProfile(deviceProfile);
       }
@@ -273,8 +277,11 @@ export function registerLifecycle(ctx: RuntimeContext) {
         nextMode !== (state.workspaceMode ?? 'plaintext');
       if (scopeChanged) {
         catalogStartedForScope = '';
+        ctx.stopPresence();
         stopSessions();
         resetSharedRpcReplies();
+        resetPlainCodeCollab(state);
+        clearDiffCursors();
         clearMachineControlNonceCaches();
         ctx.closeTodayPages?.();
         ctx.cancelLocalProjectBrowsers?.();

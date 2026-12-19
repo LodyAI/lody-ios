@@ -26,32 +26,34 @@ final class ChatListCollectionView: UICollectionView {
 
 /// A group label. A pin section's ⋯ menu is a UIKit button centred on the label, so its full touch
 /// target does not set the label's height.
-final class ChatSectionHeaderCell: UICollectionViewListCell {
-  let menuButton = UIButton(type: .system)
+final class ChatSectionHeaderCell: ChatListBaseCell {
+  let titleView = ChatSectionTitleView()
+  let menuButton = ChatSectionMenuButton.make()
   var sectionId = ""
+  private var hasText = true
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    menuButton.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
-    menuButton.tintColor = LodyUIColor.iconSecondary
-    menuButton.showsMenuAsPrimaryAction = true
-    menuButton.accessibilityLabel = String(localized: "home.pins.menu", bundle: .lody)
-    menuButton.isHidden = true
+    contentView.addSubview(titleView)
     addSubview(menuButton)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError() }
-
-  func setMenu(_ actions: [LodyListAction], groupId: String, onAction: @escaping (String) -> Void) {
-    menuButton.isHidden = actions.isEmpty
-    menuButton.accessibilityIdentifier = "label-menu:" + groupId
-    menuButton.menu = actions.isEmpty ? nil : UIMenu(children: actions.map { action in
-      UIAction(
-        title: action.title, image: UIImage(systemName: action.symbol),
-        attributes: action.destructive ? .destructive : []
-      ) { _ in onAction(action.id) }
-    })
+  func configure(
+    _ model: ChatSectionHeaderModel,
+    animated: Bool = false,
+    onToggle: @escaping () -> Void,
+    onAction: @escaping (String) -> Void
+  ) {
+    sectionId = model.id
+    hasText = !model.title.isEmpty
+    ChatSectionMenuButton.configure(
+      menuButton,
+      actions: model.hasMenu ? model.menu : [],
+      groupId: model.id,
+      onAction: onAction
+    )
+    titleView.configure(model, animated: animated, onToggle: onToggle)
+    setNeedsLayout()
   }
 
   override func safeAreaInsetsDidChange() {
@@ -59,12 +61,31 @@ final class ChatSectionHeaderCell: UICollectionViewListCell {
     setNeedsLayout()
   }
 
+  override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    layoutAttributes.frame.size = CGSize(
+      width: resolvedFittingWidth(layoutAttributes.frame.width),
+      height: ChatSectionTitleView.preferredHeight(for: traitCollection, hasText: hasText)
+    )
+    return layoutAttributes
+  }
+
+  override func systemLayoutSizeFitting(
+    _ targetSize: CGSize,
+    withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
+    verticalFittingPriority: UILayoutPriority
+  ) -> CGSize {
+    CGSize(
+      width: resolvedFittingWidth(targetSize.width),
+      height: ChatSectionTitleView.preferredHeight(for: traitCollection, hasText: hasText)
+    )
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    let size = LodySize.touchTarget
+    titleView.frame = contentView.bounds
     let safe = safeAreaLayoutGuide.layoutFrame
     let trailingX = safe.width > 0 ? safe.maxX : bounds.maxX
-    menuButton.frame = CGRect(x: trailingX - LodySpacing.xs - size, y: bounds.midY - size / 2, width: size, height: size)
-    bringSubviewToFront(menuButton)
+    menuButton.frame = ChatSectionMenuButton.frame(in: bounds, safeTrailingX: trailingX)
+    if subviews.last !== menuButton { bringSubviewToFront(menuButton) }
   }
 }

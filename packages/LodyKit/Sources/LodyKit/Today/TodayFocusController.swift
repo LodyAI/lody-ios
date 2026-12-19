@@ -36,6 +36,12 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     let mentions: [TodayMentionRef]
     let depth: Int
     let hasTodo: Bool
+    let kind: TodayNodeKind
+    let lang: String?
+    let table: TodayTableData?
+    let image: TodayImageRef?
+    let isCodeExpanded: Bool
+    let isImageExpanded: Bool
     let sessionVersion: Int
     let height: CGFloat
   }
@@ -44,6 +50,8 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
   private var rowsById: [String: TodayNodeRow] = [:]
   private var editingNodeId: String?
   private var editingHeroTitle = false
+  private var expandedCodeIds: Set<String> = []
+  private var expandedImageIds: Set<String> = []
   private var pendingMentionRange: NSRange?
   private var selectedNodeIds: [String] = []
   private var dragHighlightDepth: Int?
@@ -153,7 +161,13 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
             memberName: { self.store.memberName(for: $0) },
             isEditing: isEditing,
             availableWidth: cv.bounds.width,
-            activeEditor: isEditing ? self.activeEditor : nil
+            activeEditor: isEditing ? self.activeEditor : nil,
+            isCodeExpanded: self.expandedCodeIds.contains(rootNodeId),
+            isImageExpanded: self.expandedImageIds.contains(rootNodeId),
+            resolveImage: { [weak self] in
+              guard let self else { throw CancellationError() }
+              return try await self.store.resolveImage(date: self.date, nodeId: rootNodeId)
+            }
           )
           cell.onTapText = { [weak self] offset in
             guard let self, let currentRoot = self.subtree?.root else { return }
@@ -161,6 +175,26 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
           }
           cell.onTapSessionMention = { [weak self] sessionId, sourceView in
             self?.presentSessionPopover(sessionId: sessionId, anchoredTo: sourceView)
+          }
+          cell.onTapCopyCode = { code in
+            UIPasteboard.general.string = code
+            LodyToastOverlay.shared.show(message: String(localized: "today.toast.copied", bundle: .lody), kind: .neutral)
+          }
+          cell.onToggleCodeExpanded = { [weak self] in
+            self?.toggleCodeExpanded(nodeId: rootNodeId)
+          }
+          cell.onToggleImageExpanded = { [weak self] in
+            self?.toggleImageExpanded(nodeId: rootNodeId)
+          }
+          cell.onTapOpenImage = { [weak self] fileURL, inlineImage, alt, sourceView in
+            guard let self else { return }
+            TodayRichActions.presentImageViewer(
+              from: self,
+              fileURL: fileURL,
+              inlineImage: inlineImage,
+              alt: alt,
+              sourceView: sourceView
+            )
           }
         } else {
           cell.configureDate(title: TodayDateHelper.displayTitle(for: self.date), subtitle: TodayDateHelper.displaySubtitle(for: self.date))
@@ -183,7 +217,13 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
           isMultiSelecting: !self.selectedNodeIds.isEmpty,
           highlightedGuideDepth: self.dragHighlightDepth,
           availableWidth: cv.bounds.width,
-          activeEditor: isEditing ? self.activeEditor : nil
+          activeEditor: isEditing ? self.activeEditor : nil,
+          isCodeExpanded: self.expandedCodeIds.contains(nodeId),
+          isImageExpanded: self.expandedImageIds.contains(nodeId),
+          resolveImage: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.store.resolveImage(date: self.date, nodeId: nodeId)
+          }
         )
         cell.onTapLeading = { [weak self] in
           guard let self, let current = self.rowModel(nodeId) else { return }
@@ -214,6 +254,30 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
             source: self.store.source,
             service: self.store.service,
             from: self
+          )
+        }
+        cell.onTapCopyCode = { code in
+          UIPasteboard.general.string = code
+          LodyToastOverlay.shared.show(message: String(localized: "today.toast.copied", bundle: .lody), kind: .neutral)
+        }
+        cell.onToggleCodeExpanded = { [weak self] in
+          self?.toggleCodeExpanded(nodeId: nodeId)
+        }
+        cell.onToggleImageExpanded = { [weak self] in
+          self?.toggleImageExpanded(nodeId: nodeId)
+        }
+        cell.onTapOpenImage = { [weak self] fileURL, inlineImage, alt, sourceView in
+          guard let self else { return }
+          if !self.selectedNodeIds.isEmpty {
+            self.toggleBatchSelection(nodeId: nodeId)
+            return
+          }
+          TodayRichActions.presentImageViewer(
+            from: self,
+            fileURL: fileURL,
+            inlineImage: inlineImage,
+            alt: alt,
+            sourceView: sourceView
           )
         }
         return cell
@@ -673,7 +737,28 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
 
   // MARK: - Editing & Actions
 
+  private func toggleCodeExpanded(nodeId: String) {
+    if expandedCodeIds.contains(nodeId) {
+      expandedCodeIds.remove(nodeId)
+    } else {
+      expandedCodeIds.insert(nodeId)
+    }
+    heightCache.removeValue(forKey: nodeId)
+    collectionView.reloadData()
+  }
+
+  private func toggleImageExpanded(nodeId: String) {
+    if expandedImageIds.contains(nodeId) {
+      expandedImageIds.remove(nodeId)
+    } else {
+      expandedImageIds.insert(nodeId)
+    }
+    heightCache.removeValue(forKey: nodeId)
+    collectionView.reloadData()
+  }
+
   private func beginEditingHero(row: TodayNodeRow, caretOffset: Int?) {
+    guard row.kind != .table else { return }
     editingHeroTitle = true
     editingNodeId = row.id
     let width = max(120, collectionView.bounds.width - 32)
@@ -684,9 +769,10 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
   }
 
   private func beginEditingRow(row: TodayNodeRow, caretOffset: Int?, toEnd: Bool = false) {
+    guard row.kind != .table else { return }
     editingHeroTitle = false
     editingNodeId = row.id
-    let textWidth = TodayRowCell.textWidth(forCellWidth: collectionView.bounds.width, depth: row.depth, hasTodo: row.todo != nil)
+    let textWidth = TodayRowCell.textWidth(forCellWidth: collectionView.bounds.width, depth: row.depth, hasTodo: row.effectiveTodo != nil)
     activeEditor.mount(date: date, row: row, maxWidth: textWidth, caretOffset: caretOffset, toEnd: toEnd, becomeFirstResponder: true)
     keyboardToolbar.update(selectedSessionMention: false, canFold: row.hasChildren, canFocus: true)
     updateNavigationItems()
@@ -917,10 +1003,12 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       let child = TodayFocusController(store: self.store, date: self.date, rootNodeId: row.id)
       LodyShell.shared.pushNative(child, title: "", from: self)
     })
-    sheet.addAction(UIAlertAction(title: String(localized: "today.toolbar.todo", bundle: .lody), style: .default) { [weak self] _ in
-      guard let self else { return }
-      Task { _ = await self.store.runCommand(date: self.date, command: .cycleTodo(.init(ids: [row.id]))); self.refreshSubtree() }
-    })
+    if row.kind != .code {
+      sheet.addAction(UIAlertAction(title: String(localized: "today.toolbar.todo", bundle: .lody), style: .default) { [weak self] _ in
+        guard let self else { return }
+        Task { _ = await self.store.runCommand(date: self.date, command: .cycleTodo(.init(ids: [row.id]))); self.refreshSubtree() }
+      })
+    }
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.convertToTask", bundle: .lody), style: .default) { [weak self] _ in
       self?.presentConvertToTask(row: row)
     })
@@ -935,6 +1023,10 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       self.selectedNodeIds = [row.id]
       self.batchBar.update(selectedCount: 1, canMoveToToday: self.date != self.store.localToday)
       self.collectionView.reloadData()
+    })
+    sheet.addAction(UIAlertAction(title: String(localized: "today.action.copyLink", bundle: .lody), style: .default) { [weak self] _ in
+      guard let self else { return }
+      TodayRichActions.copyNodeLink(store: self.store, date: self.date, row: row)
     })
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.delete", bundle: .lody), style: .destructive) { [weak self] _ in
       guard let self else { return }
@@ -1055,43 +1147,57 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       return CGSize(width: width, height: 38)
     case .heroTitle:
       if let root = subtree?.root {
-        if editingHeroTitle {
-          return CGSize(width: width, height: max(52, activeEditor.measuredHeight(forWidth: width - 32) + 20))
-        }
-        let attr = TodayRowRenderer.attributedText(
-          for: root,
+        let isCodeExpanded = expandedCodeIds.contains(root.id)
+        let isImageExpanded = expandedImageIds.contains(root.id)
+        let h = TodayHeroTitleCell.measureHeight(
+          row: root,
+          cellWidth: width,
           source: store.source,
           sessionSnapshot: store.sessionSnapshot,
           memberName: { self.store.memberName(for: $0) },
-          maxCapsuleWidth: max(120, width - 32),
-          font: .dynamic(of: 22, weight: .bold),
           traits: traitCollection,
-          includeImages: false
+          isCodeExpanded: isCodeExpanded,
+          isImageExpanded: isImageExpanded,
+          editingEditor: editingHeroTitle ? activeEditor : nil
         )
-        let h = ceil(attr.boundingRect(with: CGSize(width: width - 32, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
-        return CGSize(width: width, height: max(52, h + 24))
+        return CGSize(width: width, height: h)
       }
       return CGSize(width: width, height: 68)
     case .addChild:
       return CGSize(width: width, height: 52)
     case .node(let nodeId):
+      let isCodeExpanded = expandedCodeIds.contains(nodeId)
+      let isImageExpanded = expandedImageIds.contains(nodeId)
       if !editingHeroTitle && editingNodeId == nodeId, let row = rowModel(nodeId) {
-        let textWidth = TodayRowCell.textWidth(forCellWidth: width, depth: row.depth, hasTodo: row.todo != nil)
-        return CGSize(
-          width: width,
-          height: max(TodayIndentMetrics.singleLineRowHeight, activeEditor.measuredHeight(forWidth: textWidth) + TodayIndentMetrics.rowVerticalPadding * 2)
+        let h = TodayRowCell.measureHeight(
+          row: row,
+          cellWidth: width,
+          source: store.source,
+          sessionSnapshot: store.sessionSnapshot,
+          memberName: { self.store.memberName(for: $0) },
+          traits: traitCollection,
+          isCodeExpanded: isCodeExpanded,
+          isImageExpanded: isImageExpanded,
+          editingEditor: activeEditor
         )
+        return CGSize(width: width, height: h)
       }
       guard let row = rowModel(nodeId) else {
         return CGSize(width: width, height: TodayIndentMetrics.singleLineRowHeight)
       }
-      let hasTodo = row.todo != nil
+      let hasTodo = row.effectiveTodo != nil
       let sessionVersion = row.mentions.isEmpty ? 0 : store.sessionSnapshotVersion
       if let cached = heightCache[nodeId],
          cached.text == row.text,
          cached.mentions == row.mentions,
          cached.depth == row.depth,
          cached.hasTodo == hasTodo,
+         cached.kind == row.kind,
+         cached.lang == row.lang,
+         cached.table == row.table,
+         cached.image == row.image,
+         cached.isCodeExpanded == isCodeExpanded,
+         cached.isImageExpanded == isImageExpanded,
          cached.sessionVersion == sessionVersion {
         return CGSize(width: width, height: cached.height)
       }
@@ -1101,13 +1207,21 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
         source: store.source,
         sessionSnapshot: store.sessionSnapshot,
         memberName: { self.store.memberName(for: $0) },
-        traits: traitCollection
+        traits: traitCollection,
+        isCodeExpanded: isCodeExpanded,
+        isImageExpanded: isImageExpanded
       )
       heightCache[nodeId] = HeightCacheEntry(
         text: row.text,
         mentions: row.mentions,
         depth: row.depth,
         hasTodo: hasTodo,
+        kind: row.kind,
+        lang: row.lang,
+        table: row.table,
+        image: row.image,
+        isCodeExpanded: isCodeExpanded,
+        isImageExpanded: isImageExpanded,
         sessionVersion: sessionVersion,
         height: h
       )
@@ -1214,11 +1328,21 @@ private final class TodayHeroTitleCell: UICollectionViewCell {
   static let reuseId = "TodayHeroTitleCell"
 
   private let dateTitleLabel = UILabel()
-  private let nodeTextView = TodayBrowseTextView()
   private let subtitleLabel = UILabel()
+  private let richStack = UIStackView()
+  private let textContainer = UIView()
+  private let nodeTextView = TodayBrowseTextView()
   private let editorContainer = UIView()
+  private let codeBlockView = TodayCodeBlockView()
+  private let tableBlockView = TodayTableBlockView()
+  private let imageBlockView = TodayImageBlockView()
+
   var onTapText: ((Int) -> Void)?
   var onTapSessionMention: ((String, UIView) -> Void)?
+  var onTapCopyCode: ((String) -> Void)?
+  var onToggleCodeExpanded: (() -> Void)?
+  var onToggleImageExpanded: (() -> Void)?
+  var onTapOpenImage: ((URL?, UIImage, String?, UIView) -> Void)?
   private var currentNode: TodayNodeRow?
 
   override init(frame: CGRect) {
@@ -1230,6 +1354,18 @@ private final class TodayHeroTitleCell: UICollectionViewCell {
     dateTitleLabel.numberOfLines = 0
     dateTitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
+    subtitleLabel.font = .dynamic(of: 13)
+    subtitleLabel.textColor = TodayPalette.secondaryLabel
+    subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+    richStack.axis = .vertical
+    richStack.alignment = .fill
+    richStack.spacing = 8
+    richStack.translatesAutoresizingMaskIntoConstraints = false
+
+    textContainer.backgroundColor = .clear
+    textContainer.translatesAutoresizingMaskIntoConstraints = false
+
     nodeTextView.translatesAutoresizingMaskIntoConstraints = false
     nodeTextView.onTapCharacter = { [weak self] offset in
       self?.onTapText?(offset)
@@ -1238,37 +1374,57 @@ private final class TodayHeroTitleCell: UICollectionViewCell {
       guard let self, kind == "session" else { return }
       self.onTapSessionMention?(id, self.nodeTextView)
     }
-
-    subtitleLabel.font = .dynamic(of: 13)
-    subtitleLabel.textColor = TodayPalette.secondaryLabel
-    subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+    textContainer.addSubview(nodeTextView)
 
     editorContainer.isHidden = true
     editorContainer.translatesAutoresizingMaskIntoConstraints = false
+    textContainer.addSubview(editorContainer)
+
+    codeBlockView.isHidden = true
+    codeBlockView.onTapCopy = { [weak self] code in self?.onTapCopyCode?(code) }
+    codeBlockView.onTapEdit = { [weak self] offset in self?.onTapText?(offset) }
+    codeBlockView.onToggleExpanded = { [weak self] in self?.onToggleCodeExpanded?() }
+
+    tableBlockView.isHidden = true
+
+    imageBlockView.isHidden = true
+    imageBlockView.onToggleExpanded = { [weak self] in self?.onToggleImageExpanded?() }
+    imageBlockView.onTapOpenViewer = { [weak self] fileURL, inlineImage, alt, sourceView in
+      self?.onTapOpenImage?(fileURL, inlineImage, alt, sourceView)
+    }
+
+    richStack.addArrangedSubview(textContainer)
+    richStack.addArrangedSubview(codeBlockView)
+    richStack.addArrangedSubview(tableBlockView)
+    richStack.addArrangedSubview(imageBlockView)
 
     contentView.addSubview(dateTitleLabel)
-    contentView.addSubview(nodeTextView)
     contentView.addSubview(subtitleLabel)
-    contentView.addSubview(editorContainer)
+    contentView.addSubview(richStack)
 
     NSLayoutConstraint.activate([
       dateTitleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
       dateTitleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
       dateTitleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
 
-      nodeTextView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-      nodeTextView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-      nodeTextView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-      nodeTextView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
-
       subtitleLabel.topAnchor.constraint(equalTo: dateTitleLabel.bottomAnchor, constant: 2),
       subtitleLabel.leadingAnchor.constraint(equalTo: dateTitleLabel.leadingAnchor),
       subtitleLabel.trailingAnchor.constraint(equalTo: dateTitleLabel.trailingAnchor),
 
-      editorContainer.topAnchor.constraint(equalTo: nodeTextView.topAnchor),
-      editorContainer.leadingAnchor.constraint(equalTo: nodeTextView.leadingAnchor),
-      editorContainer.trailingAnchor.constraint(equalTo: nodeTextView.trailingAnchor),
-      editorContainer.bottomAnchor.constraint(equalTo: nodeTextView.bottomAnchor),
+      richStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+      richStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+      richStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+      richStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+
+      nodeTextView.topAnchor.constraint(equalTo: textContainer.topAnchor),
+      nodeTextView.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor),
+      nodeTextView.trailingAnchor.constraint(equalTo: textContainer.trailingAnchor),
+      nodeTextView.bottomAnchor.constraint(equalTo: textContainer.bottomAnchor),
+
+      editorContainer.topAnchor.constraint(equalTo: textContainer.topAnchor),
+      editorContainer.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor),
+      editorContainer.trailingAnchor.constraint(equalTo: textContainer.trailingAnchor),
+      editorContainer.bottomAnchor.constraint(equalTo: textContainer.bottomAnchor),
     ])
     accessibilityIdentifier = "today-focus-hero"
   }
@@ -1276,10 +1432,17 @@ private final class TodayHeroTitleCell: UICollectionViewCell {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    editorContainer.subviews.forEach { $0.removeFromSuperview() }
+    codeBlockView.detachEditor()
+    imageBlockView.resetForReuse()
+  }
+
   func configureDate(title: String, subtitle: String) {
     currentNode = nil
-    editorContainer.isHidden = true
-    nodeTextView.isHidden = true
+    richStack.isHidden = true
+    imageBlockView.resetForReuse()
     dateTitleLabel.isHidden = false
     subtitleLabel.isHidden = false
     dateTitleLabel.text = title
@@ -1293,39 +1456,154 @@ private final class TodayHeroTitleCell: UICollectionViewCell {
     memberName: (String) -> String?,
     isEditing: Bool,
     availableWidth: CGFloat,
-    activeEditor: TodayActiveEditorView?
+    activeEditor: TodayActiveEditorView?,
+    isCodeExpanded: Bool = false,
+    isImageExpanded: Bool = false,
+    resolveImage: (@MainActor () async throws -> String)? = nil
   ) {
     currentNode = row
     dateTitleLabel.isHidden = true
     subtitleLabel.isHidden = true
-    if isEditing, let activeEditor {
-      nodeTextView.isHidden = true
-      editorContainer.isHidden = false
-      if activeEditor.superview !== editorContainer {
-        activeEditor.removeFromSuperview()
-        activeEditor.translatesAutoresizingMaskIntoConstraints = false
-        editorContainer.addSubview(activeEditor)
-        NSLayoutConstraint.activate([
-          activeEditor.topAnchor.constraint(equalTo: editorContainer.topAnchor),
-          activeEditor.bottomAnchor.constraint(equalTo: editorContainer.bottomAnchor),
-          activeEditor.leadingAnchor.constraint(equalTo: editorContainer.leadingAnchor),
-          activeEditor.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
-        ])
-      }
-    } else {
+    richStack.isHidden = false
+
+    let contentWidth = max(120, availableWidth - 32)
+    switch row.kind {
+    case .code:
       editorContainer.subviews.forEach { $0.removeFromSuperview() }
-      editorContainer.isHidden = true
-      nodeTextView.isHidden = false
-      let rendered = TodayRowRenderer.render(
-        for: row,
-        source: source,
-        sessionSnapshot: sessionSnapshot,
-        memberName: memberName,
-        maxCapsuleWidth: max(120, availableWidth - 32),
-        font: .dynamic(of: 22, weight: .bold),
-        traits: traitCollection
+      textContainer.isHidden = true
+      tableBlockView.isHidden = true
+      codeBlockView.isHidden = false
+      codeBlockView.configure(
+        row: row,
+        isExpanded: isCodeExpanded,
+        isEditing: isEditing,
+        availableWidth: contentWidth,
+        activeEditor: isEditing ? activeEditor : nil
       )
-      nodeTextView.apply(rendered: rendered)
+    case .table:
+      editorContainer.subviews.forEach { $0.removeFromSuperview() }
+      codeBlockView.detachEditor()
+      textContainer.isHidden = true
+      codeBlockView.isHidden = true
+      tableBlockView.isHidden = false
+      tableBlockView.configure(row: row, availableWidth: contentWidth)
+    case .text:
+      codeBlockView.detachEditor()
+      codeBlockView.isHidden = true
+      tableBlockView.isHidden = true
+      let hideEmptyText = !isEditing && row.text.isEmpty && row.image != nil
+      textContainer.isHidden = hideEmptyText
+      if hideEmptyText {
+        editorContainer.subviews.forEach { $0.removeFromSuperview() }
+      } else if isEditing, let activeEditor {
+        nodeTextView.isHidden = true
+        editorContainer.isHidden = false
+        if activeEditor.superview !== editorContainer {
+          activeEditor.removeFromSuperview()
+          activeEditor.translatesAutoresizingMaskIntoConstraints = false
+          editorContainer.addSubview(activeEditor)
+          NSLayoutConstraint.activate([
+            activeEditor.topAnchor.constraint(equalTo: editorContainer.topAnchor),
+            activeEditor.bottomAnchor.constraint(equalTo: editorContainer.bottomAnchor),
+            activeEditor.leadingAnchor.constraint(equalTo: editorContainer.leadingAnchor),
+            activeEditor.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
+          ])
+        }
+      } else {
+        editorContainer.subviews.forEach { $0.removeFromSuperview() }
+        editorContainer.isHidden = true
+        nodeTextView.isHidden = false
+        let rendered = TodayRowRenderer.render(
+          for: row,
+          source: source,
+          sessionSnapshot: sessionSnapshot,
+          memberName: memberName,
+          maxCapsuleWidth: contentWidth,
+          font: .dynamic(of: 22, weight: .bold),
+          traits: traitCollection
+        )
+        nodeTextView.apply(rendered: rendered)
+      }
     }
+
+    if let image = row.image {
+      imageBlockView.isHidden = false
+      let loader: @MainActor () async throws -> String = resolveImage ?? {
+        throw DataRuntime.failure("unavailable", "Today image resolution is unavailable")
+      }
+      imageBlockView.configure(
+        image: image,
+        nodeId: row.id,
+        availableWidth: contentWidth,
+        isExpanded: isImageExpanded,
+        resolvePath: loader
+      )
+    } else {
+      imageBlockView.resetForReuse()
+      imageBlockView.isHidden = true
+    }
+  }
+
+  static func measureHeight(
+    row: TodayNodeRow,
+    cellWidth: CGFloat,
+    source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
+    memberName: (String) -> String?,
+    traits: UITraitCollection,
+    isCodeExpanded: Bool,
+    isImageExpanded: Bool,
+    editingEditor: TodayActiveEditorView?
+  ) -> CGFloat {
+    let contentWidth = max(120, cellWidth - 32)
+    let primaryHeight: CGFloat
+    switch row.kind {
+    case .code:
+      primaryHeight = TodayCodeBlockView.measureHeight(
+        text: row.text,
+        isExpanded: isCodeExpanded,
+        editingEditor: editingEditor,
+        availableWidth: contentWidth
+      )
+    case .table:
+      primaryHeight = TodayTableBlockView.measureHeight(for: row, availableWidth: contentWidth)
+    case .text:
+      if let editingEditor {
+        primaryHeight = max(38, editingEditor.measuredHeight(forWidth: contentWidth))
+      } else if row.text.isEmpty, row.image != nil {
+        primaryHeight = 0
+      } else {
+        let attr = TodayRowRenderer.attributedText(
+          for: row,
+          source: source,
+          sessionSnapshot: sessionSnapshot,
+          memberName: memberName,
+          maxCapsuleWidth: contentWidth,
+          font: .dynamic(of: 22, weight: .bold),
+          traits: traits,
+          includeImages: false
+        )
+        let h = ceil(attr.boundingRect(
+          with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
+          options: [.usesLineFragmentOrigin, .usesFontLeading],
+          context: nil
+        ).height)
+        primaryHeight = max(38, h + 10)
+      }
+    }
+
+    let imageHeight: CGFloat
+    if let image = row.image {
+      let box = TodayRichBridge.imageDisplayBox(
+        for: image,
+        availableWidth: Double(contentWidth),
+        expanded: isImageExpanded
+      )
+      imageHeight = CGFloat(box.height)
+    } else {
+      imageHeight = 0
+    }
+    let spacing: CGFloat = (primaryHeight > 0 && imageHeight > 0) ? 8 : 0
+    return max(52, primaryHeight + spacing + imageHeight + 14)
   }
 }

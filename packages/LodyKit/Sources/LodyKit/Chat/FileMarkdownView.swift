@@ -7,14 +7,86 @@ import UIKit
 // Decorate parsed links, never regex-rewrite Markdown source (code fences and
 // escaped text must remain literal). Sizing and visible views use this together.
 final class FileMarkdownView: MarkdownTextView {
-  private static let marker = "\u{F0000}lody-file:"
-  private static let imageMarker = "\u{F0000}lody-image:"
-  private static let htmlMarker = "\u{F0000}lody-html:"
+  private nonisolated static let marker = "\u{F0000}lody-file:"
+  private nonisolated static let imageMarker = "\u{F0000}lody-image:"
+  private nonisolated static let htmlMarker = "\u{F0000}lody-html:"
   static let searchExcluded = NSAttributedString.Key("lody-search-excluded")
   var sessionId: String = ""
   var onAttachmentSizeChanged: (() -> Void)?
   /// `lody.sendPrompt` from a ```genui surface submits through the conversation's send path.
   var onGenuiPrompt: ((String) -> Void)?
+  /// Cached structural metadata populated once in `setContentImmediately` so scrolling and layout
+  /// never perform recursive subview walks (`NSStringFromClass`) or full-string attribute scans.
+  private(set) var cachedTables: [UIView] = []
+  private(set) var cachedCodeLabels: [TextLabelView] = []
+  private(set) var cachedTableSelectionGroups: [TextSelectionGroup] = []
+  private var hasMermaidAttachment = false
+  private var hasInlineMediaAttachment = false
+  private var tablesConfiguredWindow: ObjectIdentifier?
+  private var contentGeneration = 0
+  private var lastLaidOutGeneration = -1
+  private var lastLaidOutSize: CGSize = .zero
+
+  override func setContentImmediately(_ content: MarkdownContent, theme: MarkdownTheme) {
+    setContentImmediately(content, theme: theme, features: nil)
+  }
+
+  func setContentImmediately(_ content: MarkdownContent, theme: MarkdownTheme, features: MarkdownBlockFeatures?) {
+    contentGeneration &+= 1
+    super.setContentImmediately(content, theme: theme)
+    rebuildViewMetadataCache(for: features ?? MarkdownBlockFeatures.scan(content.blocks))
+  }
+
+  func markContentLayoutDirty() {
+    contentGeneration &+= 1
+  }
+
+  private func rebuildViewMetadataCache(for features: MarkdownBlockFeatures) {
+    hasMermaidAttachment = false
+    hasInlineMediaAttachment = false
+    if features.contains(.specialMarker) {
+      let text = textLabelView.attributedText
+      if text.length > 0 {
+        text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+          guard let attachment = value as? TextLabel.Attachment, let view = attachment.view else { return }
+          if MarkdownMermaid.isDiagramView(view) {
+            hasMermaidAttachment = true
+          } else if MarkdownInlineMedia.isMediaView(view) {
+            hasInlineMediaAttachment = true
+          }
+          if hasMermaidAttachment && hasInlineMediaAttachment {
+            stop.pointee = true
+          }
+        }
+      }
+    }
+    if features.contains(.table) {
+      cachedTables = ChatTableViewport.tables(in: self)
+      cachedTableSelectionGroups = ChatTableViewport.selectionGroups(for: cachedTables)
+    } else {
+      cachedTables = []
+      cachedTableSelectionGroups = []
+    }
+    cachedCodeLabels = features.contains(.codeBlock) ? ChatTableViewport.codeLabels(in: self) : []
+    tablesConfiguredWindow = nil
+    configureTablesIfNeeded()
+  }
+
+  func configureTablesIfNeeded() {
+    guard !cachedTables.isEmpty, let window else { return }
+    let id = ObjectIdentifier(window)
+    guard tablesConfiguredWindow != id else { return }
+    tablesConfiguredWindow = id
+    for table in cachedTables {
+      ChatTableViewport.configure(table)
+    }
+  }
+
+  /// Pure off-main rewrite pass (ruby + linkification). Mermaid blocks (if any) stay on MainActor.
+  nonisolated static func rewriteDocument(_ blocks: [MarkdownBlockNode]) -> [MarkdownBlockNode] {
+    let ruby = MarkdownRuby.blocks(blocks)
+    return rewriteBlocks(ruby)
+  }
 
   static func content(
     _ source: MarkdownContent, streaming: Bool = false, genuiScope: MarkdownGenui.Scope? = nil
@@ -26,7 +98,7 @@ final class FileMarkdownView: MarkdownTextView {
     return MarkdownContent(blocks: blocks, rendered: source.rendered, highlightMaps: source.highlightMaps, locale: source.locale)
   }
 
-  private static func rewriteBlocks(_ blocks: [MarkdownBlockNode]) -> [MarkdownBlockNode] {
+  private nonisolated static func rewriteBlocks(_ blocks: [MarkdownBlockNode]) -> [MarkdownBlockNode] {
     blocks.map { block in
       switch block {
       case .blockquote(let children):
@@ -55,7 +127,7 @@ final class FileMarkdownView: MarkdownTextView {
     }
   }
 
-  private static func rewriteInlines(_ nodes: [MarkdownInlineNode], insideLink: Bool, depth: Int) -> [MarkdownInlineNode] {
+  private nonisolated static func rewriteInlines(_ nodes: [MarkdownInlineNode], insideLink: Bool, depth: Int) -> [MarkdownInlineNode] {
     var result: [MarkdownInlineNode] = []
     result.reserveCapacity(nodes.count)
     var index = 0
@@ -181,7 +253,7 @@ final class FileMarkdownView: MarkdownTextView {
     let remainingNextText: String?
   }
 
-  private static func rewriteBareAutolink(
+  private nonisolated static func rewriteBareAutolink(
     destination: String,
     label: String,
     nextText: String?,
@@ -220,7 +292,7 @@ final class FileMarkdownView: MarkdownTextView {
     return BareAutolinkRewrite(nodes: [.link(destination: destination, children: [.text(label)])], remainingNextText: nil)
   }
 
-  private static func linkifyProseText(_ value: String, precedingCharacter: Character? = nil) -> [MarkdownInlineNode] {
+  private nonisolated static func linkifyProseText(_ value: String, precedingCharacter: Character? = nil) -> [MarkdownInlineNode] {
     let segments = ChatFileLink.textSegments(value, precedingCharacter: precedingCharacter)
     guard segments.contains(where: {
       if case .path = $0 { return true }
@@ -238,7 +310,7 @@ final class FileMarkdownView: MarkdownTextView {
     }
   }
 
-  private static func lastVisibleCharacter(in nodes: [MarkdownInlineNode]) -> Character? {
+  private nonisolated static func lastVisibleCharacter(in nodes: [MarkdownInlineNode]) -> Character? {
     for node in nodes.reversed() {
       switch node {
       case .text(let text):
@@ -267,7 +339,7 @@ final class FileMarkdownView: MarkdownTextView {
     return nil
   }
 
-  private static func needsInlineSuffixReparse(_ value: String) -> Bool {
+  private nonisolated static func needsInlineSuffixReparse(_ value: String) -> Bool {
     if value.contains("://") || value.lowercased().contains("www.") { return true }
     for character in value {
       switch character {
@@ -278,14 +350,14 @@ final class FileMarkdownView: MarkdownTextView {
     return false
   }
 
-  private static func isFormattedInlineNode(_ node: MarkdownInlineNode) -> Bool {
+  private nonisolated static func isFormattedInlineNode(_ node: MarkdownInlineNode) -> Bool {
     switch node {
     case .strong, .emphasis, .strikethrough, .code, .link: return true
     default: return false
     }
   }
 
-  private static func parseInlineSuffix(_ source: String) -> [MarkdownInlineNode] {
+  private nonisolated static func parseInlineSuffix(_ source: String) -> [MarkdownInlineNode] {
     guard !source.isEmpty else { return [] }
     guard !source.contains(where: \.isNewline) else { return [.text(source)] }
     let parsed = MarkdownParser().parse(source)
@@ -303,7 +375,7 @@ final class FileMarkdownView: MarkdownTextView {
 
   /// Recover inline delimiters (`**`, `*`, `~~`, `~`, `__`, `_`, backticks) that `cmark-gfm`
   /// split across an autolink boundary by consuming only through the matching closer in `nextText`.
-  private static func mergeClosingDelimiters(
+  private nonisolated static func mergeClosingDelimiters(
     trailing: String,
     nextText: String
   ) -> (combined: String, remainder: String)? {
@@ -319,7 +391,7 @@ final class FileMarkdownView: MarkdownTextView {
     return (trailing + nextText[..<cursor], String(nextText[cursor...]))
   }
 
-  private static func unclosedInlineDelimiters(in value: String) -> [String] {
+  private nonisolated static func unclosedInlineDelimiters(in value: String) -> [String] {
     var stack: [String] = []
     var index = value.startIndex
     while index < value.endIndex {
@@ -377,7 +449,7 @@ final class FileMarkdownView: MarkdownTextView {
     return stack
   }
 
-  private static func toggleDelimiter(_ token: String, in stack: inout [String]) {
+  private nonisolated static func toggleDelimiter(_ token: String, in stack: inout [String]) {
     if stack.last == token {
       stack.removeLast()
     } else {
@@ -385,11 +457,11 @@ final class FileMarkdownView: MarkdownTextView {
     }
   }
 
-  private static func isWordCharacter(_ character: Character) -> Bool {
+  private nonisolated static func isWordCharacter(_ character: Character) -> Bool {
     character.isLetter || character.isNumber
   }
 
-  private static func findExactBacktickRun(
+  private nonisolated static func findExactBacktickRun(
     _ ticks: String,
     in value: String,
     from start: String.Index
@@ -413,26 +485,41 @@ final class FileMarkdownView: MarkdownTextView {
     return nil
   }
 
+  private func resizeResizableAttachments(width: CGFloat) {
+    guard hasMermaidAttachment || hasInlineMediaAttachment,
+          width > 0,
+          textLabelView.preferredMaxLayoutWidth != width else { return }
+    textLabelView.preferredMaxLayoutWidth = width
+    // A new wrapping width alone does not refresh CoreText's run-delegate metrics.
+    textLabelView.reloadTextLayout()
+  }
+
   override func layoutSubviews() {
-    MarkdownMermaid.resize(textLabelView, width: bounds.width)
-    MarkdownInlineMedia.resize(textLabelView, width: bounds.width)
+    if lastLaidOutGeneration == contentGeneration && lastLaidOutSize == bounds.size && bounds.width > 0 {
+      configureTablesIfNeeded()
+      return
+    }
+    lastLaidOutGeneration = contentGeneration
+    lastLaidOutSize = bounds.size
+    resizeResizableAttachments(width: bounds.width)
     MarkdownGenui.resize(textLabelView, width: bounds.width)
     super.layoutSubviews()
-    ChatTableViewport.apply(to: self)
-    ChatContextViewProbe.record(self)
-    MarkdownMermaid.record(self)
+    configureTablesIfNeeded()
+    if LodyUIVerify.enabled {
+      ChatContextViewProbe.record(self)
+      if hasMermaidAttachment { MarkdownMermaid.record(self) }
+    }
   }
 
   override func boundingSize(for width: CGFloat) -> CGSize {
-    MarkdownMermaid.resize(textLabelView, width: width)
-    MarkdownInlineMedia.resize(textLabelView, width: width)
+    resizeResizableAttachments(width: width)
     MarkdownGenui.resize(textLabelView, width: width)
     return super.boundingSize(for: width)
   }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
-    for table in ChatTableViewport.tables(in: self) {
+    for table in cachedTables {
       let local = table.convert(point, from: self)
       if table.bounds.contains(local), let hit = table.hitTest(local, with: event) { return hit }
     }
@@ -440,6 +527,7 @@ final class FileMarkdownView: MarkdownTextView {
   }
 
   override func decorate(inlineText text: NSAttributedString, theme: MarkdownTheme) -> NSAttributedString {
+    guard text.string.hasPrefix("\u{F0000}") else { return text }
     if let diagram = MarkdownMermaid.attachment(text.string, label: textLabelView, traits: traitCollection) {
       return diagram.attributedString(attributes: [.font: theme.fonts.body])
     }
@@ -539,7 +627,7 @@ final class FileMarkdownView: MarkdownTextView {
     }
   }
 
-  private static func visibleLinkLabel(_ children: [MarkdownInlineNode]) -> String {
+  private nonisolated static func visibleLinkLabel(_ children: [MarkdownInlineNode]) -> String {
     children.collect { child -> [String] in
       switch child {
       case .text(let text):
@@ -568,10 +656,6 @@ final class FileMarkdownView: MarkdownTextView {
 
 @MainActor
 enum ChatTableViewport {
-  static func apply(to root: UIView) {
-    for table in tables(in: root) { configure(table) }
-  }
-
   static func markdown(from view: UIView) -> FileMarkdownView? {
     var current: UIView? = view
     while let node = current {
@@ -611,7 +695,8 @@ enum ChatTableViewport {
     return found
   }
 
-  static func selectionGroups(in root: UIView) -> [TextSelectionGroup] {
+  static func selectionGroups(for tables: [UIView]) -> [TextSelectionGroup] {
+    guard !tables.isEmpty else { return [] }
     var groups: [TextSelectionGroup] = []
     var seen = Set<ObjectIdentifier>()
     func firstGroup(in view: UIView) -> TextSelectionGroup? {
@@ -621,7 +706,7 @@ enum ChatTableViewport {
       }
       return nil
     }
-    for table in tables(in: root) {
+    for table in tables {
       guard let group = firstGroup(in: table) else { continue }
       if seen.insert(ObjectIdentifier(group)).inserted { groups.append(group) }
     }
@@ -874,10 +959,18 @@ private final class FileLinkButton: UIButton {
   }
 }
 
+@MainActor
 enum MaterialFileIcon {
+  private static var cache = BoundedCache<String, UIImage>(limit: 128)
+
   static func image(for path: String) -> UIImage? {
-    let name = "material-\(ChatFileLink.iconName(for: path))"
-    let image = UIImage(named: name, in: Bundle.main, compatibleWith: nil)
-    return image?.withRenderingMode(.alwaysOriginal)
+    let iconName = ChatFileLink.iconName(for: path)
+    if let cached = cache[iconName] { return cached }
+    let name = "material-\(iconName)"
+    guard let image = UIImage(named: name, in: Bundle.main, compatibleWith: nil)?.withRenderingMode(.alwaysOriginal) else {
+      return nil
+    }
+    cache[iconName] = image
+    return image
   }
 }

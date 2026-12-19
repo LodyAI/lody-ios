@@ -603,6 +603,70 @@ extension RuntimeContractTests {
     XCTAssertEqual(result["formBlocked"] as? Bool, true)
     view.stopLoading()
   }
+
+  func testCodeCollabPaginationContractBackwardAndForwardCompatibility() throws {
+    let decoder = JSONDecoder()
+    let encoder = JSONEncoder()
+
+    // Legacy payloads without nextCursor/coverage still decode cleanly.
+    let legacyDir = try decoder.decode(
+      Contract.DirectoryListing.self,
+      from: Data(#"{"entries":[{"name":"src","type":"directory"}],"truncated":true}"#.utf8)
+    )
+    XCTAssertEqual(legacyDir.entries.count, 1)
+    XCTAssertEqual(legacyDir.truncated, true)
+    XCTAssertNil(legacyDir.nextCursor)
+    XCTAssertNil(legacyDir.coverage)
+
+    // Paginated payloads carry nextCursor and coverage.
+    let pagedDir = try decoder.decode(
+      Contract.DirectoryListing.self,
+      from: Data(#"{"entries":[{"name":"a.swift","type":"file"}],"truncated":true,"nextCursor":"c2","coverage":"partial"}"#.utf8)
+    )
+    XCTAssertEqual(pagedDir.nextCursor, "c2")
+    XCTAssertEqual(pagedDir.coverage, .partial)
+
+    let pagedChanges = try decoder.decode(
+      Contract.WorkspaceChanges.self,
+      from: Data(#"{"status":"ok","base":"HEAD","files":[{"path":"a.swift","add":2,"del":1,"kind":"modified"}],"nextCursor":"p2","coverage":"partial"}"#.utf8)
+    )
+    guard case .ok(let changesOk) = pagedChanges else {
+      return XCTFail("Expected ok WorkspaceChanges")
+    }
+    XCTAssertEqual(changesOk.nextCursor, "p2")
+    XCTAssertEqual(changesOk.coverage, .partial)
+
+    let pagedDiff = try decoder.decode(
+      Contract.DiffResult.self,
+      from: Data(#"{"status":"ok","base":"current","path":"a.swift","old":{"kind":"text","text":"old"},"new":{"kind":"text","text":"new"},"nextCursor":"dcur_1","coverage":"limited"}"#.utf8)
+    )
+    guard case .ok(let diffOk) = pagedDiff else {
+      return XCTFail("Expected ok DiffResult")
+    }
+    XCTAssertEqual(diffOk.nextCursor, "dcur_1")
+    XCTAssertEqual(diffOk.coverage, .limited)
+
+    // Request params round-trip cursor and limit while preserving omission on legacy calls.
+    let dirParams = Contract.ListDirParams(
+      workspaceId: "w1",
+      sessionId: "s1",
+      relativePath: "",
+      userId: "u1",
+      cursor: "c1",
+      limit: 64
+    )
+    let decodedDirParams = try decoder.decode(Contract.ListDirParams.self, from: try encoder.encode(dirParams))
+    XCTAssertEqual(decodedDirParams.cursor, "c1")
+    XCTAssertEqual(decodedDirParams.limit, 64)
+
+    let diffParams = Contract.FileDiffParams(sessionId: "s1", path: "a.swift", cursor: "dcur_1")
+    let decodedDiffParams = try decoder.decode(Contract.FileDiffParams.self, from: try encoder.encode(diffParams))
+    XCTAssertEqual(decodedDiffParams.cursor, "dcur_1")
+
+    let turnParams = Contract.TurnDiffParams(sessionId: "s1", entryId: "t1", path: "a.swift", cursor: "dcur_2")
+    let decodedTurnParams = try decoder.decode(Contract.TurnDiffParams.self, from: try encoder.encode(turnParams))
+    XCTAssertEqual(decodedTurnParams.cursor, "dcur_2")
+  }
 }
 
 @MainActor

@@ -1,3 +1,35 @@
+import manifest from '../../package.json' with { type: 'json' };
+
+// Memory only. A page restart or clock rollback starts a new window.
+let instance = '';
+let started = 0;
+function instanceField() {
+  const now = Date.now();
+  if (instance && now >= started && now - started < 900_000) return instance;
+  try {
+    const bytes = crypto.getRandomValues(new Uint8Array(8));
+    instance =
+      ';instance=' +
+      Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    started = now;
+    return instance;
+  } catch {
+    return '';
+  }
+}
+
+let release = '';
+export function setStreamsAppVersion(version?: string) {
+  release =
+    version &&
+    version.length <= 32 &&
+    /^\d{1,10}\.\d{1,10}\.\d{1,10}(?:-(?:alpha|beta|rc|nightly|dev|canary)(?:\.\d{1,10})*)?$/u.test(
+      version,
+    )
+      ? ';app_version=' + version
+      : '';
+}
+
 /**
  * Privacy-safe coarse network ingress accounting for cloud-runtime.
  * Classifies response bytes into coarse stream categories only (never logs URLs, tokens, or bodies).
@@ -74,12 +106,57 @@ function resolveFetchUrl(input: RequestInfo | URL): string {
 
 export function installFetchIngressMeter(
   meter: NetworkIngressMeter,
+  streamsOrigins?: ReadonlySet<string>,
 ): () => void {
   const original = globalThis.fetch;
   if (typeof original !== 'function') return () => {};
   const wrapped: typeof fetch = async (input, init) => {
-    const response = await original(input, init);
     const url = resolveFetchUrl(input);
+    let target: URL | undefined;
+    try {
+      target = new URL(url);
+    } catch {
+      /* Preserve relative fetch behavior. */
+    }
+    if (
+      target &&
+      target.protocol === 'https:' &&
+      streamsOrigins?.has(target.origin) &&
+      target.pathname.includes('/ds/')
+    ) {
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+      const { dependencies } = manifest;
+      const client =
+        'v=1;app=lody' +
+        release +
+        ';runtime=mobile;platform=ios;sdk=js;sdk_version=' +
+        dependencies['@loro-dev/streams-client'] +
+        ';crdt_version=' +
+        dependencies['@loro-dev/streams-crdt'];
+      if (/^[A-Za-z0-9=;_.+-]{1,512}$/u.test(client))
+        headers.set('X-Loro-Client', client);
+      const phase = target.pathname.endsWith('/ds/ws')
+        ? 'ws_probe'
+        : target.pathname.endsWith('/bootstrap')
+          ? 'bootstrap'
+          : target.searchParams.has('live')
+            ? 'live'
+            : target.searchParams.has('offset')
+              ? 'catchup'
+              : 'initial';
+      headers.set(
+        'X-Loro-Context',
+        'entry=shared;action=sync;phase=' + phase + instanceField(),
+      );
+      init = {
+        ...init,
+        headers,
+        redirect: init?.redirect === 'manual' ? 'manual' : 'error',
+      };
+    }
+    const response = await original(input, init);
     const headerLength = Number(response.headers?.get('content-length') ?? '');
     if (Number.isFinite(headerLength) && headerLength > 0) {
       meter.record(url, headerLength);

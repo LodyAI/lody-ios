@@ -41,11 +41,20 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     let mentions: [TodayMentionRef]
     let depth: Int
     let hasTodo: Bool
+    let kind: TodayNodeKind
+    let lang: String?
+    let table: TodayTableData?
+    let image: TodayImageRef?
+    let isCodeExpanded: Bool
+    let isImageExpanded: Bool
     let sessionVersion: Int
     let height: CGFloat
   }
 
   private var editingTarget: (date: String, nodeId: String)?
+  private var pendingFocusTarget: (date: String, focus: String)?
+  private var expandedCodeKeys: Set<String> = []
+  private var expandedImageKeys: Set<String> = []
   private var pendingMentionRange: NSRange?
   private var selectedDateForBatch: String?
   private var selectedNodeIds: [String] = []
@@ -56,8 +65,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   private var isViewVisible = false
   private var pendingChange = TodayStore.Change()
 
-  init(store: TodayStore) {
+  init(store: TodayStore, initialFocus: (date: String, focus: String)? = nil) {
     self.store = store
+    self.pendingFocusTarget = initialFocus
     super.init(nibName: nil, bundle: nil)
     title = String(localized: "today.title", bundle: .lody)
   }
@@ -94,6 +104,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     if collectionView.contentInset.bottom != bottom { collectionView.contentInset.bottom = bottom }
 
     LodyScrollEdges.bind(collectionView, to: self)
+    if !backToTodayButton.isHidden {
+      backToTodayButton.updateCapsuleShadowPathIfNeeded()
+    }
     if abs(collectionView.bounds.width - lastMeasuredWidth) > 0.5 {
       lastMeasuredWidth = collectionView.bounds.width
       heightCache.removeAll()
@@ -109,6 +122,30 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       let change = pendingChange
       pendingChange = TodayStore.Change()
       handleStoreChange(change)
+    }
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    consumePendingFocusIfNeeded()
+  }
+
+  func openFocusTarget(date: String, focus: String) {
+    pendingFocusTarget = (date: date, focus: focus)
+    if isViewLoaded, view.window != nil {
+      consumePendingFocusIfNeeded()
+    }
+  }
+
+  private func consumePendingFocusIfNeeded() {
+    guard let target = pendingFocusTarget, store.isPlaintext, navigationController != nil else { return }
+    pendingFocusTarget = nil
+    store.ensureDateLoaded(target.date)
+    exitEditAndSelection()
+    if target.focus == "day" {
+      pushDayFocus(date: target.date)
+    } else {
+      pushNodeFocus(date: target.date, rootId: target.focus)
     }
   }
 
@@ -228,6 +265,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       case .node(let date, let nodeId):
         let cell = cv.dequeueReusableCell(withReuseIdentifier: TodayRowCell.reuseId, for: indexPath) as! TodayRowCell
         guard let row = self.rowModel(date: date, nodeId: nodeId) else { return cell }
+        let rowKey = "\(date):\(nodeId)"
         let isEditing = self.editingTarget?.date == date && self.editingTarget?.nodeId == nodeId
         let isSelected = self.selectedDateForBatch == date && self.isNodeOrAncestorSelected(date: date, row: row)
         let isMulti = !self.selectedNodeIds.isEmpty
@@ -243,7 +281,13 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
           isMultiSelecting: isMulti,
           highlightedGuideDepth: highlightDepth,
           availableWidth: cv.bounds.width,
-          activeEditor: isEditing ? self.activeEditor : nil
+          activeEditor: isEditing ? self.activeEditor : nil,
+          isCodeExpanded: self.expandedCodeKeys.contains(rowKey),
+          isImageExpanded: self.expandedImageKeys.contains(rowKey),
+          resolveImage: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.store.resolveImage(date: date, nodeId: nodeId)
+          }
         )
         cell.onTapLeading = { [weak self] in
           guard let self, let current = self.rowModel(date: date, nodeId: nodeId) else { return }
@@ -273,6 +317,30 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
           guard let self else { return }
           self.exitEditAndSelection()
           self.store.switchOwner(to: userId)
+        }
+        cell.onTapCopyCode = { code in
+          UIPasteboard.general.string = code
+          LodyToastOverlay.shared.show(message: String(localized: "today.toast.copied", bundle: .lody), kind: .neutral)
+        }
+        cell.onToggleCodeExpanded = { [weak self] in
+          self?.toggleCodeExpanded(date: date, nodeId: nodeId)
+        }
+        cell.onToggleImageExpanded = { [weak self] in
+          self?.toggleImageExpanded(date: date, nodeId: nodeId)
+        }
+        cell.onTapOpenImage = { [weak self] fileURL, inlineImage, alt, sourceView in
+          guard let self else { return }
+          if !self.selectedNodeIds.isEmpty {
+            self.toggleBatchSelection(date: date, nodeId: nodeId)
+            return
+          }
+          TodayRichActions.presentImageViewer(
+            from: self,
+            fileURL: fileURL,
+            inlineImage: inlineImage,
+            alt: alt,
+            sourceView: sourceView
+          )
         }
         return cell
 
@@ -616,6 +684,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
             let row = rowModel(date: date, nodeId: nodeId) else { continue }
       if let onlyDates, !onlyDates.contains(date) { continue }
       if onlyWithMentions, row.mentions.isEmpty { continue }
+      let rowKey = "\(date):\(nodeId)"
       let isEditing = editingTarget?.date == date && editingTarget?.nodeId == nodeId
       let isSelected = selectedDateForBatch == date && isNodeOrAncestorSelected(date: date, row: row)
       let highlightDepth = dragHighlight?.date == date ? dragHighlight?.depth : nil
@@ -630,7 +699,13 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
         isMultiSelecting: !selectedNodeIds.isEmpty,
         highlightedGuideDepth: highlightDepth,
         availableWidth: collectionView.bounds.width,
-        activeEditor: isEditing ? activeEditor : nil
+        activeEditor: isEditing ? activeEditor : nil,
+        isCodeExpanded: expandedCodeKeys.contains(rowKey),
+        isImageExpanded: expandedImageKeys.contains(rowKey),
+        resolveImage: { [weak self] in
+          guard let self else { throw CancellationError() }
+          return try await self.store.resolveImage(date: date, nodeId: nodeId)
+        }
       )
     }
   }
@@ -758,14 +833,40 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
   // MARK: - Editing & Focus
 
+  private func toggleCodeExpanded(date: String, nodeId: String) {
+    let key = "\(date):\(nodeId)"
+    if expandedCodeKeys.contains(key) {
+      expandedCodeKeys.remove(key)
+    } else {
+      expandedCodeKeys.insert(key)
+    }
+    heightCache.removeValue(forKey: key)
+    reconfigureVisibleRows(onlyDates: [date])
+    collectionView.collectionViewLayout.invalidateLayout()
+  }
+
+  private func toggleImageExpanded(date: String, nodeId: String) {
+    let key = "\(date):\(nodeId)"
+    if expandedImageKeys.contains(key) {
+      expandedImageKeys.remove(key)
+    } else {
+      expandedImageKeys.insert(key)
+    }
+    heightCache.removeValue(forKey: key)
+    reconfigureVisibleRows(onlyDates: [date])
+    collectionView.collectionViewLayout.invalidateLayout()
+  }
+
   private func beginEditing(date: String, row: TodayNodeRow, caretOffset: Int?, toEnd: Bool = false) {
+    // Table structure editing stays desktop/Web only; tables are read-only on native.
+    guard row.kind != .table else { return }
     exitBatchSelection()
     if let prev = editingTarget?.date, prev != date {
       store.pinDate(prev, pinned: false)
     }
     editingTarget = (date, row.id)
     store.pinDate(date, pinned: true)
-    let textWidth = TodayRowCell.textWidth(forCellWidth: collectionView.bounds.width, depth: row.depth, hasTodo: row.todo != nil)
+    let textWidth = TodayRowCell.textWidth(forCellWidth: collectionView.bounds.width, depth: row.depth, hasTodo: row.effectiveTodo != nil)
     activeEditor.mount(date: date, row: row, maxWidth: textWidth, caretOffset: caretOffset, toEnd: toEnd, becomeFirstResponder: true)
     keyboardToolbar.update(selectedSessionMention: false, canFold: row.hasChildren, canFocus: true)
     reconfigureVisibleRows()
@@ -1094,9 +1195,11 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       self?.exitEditAndSelection()
       self?.pushNodeFocus(date: date, rootId: row.id)
     })
-    sheet.addAction(UIAlertAction(title: String(localized: "today.toolbar.todo", bundle: .lody), style: .default) { [weak self] _ in
-      Task { _ = await self?.store.runCommand(date: date, command: .cycleTodo(.init(ids: [row.id]))) }
-    })
+    if row.kind != .code {
+      sheet.addAction(UIAlertAction(title: String(localized: "today.toolbar.todo", bundle: .lody), style: .default) { [weak self] _ in
+        Task { _ = await self?.store.runCommand(date: date, command: .cycleTodo(.init(ids: [row.id]))) }
+      })
+    }
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.convertToTask", bundle: .lody), style: .default) { [weak self] _ in
       self?.presentConvertToTask(date: date, row: row)
     })
@@ -1108,6 +1211,10 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     }
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.multiSelect", bundle: .lody), style: .default) { [weak self] _ in
       self?.enterBatchSelection(date: date, nodeIds: [row.id])
+    })
+    sheet.addAction(UIAlertAction(title: String(localized: "today.action.copyLink", bundle: .lody), style: .default) { [weak self] _ in
+      guard let self else { return }
+      TodayRichActions.copyNodeLink(store: self.store, date: date, row: row)
     })
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.copy", bundle: .lody), style: .default) { [weak self] _ in
       Task { @MainActor [weak self] in
@@ -1276,28 +1383,41 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       return CGSize(width: width, height: 48)
     case .node(let date, let nodeId):
       let cacheKey = "\(date):\(nodeId)"
+      let isCodeExpanded = expandedCodeKeys.contains(cacheKey)
+      let isImageExpanded = expandedImageKeys.contains(cacheKey)
       if editingTarget?.date == date && editingTarget?.nodeId == nodeId {
-        let row = rowModel(date: date, nodeId: nodeId)
-        let textWidth = TodayRowCell.textWidth(
-          forCellWidth: width,
-          depth: row?.depth ?? 0,
-          hasTodo: row?.todo != nil
+        guard let row = rowModel(date: date, nodeId: nodeId) else {
+          return CGSize(width: width, height: TodayIndentMetrics.singleLineRowHeight)
+        }
+        let h = TodayRowCell.measureHeight(
+          row: row,
+          cellWidth: width,
+          source: store.source,
+          sessionSnapshot: store.sessionSnapshot,
+          memberName: { self.store.memberName(for: $0) },
+          traits: traitCollection,
+          isCodeExpanded: isCodeExpanded,
+          isImageExpanded: isImageExpanded,
+          editingEditor: activeEditor
         )
-        return CGSize(
-          width: width,
-          height: max(TodayIndentMetrics.singleLineRowHeight, activeEditor.measuredHeight(forWidth: textWidth) + TodayIndentMetrics.rowVerticalPadding * 2)
-        )
+        return CGSize(width: width, height: h)
       }
       guard let row = rowModel(date: date, nodeId: nodeId) else {
         return CGSize(width: width, height: TodayIndentMetrics.singleLineRowHeight)
       }
-      let hasTodo = row.todo != nil
+      let hasTodo = row.effectiveTodo != nil
       let sessionVersion = row.mentions.isEmpty ? 0 : store.sessionSnapshotVersion
       if let cached = heightCache[cacheKey],
          cached.text == row.text,
          cached.mentions == row.mentions,
          cached.depth == row.depth,
          cached.hasTodo == hasTodo,
+         cached.kind == row.kind,
+         cached.lang == row.lang,
+         cached.table == row.table,
+         cached.image == row.image,
+         cached.isCodeExpanded == isCodeExpanded,
+         cached.isImageExpanded == isImageExpanded,
          cached.sessionVersion == sessionVersion {
         return CGSize(width: width, height: cached.height)
       }
@@ -1307,13 +1427,21 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
         source: store.source,
         sessionSnapshot: store.sessionSnapshot,
         memberName: { self.store.memberName(for: $0) },
-        traits: traitCollection
+        traits: traitCollection,
+        isCodeExpanded: isCodeExpanded,
+        isImageExpanded: isImageExpanded
       )
       heightCache[cacheKey] = HeightCacheEntry(
         text: row.text,
         mentions: row.mentions,
         depth: row.depth,
         hasTodo: hasTodo,
+        kind: row.kind,
+        lang: row.lang,
+        table: row.table,
+        image: row.image,
+        isCodeExpanded: isCodeExpanded,
+        isImageExpanded: isImageExpanded,
         sessionVersion: sessionVersion,
         height: measured
       )

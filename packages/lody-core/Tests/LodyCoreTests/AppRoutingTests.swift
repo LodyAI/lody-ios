@@ -213,14 +213,30 @@ final class AppRoutingTests: XCTestCase {
     XCTAssertNil(AppLink.parse("lody://share/arbitrary"))
   }
 
-  func testTodayLinksValidateCanonicalUserIdRealDatesAndWorkspace() {
+  func testTodayLinksValidateCanonicalUserIdRealDatesWorkspaceAndFocus() {
     XCTAssertEqual(
       AppLink.parse("lody://today/local%3Aalice/2026-11-29?workspace=ws-1"),
-      .today(workspace: "ws-1", userId: "local:alice", date: "2026-11-29")
+      .today(workspace: "ws-1", userId: "local:alice", date: "2026-11-29", focus: nil)
     )
     XCTAssertEqual(
       AppLink.parse("lody://today/user_1/2026-02-28?workspace=team"),
-      .today(workspace: "team", userId: "user_1", date: "2026-02-28")
+      .today(workspace: "team", userId: "user_1", date: "2026-02-28", focus: nil)
+    )
+    XCTAssertEqual(
+      AppLink.parse("lody://today/user_1/2026-12-17?workspace=ws_1&focus=3%407"),
+      .today(workspace: "ws_1", userId: "user_1", date: "2026-12-17", focus: "3@7")
+    )
+    XCTAssertEqual(
+      AppLink.parse("lody://today/user_1/2026-12-17?workspace=ws_1&focus=day"),
+      .today(workspace: "ws_1", userId: "user_1", date: "2026-12-17", focus: "day")
+    )
+    XCTAssertEqual(
+      AppLink.parse("https://lody.ai/team/today?member=u1&date=2026-12-17&workspace=ws_1&focus=3%407"),
+      .today(workspace: "ws_1", userId: "u1", date: "2026-12-17", focus: "3@7")
+    )
+    XCTAssertEqual(
+      AppLink.parse("https://app.lody.ai/team/today/?member=local%3Aalice&date=2026-12-17&workspace=ws_1"),
+      .today(workspace: "ws_1", userId: "local:alice", date: "2026-12-17", focus: nil)
     )
     for bad in [
       "lody://today/local%3aalice/2026-11-29?workspace=ws-1",
@@ -228,6 +244,19 @@ final class AppRoutingTests: XCTestCase {
       "lody://today/alice/2026-11-29",
       "lody://today/alice/2026-11-29?workspace=",
       "lody://today/a%2Fb/2026-11-29?workspace=ws-1",
+      "lody://today/user_1/2026-12-17?workspace=ws_1&focus=not-a-tree-id",
+      "lody://today/user_1/2026-12-17?workspace=ws_1&focus=3@7",
+      "lody://today/user_1/2026-12-17?workspace=ws_1&extra=1",
+      "lody://today/user_1/2026-12-17?workspace=ws_1&workspace=ws_2",
+      "lody://today/user_1/2026-12-17?workspace=ws_1#frag",
+      "https://evil.example/team/today?member=u1&date=2026-12-17&workspace=ws_1",
+      "https://user:pass@lody.ai/team/today?member=u1&date=2026-12-17&workspace=ws_1",
+      "https://lody.ai/team/today?member=u1&date=2026-12-17&workspace=ws_1#frag",
+      "https://lody.ai/team/today?member=u1&date=2026-12-17&workspace=ws_1&extra=1",
+      "https://lody.ai/team/today?member=u1&member=u2&date=2026-12-17&workspace=ws_1",
+      "https://lody.ai/team/today?member=u1&date=2026-12-17&workspace=ws_1&focus=bad",
+      "https://lody.ai/team/today?date=2026-12-17&workspace=ws_1",
+      "https://lody.ai//today?member=u1&date=2026-12-17&workspace=ws_1",
     ] {
       XCTAssertNil(AppLink.parse(bad), bad)
     }

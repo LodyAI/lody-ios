@@ -74,6 +74,7 @@ import {
   E2eeStatusParams,
 } from './e2ee.ts';
 import { GitHubMentionsParams, GitHubMentionsResult } from './github.ts';
+import { GitHostsParams, GitHostsResult } from './git-hosts.ts';
 import { MentionCatalog, MentionCatalogParams } from './mentions.ts';
 import {
   SessionAutomationParams,
@@ -144,6 +145,7 @@ import { RepoStorageParams, RepoStorageResult } from './repo-storage.ts';
 import {
   DiagnosticEvent,
   MachinePresence,
+  PromptSuggestionsEvent,
   SyncErrorEvent,
   SyncedEvent,
 } from './sync.ts';
@@ -183,6 +185,8 @@ import {
   TodayListDatesResult,
   TodayOpenPageParams,
   TodayPageSnapshotPayload,
+  TodayResolveImageParams,
+  TodayResolveImageResult,
   TodaySubtreePayload,
 } from './today.ts';
 import {
@@ -201,6 +205,7 @@ import {
   ForkSessionParams,
   ForkSessionResult,
   ForgetPendingInputParams,
+  RetryPendingInputParams,
   RetryPendingInputResult,
   CreateSessionResult,
   DeleteSessionParams,
@@ -297,6 +302,11 @@ export const runtimeCalls = {
     params: MachineSettingsParams,
     result: MachineSettingsResult,
     timeoutMs: 45_000,
+  },
+  gitHosts: {
+    params: GitHostsParams,
+    result: GitHostsResult,
+    timeoutMs: 90_000,
   },
   agentProviderOperation: {
     params: AgentProviderOperationParams,
@@ -545,7 +555,7 @@ export const runtimeCalls = {
     timeoutMs: 130_000,
   },
   retryPendingInput: {
-    params: ForgetPendingInputParams,
+    params: RetryPendingInputParams,
     result: RetryPendingInputResult,
     timeoutMs: 60_000,
   },
@@ -622,6 +632,11 @@ export const runtimeCalls = {
   todayAppendSession: {
     params: TodayAppendSessionParams,
     result: TodayAppendSessionResult,
+    timeoutMs: 30_000,
+  },
+  todayResolveImage: {
+    params: TodayResolveImageParams,
+    result: TodayResolveImageResult,
     timeoutMs: 30_000,
   },
   e2eeStatus: {
@@ -791,6 +806,7 @@ export const runtimeEvents = {
   creationOptionsChanged: Empty,
   e2eeStateChanged: E2eeStateEvent,
   machinePresence: MachinePresence,
+  promptSuggestions: PromptSuggestionsEvent,
   synced: SyncedEvent,
   syncError: SyncErrorEvent,
   sessionSubscriptions: SessionSubscriptionsEvent,

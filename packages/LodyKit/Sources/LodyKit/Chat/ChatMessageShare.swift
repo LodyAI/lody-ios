@@ -11,6 +11,10 @@ struct ChatMessageShare: Codable {
   var session = ""
 
   var text: String { parts.compactMap(\.text).joined(separator: "\n\n") }
+  /// Read aloud speaks only the final answer: the last non-empty text block, never the prose between tool calls.
+  var spokenText: String {
+    parts.last { !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.text ?? ""
+  }
 
   static func content(in transcript: ChatTranscript, entryID: String) -> Self? {
     guard let entry = transcript.entries.first(where: { $0.id == entryID }),

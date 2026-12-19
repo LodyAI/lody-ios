@@ -246,6 +246,13 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
   var resumeCount = 0
   var trimMemoryCount = 0
   var verifiedPlaintextWorkspaces: [String] = []
+  var readOnlyFlags: [Bool] = []
+  var markedLegacyWorkspaces: [String] = []
+  private var attachmentTokenCalls: [(workspaceId: String, forceRefresh: Bool)] = []
+  var refreshAttachmentTokenCalls: [(workspaceId: String, forceRefresh: Bool)] {
+    lock.withLock { attachmentTokenCalls }
+  }
+  var exportNotificationKeysHandler: (() throws -> [(epoch: UInt32, key: Data)])?
   var runtimeCalls: [(method: String, params: String)] { lock.withLock { calls } }
   var executedCommands: [String] { lock.withLock { commands } }
   var commandActions: [String] {
@@ -275,6 +282,9 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
     }
   }
   func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {
+    if let handler = lock.withLock({ exportNotificationKeysHandler }) {
+      return try handler()
+    }
     guard providesKeys else { return [] }
     guard count == 3 else { throw WorkspaceContentError.blocked }
     return lock.withLock {
@@ -283,11 +293,21 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
     }
   }
   func e2eeAttachmentToken(workspaceId: String) -> String { "grant-" + workspaceId }
+  func refreshE2eeAttachmentToken(workspaceId: String, forceRefresh: Bool) -> String {
+    lock.withLock { attachmentTokenCalls.append((workspaceId, forceRefresh)) }
+    return "grant-" + workspaceId
+  }
   func verifyPlaintextWorkspace(workspaceId: String) { verifiedPlaintextWorkspaces.append(workspaceId) }
   func stop() { started = false }
   func status() -> MobileClientStatus { started ? .starting : .stopped }
   func isActive() -> Bool { started }
   func setActive(active: Bool) {}
+  func setWorkspaceReadOnly(_ readOnly: Bool) {
+    lock.withLock { readOnlyFlags.append(readOnly) }
+  }
+  func markLegacyTsE2eeWorkspace(workspaceId: String) {
+    lock.withLock { markedLegacyWorkspaces.append(workspaceId) }
+  }
   func suspend(drainTimeoutMs: UInt64) { suspendDrainTimeouts.append(drainTimeoutMs) }
   func resume() throws {
     if let resumeError { throw resumeError }

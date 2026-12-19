@@ -195,7 +195,8 @@ enum CreateSessionContext {
   }
 
   static func machineGlyph(_ form: CreateSessionForm, _ id: String, name: String) -> CreateGlyph {
-    .symbol(machineSymbol(os: form.machineOs[id], name: name))
+    if form.current.options?.cloudMachineNames?[id] != nil { return .symbol("cloud") }
+    return .symbol(machineSymbol(os: form.machineOs[id], name: name))
   }
 
   private static func projectGlyph(_ id: String) -> CreateGlyph {
