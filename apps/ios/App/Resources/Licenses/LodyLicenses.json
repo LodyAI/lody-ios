@@ -428,7 +428,7 @@
     },
     {
       "name": "loro-crdt",
-      "version": "1.21.0",
+      "version": "1.21.2",
       "license": "MIT",
       "url": "https://github.com/loro-dev/loro",
       "text": 40
