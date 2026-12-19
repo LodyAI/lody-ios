@@ -2267,6 +2267,7 @@ export class E2eeSessionController {
     attachmentToken?: string;
     bucketId: string;
     gatewayBaseUrl: string;
+    routeCandidates?: string[];
     expiresIn: number;
     expiresAt: number;
   }> {
@@ -2319,6 +2320,7 @@ export class E2eeSessionController {
       attachmentToken?: string;
       bucketId?: string;
       gatewayBaseUrl?: string;
+      routeCandidates?: unknown;
       expiresIn?: number;
       expiresAt?: number;
     };
@@ -2339,6 +2341,10 @@ export class E2eeSessionController {
       ...(val.attachmentToken ? { attachmentToken: val.attachmentToken } : {}),
       bucketId,
       gatewayBaseUrl: val.gatewayBaseUrl,
+      ...(Array.isArray(val.routeCandidates) &&
+      val.routeCandidates.includes('tokyo')
+        ? { routeCandidates: ['tokyo'] }
+        : {}),
       expiresIn: val.expiresIn,
       expiresAt: val.expiresAt ?? Date.now() + val.expiresIn * 1000,
     };

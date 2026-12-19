@@ -1,5 +1,7 @@
 // First: later modules use Web APIs newer than the oldest supported WebView.
 import './platform-fallbacks.ts';
+import { StreamsSyncLog } from './streams-quality.ts';
+import { productionRoutes, streamsRoutes } from './streams-routes.ts';
 import { sessionQuotaProjection } from '../protocol/session-usage.ts';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
@@ -158,6 +160,19 @@ setSessionTraceSink((event) => channel.emit('sessionTrace', event));
 const networkIngress = new NetworkIngressMeter();
 const streamsOrigins = new Set<string>();
 installFetchIngressMeter(networkIngress, streamsOrigins);
+const syncLog = new StreamsSyncLog((stream, code) =>
+  channel.emit('diagnostic', { stage: 'streams_quality', stream, code }),
+);
+streamsRoutes.diagnostic = (route, network, signal, ms) =>
+  syncLog.add(route, network, signal, ms);
+streamsRoutes.flushDiagnostics = () => syncLog.flush();
+streamsRoutes.report = (route) =>
+  channel.emit('diagnostic', { stage: 'streams_route', stream: route });
+channel.handle('streamsPath', (path) => {
+  streamsRoutes.networkChanged(path);
+  return {};
+});
+globalThis.addEventListener?.('online', () => streamsRoutes.online());
 let networkIngressTimer: ReturnType<typeof setInterval> | undefined;
 function flushNetworkIngress(minBytesPerBucket = 64 * 1024) {
   for (const item of networkIngress.drain(minBytesPerBucket)) {
@@ -230,6 +245,8 @@ function invalidateGrant(failedToken?: string) {
     grant = undefined;
     expiresAt = 0;
     if (!failedToken) {
+      streamsRoutes.reset();
+      streamsOrigins.clear();
       grantPending = undefined;
     }
   }
@@ -240,16 +257,19 @@ const getGrant = Object.assign(
     const workspaceId = state.workspace;
     const isEncrypted =
       state.workspaceMode === 'e2ee' || e2eeSession.currentMode === 'e2ee';
-    grantPending ??= (
+    if (grantPending) return grantPending;
+    const accountId = state.userId;
+    const pending: Promise<RuntimeGrant> = (
       isEncrypted
         ? e2eeSession
             .fetchContentStreamsToken(workspaceId, lastRejectedToken)
             .then((value): RuntimeGrant => {
-              lastRejectedToken = undefined;
+              if (grantPending === pending) lastRejectedToken = undefined;
               const bucketId = resolveStreamsBucketId(value, true);
               return {
                 token: value.token,
                 gatewayBaseUrl: value.gatewayBaseUrl,
+                routeCandidates: value.routeCandidates,
                 expiresIn: value.expiresIn,
                 bucketId,
                 encrypted: true,
@@ -266,7 +286,13 @@ const getGrant = Object.assign(
             })
         : channel.request('grant', {})
     )
-      .then((value) => {
+      .then(async (value) => {
+        const current = () =>
+          grantPending === pending &&
+          state.userId === accountId &&
+          state.workspace === workspaceId;
+        if (!current()) throw new Error('workspace_changed');
+        const expiry = Date.now() + Math.max(1, value.expiresIn - 30) * 1000;
         streamsOrigins.clear();
         const shards = getLoroStreamsShardUrls(
           value.gatewayBaseUrl,
@@ -283,14 +309,26 @@ const getGrant = Object.assign(
             /* Invalid targets get no diagnostics. */
           }
         }
+        const decision = streamsRoutes.configure(
+          value.gatewayBaseUrl,
+          productionRoutes ? value.routeCandidates : undefined,
+          expiry,
+          streamsOrigins,
+        );
+        if (decision) {
+          // A slow or blocked probe must not hold up workspace startup.
+          await streamsRoutes.waitForStartup(decision);
+          if (!current()) throw new Error('workspace_changed');
+        }
         grant = value;
-        expiresAt = Date.now() + Math.max(1, value.expiresIn - 30) * 1000;
+        expiresAt = expiry;
         return value;
       })
       .finally(() => {
-        grantPending = undefined;
+        if (grantPending === pending) grantPending = undefined;
       });
-    return grantPending;
+    grantPending = pending;
+    return pending;
   },
   { invalidate: invalidateGrant },
 );
@@ -2415,6 +2453,7 @@ const ctx: RuntimeContext = {
   syncClock: () => serverClock.sync(undefined, 60_000),
   setForeground(active) {
     foreground = active;
+    void streamsRoutes.setForeground(active);
     if (!active) scheduleStatusRefresh(null);
     updateNetworkIngressTimer(active);
     sessionPrefetch?.coordinator.refresh();

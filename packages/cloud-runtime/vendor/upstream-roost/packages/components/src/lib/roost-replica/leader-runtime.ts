@@ -796,7 +796,9 @@ export function createLeaderOperations(core: ReplicaCore) {
           allowMissingStream: true,
           streamUrl,
           ...(shardUrls ? { shardUrls } : {}),
-          ...(wsOptions ? { webSocket: wsOptions } : {}),
+          ...(wsOptions
+            ? { webSocket: { ...wsOptions, webSocketFactory: core.options.webSocketFactory } }
+            : {}),
           ...(core.options.fetch ? { fetch: core.options.fetch } : {}),
           ...(core.options.e2ee
             ? {

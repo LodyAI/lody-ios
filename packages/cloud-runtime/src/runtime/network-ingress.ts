@@ -1,3 +1,4 @@
+import { streamsRoutes } from './streams-routes.ts';
 import manifest from '../../package.json' with { type: 'json' };
 
 // Memory only. A page restart or clock rollback starts a new window.
@@ -156,7 +157,13 @@ export function installFetchIngressMeter(
         redirect: init?.redirect === 'manual' ? 'manual' : 'error',
       };
     }
-    const response = await original(input, init);
+    const response =
+      target &&
+      target.protocol === 'https:' &&
+      streamsOrigins?.has(target.origin) &&
+      (typeof input === 'string' || input instanceof URL)
+        ? await streamsRoutes.fetch(original, target, input, init)
+        : await original(input, init);
     const headerLength = Number(response.headers?.get('content-length') ?? '');
     if (Number.isFinite(headerLength) && headerLength > 0) {
       meter.record(url, headerLength);

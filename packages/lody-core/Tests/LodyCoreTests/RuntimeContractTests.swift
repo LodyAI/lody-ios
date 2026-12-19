@@ -8,6 +8,18 @@ import WebKit
 final class RuntimeContractTests: XCTestCase {
   private typealias Contract = RuntimeContract
 
+  func testStreamsGrantSupportsOptionalRouteOfferWithoutChangingTheGateway() throws {
+    let base = #"{"token":"test","gatewayBaseUrl":"https://gateway.example","expiresIn":300}"#
+    let old = try JSONDecoder().decode(Contract.Grant.self, from: Data(base.utf8))
+    XCTAssertNil(old.routeCandidates)
+    var offered = old
+    offered.routeCandidates = ["tokyo"]
+    let encoded = try JSONEncoder().encode(offered)
+    let decoded = try JSONDecoder().decode(Contract.Grant.self, from: encoded)
+    XCTAssertEqual(decoded.routeCandidates, ["tokyo"])
+    XCTAssertEqual(decoded.gatewayBaseUrl, old.gatewayBaseUrl)
+  }
+
   func testMachineOfferCarriesExplicitApproval() throws {
     let claim = try JSONDecoder().decode(Contract.E2eeMachineOfferResult.self, from: Data(
       #"{"status":"claimed","offer":"signed","expiresAt":1234,"machineId":"m","confirmationSummary":"123","machineLocation":"Studio"}"#.utf8))
@@ -89,7 +101,7 @@ final class RuntimeContractTests: XCTestCase {
       .file(.init(editId: "original:1", fileName: "notes.md", mimeType: "text/markdown", sizeBytes: 12, fileId: "file-1",
         sha256: "abc123", textPreview: true, transport: "r2", uploadedAt: 1_700_000_000_000)),
     ]
-    XCTAssertEqual(decoded.map(\.gen), Array(repeating: 3, count: 99))
+    XCTAssertEqual(decoded.map(\.gen), Array(repeating: 3, count: 100))
     XCTAssertEqual(decoded.map(\.message), [
       .result(id: "req-hello", .hello(.init(protocol: 1, methods: ["hello", "ensureSession"]))),
       .result(id: "req-ensure", .ensureSession(.init())),
@@ -230,6 +242,7 @@ final class RuntimeContractTests: XCTestCase {
       )))),
       .result(id: "req-today-close-all", .todayCloseAll(.init())),
       .event(.todayDatesChanged(.init(workspaceId: "workspace-1", userId: "user-1", dates: ["2026-11-29"]))),
+      .result(id: "req-path", .streamsPath(.init())),
     ])
   }
 
@@ -408,6 +421,8 @@ final class RuntimeContractTests: XCTestCase {
     try await fixtureTrip(Contract.Calls.TodayOpenPage.self, 55)
     try await fixtureTrip(Contract.Calls.TodayCommand.self, 56)
     try await fixtureTrip(Contract.Calls.TodayCloseAll.self, 57)
+    try await roundTrip(Contract.Calls.StreamsPath.self, .init(
+      revision: 2, foreground: true, available: true, constrained: false, expensive: true, transport: .cellular))
     XCTAssertEqual(harness.posts.count, expected.count)
     for index in 4..<expected.count {
       XCTAssertEqual(try json(harness.posts[index]), try json(expected[index]))

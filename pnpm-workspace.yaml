@@ -19,3 +19,6 @@ overrides:
   '@loro-dev/roost>@loro-dev/streams-client': 0.17.1
   'loro-repo>@loro-dev/flock-wasm': ^0.5.0
   'loro-repo>@loro-dev/streams-crdt': 0.26.2
+
+patchedDependencies:
+  '@loro-dev/streams-client@0.17.1': patches/@loro-dev__streams-client@0.17.1.patch

@@ -1,3 +1,4 @@
+import { streamsRoutes } from './streams-routes.ts';
 import type { Flock } from '@loro-dev/flock-wasm/base64';
 import type { LoroDoc } from 'loro-crdt/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
@@ -1329,6 +1330,7 @@ export async function openWorkspaceRepo(options: {
               webSocket: {
                 enabled: true,
                 probe: false,
+                webSocketFactory: streamsRoutes.webSocketFactory,
                 url: gatewayBaseUrl,
                 authPoolKey: poolKey,
                 auth: async ({ reason }: { reason: string }) => {

@@ -101,6 +101,28 @@ final class DiagnosticsStore: @unchecked Sendable {
     }
   }
 
+  // Never persist the raw WebView string. Unknown labels, extensions and
+  // malformed numeric fields must fail closed even on debug builds.
+  private static let routes = ["direct", "tokyo", "gcp"]
+  private static let interfaces = ["wifi", "cellular", "wired", "other"]
+  private static let routeEvents = [
+    "ack", "http_ack", "ack_timeout", "http_timeout", "heartbeat_timeout", "connect_timeout",
+    "disconnect", "selected", "fallback", "http_probe", "ws_probe", "http_probe_failed", "ws_probe_failed",
+  ]
+
+  func recordStreamsQuality(route: String, code: String?) {
+    guard Self.routes.contains(route), let code, code.utf8.count <= 80 else { return }
+    let parts = code.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    guard parts.count == 5, Self.interfaces.contains(parts[0]), Self.routeEvents.contains(parts[1]),
+          let count = Int(parts[2]), (1...10000).contains(count),
+          let mean = Int(parts[3]), let peak = Int(parts[4]), (0...600000).contains(peak),
+          (0...peak).contains(mean) else { return }
+    record("runtime", "streams_quality", fields: [
+      "route": route, "interface": parts[0], "routeEvent": parts[1], "count": String(count),
+      "meanMs": String(mean), "maxMs": String(peak),
+    ])
+  }
+
   func record(_ category: StaticString, _ event: StaticString, fields: [String: String] = [:]) {
     let entry = Entry(at: now(), process: process.rawValue, category: category.description,
                       event: event.description, fields: Self.metadata(fields))
@@ -278,6 +300,10 @@ final class DiagnosticsStore: @unchecked Sendable {
   private static func metadata(_ fields: [String: String]) -> [String: String] {
     fields.filter { key, value in
       switch key {
+      case "route": return routes.contains(value)
+      case "interface": return interfaces.contains(value)
+      case "routeEvent": return routeEvents.contains(value)
+      case "meanMs", "maxMs": return Int(value).map { (0...600000).contains($0) } ?? false
       case "activity", "native", "session", "serverErrorFingerprint":
         return value.count == 16 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
       case "message", "attempt", "oneSignalApp", "requestId": return UUID(uuidString: value) != nil

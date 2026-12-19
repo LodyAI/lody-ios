@@ -17,6 +17,7 @@ import {
   type RoostUserTurnLookupResult,
 } from './upstream-roost.js';
 import { ContractError } from './channel.ts';
+import { streamsRoutes } from './streams-routes.ts';
 import type { E2eeSessionController } from './e2ee-session.ts';
 import { createRoostPayloadProtectionProvider } from './e2ee-transport.ts';
 import {
@@ -656,6 +657,7 @@ function acquireMobileRoostReplicaInternal(
       canWrite: () => !terminalError && !isAnyReadOnly(),
       isSyncAllowed: isAnyAllowed,
       webSocketEnabled: wsEnabled,
+      webSocketFactory: streamsRoutes.webSocketFactory,
       wsAuthPoolKey: wsEnabled
         ? workspaceSocketPoolKey(
             options.workspaceId,
@@ -873,6 +875,7 @@ function acquireMobileRoostReplicaInternal(
           onTerminalError: latchTerminalError,
         }),
       webSocketEnabled: wsEnabled,
+      webSocketFactory: streamsRoutes.webSocketFactory,
       wsAuthPoolKey: wsEnabled
         ? `e2ee:${workspaceSocketPoolKey(options.workspaceId, options.accountId ?? undefined)}`
         : undefined,

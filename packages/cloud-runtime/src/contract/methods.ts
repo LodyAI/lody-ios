@@ -113,6 +113,7 @@ import {
   ReleaseReserveParams,
   RestoreSessionsParams,
   SetActiveParams,
+  StreamsPathParams,
   StartParams,
 } from './lifecycle.ts';
 import {
@@ -269,6 +270,7 @@ export const runtimeCalls = {
     result: Empty,
     timeoutMs: 10_000,
   },
+  streamsPath: { params: StreamsPathParams, result: Empty, timeoutMs: 10_000 },
   setActive: { params: SetActiveParams, result: Empty, timeoutMs: 10_000 },
   openSession: {
     params: OpenSessionParams,

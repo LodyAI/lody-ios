@@ -1,0 +1,45 @@
+diff --git a/dist/ws-multiplexer-Cg-zGJbt.js b/dist/ws-multiplexer-Cg-zGJbt.js
+--- a/dist/ws-multiplexer-Cg-zGJbt.js
++++ b/dist/ws-multiplexer-Cg-zGJbt.js
+@@ -2592,5 +2592,5 @@
+ 		}, this.opts.connectTimeoutMs ?? 1e4);
+ 		socket.onopen = () => this.onOpen(conn, authMode === "first-frame" ? token : void 0);
+-		socket.onmessage = (event) => this.onMessage(conn, event.data);
++		socket.onmessage = (event) => { this.onMessage(conn, event.data); if (conn.lodyRetire && !conn.pending.size && conn === this.conn) this.dropConnection(conn, 1000, true); };
+ 		socket.onclose = (event) => this.onClose(conn, event.code, false);
+ 		socket.onerror = () => {};
+@@ -2711,4 +2711,5 @@
+ 				const pending = conn.pending.get(frame.reqId);
+ 				if (!pending || pending.kind === "auth") return;
++if (pending.kind === "append" && frame.type === "ack") safeCall(() => pending.lodyReceipt?.("ack"));
+ 				conn.pending.delete(frame.reqId);
+ 				if (pending.timer !== void 0) clearTimeout(pending.timer);
+@@ -3045,4 +3046,5 @@
+ 	onClose(conn, code, local, immediateReconnect = false) {
+ 		if (conn !== this.conn) return;
++if (local && (code === 4202 || code === 1006)) safeCall(() => conn.socket.lodySyncSample?.(code === 4202 ? "heartbeat_timeout" : "connect_timeout"));
+ 		const readyFor = conn.readyAt === void 0 ? 0 : Date.now() - conn.readyAt;
+ 		const connError = conn.lastConnError;
+@@ -3202,5 +3204,5 @@
+ 			return;
+ 		}
+-		if (this.status === "ready" && this.conn) {
++		if (this.status === "ready" && this.conn && !this.conn.lodyRetire) {
+ 			this.runWrite(this.conn, write);
+ 			return;
+@@ -3246,7 +3248,9 @@
+ 					if (pending && pending.kind !== "auth") {
+ 						activeConn.pending.delete(activeReqId);
++if (pending.kind === "append") safeCall(() => { if (pending.lodyReceipt?.("ack_timeout") === true) activeConn.lodyRetire = true; });
+ 						this.releaseUnconfirmedProducerSlot(activeConn, pending.bindProducer);
+ 					}
+ 					rejectOnce(this.writeTimeoutError(operation, false));
++if (activeConn.lodyRetire && !activeConn.pending.size && activeConn === this.conn) this.dropConnection(activeConn, 1000, true);
+ 					return;
+ 				}
+@@ -3418,4 +3422,5 @@
+ 		try {
+ 			conn.socket.send(bytes);
++if (frame.type === "append") safeCall(() => { const pending = conn.pending.get(frame.reqId); if (pending) pending.lodyReceipt = conn.socket.lodyWriteObserver?.(); });
+ 			return true;
+ 		} catch {

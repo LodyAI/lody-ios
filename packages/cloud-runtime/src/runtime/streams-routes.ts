@@ -1,0 +1,743 @@
+import {
+  StreamsQuality,
+  type Route,
+  type SyncSignal,
+  type RouteSignal,
+} from './streams-quality.ts';
+import type { StreamsClientWebSocketOptions } from '@loro-dev/streams-client';
+
+declare const LODY_MOBILE_STORAGE_SUFFIX: string;
+declare const LODY_MOBILE_STREAMS_WS: boolean;
+type LocalTrial = { gateway: string };
+declare const LODY_MOBILE_STREAMS_TRIAL: LocalTrial | null;
+const localTrial =
+  typeof LODY_MOBILE_STREAMS_TRIAL === 'undefined'
+    ? null
+    : LODY_MOBILE_STREAMS_TRIAL;
+type Factory = NonNullable<StreamsClientWebSocketOptions['webSocketFactory']>;
+const tokyo = 'https://tokyo-streams.lody.ai';
+const gcp = 'https://streams-api.loro.dev';
+// Only map an already supplied, trusted Streams origin to its primary gateway.
+export function managedGatewayFor(origin: string): string | undefined {
+  if (
+    !/^https:\/\/(?:api|api-[ab]|control-[abc]|write-[abcd]|presence(?:-(?:0[1-9]|[12][0-9]|3[0-2]))?)\.streams-api-x\.loro\.dev$/u.test(
+      origin,
+    )
+  )
+    return;
+  const url = new URL(origin);
+  url.hostname = url.hostname.replace(/^[^.]+/u, 'api');
+  return url.origin;
+}
+const ttl = 60_000;
+type SyncSocket = WebSocket & {
+  // Optional observer called by the pinned streams-client patch. No payload or request identity crosses the hook.
+  lodySyncSample?: (signal: 'heartbeat_timeout' | 'connect_timeout') => void;
+  lodyWriteObserver?: () =>
+    ((signal: 'ack' | 'ack_timeout') => boolean) | undefined;
+};
+type Scores = Record<Route, number>;
+const faster = (candidate: number, current: number) =>
+  candidate + 50 < current * 0.8;
+
+// A third race winner is often just noise. Require repeat evidence against
+// BOTH established routes, except when neither can carry a connection.
+function choose(
+  current: Route | undefined,
+  scores: Scores,
+  repeat: boolean,
+): Route {
+  const { direct, tokyo, gcp } = scores;
+  const best = Math.min(direct, tokyo);
+  if (!Number.isFinite(best)) return Number.isFinite(gcp) ? 'gcp' : 'direct';
+  if (current === 'gcp' && !faster(best, gcp)) return 'gcp';
+  if (repeat && faster(gcp, best)) return 'gcp';
+  if (current === 'tokyo' && !faster(direct, tokyo)) return 'tokyo';
+  if (!current || current === 'gcp') return tokyo < direct ? 'tokyo' : 'direct';
+  return faster(tokyo, direct) ? 'tokyo' : 'direct';
+}
+
+// No bearer, stream id or user data. /readyz must reach the upstream gateway.
+async function probe(
+  base: string,
+  ws: boolean,
+  cancel: AbortSignal,
+): Promise<number> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  cancel.addEventListener('abort', abort, { once: true });
+  let socket: WebSocket | undefined;
+  const start = performance.now();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const { signal } = controller;
+    if (
+      ws &&
+      typeof LODY_MOBILE_STREAMS_WS !== 'undefined' &&
+      !LODY_MOBILE_STREAMS_WS
+    )
+      return 0;
+    if (ws) {
+      await new Promise<void>((resolve, reject) => {
+        socket = new WebSocket(base.replace('https:', 'wss:') + '/ds/ws', [
+          'loro-ds-v1.1',
+          'loro-ds-v1',
+        ]);
+        socket.onopen = () => {
+          if (
+            socket &&
+            ['loro-ds-v1.1', 'loro-ds-v1'].includes(socket.protocol)
+          )
+            resolve();
+          else reject();
+        };
+        socket.onerror = socket.onclose = () => reject();
+        signal.onabort = () => reject();
+      });
+    } else {
+      const result = await fetch(base + '/readyz', {
+        signal,
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+      });
+      if (result.status !== 200 || (await result.text()).trim() !== 'ready')
+        return Infinity;
+    }
+    return performance.now() - start;
+  } catch {
+    return Infinity;
+  } finally {
+    cancel.removeEventListener('abort', abort);
+    clearTimeout(timer);
+    socket?.close();
+  }
+}
+
+type NetworkHint = {
+  revision: number;
+  foreground: boolean;
+  available: boolean;
+  constrained: boolean;
+  expensive: boolean;
+  transport: string;
+};
+
+type Sample = { at: number; scores: Scores };
+
+// A timeout is evidence even when the next probe is fast. Compare the same
+// operation across paths, never an authenticated request against a handshake.
+function rank(samples: Sample[], route: Route) {
+  const values = samples.map((x) => x.scores[route]);
+  const latest = values[values.length - 1];
+  if (!Number.isFinite(latest)) return Infinity;
+  const ok = values.filter(Number.isFinite);
+  const failures = values.length - ok.length;
+  let variation = 0;
+  for (let i = 1; i < ok.length; i++) variation += Math.abs(ok[i] - ok[i - 1]);
+  ok.sort((a, b) => a - b);
+  const middle = Math.floor(ok.length / 2);
+  const median = (ok[middle] + ok[Math.floor((ok.length - 1) / 2)]) / 2;
+  return (
+    (latest + median) / 2 +
+    (0.25 * variation) / Math.max(1, ok.length - 1) +
+    (3500 * failures) / values.length
+  );
+}
+
+type Selection = {
+  scope: symbol;
+  samples: Sample[];
+  quality: StreamsQuality;
+  direct: string;
+  origins: Set<string>;
+  expires: number;
+  selected: Route;
+  three: boolean;
+  gcpWinUntil: number;
+  next: number;
+  scores?: Partial<Scores>;
+  cancel?: AbortController;
+  pending?: Promise<void>;
+  startup?: Promise<void>;
+};
+
+// Keep the logical gateway unchanged for storage, socket pooling and grant renewal.
+export class StreamsRoutes {
+  private state?: Selection;
+  private active = true;
+  private network?: NetworkHint;
+  private settleTimer?: ReturnType<typeof setTimeout>;
+  private reportedHttp = false;
+  private readonly proxiedSockets = new Set<WebSocket>();
+  private measure: typeof probe;
+  report: (route: string) => void;
+  diagnostic: (
+    route: Route,
+    network: string,
+    signal: RouteSignal,
+    ms: number,
+  ) => void = () => {};
+  constructor(measure = probe, report: (route: string) => void = () => {}) {
+    this.measure = measure;
+    this.report = report;
+  }
+
+  flushDiagnostics = () => {};
+
+  reset() {
+    this.flushDiagnostics();
+    this.state?.cancel?.abort();
+    this.state = undefined;
+    clearTimeout(this.settleTimer);
+    this.settleTimer = undefined;
+    this.reportedHttp = false;
+    // Never renew credentials on a socket after the offer is withdrawn.
+    for (const socket of this.proxiedSockets) socket.close(1000);
+    this.proxiedSockets.clear();
+  }
+
+  configure(
+    gateway: string,
+    candidates: readonly string[] | undefined,
+    expires: number,
+    shardOrigins: ReadonlySet<string> = new Set(),
+    trial: LocalTrial | null = localTrial,
+  ) {
+    if (trial) {
+      // A local opt-in survives grant renewal. The grant still has its own expiry.
+      if (gateway.replace(/\/$/u, '') !== trial.gateway) {
+        this.reset();
+        return;
+      }
+      candidates = ['tokyo'];
+    }
+    if (
+      !Array.isArray(candidates) ||
+      !candidates.includes('tokyo') ||
+      !/^https:\/\/[a-z0-9.-]+\.loro\.dev\/?$/u.test(gateway)
+    ) {
+      this.reset();
+      return;
+    }
+    let direct: string;
+    try {
+      direct = new URL(gateway).origin;
+    } catch {
+      this.reset();
+      return;
+    }
+    const three = !!trial && direct === managedGatewayFor(direct);
+    if (
+      this.state &&
+      (this.state.direct !== direct ||
+        this.state.three !== three ||
+        this.state.expires <= Date.now() ||
+        expires <= Date.now())
+    )
+      this.reset();
+    if (expires <= Date.now()) return;
+    if (!this.state) {
+      this.state = {
+        direct,
+        expires,
+        scope: Symbol(),
+        origins: new Set(),
+        samples: [],
+        quality: new StreamsQuality(),
+        selected: 'direct',
+        three,
+        gcpWinUntil: 0,
+        next: 0,
+      };
+    }
+    this.state.origins = new Set(
+      [direct, ...shardOrigins].filter((origin) =>
+        /^https:\/\/[a-z0-9.-]+\.loro\.dev$/u.test(origin),
+      ),
+    );
+    this.state.expires = expires;
+    return this.refresh();
+  }
+
+  // While direct is still connecting its elapsed time is a lower bound. Let
+  // the first pooled socket benefit from a fast, fully verified alternative.
+  async waitForStartup(decision: Promise<void>) {
+    const state = this.state;
+    if (!state || state.next || state.pending !== decision) return;
+    const budget = 900;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        state.startup ?? decision,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            if (
+              state === this.state &&
+              Date.now() < state.expires &&
+              state.pending === decision &&
+              faster(
+                state.scores?.tokyo ?? Infinity,
+                Math.min(budget, state.scores?.direct ?? Infinity),
+              )
+            )
+              state.selected = 'tokyo';
+            resolve();
+          }, budget);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Treat online/resume as a hint, never as proof of reachability. Keep live
+  // sockets, discard old measurements (including any queued completions).
+  networkChanged(path: NetworkHint) {
+    if (this.network && path.revision <= this.network.revision) return;
+    const previous = this.network;
+    const initial = !previous && path.revision === 1;
+    this.network = path;
+    // iOS can notify every few seconds while the cellular path remains usable.
+    // Keep the pending race and history until the TTL, unless a meaningful
+    // transition (including foreground or restored connectivity) occurs.
+    if (
+      previous &&
+      previous.transport === path.transport &&
+      previous.foreground === path.foreground &&
+      previous.available === path.available &&
+      previous.constrained === path.constrained &&
+      previous.expensive === path.expensive &&
+      (this.settleTimer ||
+        this.state?.pending ||
+        Date.now() < (this.state?.next ?? 0))
+    )
+      return;
+    if (localTrial) this.report('path_' + path.transport + '_' + path.revision);
+    // Initial snapshot is not a handoff. The grant already starts a cold probe.
+    if (initial && path.foreground && path.available) return;
+    this.scheduleChange();
+  }
+
+  online() {
+    // WebKit's online event can precede or follow the native callback.
+    if (!this.network) this.scheduleChange();
+  }
+
+  private scheduleChange() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = undefined;
+    this.invalidatePath();
+    if (!this.state || !this.canProbe()) return;
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = undefined;
+      void this.refresh();
+    }, 400);
+  }
+
+  private canProbe() {
+    return (
+      this.active &&
+      (!this.network || (this.network.available && this.network.foreground))
+    );
+  }
+
+  private invalidatePath() {
+    this.flushDiagnostics();
+    const state = this.state;
+    if (!state) return;
+    state.cancel?.abort();
+    this.state = {
+      ...state,
+      scores: undefined,
+      pending: undefined,
+      startup: undefined,
+      cancel: undefined,
+      next: 0,
+      selected: 'direct',
+      samples: [],
+      quality: new StreamsQuality(),
+      gcpWinUntil: 0,
+    };
+  }
+
+  pathChanged() {
+    this.invalidatePath();
+    return this.refresh();
+  }
+
+  setForeground(active: boolean) {
+    if (this.active === active) return;
+    this.active = active;
+    if (this.network) return this.scheduleChange();
+    return this.pathChanged();
+  }
+
+  refresh() {
+    const state = this.state;
+    if (
+      !state ||
+      this.settleTimer ||
+      !this.canProbe() ||
+      Date.now() >= state.expires
+    )
+      return;
+    if (state.pending) return state.pending;
+    if (Date.now() < state.next) return;
+    const cancel = new AbortController();
+    state.cancel = cancel;
+    const scores: Partial<Scores> = {};
+    state.scores = scores;
+    // Both protocols must work. This measures setup cost, not packet loss.
+    const score = async (route: Route, base: string) => {
+      const [http, ws] = await Promise.all(
+        [false, true].map((socket) =>
+          this.measure(base, socket, cancel.signal).catch(() => Infinity),
+        ),
+      );
+      if (localTrial && state === this.state) {
+        const duration = (ms: number) =>
+          Number.isFinite(ms) ? String(Math.round(ms)) : 'failed';
+        this.record(
+          route,
+          http < 3500 ? 'http_probe' : 'http_probe_failed',
+          http < 3500 ? http : 0,
+        );
+        this.record(
+          route,
+          ws < 3500 ? 'ws_probe' : 'ws_probe_failed',
+          ws < 3500 ? ws : 0,
+        );
+        this.report(`probe_${route}_http_${duration(http)}_ws_${duration(ws)}`);
+      }
+      const cost = Math.max(http, ws);
+      scores[route] = cost < 3500 ? cost : Infinity;
+      return scores[route];
+    };
+    const coldTrial = state.three && !state.next;
+    const primary = Promise.all([
+      score('direct', state.direct),
+      score('tokyo', tokyo),
+    ]);
+    const pending = Promise.all([
+      primary,
+      state.three ? score('gcp', gcp) : Infinity,
+    ])
+      .then(([[direct, via], hk]) => {
+        if (state !== this.state || Date.now() >= state.expires) return;
+        const now = Date.now();
+        const raw = { direct, tokyo: via, gcp: hk };
+        const at = performance.now();
+        state.samples = state.samples
+          .filter((x) => at - x.at < 5 * ttl)
+          .slice(-4);
+        state.samples.push({ at, scores: raw });
+        const cost = (route: Route) =>
+          rank(state.samples, route) + state.quality.penalty(route, at);
+        const ranked = state.three
+          ? {
+              direct: cost('direct'),
+              tokyo: cost('tokyo'),
+              gcp: cost('gcp'),
+            }
+          : raw;
+        const gcpWon = faster(hk, Math.min(direct, via));
+        const selected = choose(
+          coldTrial ? undefined : state.selected,
+          ranked,
+          gcpWon && now < state.gcpWinUntil,
+        );
+        const interval = this.network?.constrained ? 3 * ttl : ttl;
+        state.gcpWinUntil = gcpWon ? now + interval + 2 * ttl : 0;
+        state.next = now + interval;
+        if (state.selected !== selected)
+          this.state = {
+            ...state,
+            selected,
+            pending: undefined,
+            startup: undefined,
+            cancel: undefined,
+          };
+        this.report(selected);
+        if (state.three) this.record(selected, 'selected');
+      })
+      .finally(() => {
+        state.cancel = undefined;
+        state.pending = undefined;
+        state.startup = undefined;
+      });
+    // A slow third handshake must not extend the cold path for healthy primaries.
+    if (coldTrial) {
+      state.startup = primary.then(([direct, via]) => {
+        if (state !== this.state || Date.now() >= state.expires) return;
+        if (!Number.isFinite(Math.min(direct, via))) return pending;
+        state.selected = via < direct ? 'tokyo' : 'direct';
+      });
+    }
+    state.pending = pending;
+    return pending;
+  }
+
+  private record(route: Route, signal: RouteSignal, ms = 0) {
+    try {
+      this.diagnostic(
+        route,
+        this.network?.transport ?? 'other',
+        signal,
+        Math.min(600_000, Math.round(ms)),
+      );
+    } catch {
+      // Diagnostic delivery never changes a write outcome.
+    }
+  }
+
+  private observe(state: Selection, route: Route, signal: SyncSignal, ms = 0) {
+    const current = this.state;
+    if (
+      !state.three ||
+      !current ||
+      current.quality !== state.quality ||
+      !this.canProbe() ||
+      Date.now() >= current.expires ||
+      !Number.isFinite(ms) ||
+      ms < 0
+    )
+      return;
+    this.record(route, signal, ms);
+    const review = current.quality.observe(route, signal, ms);
+    if (current.selected !== route || current !== state) return;
+    if (signal !== 'ack' && signal !== 'http_ack') {
+      this.fail(current);
+    } else if (review && !current.pending && !this.network?.constrained) {
+      // Nonzero means this is a warm probe, so the startup race cannot
+      // overwrite our preference before all quality scores are available.
+      current.next = 1;
+      void this.refresh();
+    }
+  }
+
+  private fail(state: Selection) {
+    if (this.state !== state || !this.canProbe() || Date.now() >= state.expires)
+      return;
+    // Keep only recent, successful candidates on this network. A second
+    // failure must not send the next write back to the first failed route.
+    const fresh = state.three && !state.pending && Date.now() < state.next;
+    const scores = fresh
+      ? { ...state.scores, [state.selected]: Infinity }
+      : undefined;
+    let fallback: Route = 'direct';
+    if (!Number.isFinite(scores?.direct)) {
+      const via = (scores?.tokyo ?? Infinity) + state.quality.penalty('tokyo');
+      const hk = (scores?.gcp ?? Infinity) + state.quality.penalty('gcp');
+      if (Number.isFinite(Math.min(via, hk)))
+        fallback = via <= hk ? 'tokyo' : 'gcp';
+      else if (state.selected === 'direct') return;
+    }
+    state.cancel?.abort();
+    // Invalidate in-flight probe results and late errors from this generation.
+    this.state = {
+      ...state,
+      pending: undefined,
+      startup: undefined,
+      selected: fallback,
+      cancel: undefined,
+      scores,
+      gcpWinUntil: 0,
+      next: fresh ? state.next : Date.now() + ttl,
+    };
+    if (state.three) this.record(fallback, 'fallback');
+    this.report('fallback');
+    if (localTrial) this.report(fallback);
+  }
+
+  private route(target: URL) {
+    const state = this.state;
+    if (
+      !state ||
+      Date.now() >= state.expires ||
+      target.username ||
+      target.password ||
+      !target.pathname.startsWith('/ds/') ||
+      !state.origins.has(target.origin.replace(/^wss:/u, 'https:'))
+    )
+      return;
+    void this.refresh();
+    if (state.three || state.selected !== 'direct') return state;
+  }
+
+  async fetch(
+    original: typeof fetch,
+    target: URL,
+    input: string | URL,
+    init?: RequestInit,
+  ) {
+    const state = this.route(target);
+    if (!state) return original(input, init);
+    const route = state.selected;
+    const started = performance.now();
+    const append =
+      state.three &&
+      init?.method?.toUpperCase() === 'POST' &&
+      /^\/ds\/[^/]+\/[^/]+$/u.test(target.pathname);
+    const direct = route === 'direct';
+    const safe =
+      !direct &&
+      /^(GET|HEAD)$/iu.test(init?.method ?? 'GET') &&
+      init?.body == null;
+    try {
+      const base = route === 'gcp' ? gcp : tokyo;
+      const response = direct
+        ? await original(input, init)
+        : await original(base + target.pathname + target.search, {
+            ...init,
+            credentials: 'omit',
+            redirect: 'error',
+          });
+      if (
+        append &&
+        !init?.signal?.aborted &&
+        (response.status === 200 || response.status === 204) &&
+        response.headers.get('Stream-Next-Offset')?.trim()
+      ) {
+        this.observe(state, route, 'http_ack', performance.now() - started);
+      }
+      if (
+        localTrial &&
+        !this.reportedHttp &&
+        response.ok &&
+        this.state === state
+      ) {
+        this.reportedHttp = true;
+        this.report(state.selected + '_http_ok');
+      }
+      if (
+        response.status < 500 ||
+        init?.signal?.aborted ||
+        state !== this.state
+      )
+        return response;
+      this.fail(state);
+      if (!safe) return response;
+      void response.body?.cancel().catch(() => {});
+    } catch (error) {
+      if (state !== this.state) throw error;
+      if (init?.signal?.aborted) {
+        // The SDK cancels at its deadline. Don't replay the expired request.
+        const reason = init.signal.reason;
+        // streams-client 0.17.1's TimeoutError retains Error.name.
+        const deadline =
+          reason?.name === 'TimeoutError' ||
+          (reason?.phase === 'upload' &&
+            Number.isFinite(reason?.timeoutMs) &&
+            ['total', 'idle'].includes(reason?.timeoutKind));
+        if (deadline && append) this.observe(state, route, 'http_timeout');
+        else if (deadline) this.fail(state);
+        throw error;
+      }
+      this.fail(state);
+      if (!safe) throw error;
+    }
+    // Retry a safe read once. A known-bad gateway must not mask the
+    // remaining verified alternate. Writes never reach this point.
+    const next = this.state;
+    if (
+      next &&
+      next.scope === state.scope &&
+      next.selected !== 'direct' &&
+      next.selected !== route
+    ) {
+      const origin = next.selected === 'tokyo' ? tokyo : gcp;
+      return original(origin + target.pathname + target.search, {
+        ...init,
+        credentials: 'omit',
+        redirect: 'error',
+      });
+    }
+    return original(input, init);
+  }
+
+  webSocketFactory: Factory = (url, init) => {
+    if (init.headers) throw new Error('WebView requires first-frame auth');
+    const target = new URL(url);
+    const state =
+      target.protocol === 'wss:' && target.pathname === '/ds/ws'
+        ? this.route(target)
+        : undefined;
+    const route = state?.selected ?? 'direct';
+    const proxied = state && route !== 'direct';
+    if (proxied)
+      target.host = new URL(state.selected === 'gcp' ? gcp : tokyo).host;
+    try {
+      const socket = new WebSocket(proxied ? target.href : url, [
+        ...init.protocols,
+      ]);
+      if (state) {
+        if (proxied) this.proxiedSockets.add(socket);
+        // The SDK can signal a timeout, then the browser sends error + close.
+        // Count one transport failure for the entire socket.
+        let ended = false;
+        const transport = this.network?.transport;
+        let owner = state;
+        const end = (signal: SyncSignal) => {
+          if (ended) return;
+          ended = true;
+          if (state.three) this.observe(owner, route, signal);
+          else if (state.selected === route) this.fail(state);
+        };
+        if (state.three) {
+          const measured = socket as SyncSocket;
+          measured.lodySyncSample = end;
+          // A retained socket may outlive a foreground transition. Capture
+          // each write's generation at send, not at open or ACK delivery.
+          measured.lodyWriteObserver = () => {
+            const sent = this.state;
+            if (
+              ended ||
+              !sent ||
+              sent.scope !== state.scope ||
+              !this.canProbe() ||
+              transport !== this.network?.transport ||
+              Date.now() >= sent.expires
+            )
+              return;
+            owner = sent;
+            const start = performance.now();
+            return (signal) => {
+              if (ended) return false;
+              this.observe(sent, route, signal, performance.now() - start);
+              // Ask the SDK to retire this socket only after other in-flight
+              // writes settle. Never let a stale timeout retire a new path.
+              return (
+                signal === 'ack_timeout' &&
+                this.state?.quality === sent.quality &&
+                this.state.selected !== route
+              );
+            };
+          };
+        }
+        if (localTrial)
+          socket.addEventListener('open', () => {
+            if (this.state === state) this.report(route + '_ws_open');
+          });
+        socket.addEventListener('error', () => end('disconnect'));
+        socket.addEventListener('close', ({ code }) => {
+          this.proxiedSockets.delete(socket);
+          // 4202 is the Streams SDK's liveness timeout.
+          if (code === 4202) end('heartbeat_timeout');
+          else if ([1006, 1011, 1012, 1013, 1014].includes(code))
+            end('disconnect');
+          ended = true;
+        });
+      }
+      return socket as unknown as ReturnType<Factory>;
+    } catch (error) {
+      if (state) this.fail(state);
+      throw error;
+    }
+  };
+}
+
+export const streamsRoutes = new StreamsRoutes();
+export const productionRoutes =
+  typeof LODY_MOBILE_STORAGE_SUFFIX !== 'undefined' &&
+  LODY_MOBILE_STORAGE_SUFFIX === '';

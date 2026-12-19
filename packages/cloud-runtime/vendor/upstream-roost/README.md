@@ -5,6 +5,10 @@ The browser Roost 0.4.0 replica (`packages/components/src/lib/roost-history-repl
 session-data / Streams routing / E2EE intent support files are copied from public Lody commit
 [`51de2974105b9daf35f4f11052fa980a903eb749`](https://github.com/LodyAI/Lody/commit/51de2974105b9daf35f4f11052fa980a903eb749).
 
+Mobile forwards the optional WebSocket factory to the durable stream so both
+plaintext and encrypted history can use the selected transport. Auth pool keys
+stay separate.
+
 Mobile preserves three thin direct-write/reconciliation methods on `RoostHistoryReplica`
 (`lookupUserTurnById`, `writeNoticeState`, and `waitForUploadAck`) in
 `roost-replica/direct-writes.ts`, `roost-replica/leader-runtime.ts`, and
