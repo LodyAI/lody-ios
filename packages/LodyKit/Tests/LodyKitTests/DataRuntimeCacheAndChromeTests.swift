@@ -7,6 +7,21 @@ import XCTest
 
 @MainActor
 final class DataRuntimeCacheAndChromeTests: XCTestCase {
+  func testChatRowLabelsFollowTimeZoneAndAgeAcrossTheAbsoluteDateBoundary() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+    let now = 7 * 86_400_000.0
+    let utc = LodyRelativeTime.rowLabels(0, now: now, calendar: calendar)
+    XCTAssertEqual(utc.0, utc.1)
+    calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -3600))
+    let west = LodyRelativeTime.rowLabels(0, now: now, calendar: calendar)
+    XCTAssertNotEqual(utc.0, west.0)
+    XCTAssertEqual(west.0, west.1)
+    let earlier = LodyRelativeTime.rowLabels(0, now: now - 1, calendar: calendar)
+    XCTAssertNotEqual(earlier.0, west.0)
+    XCTAssertEqual(earlier.1, west.1)
+  }
+
   private func makeTempStore() -> (store: LocalStore, dir: URL) {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lody-cache-tests-\(UUID().uuidString)")
     let store = LocalStore(url: dir.appendingPathComponent("catalog.sqlite"))

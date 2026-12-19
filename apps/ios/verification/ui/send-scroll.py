@@ -1,6 +1,7 @@
 """Show pinning versus guidance against several screens of real chat content."""
 import json
 import sys
+import catalog
 from driver import UI
 from send_motion import ThrowTrace
 
@@ -27,10 +28,13 @@ ui.axe('tap', '--id', 'session-send')
 ui.wait(lambda items: any(i.get('AXLabel') == 'Calls: 1 · sending' for i in items), 'Send did not start')
 if mode == 'queue':
     ui.axe('tap', '--id', 'send-complete')
-    queued = ui.wait(lambda items: next((i for i in items if (i.get('AXUniqueId') or '').endswith(':steer') and i.get('enabled')), None), 'Queued message did not become steerable')
-    turn = queued['AXUniqueId'].removesuffix(':steer')
+    queued = ui.wait(lambda items: next((i for i in items if (i.get('AXUniqueId') or '').endswith(':queue-more') and i.get('enabled')), None), 'Queued message actions did not appear')
+    turn = queued['AXUniqueId'].removesuffix(':queue-more')
     ui.capture('before-steer')
     ui.axe('tap', '--id', queued['AXUniqueId'])
+    steer = catalog.text('native.chat.composer.steer')
+    ui.wait(lambda items: any(i.get('AXLabel') == steer and i.get('enabled') for i in items), 'Queued message did not become steerable')
+    ui.axe('tap', '--label', steer)
 else:
     row = ui.wait(lambda items: next((i for i in items if (i.get('AXUniqueId') or '').endswith(':user') and not i['AXUniqueId'].startswith('send-context-')), None), 'Sent message missing')
     turn = row['AXUniqueId'].removesuffix(':user')

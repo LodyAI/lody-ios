@@ -43,10 +43,10 @@ let package = Package(
     // Platform-owned appearance code and resources.
     .package(path: "../LodyAppearance"),
     .package(path: "../../node_modules/@rien7/anchored-overlay-kit"),
-    .package(url: "https://github.com/Lakr233/MarkdownView.git", exact: "4.6.5"),
+    .package(url: "https://github.com/Lakr233/MarkdownView.git", exact: "4.9.4"),
     .package(url: "https://github.com/lukilabs/beautiful-mermaid-swift.git", exact: "1.0.4"),
     .package(url: "https://github.com/apple/swift-collections.git", exact: "1.7.1"),
-    .package(url: "https://github.com/Lakr233/Litext.git", exact: "3.6.2"),
+    .package(url: "https://github.com/Lakr233/Litext.git", exact: "3.8.3"),
     .package(url: "https://github.com/OneSignal/OneSignal-XCFramework.git", exact: "5.5.1"),
     .package(url: "https://github.com/onevcat/Kingfisher.git", exact: "8.17.1"),
   ],

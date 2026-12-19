@@ -67,6 +67,7 @@ enum LodyRelativeTime {
     let locale: Locale
     let timeZone: TimeZone
     let formatter: DateFormatter
+    var labels: [Double: String] = [:]
   }
 
   // Keep one configuration; serialize both replacement and use of the mutable formatter.
@@ -83,10 +84,20 @@ enum LodyRelativeTime {
       formatter.setLocalizedDateFormatFromTemplate("MMMd")
       dateFormat = DateFormat(locale: locale, timeZone: timeZone, formatter: formatter)
     }
-    return dateFormat!.formatter.string(from: Date(timeIntervalSince1970: value / 1000))
+    if let label = dateFormat!.labels[value] { return label }
+    let label = dateFormat!.formatter.string(from: Date(timeIntervalSince1970: value / 1000))
+    if dateFormat!.labels.count >= 4096 { dateFormat!.labels.removeAll(keepingCapacity: true) }
+    dateFormat!.labels[value] = label
+    return label
   }
 
   static func now() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+  static func rowLabels(_ value: Double, now: Double, calendar: Calendar = .current) -> (String, String) {
+    let short = compact(value, now: now, calendar: calendar)
+    // Both labels use the same absolute date after a week. Relative labels must age on every render.
+    return (short, now - value >= 7 * day ? short : text(value, now: now, calendar: calendar))
+  }
 
   static func compact(_ value: Double, now: Double = now(), calendar: Calendar = .current, locale: Locale? = nil) -> String {
     guard value.isFinite else { return "" }
@@ -111,5 +122,5 @@ enum LodyRelativeTime {
 }
 
 enum LodyFormat {
-  static var locale: Locale { Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en") }
+  static let locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
 }

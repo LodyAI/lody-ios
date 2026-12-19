@@ -173,6 +173,21 @@ final class TodayTests: XCTestCase {
 
     let archivedRow = SessionRows.row(SessionItem(id: "s-2", title: "Archived", archived: true))
     XCTAssertFalse(archivedRow.menuActions.contains { $0.id == "addToToday" })
+    XCTAssertTrue(archivedRow.leadingActions.isEmpty)
+    XCTAssertEqual(archivedRow.actions, [SessionRows.archive(true)])
+    var item = SessionItem(id: "s-3", title: "Pinned")
+    item.pinned = true
+    item.lastMessageAt = 100
+    item.lastReadAt = 50
+    let unread = SessionRows.row(item)
+    XCTAssertEqual(unread.leadingActions, [SessionRows.pin(true)])
+    XCTAssertEqual(unread.actions.map(\.id), ["read", "archive"])
+    item.lastViewedMessageAt = 100
+    item.pinned = false
+    let viewed = SessionRows.row(item)
+    XCTAssertEqual(viewed.actions, [SessionRows.archive(false)])
+    XCTAssertEqual(viewed.leadingActions, [SessionRows.pin(false)])
+    XCTAssertEqual(viewed.menuActions, activeRow.menuActions)
   }
 
   func testTodayLocalStoreAllowsPlaintextWithLegacyDisabledPrefsAndEnforcesE2EEAndGenerationFence() throws {

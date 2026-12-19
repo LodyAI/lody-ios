@@ -278,6 +278,12 @@ enum InboxSections {
     }
   }
 
+  private static let settleAction = listAction(statusActions.settle, "home.status.settle", "checkmark.circle")
+  private static let focusSwipe = [settleAction, listAction(statusActions.later, "home.status.later", "clock")]
+  private static let settledSwipe = [SessionRows.archive(false), listAction(statusActions.focus, "home.status.focus", "arrow.uturn.backward.circle")]
+  private static let pinSwipe = [SessionRows.pin(false)]
+  private static let unpinSwipe = [SessionRows.pin(true)]
+
   /// `customPin`: the row renders in a user pin section, where a pinned row offers a quick Settle
   /// swipe as desktop's hover Settle (the default Pinned section keeps only pin and unpin).
   static func decorate(
@@ -288,8 +294,7 @@ enum InboxSections {
     // (`SessionRows.treeRows`); the layout adds a woken snooze. Either keeps the dot.
     let tabsOrOwn = row.unread
     if source.activityAt.isFinite {
-      row.value = LodyRelativeTime.compact(source.activityAt, now: now)
-      row.accessibilityValue = LodyRelativeTime.text(source.activityAt, now: now)
+      (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(source.activityAt, now: now)
       // The local viewed watermark clears emphasis before the read receipt syncs, as elsewhere.
       row.unread = tabsOrOwn || (source.unread && (session.lastViewedMessageAt.map { $0 < source.activityAt } ?? true))
     } else {
@@ -305,15 +310,15 @@ enum InboxSections {
     row.pinned = source.tier == .pinned && session.pinned
     switch source.tier {
     case .focus, .later:
-      row.actions = [listAction(statusActions.settle, "home.status.settle", "checkmark.circle"), listAction(statusActions.later, "home.status.later", "clock")]
+      row.actions = focusSwipe
     case .settled:
-      row.actions = [SessionRows.archive(false), listAction(statusActions.focus, "home.status.focus", "arrow.uturn.backward.circle")]
+      row.actions = settledSwipe
     case .pinned:
       // Settling a pinned conversation unpins it into Settled (the planner writes both).
       // Do not inherit the generic Archive / Mark Read swipe in the Pinned area.
       row.actions = []
       if customPin && session.pinned {
-        row.actions = [listAction(statusActions.settle, "home.status.settle", "checkmark.circle")]
+        row.actions = [settleAction]
       }
     }
     // Pin moves into the status menu beside Move to section; the rest of the menu stays.
@@ -326,7 +331,7 @@ enum InboxSections {
   /// member or a conversation on a machine the user cannot manage never has. Share and Mark Read stay.
   static func restrict(_ row: LodyListRow, _ source: StatusViewRow) -> LodyListRow {
     var row = row
-    row.leadingActions = source.canPrefer ? [SessionRows.pin(row.pinned)] : []
+    row.leadingActions = source.canPrefer ? (row.pinned ? unpinSwipe : pinSwipe) : []
     return restrict(row, canManage: source.canManage, canPrefer: source.canPrefer)
   }
 

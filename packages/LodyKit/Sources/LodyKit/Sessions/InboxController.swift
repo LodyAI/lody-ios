@@ -80,6 +80,8 @@ final class InboxController: UIViewController {
   private var membersLoadedKey = ""
   private var memberTask: Task<Void, Never>?
   private var observers: [NSObjectProtocol] = []
+  private var lastCatalogPaint: ContinuousClock.Instant?
+  private var catalogPaint: Task<Void, Never>?
   private var renderedInput: (userId: String, workspaceId: String, catalogRevision: Int?, pendingEmpty: Bool, catalog: SessionCatalog, filter: HomeChatFilter)?
   /// Account/workspace whose catalog has loaded empty once; later resyncs or reconnects keep the guide.
   private var onboardingSettledKey: String?
@@ -112,6 +114,7 @@ final class InboxController: UIViewController {
     searchTask?.cancel()
     memberTask?.cancel()
     countdownTimer?.invalidate()
+    catalogPaint?.cancel()
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
   }
 
@@ -157,7 +160,8 @@ final class InboxController: UIViewController {
             self?.list.setAppActive(false)
             return
           }
-          self?.render(onlyIfContentChanged: name == .lodyCatalogDidChange || name == .lodySessionCatalogPreviewDidChange)
+          let catalogChange = name == .lodyCatalogDidChange || name == .lodySessionCatalogPreviewDidChange
+          self?.render(onlyIfContentChanged: catalogChange, coalesceCatalog: catalogChange)
           if name == UIApplication.didBecomeActiveNotification { self?.list.setAppActive(true) }
           if name == UIApplication.didBecomeActiveNotification, self?.source === SessionSource.live,
              self?.source.state.workspace?.resolvedMode == .unknown {
@@ -212,7 +216,7 @@ final class InboxController: UIViewController {
     }
   }
 
-  func render(onlyIfContentChanged: Bool = false) {
+  func render(onlyIfContentChanged: Bool = false, coalesceCatalog: Bool = false) {
     guard isViewLoaded else { return }
     // A hidden tab defers drawing, but must retire the old account's request immediately.
     if leaving && pairing == nil {
@@ -323,7 +327,27 @@ final class InboxController: UIViewController {
       let sameRevision = state.catalogRevision != nil && renderedInput.catalogRevision == state.catalogRevision
         && renderedInput.pendingEmpty && state.pendingSessionIds.isEmpty
       if sameRevision || renderedInput.catalog == state.catalog { return }
+      // Keep chrome live, but project at most one full catalog per interval during a burst.
+      // Never postpone a local mutation, a filter/scope change or a lock transition.
+      if coalesceCatalog, renderedInput.pendingEmpty, state.pendingSessionIds.isEmpty,
+        !locked, term.isEmpty, let lastCatalogPaint {
+        let deadline = lastCatalogPaint.advanced(by: .milliseconds(250))
+        if ContinuousClock.now < deadline {
+          if catalogPaint == nil {
+            catalogPaint = Task { [weak self] in
+              do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+              guard !Task.isCancelled else { return }
+              self?.catalogPaint = nil
+              self?.render(onlyIfContentChanged: true)
+            }
+          }
+          return
+        }
+      }
     }
+    catalogPaint?.cancel()
+    catalogPaint = nil
+    lastCatalogPaint = .now
     renderedInput = (state.userId, state.workspaceId, state.catalogRevision, state.pendingSessionIds.isEmpty, state.catalog, activeFilter)
     loadViews(state)
     let showE2eeGate: Bool = {
