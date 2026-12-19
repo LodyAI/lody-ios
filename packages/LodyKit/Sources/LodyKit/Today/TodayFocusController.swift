@@ -372,7 +372,11 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       Task { @MainActor in
         let result = await self.store.runCommand(
           date: self.date,
-          command: .mergeWithPrevious(.init(nodeId: nodeId, within: self.rootNodeId))
+          command: todayBackspaceAtStartCommand(
+            nodeId: nodeId,
+            row: self.visibleRows().first { $0.id == nodeId },
+            within: self.rootNodeId
+          )
         )
         self.refreshSubtree(focus: result?.focusIntent)
       }

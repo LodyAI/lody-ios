@@ -20,6 +20,28 @@ final class TodayTests: XCTestCase {
     TodayPinnedPreferences.resetForTesting()
   }
 
+  func testBackspaceAtStartClearsAToDoBeforeMerging() {
+    func row(_ todo: TodayTodo?) -> TodayNodeRow {
+      TodayNodeRow(
+        id: "n-1", parentId: nil, depth: 0, text: "b", mentions: [],
+        collapsed: false, hasChildren: false, descendantCount: 0, todo: todo
+      )
+    }
+    let clear = RuntimeContract.TodayCommand.setTodo(
+      .init(ids: ["n-1"], state: RuntimeContract.TodayCommandSetTodoState.none)
+    )
+    XCTAssertEqual(todayBackspaceAtStartCommand(nodeId: "n-1", row: row(.todo), within: "root"), clear)
+    XCTAssertEqual(todayBackspaceAtStartCommand(nodeId: "n-1", row: row(.done)), clear)
+    XCTAssertEqual(
+      todayBackspaceAtStartCommand(nodeId: "n-1", row: row(nil), within: "root"),
+      .mergeWithPrevious(.init(nodeId: "n-1", within: "root"))
+    )
+    XCTAssertEqual(
+      todayBackspaceAtStartCommand(nodeId: "n-1", row: nil),
+      .mergeWithPrevious(.init(nodeId: "n-1"))
+    )
+  }
+
   func testAllNineBatchActionsFitIn360Points() {
     let host = UIView(frame: CGRect(x: 0, y: 0, width: 360, height: 200))
     let bar = TodayBatchBar()

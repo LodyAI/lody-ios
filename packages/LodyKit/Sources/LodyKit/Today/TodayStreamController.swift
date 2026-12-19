@@ -439,7 +439,10 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     activeEditor.onMergeWithPrevious = { [weak self] nodeId in
       guard let self, let target = self.editingTarget else { return }
       Task { @MainActor in
-        _ = await self.store.runCommand(date: target.date, command: .mergeWithPrevious(.init(nodeId: nodeId)))
+        _ = await self.store.runCommand(
+          date: target.date,
+          command: todayBackspaceAtStartCommand(nodeId: nodeId, row: self.rowModel(date: target.date, nodeId: nodeId))
+        )
       }
     }
     activeEditor.onIndent = { [weak self] in self?.runEditingStructural(.indent) }
