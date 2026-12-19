@@ -62,14 +62,16 @@ struct WorkspaceTeam: Equatable, Sendable {
 
   func me(_ userId: String) -> WorkspaceTeamMember? { members.first { $0.userId == userId } }
 
-  /// Owners and admins manage everyone except owners and themselves; plaintext workspaces only, as on web.
+  /// Owners and admins manage everyone except owners and themselves on Better Auth (plaintext workspaces only).
+  /// Encrypted workspaces use signed ledger actions in `E2EESecuritySettingsController` instead.
   func canManage(_ member: WorkspaceTeamMember, userId: String, encrypted: Bool) -> Bool {
     !encrypted && me(userId)?.isAdmin == true && !member.isOwner && member.userId != userId
   }
 
   func canInvite(userId: String, encrypted: Bool) -> Bool { !encrypted && me(userId)?.isAdmin == true }
 
-  /// The only owner cannot leave (Better Auth refuses), and encrypted removal belongs to the desktop console.
+  /// The only owner cannot leave (Better Auth refuses). Encrypted workspaces manage removal in
+  /// Encryption & Devices (owner-only) and leaving/role changes on desktop.
   func canLeave(userId: String, encrypted: Bool) -> Bool {
     guard !encrypted, let me = me(userId) else { return false }
     return !me.isOwner

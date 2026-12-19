@@ -882,6 +882,14 @@ const isRemoved = (
 ): status is 'revoked' | 'member-removed' =>
   status === 'revoked' || status === 'member-removed';
 
+const PENDING_APPROVAL_EXPECTED_ERRORS = new Set([
+  'e2ee_device_unauthorized',
+  'unauthorized',
+  'forbidden',
+  'e2ee_not_member',
+  'not_member',
+]);
+
 interface StoredKeys {
   readonly seeds: DeviceKeyTriad;
   readonly epochKeys: Map<number, Uint8Array>;
@@ -1074,6 +1082,10 @@ export class E2eeSessionController {
       readonly recordsHex: readonly string[];
     }>
   >();
+  private readonly pendingInactiveChecks = new Map<
+    string,
+    Promise<E2eeStateEvent>
+  >();
 
   /** Bumped whenever an activation in flight may no longer change the workspace. */
   private activationVersion = 0;
@@ -1121,16 +1133,262 @@ export class E2eeSessionController {
 
   /** User-requested attempt; joins one already running. */
   async refreshWorkspace(workspaceId: string): Promise<E2eeStateEvent> {
-    if (
-      this.activeWorkspaceId !== workspaceId ||
-      this.activeMode !== 'e2ee' ||
-      (this.getStatus(workspaceId).state === 'unlocked' && !this.retryable)
-    ) {
+    if (this.activeWorkspaceId !== workspaceId || this.activeMode !== 'e2ee') {
+      return this.checkInactivePendingWorkspace(workspaceId);
+    }
+    if (this.getStatus(workspaceId).state === 'unlocked' && !this.retryable) {
       return this.getStatus(workspaceId);
     }
     this.retryAttempt = 0;
     await this.retry();
     return this.getStatus(workspaceId);
+  }
+
+  /**
+   * Checks a pending invited workspace against the server ledger and mailbox/staging
+   * without disturbing the currently active workspace. Never installs active key material.
+   */
+  private async checkInactivePendingWorkspace(
+    workspaceId: string,
+  ): Promise<E2eeStateEvent> {
+    const accountId = this.activeAccountId;
+    if (!accountId || !workspaceId) {
+      return this.getStatus(workspaceId);
+    }
+    const key = `${accountId}:${workspaceId}`;
+    const existing = this.pendingInactiveChecks.get(key);
+    if (existing) {
+      return existing;
+    }
+    const task = this.runInactivePendingCheck(accountId, workspaceId).finally(
+      () => {
+        if (this.pendingInactiveChecks.get(key) === task) {
+          this.pendingInactiveChecks.delete(key);
+        }
+      },
+    );
+    this.pendingInactiveChecks.set(key, task);
+    return task;
+  }
+
+  private async runInactivePendingCheck(
+    accountId: string,
+    workspaceId: string,
+  ): Promise<E2eeStateEvent> {
+    const isStillSameAccount = () => this.activeAccountId === accountId;
+    try {
+      const stored = await openCustodySlot(this.bridge, accountId, workspaceId);
+      if (!isStillSameAccount() || !stored) {
+        return this.getStatus(workspaceId);
+      }
+      const currentKind = this.states.get(workspaceId)?.state;
+      const isPending =
+        stored.pendingState === 'awaiting_approval' ||
+        stored.pendingState === 'awaiting_keys' ||
+        currentKind === 'awaiting_approval' ||
+        currentKind === 'awaiting_keys';
+      if (!isPending) {
+        return this.getStatus(workspaceId);
+      }
+
+      const upstream = await loadUpstreamE2ee();
+      if (!isStillSameAccount()) {
+        return this.getStatus(workspaceId);
+      }
+      const fetched = await this.readLedger(upstream, {
+        accountId,
+        workspaceId,
+        credential: stored.deviceCredential,
+        genesisHash: stored.genesisHash,
+      });
+      if (!isStillSameAccount()) {
+        return this.getStatus(workspaceId);
+      }
+      if (!fetched.ok) {
+        if (
+          stored.pendingState === 'awaiting_approval' &&
+          fetched.haltState === 'error' &&
+          PENDING_APPROVAL_EXPECTED_ERRORS.has(fetched.errorCode)
+        ) {
+          return this.publishState({
+            workspaceId,
+            state: 'awaiting_approval',
+            genesisHash: stored.genesisHash,
+            deviceId: stored.deviceId,
+            safetyNumber: stored.safetyNumber,
+            reason: 'awaiting_admin_approval',
+          });
+        }
+        return {
+          workspaceId,
+          state: fetched.haltState,
+          genesisHash: stored.genesisHash,
+          deviceId: stored.deviceId,
+          safetyNumber: stored.safetyNumber,
+          reason: fetched.errorCode,
+        };
+      }
+
+      this.assertModeAllowed(workspaceId, 'e2ee', fetched.genesisHash);
+      const classification = classifyDevice(
+        fetched.verifiedLedger,
+        stored.deviceId,
+      );
+      if (isRemoved(classification)) {
+        void this.ledgers.setRefusal(accountId, workspaceId, {
+          state: 'revoked',
+          reason: classification,
+          deviceId: stored.deviceId,
+        });
+        return this.publishState({
+          workspaceId,
+          state: 'revoked',
+          genesisHash: fetched.genesisHash,
+          deviceId: stored.deviceId,
+          safetyNumber: stored.safetyNumber,
+          reason: classification,
+        });
+      }
+      if (classification !== 'active') {
+        return this.publishState({
+          workspaceId,
+          state: 'awaiting_approval',
+          genesisHash: fetched.genesisHash,
+          deviceId: stored.deviceId,
+          safetyNumber: stored.safetyNumber,
+          reason: 'device_not_admitted_in_verified_ledger',
+        });
+      }
+
+      const ledgerState =
+        typeof fetched.verifiedLedger.inspectState === 'function'
+          ? fetched.verifiedLedger.inspectState()
+          : undefined;
+      const currentEpoch = Number(ledgerState?.epoch?.number ?? stored.epoch);
+      const keys = unsealStoredKeys(stored);
+      if (!keys) {
+        return {
+          workspaceId,
+          state: 'locked',
+          genesisHash: fetched.genesisHash,
+          deviceId: stored.deviceId,
+          safetyNumber: stored.safetyNumber,
+          reason: 'corrupt_device_seeds',
+          requiresRecovery: true,
+        };
+      }
+      try {
+        if (!holdsEpoch(keys, currentEpoch)) {
+          const hydrated = await hydrateEpochKey(this.bridge, upstream, {
+            accountId,
+            workspaceId,
+            genesisHash: fetched.genesisHash,
+            deviceId: stored.deviceId,
+            ...(stored.deviceCredential
+              ? { deviceCredential: stored.deviceCredential }
+              : {}),
+            safetyNumber: stored.safetyNumber,
+            seeds: keys.seeds,
+            targetEpoch: currentEpoch,
+            ledgerPosition: fetched.checkpoint.length - 1,
+            ledgerHead: fetched.checkpoint.headHash,
+            verifiedLedger: fetched.verifiedLedger,
+            epochKeys: keys.epochKeys,
+            epochEnvelopes: keys.epochEnvelopes,
+            existingStored: stored,
+            isStillActive: isStillSameAccount,
+            onInstallationReported: (wsId, ep) => {
+              this.reportedInstallations.add(`${wsId}:${ep}`);
+            },
+          });
+          if (!isStillSameAccount()) {
+            return this.getStatus(workspaceId);
+          }
+          if (
+            hydrated.status === 'halted' ||
+            hydrated.status === 'unavailable'
+          ) {
+            const state =
+              hydrated.status === 'halted' ? hydrated.state : 'error';
+            if (state === 'revoked' || state === 'upgrade_required') {
+              return this.publishState({
+                workspaceId,
+                state,
+                genesisHash: fetched.genesisHash,
+                deviceId: stored.deviceId,
+                safetyNumber: stored.safetyNumber,
+                reason: hydrated.code,
+              });
+            }
+            return {
+              workspaceId,
+              state,
+              genesisHash: fetched.genesisHash,
+              deviceId: stored.deviceId,
+              safetyNumber: stored.safetyNumber,
+              reason: hydrated.code,
+            };
+          }
+          if (hydrated.status === 'missing') {
+            if (stored.pendingState !== 'awaiting_keys') {
+              await sealCustodySlot(this.bridge, accountId, workspaceId, {
+                ...stored,
+                epoch: currentEpoch,
+                ledgerPosition: fetched.checkpoint.length - 1,
+                ledgerHead: fetched.checkpoint.headHash,
+                pendingState: 'awaiting_keys',
+              }).catch(() => {});
+            }
+            return this.publishState({
+              workspaceId,
+              state: 'awaiting_keys',
+              genesisHash: fetched.genesisHash,
+              deviceId: stored.deviceId,
+              safetyNumber: stored.safetyNumber,
+              reason: 'missing_active_epoch_key',
+            });
+          }
+        } else if (stored.pendingState) {
+          const cleared: SealedDeviceStatePayload = {
+            ...stored,
+            epoch: currentEpoch,
+            ledgerPosition: fetched.checkpoint.length - 1,
+            ledgerHead: fetched.checkpoint.headHash,
+          };
+          delete cleared.pendingState;
+          if (isStillSameAccount()) {
+            await sealCustodySlot(
+              this.bridge,
+              accountId,
+              workspaceId,
+              cleared,
+            ).catch(() => {});
+          }
+        }
+      } finally {
+        keys.wipe();
+      }
+
+      // Return unlocked without switching activeMaterial/activeWorkspaceId;
+      // the caller opens the workspace explicitly to run normal activation.
+      return {
+        workspaceId,
+        state: 'unlocked',
+        genesisHash: fetched.genesisHash,
+        epoch: currentEpoch,
+        deviceId: stored.deviceId,
+        safetyNumber: stored.safetyNumber,
+      };
+    } catch (error) {
+      return {
+        workspaceId,
+        state: 'error',
+        reason:
+          error instanceof ContractError
+            ? error.code
+            : 'e2ee_cloud_unavailable',
+      };
+    }
   }
 
   private async retry(): Promise<void> {
@@ -1478,7 +1736,10 @@ export class E2eeSessionController {
       this.activation = undefined;
       this.setRetryable(false);
     }
-    if (this.activeAccountId !== accountId) this.ledgers.clearMemory();
+    if (this.activeAccountId !== accountId) {
+      this.ledgers.clearMemory();
+      this.pendingInactiveChecks.clear();
+    }
     this.activeWorkspaceId = workspaceId;
     this.activeAccountId = accountId;
     this.activeMode = mode;
@@ -2064,13 +2325,6 @@ export class E2eeSessionController {
     });
     if (!isCurrent()) return superseded();
     if (!fetched.ok) {
-      const PENDING_APPROVAL_EXPECTED_ERRORS = new Set([
-        'e2ee_device_unauthorized',
-        'unauthorized',
-        'forbidden',
-        'e2ee_not_member',
-        'not_member',
-      ]);
       if (
         stored.pendingState === 'awaiting_approval' &&
         fetched.haltState === 'error' &&

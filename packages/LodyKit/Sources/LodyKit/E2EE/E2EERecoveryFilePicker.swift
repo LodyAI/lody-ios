@@ -25,7 +25,7 @@ final class E2EERecoveryFilePicker: NSObject, UIDocumentPickerDelegate {
     onError: (@MainActor (String) -> Void)? = nil
   ) {
     guard !previewMode else {
-      return completion(.init(name: "lody-recovery-preview.lody-recovery", data: Data("preview".utf8)))
+      return completion(.init(name: "lody-recovery-preview.lodyrecovery", data: Data("preview".utf8)))
     }
     chosen = completion
     failed = onError

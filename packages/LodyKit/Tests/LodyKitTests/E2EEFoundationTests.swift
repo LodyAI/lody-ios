@@ -515,6 +515,143 @@ final class E2EEFoundationTests: XCTestCase {
     }
     XCTAssertFalse(ids(revoked: false).contains("e2ee-rejoin"))
     XCTAssertTrue(ids(revoked: true).contains("e2ee-rejoin"))
+    XCTAssertTrue(ids(revoked: false).contains("e2ee-security"))
+
+    let lockedFooter = WorkspaceMembersSections.make(team, userId: "u", encrypted: true, busy: false, unlocked: false).first?.footer ?? ""
+    let unlockedFooter = WorkspaceMembersSections.make(team, userId: "u", encrypted: true, busy: false, unlocked: true).first?.footer ?? ""
+    XCTAssertEqual(lockedFooter, WorkspaceMembersSections.text("encrypted"))
+    XCTAssertEqual(unlockedFooter, WorkspaceMembersSections.text("encryptedUnlocked"))
+  }
+
+  @MainActor
+  func testCanRemoveMemberEnforcesOwnerPolicyAndFailsClosed() {
+    let owner = RuntimeContract.E2eeMemberSummary(accountId: "m-owner", role: .owner, deviceCount: 1, revoked: false)
+    let admin = RuntimeContract.E2eeMemberSummary(accountId: "m-admin", role: .admin, deviceCount: 1, revoked: false)
+    let member = RuntimeContract.E2eeMemberSummary(accountId: "m-member", role: .member, deviceCount: 1, revoked: false)
+    let guest = RuntimeContract.E2eeMemberSummary(accountId: "m-guest", role: .guest, deviceCount: 1, revoked: false)
+    let revokedMember = RuntimeContract.E2eeMemberSummary(accountId: "m-revoked", role: .member, deviceCount: 0, revoked: true)
+    let revokedOwner = RuntimeContract.E2eeMemberSummary(accountId: "m-owner-2", role: .owner, deviceCount: 0, revoked: true)
+
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: nil, target: member))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: revokedOwner, target: member))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: member, target: guest))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: guest, target: member))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: admin, target: owner))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: admin, target: admin))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: admin, target: member))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: owner, target: owner))
+    XCTAssertFalse(E2EESecuritySettingsModel.canRemoveMember(actor: owner, target: revokedMember))
+    XCTAssertTrue(E2EESecuritySettingsModel.canRemoveMember(actor: owner, target: admin))
+    XCTAssertTrue(E2EESecuritySettingsModel.canRemoveMember(actor: owner, target: member))
+    XCTAssertTrue(E2EESecuritySettingsModel.canRemoveMember(actor: owner, target: guest))
+  }
+
+  @MainActor
+  func testMachineDisplayNameResolvesNameOrShortensId() {
+    let uuid = "550e8400-e29b-41d4-a716-446655440000"
+    XCTAssertEqual(
+      E2EESecuritySettingsModel.machineDisplayName(for: uuid, in: [uuid: "MacBook Pro"]),
+      "MacBook Pro"
+    )
+    XCTAssertEqual(
+      E2EESecuritySettingsModel.machineDisplayName(for: uuid, in: [uuid: "   "]),
+      "550e8400…"
+    )
+    XCTAssertEqual(
+      E2EESecuritySettingsModel.machineDisplayName(for: uuid, in: [:]),
+      "550e8400…"
+    )
+    XCTAssertEqual(
+      E2EESecuritySettingsModel.machineDisplayName(for: "short-id", in: [:]),
+      "short-id"
+    )
+  }
+
+  @MainActor
+  func testInviteJoinWaitingTransitionsAndLeave() async {
+    var nextEvent = RuntimeContract.E2eeStateEvent(workspaceId: "ws-join", state: .awaitingApproval)
+    var closedCount = 0
+    var openedWorkspace: String?
+    let service = E2EEInviteJoinService(
+      join: { _ in
+        RuntimeContract.E2eeInviteJoinResult(
+          requestId: "req-1",
+          workspaceId: "ws-join",
+          status: "pending",
+          safetyNumber: "12345 67890"
+        )
+      },
+      status: { _ in nextEvent }
+    )
+    let prefilled = E2EEPendingInvite(workspace: "ws-join", inviteId: "invite-1", offerJson: nil, secret: "sec")
+    var shouldOpenWorkspace = false
+    let model = E2EEInviteJoinViewModel(pendingInvite: prefilled, service: service, pollIntervalNanoseconds: 0)
+    model.openWorkspace = { workspaceId in
+      guard shouldOpenWorkspace else { return false }
+      openedWorkspace = workspaceId
+      return true
+    }
+    model.closePage = { closedCount += 1 }
+    XCTAssertTrue(model.hasPrefilledInvite)
+
+    await model.submit()
+    XCTAssertEqual(model.phase, .waiting(requestId: "req-1", workspaceId: "ws-join", safetyNumber: "12345 67890"))
+
+    model.leaveWaiting()
+    XCTAssertEqual(closedCount, 1)
+    XCTAssertEqual(model.phase, .waiting(requestId: "req-1", workspaceId: "ws-join", safetyNumber: "12345 67890"))
+
+    nextEvent = RuntimeContract.E2eeStateEvent(workspaceId: "ws-join", state: .awaitingKeys)
+    await model.refreshStatus()
+    XCTAssertEqual(model.phase, .awaitingKeys(workspaceId: "ws-join", safetyNumber: "12345 67890"))
+
+    nextEvent = RuntimeContract.E2eeStateEvent(workspaceId: "ws-join", state: .unlocked)
+    await model.refreshStatus()
+    XCTAssertEqual(model.phase, .approved(workspaceId: "ws-join"))
+
+    // If workspace list refresh fails or workspace isn't listed yet, stay on .approved with an error.
+    await model.openApprovedWorkspace()
+    XCTAssertNil(openedWorkspace)
+    XCTAssertEqual(model.phase, .approved(workspaceId: "ws-join"))
+    XCTAssertNotNil(model.errorMessage)
+
+    shouldOpenWorkspace = true
+    await model.openApprovedWorkspace()
+    XCTAssertEqual(openedWorkspace, "ws-join")
+    XCTAssertNil(model.errorMessage)
+
+    model.resetToForm()
+    XCTAssertEqual(model.phase, .form)
+    XCTAssertFalse(model.hasPrefilledInvite)
+    XCTAssertEqual(model.inviteLinkInput, "")
+  }
+
+  @MainActor
+  func testInviteJoinRefreshErrorKeepsWaitingAndRevokedResets() async {
+    struct ProbeError: Error {}
+    let service = E2EEInviteJoinService(
+      join: { _ in
+        RuntimeContract.E2eeInviteJoinResult(
+          requestId: "req-2",
+          workspaceId: "ws-join",
+          status: "pending",
+          safetyNumber: "99999 00000"
+        )
+      },
+      status: { _ in throw ProbeError() }
+    )
+    let model = E2EEInviteJoinViewModel(pendingInvite: nil, service: service, pollIntervalNanoseconds: 0)
+    model.inviteLinkInput = "invite-token"
+    await model.submit()
+    await model.refreshStatus()
+    XCTAssertEqual(model.phase, .waiting(requestId: "req-2", workspaceId: "ws-join", safetyNumber: "99999 00000"))
+    XCTAssertNotNil(model.errorMessage)
+
+    model.applyStatusEvent(RuntimeContract.E2eeStateEvent(workspaceId: "ws-join", state: .revoked))
+    XCTAssertEqual(model.phase, .revoked(workspaceId: "ws-join"))
+    model.resetToForm()
+    XCTAssertEqual(model.phase, .form)
+    XCTAssertNil(model.errorMessage)
   }
 
   @MainActor
