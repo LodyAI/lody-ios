@@ -4,6 +4,7 @@ import UIKit
 
 enum ChatQueueAction {
   case steer(ChatQueuedDraft)
+  case interrupt(ChatQueuedDraft, turnID: String)
   case send(ChatQueuedDraft)
   case edit(ChatQueuedDraft)
   case details(ChatQueuedDraft)
@@ -247,7 +248,7 @@ final class ChatQueueView: CKGlassSurface {
     running: Bool,
     canSteerNow: Bool,
     steeringID: String,
-    firstOnly: Bool,
+    interruptTurnID: String?,
     editingCid: String?,
     suppressedHandoffIDs: Set<String> = []
   ) {
@@ -255,7 +256,7 @@ final class ChatQueueView: CKGlassSurface {
     updateHeaderCount(for: drafts, steeringID: steeringID)
     updateDisclosureVisuals(animated: false)
 
-    let renderKey = "\(canMutate)|\(running)|\(canSteerNow)|\(steeringID)|\(firstOnly)|\(editingCid ?? "")"
+    let renderKey = "\(canMutate)|\(running)|\(canSteerNow)|\(steeringID)|\(interruptTurnID ?? "")|\(editingCid ?? "")"
     if rendered != drafts || lastKey != renderKey {
       for draft in rendered where !drafts.contains(where: { $0.id == draft.id || $0.cid == draft.cid }) {
         guard !suppressedHandoffIDs.contains(draft.id), !suppressedHandoffIDs.contains(draft.cid),
@@ -269,7 +270,7 @@ final class ChatQueueView: CKGlassSurface {
       moreButtons.removeAll()
 
       let realDrafts = drafts.filter { !$0.isPendingLocal }
-      let firstSteerableId = realDrafts.first(where: \.canSteer)?.id
+      let firstSteerableId = realDrafts.first?.id
       let anyEditing = editingCid != nil
 
       for (index, draft) in drafts.enumerated() {
@@ -284,7 +285,7 @@ final class ChatQueueView: CKGlassSurface {
           running: running,
           canSteerNow: canSteerNow,
           steeringID: steeringID,
-          firstOnly: firstOnly,
+          interruptTurnID: interruptTurnID,
           firstSteerableId: firstSteerableId,
           isEditedHere: isEditedHere,
           isEditedElsewhere: isEditedElsewhere,
@@ -312,7 +313,7 @@ final class ChatQueueView: CKGlassSurface {
     running: Bool,
     canSteerNow: Bool,
     steeringID: String,
-    firstOnly: Bool,
+    interruptTurnID: String?,
     firstSteerableId: String?,
     isEditedHere: Bool,
     isEditedElsewhere: Bool,
@@ -424,7 +425,7 @@ final class ChatQueueView: CKGlassSurface {
         running: running,
         canSteerNow: canSteerNow,
         steeringID: steeringID,
-        firstOnly: firstOnly,
+        interruptTurnID: interruptTurnID,
         firstSteerableId: firstSteerableId,
         anyEditing: anyEditing
       )
@@ -494,7 +495,7 @@ final class ChatQueueView: CKGlassSurface {
     running: Bool,
     canSteerNow: Bool,
     steeringID: String,
-    firstOnly: Bool,
+    interruptTurnID: String?,
     firstSteerableId: String?,
     anyEditing: Bool
   ) -> UIMenu {
@@ -502,13 +503,9 @@ final class ChatQueueView: CKGlassSurface {
 
     let waiting = steeringID == draft.id || !draft.canSteer
     if running {
-      let canSteerRow = canSteerNow && !waiting && (!firstOnly || draft.id == firstSteerableId || draft.paused)
-      if canSteerRow {
-        let steerTitle = firstOnly
-          ? String(localized: "native.chat.queue.interruptAndSend", bundle: .lody)
-          : String(localized: "native.chat.composer.steer", bundle: .lody)
+      if canSteerNow && !waiting {
         actions.append(UIAction(
-          title: steerTitle,
+          title: String(localized: "native.chat.composer.steer", bundle: .lody),
           image: UIImage(systemName: "arrow.up.circle")
         ) { [weak self] _ in
           if let onAction = self?.onAction {
@@ -516,6 +513,15 @@ final class ChatQueueView: CKGlassSurface {
           } else {
             self?.onSteer?(draft.id)
           }
+        })
+      }
+      if let interruptTurnID, !waiting, !anyEditing, !draft.isEditing,
+         draft.id == firstSteerableId || draft.paused {
+        actions.append(UIAction(
+          title: String(localized: "native.chat.queue.interruptAndSend", bundle: .lody),
+          image: UIImage(systemName: "stop.circle")
+        ) { [weak self] _ in
+          self?.onAction?(.interrupt(draft, turnID: interruptTurnID))
         })
       }
     } else if canMutate && !waiting {

@@ -146,6 +146,15 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertNil(view.rows["__live_status__:duration"])
   }
 
+  func testUnfinishedHistoryRetainsContentButOnlyTicksWithPresence() throws {
+    let transcript = ChatTranscript(entries: try runningTurnEntries(finished: false, endedAt: nil))
+    let stale = transcript.rows(hasLivePrompt: false)
+    XCTAssertFalse(stale.contains { $0.kind == "duration" && $0.running })
+    XCTAssertTrue(stale.contains { $0.id == "a1:t1" })
+    XCTAssertTrue(transcript.rows(hasLivePrompt: true).contains { $0.kind == "duration" && $0.running })
+    XCTAssertFalse(transcript.rows(hasLivePrompt: false).contains { $0.kind == "duration" && $0.running })
+  }
+
   func testCellProviderNeverReturnsNilWhenRowIsMissingOrRetiring() async throws {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let view = LodyChatView(frame: window.bounds)
@@ -383,13 +392,14 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     let rows = ChatTranscript(entries: decoded).rows(now: now)
     XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
 
+    // The autonomous reply owns its own clock while it is the latest assistant.
+    let earlier = ChatTranscript(entries: Array(decoded.prefix(3))).rows(now: now)
+    XCTAssertEqual(earlier.first { $0.id == "a2:duration" }?.workDurationMs, 8_000)
+    // Once superseded, a2 retains its text but must not tick alongside a4.
     let durationRows = rows.filter { $0.kind == "duration" }
-    XCTAssertEqual(durationRows.map(\.id), ["u1:duration", "a2:duration", "a3:duration", "a4:duration"])
-    // a2, a3, and a4 must measure from their own clocks rather than inheriting u1's timestamp.
-    XCTAssertEqual(durationRows[0].workDurationMs, 5_000)
-    XCTAssertEqual(durationRows[1].workDurationMs, 8_000)
-    XCTAssertEqual(durationRows[2].workDurationMs, 5_000)
-    XCTAssertEqual(durationRows[3].workDurationMs, 6_000)
+    XCTAssertEqual(durationRows.map(\.id), ["u1:duration", "a3:duration", "a4:duration"])
+    XCTAssertEqual(durationRows.map(\.workDurationMs), [5_000, 5_000, 6_000])
+    XCTAssertEqual(durationRows.filter(\.running).map(\.entryID), ["a4"])
 
     view.transcript.entries = decoded
     view.applyRows()
@@ -397,7 +407,7 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertNil(view.displayError)
     XCTAssertTrue(view.empty.isHidden)
     XCTAssertNotNil(view.dataSource.indexPath(for: "u1:duration"))
-    XCTAssertNotNil(view.dataSource.indexPath(for: "a2:duration"))
+    XCTAssertNil(view.dataSource.indexPath(for: "a2:duration"))
     XCTAssertNotNil(view.dataSource.indexPath(for: "a3:duration"))
     XCTAssertNotNil(view.dataSource.indexPath(for: "a4:duration"))
     XCTAssertNotNil(view.dataSource.indexPath(for: "a2:t2"))

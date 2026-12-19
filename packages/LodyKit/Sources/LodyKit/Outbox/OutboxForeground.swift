@@ -23,7 +23,7 @@ struct OutboxForeground: Equatable, Sendable {
     let route = Self.route(promptBusy: busy, unfinishedTurn: transcript.unfinishedTurnId != nil, behavior: queuedMessageBehavior)
     var requested = route == .guide
     if case .bool(let value)? = send["guide"] { requested = value }
-    let guide = requested && steerable
+    let guide = requested && steerable && promptBusy && transcript.unfinishedTurnId != nil
     return (!guide && route != .direct, guide)
   }
 

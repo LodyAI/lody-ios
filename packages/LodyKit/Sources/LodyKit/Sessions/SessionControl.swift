@@ -5,10 +5,10 @@ final class SessionControl {
   struct State: Equatable {
     var running = false
     var canStop = false
+    var canSteer = false
     var controlling = false
     var stopping = false
     var steerID = ""
-    var steerInterrupts = false
   }
 
   typealias Request = @MainActor (_ payload: String) async throws -> String
@@ -18,7 +18,6 @@ final class SessionControl {
   private let request: Request
   private var inFlight = false
   private var busy = ""
-  private var stoppedTurn = ""
 
   init(request: @escaping Request) {
     self.request = request
@@ -29,29 +28,32 @@ final class SessionControl {
     return try await RuntimeJSON.string(runtime.controlTurn(payload))
   }
 
-  func state(session: SessionItem, transcript: SessionTranscriptFacts, live: Bool, overflow: Bool, steerable: Bool) -> State {
-    let turn = transcript.unfinishedTurnId
-    let stopped = turn != nil && stoppedTurn == turn
+  func state(session: SessionItem, transcript: SessionTranscriptFacts, promptBusy: Bool, live: Bool, overflow: Bool, steerable: Bool) -> State {
+    // A Stop receipt can arrive without a later transcript update. Only the
+    // request in flight owns the composer, never the acknowledged turn ID.
+    let canStop = canControl(session: session, transcript: transcript, live: live, overflow: overflow)
     return State(
-      running: turn != nil || OutboxDispatcher.busy.contains(session.status),
-      canStop: canControl(session: session, transcript: transcript, live: live, overflow: overflow),
-      controlling: stopped || (!busy.isEmpty && !transcript.delivered.contains(busy)),
-      stopping: busy == "stop" || stopped,
-      steerID: busy == "stop" ? "" : busy,
-      steerInterrupts: !steerable
+      running: transcript.unfinishedTurnId != nil || promptBusy,
+      canStop: canStop, canSteer: canStop && steerable && promptBusy,
+      controlling: !busy.isEmpty && !transcript.delivered.contains(busy),
+      stopping: busy == "stop",
+      steerID: busy == "stop" ? "" : busy
     )
   }
 
   func act(_ action: String, messageId: String? = nil, session: SessionItem, transcript: SessionTranscriptFacts,
-           live: Bool, overflow: Bool, steerable: Bool) {
+           live: Bool, overflow: Bool, interruptTurnID: String? = nil) {
     guard canControl(session: session, transcript: transcript, live: live, overflow: overflow), !inFlight,
           let turn = transcript.unfinishedTurnId else { return }
+    if let interruptTurnID {
+      guard action == "steer", let messageId, !messageId.isEmpty, turn == interruptTurnID else { return }
+    }
     inFlight = true
     busy = messageId ?? "stop"
     changed?()
     var payload: [String: Any] = [
       "action": action, "sessionId": session.id, "machineId": session.machineId, "turnId": turn,
-      "interrupt": action == "steer" && !steerable,
+      "interrupt": interruptTurnID != nil,
     ]
     payload["messageId"] = messageId
     let request = request
@@ -59,8 +61,13 @@ final class SessionControl {
       do {
         let result = try await request(SessionController.json(payload))
         let state = (try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])?["state"] as? String
-        if state == "stopped" { self?.stoppedTurn = turn }
-        if state == "applied", action == "steer", let messageId { self?.onSteerApplied?(messageId) }
+        if action == "steer", let messageId {
+          if state == "applied" {
+            self?.onSteerApplied?(messageId)
+          } else {
+            LodyToastOverlay.shared.show(message: String(localized: "native.chat.composer.controlError", bundle: .lody), kind: .error)
+          }
+        }
       } catch {
         LodyToastOverlay.shared.show(message: String(localized: "native.chat.composer.controlError", bundle: .lody), kind: .error)
       }
@@ -71,7 +78,7 @@ final class SessionControl {
   }
 
   private func canControl(session: SessionItem, transcript: SessionTranscriptFacts, live: Bool, overflow: Bool) -> Bool {
-    guard let turn = transcript.unfinishedTurnId else { return false }
-    return live && !session.archived && !overflow && busy.isEmpty && stoppedTurn != turn
+    guard transcript.unfinishedTurnId != nil else { return false }
+    return live && !session.archived && !overflow && busy.isEmpty
   }
 }

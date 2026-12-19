@@ -171,7 +171,7 @@ function activeLiveSessionEntries(
       !Number.isFinite(state.updatedAt)
     )
       continue;
-    if (now - state.updatedAt >= machinePresenceTTL) continue;
+    if (Math.abs(now - state.updatedAt) >= machinePresenceTTL) continue;
     const status = parseLiveSessionStatus(state.status);
     if (!status) continue;
     const prev = latest.get(state.sessionId);
@@ -264,6 +264,7 @@ function projectPresenceSnapshot(
         }
       }
     } else if (state.kind === 'session') {
+      if (state.updatedAt - now >= machinePresenceTTL) continue;
       if (typeof state.sessionId !== 'string' || !state.sessionId) continue;
       const status = parseLiveSessionStatus(state.status);
       if (!status) continue;

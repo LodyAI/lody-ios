@@ -327,11 +327,12 @@ extension SessionController {
     }
   }
 
-  func controlTurn(_ action: String, messageId: String? = nil) {
+  func controlTurn(_ action: String, messageId: String? = nil, interruptTurnID: String? = nil) {
     guard let session = source.state.catalog.session(sessionId), let state = feed?.state else { return }
+    guard action != "steer" || interruptTurnID != nil || (state.liveStatus != nil && composerModel.steerable) else { return }
     control.act(
       action, messageId: messageId, session: session, transcript: state.transcript, live: state.controlReady,
-      overflow: state.overflow, steerable: composerModel.steerable
+      overflow: state.overflow, interruptTurnID: interruptTurnID
     )
   }
 
@@ -449,7 +450,7 @@ extension SessionController {
     let behavior = queuedMessageBehavior
     let context = OutboxForeground(
       live: feed.sendReady, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,
-      promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior,
+      promptBusy: feed.liveStatus != nil, queuedMessageBehavior: behavior,
       watermarks: session.outboxWatermarks, transcript: feed.transcript
     )
     let inputs = SessionSender.Inputs(
@@ -457,7 +458,8 @@ extension SessionController {
     )
     if let sender, sender.inputs != inputs { sender.update(inputs) }
     let control = self.control.state(
-      session: session, transcript: feed.transcript, live: feed.controlReady, overflow: feed.overflow, steerable: steerable
+      session: session, transcript: feed.transcript, promptBusy: context.promptBusy,
+      live: feed.controlReady, overflow: feed.overflow, steerable: steerable
     )
     let deleting = SessionActions.isDeleting(state.workspaceId, sessionId)
     let draft = isDraftTab
@@ -475,8 +477,9 @@ extension SessionController {
       "canMutateQueue": editable && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
+      "canSteer": control.canSteer,
       "canStop": control.canStop, "stopping": control.stopping, "controlling": control.controlling,
-      "steerID": control.steerID, "steerInterrupts": control.steerInterrupts,
+      "steerID": control.steerID,
       "queuedMessageBehavior": behavior,
       "notice": feed.overflow ? String(localized: "chat.notice.syncStopped", bundle: .lody) : "",
       "quotaNotice": locked ? "" : quotaNotice(feed.billableTurnCount, live: live),
@@ -484,15 +487,18 @@ extension SessionController {
       "connection": draft ? "" : connection(feed),
       "placeholder": placeholder(session, locked: locked),
     ]
+    if editable, control.canStop, !queueEditState.busy {
+      composer["interruptTurnID"] = feed.transcript.unfinishedTurnId
+    }
     if editable, let suggestion = promptSuggestionText(for: session) {
       composer["promptSuggestion"] = suggestion.rawValue
     }
-    let busy = control.running || sender?.awaitingReply == true || sender?.sending == true || OutboxDispatcher.busy.contains(session.status)
+    let busy = control.running || sender?.awaitingReply == true || sender?.sending == true
     composer["actionBar"] = draft ? [:] : actionBarState(session, busy: busy)
     composer["usage"] = sessionUsage(session, feed: feed)
     adjustComposer(&composer)
     apply("composer", Self.json(composer), chat.setComposerState)
-    chat.setLiveStatusLabel(draft ? nil : SessionLiveStatusLabel.text(for: feed.liveStatus))
+    chat.setLiveStatusLabel(draft ? nil : SessionLiveStatusLabel.text(for: feed.liveStatus), hasLivePrompt: !draft && context.promptBusy)
     apply("options", composerModel.optionsJSON, chat.setComposerOptions)
     chat.composer.mcpState = composerModel.mcpState(disabled: session.archived || deleting || locked || sender?.sending == true)
     if let sheet = runConfigSheet {

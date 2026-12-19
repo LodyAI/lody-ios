@@ -609,6 +609,7 @@ function stopPresence() {
   stopPromptSuggestionsWatch?.();
   stopPromptSuggestionsWatch = undefined;
   state.getLiveSessionPresence = undefined;
+  setSessionLiveStatusReader(undefined);
 }
 function startPresence() {
   stopPresence();
@@ -623,13 +624,7 @@ function startPresence() {
       state.getLiveSessionPresence = reader;
     },
     (liveReader) => {
-      setSessionLiveStatusReader((sessionId, fallback) =>
-        state.presence.state === 'live'
-          ? liveReader?.(sessionId)
-          : fallback?.type === 'initializing'
-            ? fallback
-            : undefined,
-      );
+      setSessionLiveStatusReader(liveReader);
       refreshSessionLiveStatus();
     },
   );

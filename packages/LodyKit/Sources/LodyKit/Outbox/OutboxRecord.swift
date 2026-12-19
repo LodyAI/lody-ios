@@ -120,7 +120,7 @@ struct OutboxRecord: Codable, Sendable, Equatable {
 
   func isOptimisticallyWorking(now: Double) -> Bool {
     guard now.isFinite, let deadline = optimisticWorkingDeadlineMs() else { return false }
-    return now < deadline
+    return now < deadline && deadline - now <= ChatPendingSend.optimisticWorkingWindowMs
   }
 
   /// Transitions `phase` while enforcing that non-`.accepted` records never carry stale `rpcAccepted`/`acceptedAt`.

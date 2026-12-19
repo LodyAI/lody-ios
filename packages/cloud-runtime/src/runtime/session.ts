@@ -1,8 +1,5 @@
 import type { SessionUsage } from '../protocol/session-usage.ts';
-import {
-  parseLiveSessionStatus,
-  type LiveSessionStatus,
-} from '../models/session.ts';
+import type { LiveSessionStatus } from '../models/session.ts';
 import type { MessageReference } from '../protocol/message-references.ts';
 import {
   appendMessageQuotes,
@@ -538,22 +535,15 @@ function activeInterruptSteerIds(state: SessionState): Set<string> | undefined {
       steers.delete(id);
       continue;
     }
-    const target = targetIndex >= 0 ? assistants[targetIndex] : undefined;
-    const targetFinished =
-      !target || target.finished === true || typeof target.endedAt === 'number';
-    if (targetFinished) {
-      info.settledAt ??= now;
-      const remaining =
-        INTERRUPT_STEER_SETTLE_GRACE_MS - (now - info.settledAt);
-      if (remaining <= 0) {
-        steers.delete(id);
-        continue;
-      }
-      nextTimeoutMs =
-        nextTimeoutMs === undefined
-          ? remaining
-          : Math.min(nextTimeoutMs, remaining);
+    // An acknowledgement does not guarantee a later history event. Release
+    // the action even if the interrupted assistant never reports completion.
+    info.settledAt ??= now;
+    const remaining = INTERRUPT_STEER_SETTLE_GRACE_MS - (now - info.settledAt);
+    if (remaining <= 0 || remaining > INTERRUPT_STEER_SETTLE_GRACE_MS) {
+      steers.delete(id);
+      continue;
     }
+    nextTimeoutMs = Math.min(nextTimeoutMs ?? remaining, remaining);
   }
   if (state.interruptSteerTimer !== undefined) {
     clearTimeout(state.interruptSteerTimer);
@@ -2258,19 +2248,14 @@ let readUsage: (
   quota: null,
   quotaEligible: false,
 });
-let readLiveStatus: (
-  sessionId: string,
-  fallback?: LiveSessionStatus,
-) => LiveSessionStatus | undefined = (_sessionId, fallback) =>
-  fallback?.type === 'initializing' ? fallback : undefined;
+// A durable initializing flag survives crashes and is never a heartbeat.
+let readLiveStatus:
+  ((sessionId: string) => LiveSessionStatus | undefined) | undefined;
 export function setSessionLiveStatusReader(read: typeof readLiveStatus) {
   readLiveStatus = read;
 }
 function resolveLiveStatus(state: SessionState): LiveSessionStatus | undefined {
-  const durable = parseLiveSessionStatus(
-    state.doc.getMap('session').get('status'),
-  );
-  return readLiveStatus(state.id, durable);
+  return readLiveStatus?.(state.id);
 }
 export function refreshSessionLiveStatus() {
   for (const state of sessions.values()) {
@@ -4876,7 +4861,7 @@ export async function controlTurn(
           {
             sessionId: state.id,
             turnId: args.turnId,
-            ...(options?.supportsOperationInbox ? { pauseInbox: false } : {}),
+            pauseInbox: false,
           },
           () => sessionGrant(state),
           AbortSignal.any([
@@ -4892,6 +4877,7 @@ export async function controlTurn(
         const activeInterrupt = state.interruptSteers.get(interruptKey);
         if (activeInterrupt) {
           activeInterrupt.inFlight = false;
+          activeInterrupt.settledAt = Date.now();
         }
         scheduleEmit(state, state.status);
         return { state: 'applied' };

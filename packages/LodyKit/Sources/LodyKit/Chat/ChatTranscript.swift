@@ -732,10 +732,10 @@ struct ChatTranscript {
     guard let data = cache.data(using: .utf8) else { return [] }
     if let envelope = try? JSONDecoder().decode(CachedEnvelope.self, from: data),
        let entries = envelope.entries {
-      return ChatTranscript(entries: ChatEntry.showingCarriedPlans(entries)).rows().filter { $0.kind != "meta" }
+      return ChatTranscript(entries: ChatEntry.showingCarriedPlans(entries)).rows(hasLivePrompt: false).filter { $0.kind != "meta" }
     }
     if let entries = try? JSONDecoder().decode([ChatEntry].self, from: data) {
-      return ChatTranscript(entries: ChatEntry.showingCarriedPlans(entries)).rows().filter { $0.kind != "meta" }
+      return ChatTranscript(entries: ChatEntry.showingCarriedPlans(entries)).rows(hasLivePrompt: false).filter { $0.kind != "meta" }
     }
     return []
   }
@@ -759,7 +759,8 @@ struct ChatTranscript {
     processEntryID: String = "",
     processStartID: String = "",
     now: Double = Date().timeIntervalSince1970 * 1000,
-    turnStartedAt: [String: Double] = [:]
+    turnStartedAt: [String: Double] = [:],
+    hasLivePrompt: Bool = true
   ) -> [ChatRow] {
     if processStartID == "__tasks__" {
       return entries.flatMap { entry in
@@ -782,7 +783,8 @@ struct ChatTranscript {
       return entryRows(processEntryID: processEntryID, processStartID: processStartID, now: now, turnStartedAt: turnStartedAt,
         flatItems: processStartID == "__subagent__")
     }
-    let flatOrdinary = entryRows(now: now, turnStartedAt: turnStartedAt)
+    let liveID = hasLivePrompt ? entries.last(where: { $0.role == "assistant" })?.id : nil
+    let flatOrdinary = entryRows(now: now, turnStartedAt: turnStartedAt, liveID: liveID)
     if !hasExecutionGroups && entries.allSatisfy({ $0.holdOpen != true }) {
       guard flatOrdinary.contains(where: { $0.subagent != nil }) else {
         return flatOrdinary
@@ -833,7 +835,8 @@ struct ChatTranscript {
         now: now,
         turnStartedAt: turnStartedAt,
         reservedDurationOwners: usedDurationOwners,
-        entryIndexOffset: entryIndex
+        entryIndexOffset: entryIndex,
+        liveID: liveID
       )
       if entry.finished && !visible.finished {
         result.removeAll { $0.kind == "duration" }
@@ -925,7 +928,8 @@ struct ChatTranscript {
     turnStartedAt: [String: Double] = [:],
     flatItems: Bool = false,
     reservedDurationOwners: Set<String> = [],
-    entryIndexOffset: Int = 0
+    entryIndexOffset: Int = 0,
+    liveID: String? = nil
   ) -> [ChatRow] {
     var explicitRepliedIDs: Set<String> = []
     var repliedIDs: Set<String> = []
@@ -978,7 +982,7 @@ struct ChatTranscript {
         userCacheKey = nil
       }
       let durationInfo: (ownerID: String, startMs: Double?)?
-      if source.role == "assistant", !processOnly {
+      if source.role == "assistant", !processOnly, source.finished || (source.id == liveID && source.endedAt == nil) {
         durationInfo = Self.resolveDurationOwner(
           for: source,
           at: entryIndex,
@@ -1174,7 +1178,8 @@ struct ChatTranscript {
         let item = entry.items[$0]
         return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
       }
-      let streamingTextTailID = entry.isRunning ? entry.textTailID : nil
+      let liveAssistant = entry.isRunning && (processOnly || entry.id == liveID) && entry.endedAt == nil
+      let streamingTextTailID = liveAssistant ? entry.textTailID : nil
       if entry.role == "assistant", !processOnly, let durationInfo {
         let durationOwnerID = durationInfo.ownerID
         if let duration = ChatWorkDuration.milliseconds(for: entry, now: now, startOverride: durationInfo.startMs) {
@@ -1183,8 +1188,8 @@ struct ChatTranscript {
             id: durationOwnerID + ":duration",
             entryID: entry.id,
             kind: "duration",
-            text: ChatWorkDuration.title(duration, running: entry.isRunning),
-            running: entry.isRunning,
+            text: ChatWorkDuration.title(duration, running: liveAssistant),
+            running: liveAssistant,
             workDurationMs: duration
           )
           if folds {
@@ -1199,7 +1204,7 @@ struct ChatTranscript {
                     let first = visible.first(where: { entry.items[$0].type != "subagent_task" }),
                     let indices = groups[first], !inlineGroups.contains(first) {
             let process = indices.map { entry.items[$0] }
-            let live = entry.isRunning && indices.last == visibleTailIndex
+            let live = liveAssistant && indices.last == visibleTailIndex
             row.detail = ChatProcessSummary.title(items: process, running: live)
             row.actionable = true
             row.processStartID = entry.items[first].itemId
@@ -1213,7 +1218,7 @@ struct ChatTranscript {
           if index == absorbed { continue }
           let process = indices.map { entry.items[$0] }
           let needsPermission = process.contains { $0.permission?.pending == true }
-          let running = entry.isRunning && indices.last == visibleTailIndex
+          let running = liveAssistant && indices.last == visibleTailIndex
           // Only a step waiting on the person flags the summary; a failed command needs no special
           // treatment (its own row says it failed).
           let attention = needsPermission
@@ -1251,7 +1256,7 @@ struct ChatTranscript {
         let attention = item.permission?.pending == true
         var row = ChatRow(id: entry.id + ":" + item.itemId, entryID: entry.id,
           kind: item.type, text: item.text ?? "", itemID: item.itemId,
-          running: entry.isRunning && item.status == "in_progress", attention: attention,
+          running: liveAssistant && item.status == "in_progress", attention: attention,
           streaming: streamingTextTailID != nil && item.itemId == streamingTextTailID)
         switch item.type {
         case "system_notice" where item.proposal != nil:
@@ -1334,7 +1339,7 @@ struct ChatTranscript {
           else { key = "native.chat.transcript.compacted" }
           row.text = String(localized: String.LocalizationValue(key), bundle: .lody)
           row.symbol = "arrow.down.right.and.arrow.up.left"
-          row.running = entry.isRunning && compacting
+          row.running = liveAssistant && compacting
           row.actionable = false
         case "tool_call":
           row.symbol = ["read": "doc.text.magnifyingglass", "search": "magnifyingglass", "edit": "square.and.pencil",

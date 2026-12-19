@@ -456,6 +456,12 @@ test('activeSessionStatuses projects fresh session presence and ignores stale or
         status: { type: 'initializing' },
         updatedAt: now - 500,
       },
+      sFuture: {
+        kind: 'session',
+        sessionId: 'sess-run',
+        status: { type: 'initializing' },
+        updatedAt: now + 95_000,
+      },
       sStale: {
         kind: 'session',
         sessionId: 'sess-stale',

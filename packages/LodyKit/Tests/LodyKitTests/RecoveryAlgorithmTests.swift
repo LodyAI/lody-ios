@@ -126,6 +126,7 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       phase: "accepted",
       rpcAccepted: nil
     )
+    XCTAssertFalse(pending.isOptimisticallyWorking(now: acceptedAt - 1))
     let beforeExpiry = pending.rows(entries: [], now: acceptedAt + 5_000)
     let durationRow = beforeExpiry.first { $0.kind == "duration" && $0.running }
     XCTAssertNotNil(durationRow)
@@ -141,6 +142,7 @@ final class StuckLocalWorkingStateTests: XCTestCase {
 
     // Legacy record without acceptedAt falls back to startedAt; non-finite / nil anchors fail closed.
     let legacy = record(startedAt: sentAt)
+    XCTAssertFalse(legacy.isOptimisticallyWorking(now: sentAt - 1))
     XCTAssertTrue(legacy.isOptimisticallyWorking(now: sentAt + 29_999))
     XCTAssertFalse(legacy.isOptimisticallyWorking(now: sentAt + 30_000))
     XCTAssertNil(ChatPendingSend.optimisticWorkingDeadline(phase: "accepted", rpcAccepted: nil, acceptedAt: .nan, startedAt: nil))
@@ -364,6 +366,70 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     busyDispatcher.update(store: busyStore, inputs: OutboxDispatcher.Inputs(userId: "u1", connected: false, context: busyContext))
     await waitUntil(busyStore) { $0.first?.isRpcAccepted == false }
     XCTAssertNil(busyStore.snapshot.records.first?.acceptedAtMs)
+  }
+
+  func testExplicitInterruptWithoutHeartbeatTargetsOnlyTheSelectedTurn() async {
+    let session = SessionItem(id: "s", title: "Chat", status: "idle", machineId: "m")
+    let transcript = SessionTranscriptFacts(entries: [
+      ["role": "assistant", "id": "a", "finished": false],
+    ])
+    let control = SessionControl { payload in
+      let body = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+      XCTAssertEqual(body?["turnId"] as? String, "a")
+      XCTAssertEqual(body?["messageId"] as? String, "queued")
+      XCTAssertEqual(body?["interrupt"] as? Bool, true)
+      return #"{"state":"applied"}"#
+    }
+    func snapshot(_ busy: Bool) -> SessionControl.State {
+      control.state(session: session, transcript: transcript, promptBusy: busy, live: true, overflow: false, steerable: true)
+    }
+    XCTAssertTrue(snapshot(true).canSteer)
+    XCTAssertFalse(snapshot(false).canSteer)
+    XCTAssertTrue(snapshot(false).canStop)
+    control.act("steer", messageId: "queued", session: session, transcript: transcript, live: true, overflow: false, interruptTurnID: "stale")
+    XCTAssertFalse(snapshot(false).controlling)
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      control.changed = {
+        guard !snapshot(false).controlling else { return }
+        control.changed = nil
+        done.resume()
+      }
+      control.act("steer", messageId: "queued", session: session, transcript: transcript, live: true, overflow: false, interruptTurnID: "a")
+    }
+    XCTAssertTrue(snapshot(false).canStop)
+  }
+
+  func testStopReceiptReleasesComposerEvenIfTranscriptDoesNotAdvance() async {
+    let session = SessionItem(id: "s", title: "Chat", status: "running", machineId: "m")
+    let transcript = SessionTranscriptFacts(entries: [
+      ["role": "assistant", "id": "a", "finished": false],
+    ])
+    let control = SessionControl { _ in #"{"state":"stopped"}"# }
+    func snapshot(_ facts: SessionTranscriptFacts) -> SessionControl.State {
+      control.state(session: session, transcript: facts, promptBusy: false, live: true, overflow: false, steerable: true)
+    }
+    XCTAssertFalse(snapshot(SessionTranscriptFacts()).running)
+    XCTAssertTrue(snapshot(transcript).canStop)
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      control.changed = {
+        guard !snapshot(transcript).stopping else { return }
+        control.changed = nil
+        done.resume()
+      }
+      control.act("stop", session: session, transcript: transcript, live: true, overflow: false)
+      XCTAssertTrue(snapshot(transcript).controlling)
+    }
+    XCTAssertFalse(snapshot(transcript).controlling)
+    XCTAssertTrue(snapshot(transcript).canStop)
+    var context = OutboxForeground(live: true, steerable: true, queuedMessageBehavior: "guide", transcript: transcript)
+    let followUp = context.plan(["guide": .bool(true)])
+    XCTAssertTrue(followUp.queue)
+    XCTAssertFalse(followUp.guide)
+    context.transcript = SessionTranscriptFacts()
+    XCTAssertFalse(context.plan([:]).queue)
+    context.transcript = transcript
+    context.promptBusy = true
+    XCTAssertTrue(context.plan([:]).guide)
   }
 
   func testTranscriptFactsAnsweredRespectsCausalUserTurnId() {

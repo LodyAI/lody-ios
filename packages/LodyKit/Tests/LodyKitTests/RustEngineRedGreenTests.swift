@@ -1,6 +1,7 @@
 import Foundation
 import LodyCore
 import LodyRuntime
+import os
 import UIKit
 import XCTest
 @testable import LodyKit
@@ -327,26 +328,6 @@ final class RustEngineRedGreenTests: XCTestCase {
 
   // MARK: - Bug 4b: Key Export Race & Stuck State
 
-  private final class ExportProbeState: @unchecked Sendable {
-    let gate = DispatchSemaphore(value: 0)
-    let lock = NSLock()
-    var attempts = 0
-    var allowBlock = false
-
-    func makeHandler() -> @Sendable () throws -> [(epoch: UInt32, key: Data)] {
-      return { [self] in
-        let attempt = self.lock.withLock {
-          self.attempts += 1
-          return self.attempts
-        }
-        if self.lock.withLock({ self.allowBlock }) {
-          self.gate.wait()
-        }
-        return [(UInt32(attempt), Data(repeating: 42, count: 32))]
-      }
-    }
-  }
-
   func testKeyExportClearsAfterCompletionAndDoesNotCancelIdenticalInFlight() async throws {
     let dir = makeTempDirectory()
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
@@ -354,15 +335,20 @@ final class RustEngineRedGreenTests: XCTestCase {
     try pins.observe("ws-exp", mode: .e2ee, genesis: hash)
 
     let client = RuntimeClientProbe()
-    let exportState = ExportProbeState()
-    client.exportNotificationKeysHandler = exportState.makeHandler()
+    client.providesKeys = true
+    var handledUnlocks = 0
 
     var exportedEpochs: [UInt32] = []
     let backend = RustRuntimeBackend(
       rustRepoURL: dir.appendingPathComponent("rust-repo"),
       modePins: pins,
       clientFactory: { _ in client },
-      replaceKeys: { _, _, keys in exportedEpochs += keys.map(\.epoch) }
+      replaceKeys: { _, _, keys in exportedEpochs += keys.map(\.epoch) },
+      onRuntimeEvent: { event in
+        if case .e2eeStateChanged(let state) = event, state.state == .unlocked, state.epoch == 3 {
+          handledUnlocks += 1
+        }
+      }
     )
     defer { backend.stop(owner: nil) }
 
@@ -382,21 +368,27 @@ final class RustEngineRedGreenTests: XCTestCase {
     backend.resume()
     try await waitUntil { exportedEpochs == [1, 2] }
 
-    // Identical in-flight export must not cancel itself.
-    exportState.lock.withLock { exportState.allowBlock = true }
+    // Inject the duplicate from inside the third export, while it is still in flight.
+    let attempts = OSAllocatedUnfairLock(initialState: UInt32(exportedEpochs.count))
+    client.exportNotificationKeysHandler = { @Sendable in
+      let attempt = attempts.withLock { count in
+        count += 1
+        return count
+      }
+      if attempt == 3 {
+        listener.onClientEvent(event: .init(
+          seq: 5, timestampMs: 0, kind: .e2ee(state: .init(workspaceId: "ws-exp", state: .unlocked, genesisHash: hash, epoch: 3))
+        ))
+        // HostEventListener enqueues on main. Drain that event before the FFI worker returns.
+        DispatchQueue.main.sync { XCTAssertEqual(handledUnlocks, 2) }
+      }
+      return [(attempt, Data(repeating: 42, count: 32))]
+    }
     listener.onClientEvent(event: .init(
       seq: 4, timestampMs: 0, kind: .e2ee(state: .init(workspaceId: "ws-exp", state: .unlocked, genesisHash: hash, epoch: 3))
     ))
-    try await waitUntil { exportState.lock.withLock { exportState.attempts == 3 } }
-    listener.onClientEvent(event: .init(
-      seq: 5, timestampMs: 0, kind: .e2ee(state: .init(workspaceId: "ws-exp", state: .unlocked, genesisHash: hash, epoch: 3))
-    ))
-    try await Task.sleep(for: .milliseconds(30))
-    XCTAssertEqual(exportState.lock.withLock { exportState.attempts }, 3)
-
-    exportState.lock.withLock { exportState.allowBlock = false }
-    exportState.gate.signal()
     try await waitUntil { exportedEpochs == [1, 2, 3] }
+    XCTAssertEqual(attempts.withLock { $0 }, 3)
   }
 
   // MARK: - Bug 5: Background Cold-Start 0xdead10cc

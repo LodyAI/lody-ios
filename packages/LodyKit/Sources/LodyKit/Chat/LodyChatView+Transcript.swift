@@ -346,7 +346,8 @@ extension LodyChatView {
       processEntryID: processEntryID,
       processStartID: processStartID,
       now: now,
-      turnStartedAt: turnStartedAt
+      turnStartedAt: turnStartedAt,
+      hasLivePrompt: hasLivePrompt
     )
     if !deferredRows.isEmpty {
       let validEntryIDs = Set(transcript.entries.map(\.id))
