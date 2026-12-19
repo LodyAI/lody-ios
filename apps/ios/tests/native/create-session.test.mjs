@@ -992,3 +992,62 @@ test('createSession avoids unfiltered meta scans and fires onStreamCreated befor
     false,
   );
 });
+
+test('projectRows excludes deleted and non-standalone local projects', async () => {
+  const { projectRows } =
+    await import('../../../../packages/cloud-runtime/src/protocol/catalog.ts');
+  const machineCatalog = projectRows(
+    [
+      {
+        key: ['localProject', 'keep'],
+        value: { name: 'Keep', rootPath: '/Users/a/keep' },
+      },
+      {
+        key: ['localProject', 'deleted'],
+        value: { name: 'Deleted', rootPath: '/Users/a/deleted' },
+      },
+      {
+        key: ['cmd', 'deleteLocalProject', 'deleted'],
+        value: { requestedAt: 10 },
+      },
+      {
+        key: ['localProject', 'hidden'],
+        value: {
+          name: 'Hidden Group Member',
+          rootPath: '/Users/a/hidden',
+          standaloneVisible: false,
+        },
+      },
+    ],
+    'm4',
+  );
+  assert.deepEqual(
+    machineCatalog.projects.map((p) => p.id),
+    ['m4:local:keep'],
+  );
+
+  const legacyMeta = projectRows(
+    [
+      { key: ['e', 'machine-m4'], value: true },
+      {
+        key: ['m', 'machine-m4'],
+        value: {
+          name: 'm4',
+          localProjects: {
+            keep: { name: 'Keep', rootPath: '/Users/a/keep' },
+            hidden: {
+              name: 'Hidden',
+              rootPath: '/Users/a/hidden',
+              standaloneVisible: false,
+            },
+          },
+        },
+      },
+    ],
+    'meta',
+  );
+  assert.deepEqual(
+    legacyMeta.projects.map((p) => p.id),
+    ['m4:local:keep'],
+  );
+});

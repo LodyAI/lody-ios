@@ -181,9 +181,7 @@ final class NativeShareCoordinator {
       cacheMatches = false
     }
     if !cacheMatches {
-      let projects = InboxSections.sortProjects(state.catalog.projects, sessions: state.catalog.sessions, sort: sort)
-        .filter { !SessionRows.isChat($0.id) }
-        .map { CreateProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath) }
+      let projects = state.catalog.creatableCreateProjects(sort: sort)
       let catalog = ShareCatalog(
         userId: state.userId, workspaceId: state.workspaceId, projects: projects,
         machineIds: state.catalog.machineIds, machineNames: state.catalog.machineNames,
