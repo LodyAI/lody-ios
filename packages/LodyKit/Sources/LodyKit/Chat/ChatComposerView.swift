@@ -116,7 +116,10 @@ final class ChatComposerInput: TextView {
     setContentFonts(of: theme, body: UIFont.dynamic(of: 17))
     let history = EditorHistoryPlugin()
     let config = EditorConfig(theme: theme, plugins: [ListPlugin(), LinkPlugin(), MarkdownShortcutPlugin(), history])
-    let view = LexicalView(editorConfig: config, featureFlags: FeatureFlags(), textViewType: ChatComposerInput.self)
+    // Let Lexical suppress the keyboard's own expected caret moves during typing.
+    // It still reports unexpected selections, e.g. after a Markdown shortcut.
+    let flags = FeatureFlags(proxyTextViewInputDelegate: true)
+    let view = LexicalView(editorConfig: config, featureFlags: flags, textViewType: ChatComposerInput.self)
     try? view.editor.registerNode(nodeType: .lodyReference, class: ChatReferenceNode.self)
     ChatReferenceNode.registerChipDrawing(in: view.editor)
     if let input = view.textView as? ChatComposerInput {
