@@ -116,7 +116,7 @@ async function encryptRecoveryEnvelope(
   payload: DecryptedRecoveryPayload,
   password: string,
 ): Promise<{ bundleJson: string; fileName: string }> {
-  const passphrase = password.trim();
+  const passphrase = password.normalize('NFC').trim();
   if (!passphrase) {
     throw new ContractError('e2ee_recovery_password_required', false);
   }
@@ -210,8 +210,9 @@ async function decryptRecoveryEnvelope(
   ) {
     throw new ContractError('e2ee_recovery_bundle_invalid', false);
   }
-  const passphrase = password.trim();
-  if (!passphrase) {
+  const normalizedPassphrase = password.normalize('NFC').trim();
+  const rawTrimmedPassphrase = password.trim();
+  if (!normalizedPassphrase) {
     throw new ContractError('e2ee_recovery_password_required', false);
   }
   const salt = new Uint8Array(base64ToBytes(envelope.kdf.saltBase64));
@@ -219,44 +220,55 @@ async function decryptRecoveryEnvelope(
   const ciphertext = new Uint8Array(
     base64ToBytes(envelope.cipher.ciphertextBase64),
   );
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(passphrase),
-    'PBKDF2',
-    false,
-    ['deriveKey'],
+  const additionalData = recoveryBundleAad(
+    envelope.workspaceId,
+    envelope.genesisHash,
+    envelope.deviceId,
   );
-  const unwrapKey = await crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt,
-      iterations: envelope.kdf.iterations,
-      hash: 'SHA-256',
-    },
-    keyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt'],
-  );
-  let decrypted: Uint8Array;
-  try {
-    decrypted = new Uint8Array(
+  const attemptDecrypt = async (passphrase: string): Promise<Uint8Array> => {
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(passphrase),
+      'PBKDF2',
+      false,
+      ['deriveKey'],
+    );
+    const unwrapKey = await crypto.subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        salt,
+        iterations: envelope.kdf.iterations,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt'],
+    );
+    return new Uint8Array(
       await crypto.subtle.decrypt(
         {
           name: 'AES-GCM',
           iv,
-          additionalData: recoveryBundleAad(
-            envelope.workspaceId,
-            envelope.genesisHash,
-            envelope.deviceId,
-          ),
+          additionalData,
         },
         unwrapKey,
         ciphertext,
       ),
     );
+  };
+  let decrypted: Uint8Array;
+  try {
+    decrypted = await attemptDecrypt(normalizedPassphrase);
   } catch {
-    throw new ContractError('e2ee_recovery_decrypt_failed', false);
+    if (rawTrimmedPassphrase === normalizedPassphrase) {
+      throw new ContractError('e2ee_recovery_decrypt_failed', false);
+    }
+    try {
+      decrypted = await attemptDecrypt(rawTrimmedPassphrase);
+    } catch {
+      throw new ContractError('e2ee_recovery_decrypt_failed', false);
+    }
   }
   try {
     const payload = JSON.parse(

@@ -1077,7 +1077,7 @@ private struct E2EEPairingView: View {
       }
       .accessibilityIdentifier("e2ee-pairing-approver-scan-button")
 
-      Button(action: model.startApproverWithCode) {
+      Button(action: { model.startApproverWithCode() }) {
         HStack {
           Spacer()
           if model.isBusy {

@@ -103,7 +103,10 @@ final class E2EERecoveryFilePicker: NSObject, UIDocumentPickerDelegate {
         }
       } catch {
         await MainActor.run {
-          failed?(E2EERecoveryMessage.text(code: "e2ee_recovery_file_unreadable"))
+          failed?(
+            E2EERecoveryMessage.text(code: "e2ee_recovery_file_unreadable")
+              ?? String(localized: "e2ee.recovery.error.fileUnreadable", bundle: .lody)
+          )
         }
       }
     }

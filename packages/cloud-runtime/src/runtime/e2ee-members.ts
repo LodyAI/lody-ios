@@ -325,116 +325,126 @@ async function verifyAndDecryptRecoveryBundle(
     const iv = base64ToBytes(cipher.ivBase64);
     const ciphertext = base64ToBytes(cipher.ciphertextBase64);
     const iterations = kdf.iterations ?? 210_000;
-    const passwordBytes = new TextEncoder().encode(
-      password.normalize('NFC').trim(),
+    const normalizedPassword = password.normalize('NFC').trim();
+    const rawTrimmedPassword = password.trim();
+    const aad = new TextEncoder().encode(
+      JSON.stringify([
+        'lody-e2ee-recovery-file/v2',
+        rawParsed.workspaceId,
+        rawParsed.genesisHash,
+        rawParsed.deviceId,
+      ]),
     );
-    try {
-      const baseKey = await crypto.subtle.importKey(
-        'raw',
-        passwordBytes,
-        'PBKDF2',
-        false,
-        ['deriveKey'],
-      );
-      const aesKey = await crypto.subtle.deriveKey(
-        {
-          name: 'PBKDF2',
-          salt: new Uint8Array(salt),
-          iterations,
-          hash: 'SHA-256',
-        },
-        baseKey,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['decrypt'],
-      );
-      const aad = new TextEncoder().encode(
-        JSON.stringify([
-          'lody-e2ee-recovery-file/v2',
-          rawParsed.workspaceId,
-          rawParsed.genesisHash,
-          rawParsed.deviceId,
-        ]),
-      );
-      let plainBytes: Uint8Array;
+    const attemptDecryptV2 = async (
+      passphrase: string,
+    ): Promise<Uint8Array> => {
+      const passwordBytes = new TextEncoder().encode(passphrase);
       try {
-        plainBytes = new Uint8Array(
+        const baseKey = await crypto.subtle.importKey(
+          'raw',
+          passwordBytes,
+          'PBKDF2',
+          false,
+          ['deriveKey'],
+        );
+        const aesKey = await crypto.subtle.deriveKey(
+          {
+            name: 'PBKDF2',
+            salt: new Uint8Array(salt),
+            iterations,
+            hash: 'SHA-256',
+          },
+          baseKey,
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['decrypt'],
+        );
+        return new Uint8Array(
           await crypto.subtle.decrypt(
             { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: aad },
             aesKey,
             new Uint8Array(ciphertext),
           ),
         );
-      } catch {
+      } finally {
+        passwordBytes.fill(0);
+      }
+    };
+    let plainBytes: Uint8Array;
+    try {
+      plainBytes = await attemptDecryptV2(normalizedPassword);
+    } catch {
+      if (rawTrimmedPassword === normalizedPassword) {
         throw new ContractError('e2ee_recovery_decrypt_failed', false);
       }
       try {
-        const payload = JSON.parse(
-          new TextDecoder().decode(plainBytes),
-        ) as Record<string, any>;
-        const seeds: DeviceKeyTriad | undefined = payload.deviceSeeds
-          ? {
-              signatureSeed: base64ToBytes(
-                payload.deviceSeeds.signatureSeedBase64,
-              ),
-              encryptionSeed: base64ToBytes(
-                payload.deviceSeeds.encryptionSeedBase64,
-              ),
-              transportSeed: base64ToBytes(
-                payload.deviceSeeds.transportSeedBase64,
-              ),
-            }
-          : payload.signatureSeedBase64 &&
-              payload.encryptionPrivateBase64 &&
-              payload.transportPrivateBase64
-            ? {
-                signatureSeed: base64ToBytes(payload.signatureSeedBase64),
-                encryptionSeed: base64ToBytes(payload.encryptionPrivateBase64),
-                transportSeed: base64ToBytes(
-                  payload.transportPrivateBase64,
-                ).subarray(16),
-              }
-            : undefined;
-        const epochKeysBase64: Record<string, string> = {};
-        if (
-          payload.epochKeysBase64 &&
-          typeof payload.epochKeysBase64 === 'object'
-        ) {
-          Object.assign(epochKeysBase64, payload.epochKeysBase64);
-        } else if (typeof payload.epoch0Base64 === 'string') {
-          epochKeysBase64['0'] = payload.epoch0Base64;
-        }
-        const epochs = Object.keys(epochKeysBase64)
-          .map(Number)
-          .filter((n) => Number.isInteger(n) && n >= 0)
-          .sort((a, b) => b - a);
-        const latestEpoch = epochs[0] ?? 0;
-        const latestKey =
-          epochs.length > 0
-            ? base64ToBytes(epochKeysBase64[String(latestEpoch)]!)
-            : undefined;
-        return {
-          epoch: latestEpoch,
-          ...(latestKey && latestKey.length === 32
-            ? { epochKeyBytes: latestKey }
-            : {}),
-          ...(Object.keys(epochKeysBase64).length > 0
-            ? { epochKeysBase64 }
-            : {}),
-          ...(payload.epochEnvelopes
-            ? { epochEnvelopes: payload.epochEnvelopes }
-            : {}),
-          ...(seeds ? { seeds } : {}),
-          ...(typeof payload.deviceCredential === 'string' &&
-          payload.deviceCredential
-            ? { deviceCredential: payload.deviceCredential }
-            : {}),
-        };
-      } finally {
-        plainBytes.fill(0);
+        plainBytes = await attemptDecryptV2(rawTrimmedPassword);
+      } catch {
+        throw new ContractError('e2ee_recovery_decrypt_failed', false);
       }
+    }
+    try {
+      const payload = JSON.parse(
+        new TextDecoder().decode(plainBytes),
+      ) as Record<string, any>;
+      const seeds: DeviceKeyTriad | undefined = payload.deviceSeeds
+        ? {
+            signatureSeed: base64ToBytes(
+              payload.deviceSeeds.signatureSeedBase64,
+            ),
+            encryptionSeed: base64ToBytes(
+              payload.deviceSeeds.encryptionSeedBase64,
+            ),
+            transportSeed: base64ToBytes(
+              payload.deviceSeeds.transportSeedBase64,
+            ),
+          }
+        : payload.signatureSeedBase64 &&
+            payload.encryptionPrivateBase64 &&
+            payload.transportPrivateBase64
+          ? {
+              signatureSeed: base64ToBytes(payload.signatureSeedBase64),
+              encryptionSeed: base64ToBytes(payload.encryptionPrivateBase64),
+              transportSeed: base64ToBytes(
+                payload.transportPrivateBase64,
+              ).subarray(16),
+            }
+          : undefined;
+      const epochKeysBase64: Record<string, string> = {};
+      if (
+        payload.epochKeysBase64 &&
+        typeof payload.epochKeysBase64 === 'object'
+      ) {
+        Object.assign(epochKeysBase64, payload.epochKeysBase64);
+      } else if (typeof payload.epoch0Base64 === 'string') {
+        epochKeysBase64['0'] = payload.epoch0Base64;
+      }
+      const epochs = Object.keys(epochKeysBase64)
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 0)
+        .sort((a, b) => b - a);
+      const latestEpoch = epochs[0] ?? 0;
+      const latestKey =
+        epochs.length > 0
+          ? base64ToBytes(epochKeysBase64[String(latestEpoch)]!)
+          : undefined;
+      return {
+        epoch: latestEpoch,
+        ...(latestKey && latestKey.length === 32
+          ? { epochKeyBytes: latestKey }
+          : {}),
+        ...(Object.keys(epochKeysBase64).length > 0 ? { epochKeysBase64 } : {}),
+        ...(payload.epochEnvelopes
+          ? { epochEnvelopes: payload.epochEnvelopes }
+          : {}),
+        ...(seeds ? { seeds } : {}),
+        ...(typeof payload.deviceCredential === 'string' &&
+        payload.deviceCredential
+          ? { deviceCredential: payload.deviceCredential }
+          : {}),
+      };
     } finally {
-      passwordBytes.fill(0);
+      plainBytes.fill(0);
     }
   }
 
