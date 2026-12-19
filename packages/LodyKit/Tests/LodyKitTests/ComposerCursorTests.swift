@@ -32,6 +32,43 @@ final class ComposerCursorTests: XCTestCase {
     return nil
   }
 
+  private final class KeyboardSelection: NSObject, UITextInputDelegate {
+    var correction: NSRange?
+
+    func selectionDidChange(_ textInput: UITextInput?) {
+      correction = (textInput as? UITextView)?.selectedRange
+    }
+    func selectionWillChange(_ textInput: UITextInput?) {}
+    func textWillChange(_ textInput: UITextInput?) {}
+    func textDidChange(_ textInput: UITextInput?) {}
+    #if canImport(UIKit, _version: "8444.1.105") && !targetEnvironment(macCatalyst)
+    @available(iOS 18.4, *)
+    func conversationContext(_ context: UIConversationContext?, didChange textInput: UITextInput?) {}
+    #endif
+  }
+
+  func testKeyboardGetsCaretCorrectionForMarkdownButNotOrdinaryTyping() {
+    let (_, input) = makeComposer()
+    let systemKeyboard = input.inputDelegate
+    let keyboard = KeyboardSelection()
+    input.inputDelegate = keyboard
+    defer { input.inputDelegate = systemKeyboard }
+
+    input.insertText("#")
+    XCTAssertEqual(input.selectedRange, NSRange(location: 1, length: 0))
+    XCTAssertNil(keyboard.correction)
+
+    // The heading shortcut consumes both characters. The keyboard would otherwise expect offset 2.
+    input.insertText(" ")
+    XCTAssertEqual(keyboard.correction, NSRange(location: 0, length: 0))
+    keyboard.correction = nil
+    input.insertText("标题")
+    input.deleteBackward()
+    XCTAssertEqual(input.text, "标")
+    XCTAssertEqual(input.selectedRange, NSRange(location: 1, length: 0))
+    XCTAssertNil(keyboard.correction)
+  }
+
   func testFirstCursorMoveAfterIMEMarkedTextClearAndInsertStaysAtTarget() {
     let (_, input) = makeComposer()
 
