@@ -1,8 +1,5 @@
 import type { SessionUsage } from '../protocol/session-usage.ts';
-import {
-  parseLiveSessionStatus,
-  type LiveSessionStatus,
-} from '../models/session.ts';
+import type { LiveSessionStatus } from '../models/session.ts';
 import type { MessageReference } from '../protocol/message-references.ts';
 import {
   appendMessageQuotes,
@@ -2258,19 +2255,14 @@ let readUsage: (
   quota: null,
   quotaEligible: false,
 });
-let readLiveStatus: (
-  sessionId: string,
-  fallback?: LiveSessionStatus,
-) => LiveSessionStatus | undefined = (_sessionId, fallback) =>
-  fallback?.type === 'initializing' ? fallback : undefined;
+// A durable initializing flag survives crashes and is never a heartbeat.
+let readLiveStatus:
+  ((sessionId: string) => LiveSessionStatus | undefined) | undefined;
 export function setSessionLiveStatusReader(read: typeof readLiveStatus) {
   readLiveStatus = read;
 }
 function resolveLiveStatus(state: SessionState): LiveSessionStatus | undefined {
-  const durable = parseLiveSessionStatus(
-    state.doc.getMap('session').get('status'),
-  );
-  return readLiveStatus(state.id, durable);
+  return readLiveStatus?.(state.id);
 }
 export function refreshSessionLiveStatus() {
   for (const state of sessions.values()) {

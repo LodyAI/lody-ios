@@ -262,6 +262,7 @@ final class SessionFeed {
           } else if ["starting", "background", "offline", "failed", "stopped"].contains(phase) {
             self.lastStatusReason = reason
             self.state.status = phase
+            self.state.liveStatus = nil
             self.state.sendReady = false
             self.state.controlReady = false
             self.state.isLiveUpdate = false
@@ -286,6 +287,7 @@ final class SessionFeed {
   private func apply(_ envelope: SessionEnvelope?, generation: Int) {
     guard let envelope else {
       state.status = "offline"
+      state.liveStatus = nil
       state.sendReady = false
       state.controlReady = false
       state.isLiveUpdate = false
@@ -295,6 +297,7 @@ final class SessionFeed {
     }
     if envelope.overflow, envelope.version == 1 {
       state.overflow = true
+      state.liveStatus = nil
       state.sendReady = false
       state.controlReady = false
       state.isLiveUpdate = false

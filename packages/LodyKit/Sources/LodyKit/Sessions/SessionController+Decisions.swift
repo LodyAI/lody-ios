@@ -138,8 +138,8 @@ extension SessionController {
     guard let session = source.state.catalog.session(sessionId), let feed = feed?.state, let sender else { return (false, false) }
     let state = source.state
     let control = control.state(
-      session: session, transcript: feed.transcript, live: feed.status == "live", overflow: feed.overflow,
-      steerable: composerModel.steerable
+      session: session, transcript: feed.transcript, promptBusy: feed.liveStatus != nil,
+      live: feed.status == "live", overflow: feed.overflow, steerable: composerModel.steerable
     )
     let billable = feed.status == "live" ? feed.billableTurnCount : nil
     let ready = feed.status == "live" && state.connected && !state.loading && sender.canSend && !sender.sending

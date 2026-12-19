@@ -463,6 +463,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   let edgeFade = LodyEdgeFade()
   let overlay = ChatOverlay()
   var liveStatusLabel: String?
+  var hasLivePrompt = true
   var shareSelection: ChatShareSelectionSession?
   var hasUsedShareSelection = false
   let shareSelectionToolbar = ChatSelectionToolbar()
@@ -1356,10 +1357,11 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
   }
 
-  func setLiveStatusLabel(_ label: String?) {
+  func setLiveStatusLabel(_ label: String?, hasLivePrompt: Bool = true) {
     let normalized = label?.trimmingCharacters(in: .whitespacesAndNewlines)
     let next = (normalized?.isEmpty == false) ? normalized : nil
-    guard liveStatusLabel != next else { return }
+    guard liveStatusLabel != next || self.hasLivePrompt != hasLivePrompt else { return }
+    self.hasLivePrompt = hasLivePrompt
     liveStatusLabel = next
     applyOverlay()
     if !transcript.entries.isEmpty || pendingSend != nil {

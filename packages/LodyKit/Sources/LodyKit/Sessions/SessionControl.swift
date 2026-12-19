@@ -18,7 +18,6 @@ final class SessionControl {
   private let request: Request
   private var inFlight = false
   private var busy = ""
-  private var stoppedTurn = ""
 
   init(request: @escaping Request) {
     self.request = request
@@ -29,14 +28,14 @@ final class SessionControl {
     return try await RuntimeJSON.string(runtime.controlTurn(payload))
   }
 
-  func state(session: SessionItem, transcript: SessionTranscriptFacts, live: Bool, overflow: Bool, steerable: Bool) -> State {
-    let turn = transcript.unfinishedTurnId
-    let stopped = turn != nil && stoppedTurn == turn
+  func state(session: SessionItem, transcript: SessionTranscriptFacts, promptBusy: Bool, live: Bool, overflow: Bool, steerable: Bool) -> State {
+    // A Stop receipt can arrive without a later transcript update. Only the
+    // request in flight owns the composer, never the acknowledged turn ID.
     return State(
-      running: turn != nil || OutboxDispatcher.busy.contains(session.status),
+      running: transcript.unfinishedTurnId != nil || promptBusy,
       canStop: canControl(session: session, transcript: transcript, live: live, overflow: overflow),
-      controlling: stopped || (!busy.isEmpty && !transcript.delivered.contains(busy)),
-      stopping: busy == "stop" || stopped,
+      controlling: !busy.isEmpty && !transcript.delivered.contains(busy),
+      stopping: busy == "stop",
       steerID: busy == "stop" ? "" : busy,
       steerInterrupts: !steerable
     )
@@ -59,7 +58,6 @@ final class SessionControl {
       do {
         let result = try await request(SessionController.json(payload))
         let state = (try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])?["state"] as? String
-        if state == "stopped" { self?.stoppedTurn = turn }
         if state == "applied", action == "steer", let messageId { self?.onSteerApplied?(messageId) }
       } catch {
         LodyToastOverlay.shared.show(message: String(localized: "native.chat.composer.controlError", bundle: .lody), kind: .error)
@@ -71,7 +69,7 @@ final class SessionControl {
   }
 
   private func canControl(session: SessionItem, transcript: SessionTranscriptFacts, live: Bool, overflow: Bool) -> Bool {
-    guard let turn = transcript.unfinishedTurnId else { return false }
-    return live && !session.archived && !overflow && busy.isEmpty && stoppedTurn != turn
+    guard transcript.unfinishedTurnId != nil else { return false }
+    return live && !session.archived && !overflow && busy.isEmpty
   }
 }

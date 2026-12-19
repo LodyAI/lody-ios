@@ -86,7 +86,7 @@ struct ChatPendingSend: Decodable {
             acceptedAt: acceptedAt,
             startedAt: startedAt
           ) else { return false }
-    return now < deadline
+    return now < deadline && deadline - now <= Self.optimisticWorkingWindowMs
   }
 }
 

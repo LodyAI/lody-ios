@@ -25,6 +25,7 @@ private struct ChatComposerState: Decodable {
   var canMutateQueue: Bool?
   var sending = false
   var running: Bool?
+  var canSteer: Bool?
   var canStop: Bool?
   var stopping: Bool?
   var controlling: Bool?
@@ -1028,7 +1029,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var onQueueEditSave: (([String: Any]) -> Void)?
   var onQueueEditCancel: ((String) -> Void)?
   var guidesSubmission: Bool {
-    state.queuedMessageBehavior == "guide" && state.running == true && state.steerInterrupts != true
+    state.queuedMessageBehavior == "guide" && state.canSteer == true && state.steerInterrupts != true
   }
   var queuesSubmission: Bool {
     !guidesSubmission && (state.running == true || !queuedDrafts.isEmpty)
@@ -2285,7 +2286,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     // A quote card alone is a message: Send is enabled without main text.
     let keptCount = queueEdit?.keptAttachments.count ?? 0
     let hasContent = !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !quotes.isEmpty || keptCount > 0
-    let stop = !isQueueEdit && !hasContent && state.running == true
+    let stop = !isQueueEdit && !hasContent && state.canStop == true
     let loading = sending || state.stopping == true
     let blocked = failedDraft != nil || displayError != nil || !state.editable || state.controlling == true
     offersDictation = !isQueueEdit && dictator.isAvailable && !dictator.isActive && !hasContent && !stop && !loading && !blocked
@@ -2350,7 +2351,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         queuedDrafts,
         canMutate: canMutate,
         running: state.running == true,
-        canSteerNow: state.canStop == true && !sending && state.controlling != true,
+        canSteerNow: state.canSteer == true && !sending && state.controlling != true,
         steeringID: state.steerID ?? "",
         firstOnly: state.steerInterrupts == true,
         editingCid: queueEdit?.cid,
@@ -2978,7 +2979,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       return
     }
     if previewBeforeSubmit?() == true { return }
-    if state.running == true && input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && quotes.isEmpty {
+    if state.canStop == true && input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && quotes.isEmpty {
       onStop?()
       return
     }
