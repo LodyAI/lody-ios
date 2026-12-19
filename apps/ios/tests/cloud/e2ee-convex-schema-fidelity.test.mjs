@@ -467,6 +467,7 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
   // 1. Workspace creation + encrypted Streams token acquisition.
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Schema Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const token = await session.fetchContentStreamsToken(created.workspaceId);
   assert.equal(token.token, 'streams-tok-e2ee-1');

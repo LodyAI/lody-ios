@@ -36,6 +36,10 @@ final class E2EERecoveryActionModel: ObservableObject {
     self.finished = finished
   }
 
+  func setError(_ message: String) {
+    error = message
+  }
+
   func pickFile() {
     chooseFile?({ [weak self] file in
       self?.draft.openFile = file
@@ -371,7 +375,13 @@ final class E2EERecoveryActionController: UIViewController {
     lodyEmbed(UIHostingController(rootView: E2EERecoveryActionView(model: model)))
     model.chooseFile = { [weak self] completion in
       guard let self else { return }
-      self.picker.choose(from: self, completion: completion)
+      self.picker.choose(
+        from: self,
+        completion: completion,
+        onError: { [weak self] message in
+          self?.model.setError(message)
+        }
+      )
     }
     model.close = { [weak self] in LodyShell.shared.close(from: self) }
   }

@@ -85,10 +85,10 @@ async function sealRecoveryBundleJson(
   },
   password?: string,
 ): Promise<{ recoveryBundleJson: string; recoveryFileName: string }> {
-  const passphrase =
-    password && password.trim().length > 0
-      ? password.trim()
-      : bytesToHex(randomBytes(16));
+  const passphrase = password?.normalize('NFC').trim() ?? '';
+  if (passphrase.length === 0) {
+    throw new ContractError('e2ee_recovery_password_required', false);
+  }
   const salt = randomBytes(16);
   const iv = randomBytes(12);
   const iterations = 210_000;
@@ -1026,6 +1026,11 @@ export function createE2eeOnboardingController(
       if (!accountId) {
         throw new ContractError('e2ee_unauthenticated', false);
       }
+      const recoveryPassword =
+        params.recoveryPassword?.normalize('NFC').trim() ?? '';
+      if (recoveryPassword.length === 0) {
+        throw new ContractError('e2ee_recovery_password_required', false);
+      }
       const upstream = await loadUpstreamE2ee();
       const { e2eeProtocol } = upstream;
       const seeds = generateDistinctDeviceSeeds();
@@ -1189,7 +1194,7 @@ export function createE2eeOnboardingController(
             },
             deviceCredential: credential,
           },
-          params.recoveryPassword,
+          recoveryPassword,
         );
         recoveryBundleJson = sealed.recoveryBundleJson;
         recoveryFileName = sealed.recoveryFileName;
@@ -2293,20 +2298,59 @@ export function createE2eeOnboardingController(
         });
       }
       // Best-effort: mark an associated `e2eeAutomaticPairing` discovery record as `'approved'`
-      // ONLY AFTER cryptographic pairing-code verification, Tag 4 AdmitDevice, and epoch envelope delivery succeeded.
+      // ONLY AFTER cryptographic pairing-code verification, Tag 4 AdmitDevice, and epoch envelope delivery succeeded,
+      // AND after confirming the discovery record matches this authenticated request's account, workspace, and genesis.
       if (
         typeof params.autoPairId === 'string' &&
         /^[0-9a-f]{32}$/.test(params.autoPairId)
       ) {
-        await deps.bridge
+        const autoPairRecord = await deps.bridge
           .cloud({
             transport: 'convex',
-            kind: 'mutation',
-            path: 'e2eeAutomaticPairing:exchange',
+            kind: 'query',
+            path: 'e2eeAutomaticPairing:read',
             workspaceId,
-            args: { id: params.autoPairId, terminal: 'approved' },
+            args: { id: params.autoPairId },
           })
-          .catch(() => {});
+          .catch(() => null);
+        const rec =
+          autoPairRecord?.ok &&
+          autoPairRecord.value &&
+          typeof autoPairRecord.value === 'object'
+            ? (autoPairRecord.value as {
+                context?: {
+                  version?: unknown;
+                  id?: unknown;
+                  accountId?: unknown;
+                  workspaceId?: unknown;
+                  genesisHash?: unknown;
+                  expiresAt?: unknown;
+                };
+                state?: unknown;
+              })
+            : null;
+        const c = rec?.context;
+        const matchesAuthenticatedRequest =
+          rec?.state === 'pending' &&
+          c?.version === 1 &&
+          c.id === params.autoPairId &&
+          c.accountId === material.accountId &&
+          c.workspaceId === workspaceId &&
+          typeof c.genesisHash === 'string' &&
+          c.genesisHash.toLowerCase() === material.genesisHash.toLowerCase() &&
+          typeof c.expiresAt === 'number' &&
+          c.expiresAt > Date.now();
+        if (matchesAuthenticatedRequest) {
+          await deps.bridge
+            .cloud({
+              transport: 'convex',
+              kind: 'mutation',
+              path: 'e2eeAutomaticPairing:exchange',
+              workspaceId,
+              args: { id: params.autoPairId, terminal: 'approved' },
+            })
+            .catch(() => {});
+        }
       }
       return { ok: true, status: 'approved' };
     },

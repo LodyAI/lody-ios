@@ -88,6 +88,24 @@ function makeTestHarness(cloudImpl) {
   return { bridge, session, onboarding, slots, cloudCalls, events };
 }
 
+test('e2eeCreateWorkspace rejects missing or blank recoveryPassword before creating workspace', async () => {
+  const { onboarding, cloudCalls } = makeTestHarness(async () => ({
+    ok: false,
+    errorCode: 'unexpected',
+  }));
+  for (const recoveryPassword of [undefined, '', '   \n\t  ']) {
+    await assert.rejects(
+      () =>
+        onboarding.handlers.e2eeCreateWorkspace({
+          name: 'No Password',
+          recoveryPassword,
+        }),
+      { code: 'e2ee_recovery_password_required' },
+    );
+  }
+  assert.equal(cloudCalls.length, 0);
+});
+
 test('e2eeCreateWorkspace signs real upstream genesis, seals KEK custody, and exports encrypted recovery bundle', async () => {
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol } = upstream;
@@ -162,6 +180,165 @@ test('e2eeCreateWorkspace signs real upstream genesis, seals KEK custody, and ex
   assert.equal(bundle.v, 2);
   assert.equal(bundle.cipher.alg, 'AES-256-GCM');
   assert.equal(session.getStatus('ws-created-1').state, 'unlocked');
+});
+
+test('e2eePairApprove only marks autoPairId approved when discovery record matches authenticated request', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const { e2eeProtocol } = upstream;
+  const relaySessions = new Map();
+  const autoPairRecords = new Map();
+  const autoPairExchanges = [];
+  const ledger = [];
+  let wsGenesisHash = '';
+
+  const matchingId = '11'.repeat(16);
+  const wrongWorkspaceId = '22'.repeat(16);
+  const wrongAccountId = '33'.repeat(16);
+  const wrongGenesisId = '44'.repeat(16);
+  const expiredId = '55'.repeat(16);
+
+  const cloudHandler = async (params) => {
+    if (params.path === 'e2eeWorkspaces:create') {
+      ledger.push(params.args.genesisRecordHex);
+      wsGenesisHash = bytesToHex(
+        e2eeProtocol
+          .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
+          .toBytes(),
+      );
+      return { ok: true, value: { workspaceId: 'ws-autopair-1' } };
+    }
+    if (params.path === 'e2eeAccountPairing:submit') {
+      relaySessions.set(params.args.lookupId, {
+        ...params.args,
+        approvals: [],
+      });
+      return { ok: true, value: { requestId: `req-${params.args.lookupId}` } };
+    }
+    if (params.path === 'e2eeAccountPairing:read') {
+      const rec = relaySessions.get(params.args.lookupId);
+      if (!rec) return { ok: true, value: null };
+      return {
+        ok: true,
+        value: {
+          lookupId: rec.lookupId,
+          requestHex: rec.requestHex,
+          requestTagHex: rec.requestTagHex,
+          expiresAt: Date.now() + 60_000,
+          approvals: rec.approvals,
+        },
+      };
+    }
+    if (params.path === 'e2eeWorkspaces:history') {
+      const tipBytes = hexToBytes(ledger[ledger.length - 1]);
+      const headHash = bytesToHex(
+        e2eeProtocol.hashRecordBytes(tipBytes).toBytes(),
+      );
+      return {
+        ok: true,
+        value: {
+          genesisHash: wsGenesisHash,
+          checkpoint: { headHash, length: ledger.length },
+          recordsHex: [...ledger],
+          nextCursor: null,
+        },
+      };
+    }
+    if (params.path === 'e2eeWorkspaces:appendRecord') {
+      ledger.push(params.args.recordHex);
+      return { ok: true, value: { ok: true } };
+    }
+    if (params.path === 'e2eeAccountPairing:publish') {
+      const rec = relaySessions.get(params.args.lookupId);
+      rec.approvals.push(params.args);
+      return { ok: true, value: { deliveredWorkspaces: [params.workspaceId] } };
+    }
+    if (params.path === 'e2eeAutomaticPairing:read') {
+      return {
+        ok: true,
+        value: autoPairRecords.get(params.args.id) ?? null,
+      };
+    }
+    if (params.path === 'e2eeAutomaticPairing:exchange') {
+      autoPairExchanges.push(params.args);
+      return { ok: true, value: { state: params.args.terminal } };
+    }
+    return { ok: true, value: {} };
+  };
+
+  const approver = makeTestHarness(cloudHandler);
+  const ws = await approver.onboarding.handlers.e2eeCreateWorkspace({
+    name: 'AutoPair Bind',
+    recoveryPassword: 'strong-passphrase-123',
+  });
+
+  const makeRecord = (id, overrides = {}) => ({
+    state: 'pending',
+    context: {
+      version: 1,
+      id,
+      accountId: 'k97pr4test00001',
+      workspaceId: ws.workspaceId,
+      genesisHash: ws.genesisHash,
+      deviceName: 'New Phone',
+      expiresAt: Date.now() + 60_000,
+      ...overrides,
+    },
+    ...(overrides.state ? { state: overrides.state } : {}),
+  });
+
+  autoPairRecords.set(matchingId, makeRecord(matchingId));
+  autoPairRecords.set(
+    wrongWorkspaceId,
+    makeRecord(wrongWorkspaceId, { workspaceId: 'ws-other' }),
+  );
+  autoPairRecords.set(
+    wrongAccountId,
+    makeRecord(wrongAccountId, { accountId: 'acc-other' }),
+  );
+  autoPairRecords.set(
+    wrongGenesisId,
+    makeRecord(wrongGenesisId, { genesisHash: 'aa'.repeat(32) }),
+  );
+  autoPairRecords.set(
+    expiredId,
+    makeRecord(expiredId, { expiresAt: Date.now() - 1000 }),
+  );
+
+  for (const autoPairId of [
+    wrongWorkspaceId,
+    wrongAccountId,
+    wrongGenesisId,
+    expiredId,
+    matchingId,
+  ]) {
+    const appStart = await approver.onboarding.handlers.e2eePairStart({
+      mode: 'approver',
+      workspaceId: ws.workspaceId,
+    });
+    const requester = makeTestHarness(cloudHandler);
+    await requester.onboarding.handlers.e2eePairStart({
+      mode: 'requester',
+      workspaceId: ws.workspaceId,
+      pairingCode: appStart.qrPayload,
+      deviceLabel: 'New Phone',
+    });
+    const polled = await approver.onboarding.handlers.e2eePairPoll({
+      pairingSessionId: appStart.pairingSessionId,
+      workspaceId: ws.workspaceId,
+    });
+    assert.equal(polled.status, 'request_received');
+    const approved = await approver.onboarding.handlers.e2eePairApprove({
+      pairingSessionId: appStart.pairingSessionId,
+      workspaceId: ws.workspaceId,
+      approve: true,
+      autoPairId,
+    });
+    assert.equal(approved.status, 'approved');
+  }
+
+  assert.deepEqual(autoPairExchanges, [
+    { id: matchingId, terminal: 'approved' },
+  ]);
 });
 
 test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) authenticates tags end-to-end', async () => {
@@ -302,6 +479,7 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
   const approver = makeTestHarness(relayCloud);
   const ws = await approver.onboarding.handlers.e2eeCreateWorkspace({
     name: 'Paired Team',
+    recoveryPassword: 'test-recovery-password',
   });
   const started = await approver.onboarding.handlers.e2eePairStart({
     mode: 'approver',
@@ -429,6 +607,7 @@ test('remote machine --offer: never leaks claimSecret to Convex, requires explic
 
   const ws = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Build Farm',
+    recoveryPassword: 'test-recovery-password',
   });
 
   // 1. Create offer and verify `claimSecret` was NEVER sent in `e2eeMachinePairing:begin`.

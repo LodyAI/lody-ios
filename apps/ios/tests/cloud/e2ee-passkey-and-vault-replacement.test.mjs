@@ -621,6 +621,7 @@ test('Passkey PRF bidirectional interop (iOS <-> Web/Desktop), UV rejection, can
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Passkey Vault WS',
+    recoveryPassword: 'test-recovery-password',
   });
   assert.ok(created.workspaceId);
 
@@ -735,6 +736,7 @@ test('Passkey PRF bidirectional interop (iOS <-> Web/Desktop), UV rejection, can
   // The vault opens but holds no backup of the requested workspace.
   const other = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Never backed up',
+    recoveryPassword: 'test-recovery-password',
   });
   const notBackedUp = await mgmtB.handlers.e2eeRecovery({
     operation: 'vaultRestore',
@@ -827,6 +829,7 @@ test('every unlock method can be added to an existing backup, and each one opens
   const phone = makeDevice();
   const { workspaceId } = await phone.onboarding.e2eeCreateWorkspace({
     name: 'Methods WS',
+    recoveryPassword: 'test-recovery-password',
   });
   const password = 'first-password-1234';
   const setup = await phone.recover({
@@ -943,7 +946,10 @@ test('a workspace whose backup was started but never tested is not shown as back
   const deps = { session, bridge, getAccountId: () => accountId };
   const { workspaceId } = await createE2eeOnboardingController(
     deps,
-  ).handlers.e2eeCreateWorkspace({ name: 'Untested WS' });
+  ).handlers.e2eeCreateWorkspace({
+    name: 'Untested WS',
+    recoveryPassword: 'test-recovery-password',
+  });
   const recover = createE2eeManagementController(deps).handlers.e2eeRecovery;
 
   let fileBase64;
@@ -1001,7 +1007,10 @@ test('a revoked device rejoins from the recovery vault as a new device', async (
   const owner = device();
   const phone = device();
   const { workspaceId, genesisHash } =
-    await owner.onboarding.e2eeCreateWorkspace({ name: 'Rejoin' });
+    await owner.onboarding.e2eeCreateWorkspace({
+      name: 'Rejoin',
+      recoveryPassword: 'test-recovery-password',
+    });
   const setup = await owner.management.e2eeRecovery({
     operation: 'vaultSetup',
     workspaceId,
@@ -1090,7 +1099,10 @@ async function makeRestoreScene(accountId) {
   };
   const owner = open(env.makeDeviceBridge(passkeySim));
   const { workspaceId, genesisHash } =
-    await owner.onboarding.e2eeCreateWorkspace({ name: 'Restore' });
+    await owner.onboarding.e2eeCreateWorkspace({
+      name: 'Restore',
+      recoveryPassword: 'test-recovery-password',
+    });
   const setup = await owner.management.e2eeRecovery({
     operation: 'vaultSetup',
     workspaceId,
@@ -1350,6 +1362,7 @@ async function makeFileScene(accountId, passkeys) {
   const owner = open();
   const { workspaceId } = await owner.onboarding.e2eeCreateWorkspace({
     name: 'File',
+    recoveryPassword: 'test-recovery-password',
   });
   const opensWith = async (unlock) => {
     const result = await open().recover({
@@ -1626,6 +1639,7 @@ test('Vault Replacement (replace, continue, abandon) + Security Events + gracefu
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Replaceable WS',
+    recoveryPassword: 'test-recovery-password',
   });
   assert.ok(created.workspaceId);
 
@@ -1738,7 +1752,10 @@ async function makeTwoWorkspaceScene(accountId) {
   const phone = open();
   const ids = [];
   for (const name of ['A', 'B']) {
-    const created = await phone.onboarding.e2eeCreateWorkspace({ name });
+    const created = await phone.onboarding.e2eeCreateWorkspace({
+      name,
+      recoveryPassword: 'test-recovery-password',
+    });
     ids.push(created.workspaceId);
     const saved = await phone.recover({
       operation: 'vaultSetup',
@@ -1954,6 +1971,7 @@ test('a workspace without a backup does not stop a replacement', async () => {
   const scene = await makeTwoWorkspaceScene('k97twnbka000001');
   const created = await scene.phone.onboarding.e2eeCreateWorkspace({
     name: 'C',
+    recoveryPassword: 'test-recovery-password',
   });
   scene.phone.bridge.rawCustody.forEach((_, key) => {
     if (key.includes(`:${created.workspaceId}:`)) {
@@ -2119,6 +2137,7 @@ test('Secondary P2 actions: e2eeInviteRevoke, e2eeMemberRetire (preserves .e2ee 
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'P2 Actions WS',
+    recoveryPassword: 'test-recovery-password',
   });
   assert.ok(created.workspaceId);
   assert.equal(session.isWorkspaceEncrypted(created.workspaceId), true);
@@ -2181,6 +2200,7 @@ test('Invited device awaiting_approval unlocks after approval with stale-head re
 
   const created = await ownerOnboarding.handlers.e2eeCreateWorkspace({
     name: 'Stale Head Invite WS',
+    recoveryPassword: 'test-recovery-password',
   });
   assert.ok(created.workspaceId);
 

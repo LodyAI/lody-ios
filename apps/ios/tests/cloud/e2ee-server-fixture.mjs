@@ -853,7 +853,10 @@ export async function makeKeyServer() {
       bridge,
       getAccountId: () => ACCOUNT,
     });
-    await onboarding.handlers.e2eeCreateWorkspace({ name: 'Keys' });
+    await onboarding.handlers.e2eeCreateWorkspace({
+      name: 'Keys',
+      recoveryPassword: 'test-recovery-password',
+    });
     const material = session.requireUnlocked(WORKSPACE);
     const record = hexToBytes(genesis);
     const head = protocol.hashRecordBytes(record);

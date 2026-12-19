@@ -13,14 +13,18 @@ final class E2EERecoveryFileSaver: NSObject, UIDocumentPickerDelegate {
   private weak var picker: UIDocumentPickerViewController?
   private var waiting: CheckedContinuation<URL?, Never>?
 
-  func execute(_ params: RuntimeContract.E2eeSaveFileParams) async -> RuntimeContract.E2eeSaveFileResult {
+  func execute(
+    _ params: RuntimeContract.E2eeSaveFileParams,
+    from explicitPresenter: UIViewController? = nil
+  ) async -> RuntimeContract.E2eeSaveFileResult {
     if waiting != nil {
       guard picker?.viewIfLoaded?.window == nil else { return .init(ok: false, errorCode: "e2ee_recovery_file_failed") }
       // The page under an earlier sheet was closed, which calls no delegate method.
       finish(nil)
     }
+    let activePresenter = explicitPresenter ?? presenter
     guard let data = Data(base64Encoded: params.dataBase64), !data.isEmpty,
-          let presenter, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else {
+          let activePresenter, activePresenter.viewIfLoaded?.window != nil, activePresenter.presentedViewController == nil else {
       return .init(ok: false, errorCode: "e2ee_recovery_file_failed")
     }
     let directory = FileManager.default.temporaryDirectory
@@ -38,7 +42,7 @@ final class E2EERecoveryFileSaver: NSObject, UIDocumentPickerDelegate {
       let picker = UIDocumentPickerViewController(forExporting: [source], asCopy: true)
       picker.delegate = self
       self.picker = picker
-      presenter.present(picker, animated: true)
+      activePresenter.present(picker, animated: true)
     }
     guard let saved else { return .init(ok: false, errorCode: "e2ee_recovery_file_cancelled") }
     let identical = await Task.detached { E2EERecoveryFileSaver.holds(data, at: saved) }.value

@@ -340,6 +340,7 @@ test('e2eeRecovery export, verify, wrong-password/tamper fail-closed, and full l
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Recovery Vault',
+    recoveryPassword: 'test-recovery-password',
   });
 
   // 1. Export encrypted recovery file.
@@ -399,4 +400,141 @@ test('e2eeRecovery export, verify, wrong-password/tamper fail-closed, and full l
     session.requireUnlocked(created.workspaceId).deviceId,
     created.deviceId,
   );
+});
+
+test('recovery bundle handles decomposed Unicode (NFD) password round-trip and legacy raw-trim fallback', async () => {
+  const nfdPassword = 'Cafe\u0301-password-123';
+  const nfcPassword = nfdPassword.normalize('NFC');
+  assert.notEqual(nfdPassword, nfcPassword);
+
+  const recordsHex = [];
+  let storedGenesisHash = '';
+  const { onboarding, management, session } = makeHarness(async (params) => {
+    if (params.path === 'e2eeWorkspaces:create') {
+      const upstream = await loadUpstreamE2ee();
+      recordsHex.push(params.args.genesisRecordHex);
+      storedGenesisHash = bytesToHex(
+        upstream.e2eeProtocol
+          .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
+          .toBytes(),
+      );
+      return { ok: true, value: { workspaceId: 'ws-unicode-1' } };
+    }
+    if (params.path === 'e2eeWorkspaces:history') {
+      return {
+        ok: true,
+        value: {
+          genesisHash: storedGenesisHash,
+          checkpoint: {
+            headHash: storedGenesisHash,
+            length: recordsHex.length,
+          },
+          recordsHex,
+        },
+      };
+    }
+    return { ok: true, value: {} };
+  });
+
+  // 1. Create workspace with NFD password; verify & restore work with both NFD and NFC.
+  const created = await onboarding.handlers.e2eeCreateWorkspace({
+    name: 'Unicode Vault',
+    recoveryPassword: nfdPassword,
+  });
+  for (const pwd of [nfdPassword, nfcPassword]) {
+    const verified = await management.handlers.e2eeRecovery({
+      operation: 'verify',
+      bundleJson: created.recoveryBundleJson,
+      password: pwd,
+    });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.workspaceId, created.workspaceId);
+  }
+  session.haltWorkspace(created.workspaceId, 'locked', 'simulated_wipe');
+  const restored = await management.handlers.e2eeRecovery({
+    operation: 'restore',
+    workspaceId: created.workspaceId,
+    bundleJson: created.recoveryBundleJson,
+    password: nfdPassword,
+  });
+  assert.equal(restored.ok, true);
+  assert.equal(session.getStatus(created.workspaceId).state, 'unlocked');
+
+  // 2. Export with NFD password; verify works with both NFD and NFC.
+  const exported = await management.handlers.e2eeRecovery({
+    operation: 'export',
+    workspaceId: created.workspaceId,
+    password: nfdPassword,
+  });
+  assert.equal(exported.ok, true);
+  for (const pwd of [nfdPassword, nfcPassword]) {
+    const verified = await management.handlers.e2eeRecovery({
+      operation: 'verify',
+      bundleJson: exported.bundleJson,
+      password: pwd,
+    });
+    assert.equal(verified.ok, true);
+  }
+
+  // 3. Legacy bundle encrypted with raw NFD bytes (pre-NFC normalization) still verifies.
+  const legacyEnv = JSON.parse(created.recoveryBundleJson);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const iterations = 210_000;
+  const legacyKeyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(nfdPassword),
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  );
+  const legacyWrapKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    legacyKeyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt'],
+  );
+  const aad = new TextEncoder().encode(
+    JSON.stringify([
+      'lody-e2ee-recovery-file/v2',
+      legacyEnv.workspaceId,
+      legacyEnv.genesisHash,
+      legacyEnv.deviceId,
+    ]),
+  );
+  const legacyPlaintext = new TextEncoder().encode(
+    JSON.stringify({
+      workspaceId: legacyEnv.workspaceId,
+      genesisHash: legacyEnv.genesisHash,
+      deviceId: legacyEnv.deviceId,
+    }),
+  );
+  const legacyCt = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad },
+      legacyWrapKey,
+      legacyPlaintext,
+    ),
+  );
+  const legacyBundleJson = JSON.stringify({
+    ...legacyEnv,
+    kdf: {
+      alg: 'PBKDF2-SHA256',
+      iterations,
+      saltBase64: Buffer.from(salt).toString('base64'),
+    },
+    cipher: {
+      alg: 'AES-256-GCM',
+      ivBase64: Buffer.from(iv).toString('base64'),
+      ciphertextBase64: Buffer.from(legacyCt).toString('base64'),
+    },
+  });
+  const legacyVerified = await management.handlers.e2eeRecovery({
+    operation: 'verify',
+    bundleJson: legacyBundleJson,
+    password: nfdPassword,
+  });
+  assert.equal(legacyVerified.ok, true);
+  assert.equal(legacyVerified.workspaceId, created.workspaceId);
 });

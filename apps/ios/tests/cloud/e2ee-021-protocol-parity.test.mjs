@@ -435,6 +435,7 @@ test('Mailbox delivery health: signed report authenticates upstream, repair & 10
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Mailbox Health WS',
+    recoveryPassword: 'test-recovery-password',
   });
   const mat = session.requireUnlocked(created.workspaceId);
 
@@ -550,6 +551,7 @@ test('Epoch staging: stageGroup, releaseGroupCapacity, and deleteGroup on lost e
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Epoch Staging WS',
+    recoveryPassword: 'test-recovery-password',
   });
   // Rotate epoch via management controller to produce a real signed Tag 12 epoch publication record.
   await requireRotation(session, bridge, created.workspaceId);
@@ -720,6 +722,7 @@ test('Automatic device pairing: strict context XOR terminal, same-account & expi
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'AutoPair WS',
+    recoveryPassword: 'test-recovery-password',
   });
 
   // Announce from new device
@@ -825,6 +828,7 @@ test('E2EE Machine Sharing: owner-only commit, idempotent readRequest retry on u
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Machine Sharing WS',
+    recoveryPassword: 'test-recovery-password',
   });
   // Declare capabilities [1, 2] via rotate_epoch before admitting a machine device.
   await requireRotation(session, bridge, created.workspaceId);
