@@ -94,7 +94,8 @@ final class LodyMarkdownListCell: UICollectionViewListCell {
   private func renderMarkdown() {
     guard let markdown else { return }
     let theme = ChatMarkdownTheme.make(traits: traitCollection, secondary: false)
-    document.setContentImmediately(MarkdownContent(markdown: markdown.source, theme: theme), theme: theme)
+    let content = MarkdownDiffHighlight.content(MarkdownContent(markdown: markdown.source, theme: theme))
+    document.setContentImmediately(content, theme: theme)
     let label = document.textLabelView
     let rendered = label.attributedText
     let readable = MarkdownPlainText.string(markdown.source)
