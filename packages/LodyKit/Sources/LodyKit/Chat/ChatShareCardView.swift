@@ -1277,7 +1277,7 @@ private enum ChatShareCodeBlockView {
       trimmedSource.removeLast()
     }
 
-    let isDiff = trimmedLang.lowercased() == "diff" || trimmedLang.lowercased() == "patch"
+    let isDiff = MarkdownDiffHighlight.isDiffLanguage(trimmedLang)
     let codeFont = theme.fonts.code
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineSpacing = 3

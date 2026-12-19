@@ -260,7 +260,10 @@ final class ChatMarkdownStore {
     let sameContext = previous?.secondary == secondary && previous?.math == parsed.mathContext
     let activeTheme = theme(secondary: secondary)
     let rendered = sameContext ? previous!.context.rendered : parsed.renderedContent(theme: activeTheme)
-    let highlightMaps = prepared.documentFeatures.contains(.codeBlock) ? parsed.highlightMaps(theme: activeTheme) : [:]
+    var highlightMaps = prepared.documentFeatures.contains(.codeBlock) ? parsed.highlightMaps(theme: activeTheme) : [:]
+    if prepared.documentFeatures.contains(.codeBlock) {
+      MarkdownDiffHighlight.applyOverrides(to: &highlightMaps, blocks: parsed.document)
+    }
     let context = MarkdownContent(blocks: parsed.document, rendered: rendered, highlightMaps: highlightMaps)
     let blocks: [ChatMarkdownBlock]
     if !streaming, let first = parsed.document.first {

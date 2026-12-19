@@ -95,7 +95,9 @@ final class FileMarkdownView: MarkdownTextView {
     let withMermaid = streaming ? ruby : MarkdownMermaid.blocks(ruby)
     let rendered = MarkdownGenui.blocks(withMermaid, streaming: streaming, scope: genuiScope)
     let blocks = rewriteBlocks(rendered)
-    return MarkdownContent(blocks: blocks, rendered: source.rendered, highlightMaps: source.highlightMaps, locale: source.locale)
+    var highlightMaps = source.highlightMaps
+    MarkdownDiffHighlight.applyOverrides(to: &highlightMaps, blocks: blocks)
+    return MarkdownContent(blocks: blocks, rendered: source.rendered, highlightMaps: highlightMaps, locale: source.locale)
   }
 
   private nonisolated static func rewriteBlocks(_ blocks: [MarkdownBlockNode]) -> [MarkdownBlockNode] {
