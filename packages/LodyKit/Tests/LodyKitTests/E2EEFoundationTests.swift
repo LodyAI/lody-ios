@@ -584,8 +584,13 @@ final class E2EEFoundationTests: XCTestCase {
       status: { _ in nextEvent }
     )
     let prefilled = E2EEPendingInvite(workspace: "ws-join", inviteId: "invite-1", offerJson: nil, secret: "sec")
+    var shouldOpenWorkspace = false
     let model = E2EEInviteJoinViewModel(pendingInvite: prefilled, service: service, pollIntervalNanoseconds: 0)
-    model.openWorkspace = { openedWorkspace = $0 }
+    model.openWorkspace = { workspaceId in
+      guard shouldOpenWorkspace else { return false }
+      openedWorkspace = workspaceId
+      return true
+    }
     model.closePage = { closedCount += 1 }
     XCTAssertTrue(model.hasPrefilledInvite)
 
@@ -604,8 +609,16 @@ final class E2EEFoundationTests: XCTestCase {
     await model.refreshStatus()
     XCTAssertEqual(model.phase, .approved(workspaceId: "ws-join"))
 
-    model.openApprovedWorkspace()
+    // If workspace list refresh fails or workspace isn't listed yet, stay on .approved with an error.
+    await model.openApprovedWorkspace()
+    XCTAssertNil(openedWorkspace)
+    XCTAssertEqual(model.phase, .approved(workspaceId: "ws-join"))
+    XCTAssertNotNil(model.errorMessage)
+
+    shouldOpenWorkspace = true
+    await model.openApprovedWorkspace()
     XCTAssertEqual(openedWorkspace, "ws-join")
+    XCTAssertNil(model.errorMessage)
 
     model.resetToForm()
     XCTAssertEqual(model.phase, .form)

@@ -2300,6 +2300,7 @@ test('refreshWorkspace checks remote approval and hydrates keys for a pending wo
   // Owner creates Workspace B and invites the member.
   const targetWs = await ownerOnboarding.handlers.e2eeCreateWorkspace({
     name: 'Invited WS B',
+    recoveryPassword: 'test-recovery-password-1234',
   });
   const invite = await ownerMembers.e2eeInviteCreate({
     workspaceId: targetWs.workspaceId,

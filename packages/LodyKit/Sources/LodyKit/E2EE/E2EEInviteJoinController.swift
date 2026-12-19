@@ -74,9 +74,10 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   @Published var phase: Phase = .form
   @Published var errorMessage: String?
   @Published var isCheckingStatus = false
+  @Published var isOpeningWorkspace = false
   @Published var lastCheckedAt: Date?
 
-  var openWorkspace: (@MainActor (String) -> Void)?
+  var openWorkspace: (@MainActor (String) async -> Bool)?
   var closePage: (@MainActor () -> Void)?
 
   private var pendingInvite: E2EEPendingInvite?
@@ -245,9 +246,15 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     closePage?()
   }
 
-  func openApprovedWorkspace() {
-    guard case .approved(let workspaceId) = phase else { return }
-    openWorkspace?(workspaceId)
+  func openApprovedWorkspace() async {
+    guard case .approved(let workspaceId) = phase, !isOpeningWorkspace else { return }
+    isOpeningWorkspace = true
+    errorMessage = nil
+    defer { isOpeningWorkspace = false }
+    let opened = await (openWorkspace?(workspaceId) ?? false)
+    if !opened {
+      errorMessage = String(localized: "e2ee.invite.join.openWorkspaceFailed", bundle: .lody)
+    }
   }
 
   func resetToForm() {
@@ -385,14 +392,30 @@ private struct E2EEInviteJoinContentView: View {
               .font(.subheadline)
               .foregroundStyle(.secondary)
 
+            if let errorMessage = model.errorMessage {
+              Text(errorMessage)
+                .font(.footnote)
+                .foregroundStyle(Color(uiColor: .systemRed))
+            }
+
             Button {
-              model.openApprovedWorkspace()
+              Task { await model.openApprovedWorkspace() }
             } label: {
-              Text(String(localized: "e2ee.invite.join.openWorkspace", bundle: .lody))
+              HStack {
+                if model.isOpeningWorkspace {
+                  ProgressView().padding(.trailing, 4)
+                }
+                Text(
+                  model.errorMessage != nil
+                    ? String(localized: "e2ee.invite.join.retryOpenWorkspace", bundle: .lody)
+                    : String(localized: "e2ee.invite.join.openWorkspace", bundle: .lody)
+                )
                 .fontWeight(.semibold)
-                .frame(maxWidth: .infinity, minHeight: 44)
+              }
+              .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(LodyProminentButtonStyle())
+            .disabled(model.isOpeningWorkspace)
             .accessibilityIdentifier("e2ee.invite.join.openWorkspace")
           }
 
@@ -535,9 +558,18 @@ final class E2EEInviteJoinController: UIViewController {
     super.viewDidLoad()
     view.backgroundColor = .lodyGround
     model.openWorkspace = { [weak self] workspaceId in
+      let beforeAccountId = AuthSession.shared.snapshot.account?.user.id
+      await AuthSession.shared.refreshWorkspaceModes()
+      guard let beforeAccountId,
+            let account = AuthSession.shared.snapshot.account,
+            account.user.id == beforeAccountId,
+            account.workspaces.contains(where: { $0.id == workspaceId }) else {
+        return false
+      }
       CatalogSession.shared.selectWorkspace(workspaceId)
-      guard let self else { return }
+      guard let self else { return true }
       LodyShell.shared.close(from: self)
+      return true
     }
     model.closePage = { [weak self] in
       guard let self else { return }
