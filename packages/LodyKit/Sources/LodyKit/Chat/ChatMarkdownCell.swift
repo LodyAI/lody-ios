@@ -11,6 +11,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
   private var topInset = ChatRowPadding.content
   private var displayActive = true
   var onLink: ((String) -> Void)?
+  var onGenuiPrompt: ((String) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -38,6 +39,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
       contentView.addSubview(markdown)
     }
     markdown.onLink = { [weak self] in self?.onLink?($0) }
+    markdown.onGenuiPrompt = { [weak self] in self?.onGenuiPrompt?($0) }
     markdown.setDisplayActive(displayActive)
     markdown.setShine(row.shines)
     icon.image = row.symbol.isEmpty ? nil : UIImage(systemName: row.symbol, withConfiguration: ChatCell.iconSymbolConfiguration(for: row))
@@ -74,6 +76,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
     if markdown?.superview === contentView {
       markdown?.clearSelection()
       markdown?.onLink = nil
+      markdown?.onGenuiPrompt = nil
       markdown?.removeFromSuperview()
     }
     markdown = nil

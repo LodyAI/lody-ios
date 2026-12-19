@@ -958,6 +958,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let width = max(1, self.transcriptItemWidth - 32)
         let markdown = self.store.view(id: id, text: row.text, secondary: false, streaming: row.streaming, width: width)
         markdown.onLink = { [weak self] in self?.openMessageLink($0) }
+        markdown.onGenuiPrompt = { [weak self] in self?.sendGenuiPrompt($0) }
         cell.configure(row, markdown: markdown, expanded: self.expandedPlans.contains(id))
         cell.onToggle = { [weak self] in self?.toggleExpansion(row) }
         cell.onDecision = { [weak self] action in self?.onPlanDecision(["entryId": row.entryID, "itemId": row.itemID, "action": action, "id": UUID().uuidString.lowercased()]) }
@@ -968,6 +969,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "markdown", for: index) as! ChatMarkdownCell
         let secondary = row.kind == "thought"
         cell.onLink = { [weak self] in self?.openMessageLink($0) }
+        cell.onGenuiPrompt = { [weak self] in self?.sendGenuiPrompt($0) }
         let width = ChatCell.textWidth(row, width: self.transcriptItemWidth)
         cell.configure(
           row,
@@ -1438,6 +1440,18 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
     endEditing(true)
   }
+  /// `lody.sendPrompt` from a ```genui surface rides the composer's ordinary send
+  /// path, exactly like a typed turn (`SessionController+InfoBar.sendInfoBarPrompt`):
+  /// pending bubble, outbox and queue/guide routing, never replayed automatically.
+  func sendGenuiPrompt(_ text: String) {
+    let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !prompt.isEmpty else { return }
+    composer.onSend?([
+      "id": UUID().uuidString.lowercased(), "queue": false, "guide": false, "text": prompt,
+      "startedAt": Date().timeIntervalSince1970 * 1000, "attachments": [] as [[String: Any]],
+    ])
+  }
+
   /// A user bubble's links: sent quotes jump to their original passage and highlight it
   /// (falling back to the read-only snapshot viewer when the origin is absent); other links
   /// open as in any message.
