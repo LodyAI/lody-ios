@@ -34,6 +34,9 @@ if mode == 'queue':
     ui.axe('tap', '--id', queued['AXUniqueId'])
     steer = catalog.text('native.chat.composer.steer')
     ui.wait(lambda items: any(i.get('AXLabel') == steer and i.get('enabled') for i in items), 'Queued message did not become steerable')
+    interrupt = catalog.text('native.chat.queue.interruptAndSend')
+    ui.wait(lambda items: any(i.get('AXLabel') == interrupt and i.get('enabled') for i in items), 'Interrupt and send missing alongside Steer')
+    ui.capture('queue-actions')
     ui.axe('tap', '--label', steer)
 else:
     row = ui.wait(lambda items: next((i for i in items if (i.get('AXUniqueId') or '').endswith(':user') and not i['AXUniqueId'].startswith('send-context-')), None), 'Sent message missing')

@@ -417,6 +417,11 @@ final class SendPreviewFixture {
       ]
     }
     var object: [String: Any] = ["v": 1, "status": status, "revision": revision, "entries": entries]
+    // The connected guide and queue scenes simulate a live prompt. The
+    // interrupt-only scene deliberately retains an unfinished turn without presence.
+    if connected, options.queue, options.steer, session.status == "running" {
+      object["liveStatus"] = ["type": "running"]
+    }
     if !queuedMessages.isEmpty { object["queuedMessages"] = queuedMessages }
     if options.desktopMedium {
       object["composer"] = [
