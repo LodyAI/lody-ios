@@ -39,6 +39,8 @@ jobs:
   native:
     name: Native behavior
     runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -62,7 +64,7 @@ jobs:
       - name: Create clean Simulator
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
+          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-2)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
       # Keep compilation off the Simulator's first-boot CPU and memory peak.
       - name: Build LodyKit tests before boot
@@ -101,6 +103,8 @@ jobs:
   build:
     name: Build iOS Simulator
     runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
@@ -150,6 +154,8 @@ jobs:
     name: Offline iOS UI (${{ matrix.suite }})
     needs: build
     runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 65
     strategy:
       fail-fast: false
@@ -177,7 +183,7 @@ jobs:
         run: tar -xzf "$RUNNER_TEMP/lody-app/lody-simulator.tar.gz" -C "$RUNNER_TEMP/lody-app"
       - name: Create clean Simulator
         run: |
-          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
+          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-2)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
