@@ -172,6 +172,25 @@ struct CreateAgentRefreshing: Equatable {
   var detail = ""
 }
 
+/// Workspace-scoped authorization for local projects on other members' personal computers.
+/// Own computers and plaintext shared workspace Cloud Machines always show all valid local
+/// projects; another member's personal computer shows only projects explicitly shared with the team.
+struct CreateProjectVisibility: Equatable, Sendable {
+  var ownedMachineIds: Set<String> = []
+  var sharedCloudMachineIds: Set<String> = []
+  var sharedProjectIds: Set<String> = []
+  var encrypted = false
+}
+
+/// Live catalog fields streamed into an open New Session form as machine catalogs catch up.
+struct CreateCatalogUpdate: Equatable {
+  var projects: [CreateProject]
+  var machineIds: [String]
+  var machineNames: [String: String]
+  var machineOs: [String: String]
+  var machineOwners: [String: String]
+}
+
 struct CreateSessionForm {
   var userId = ""
   var workspaceId = ""
@@ -181,6 +200,12 @@ struct CreateSessionForm {
   var machineNames: [String: String] = [:]
   /// Computer id to OS, for the computer's icon.
   var machineOs: [String: String] = [:]
+  /// Computer id to owner user id (`svc_ws_<workspaceId>` for shared workspace Cloud Machines).
+  var machineOwners: [String: String] = [:]
+  /// Whether this workspace is end-to-end encrypted (`svc_ws_` never grants plaintext team access).
+  var workspaceEncrypted = false
+  /// Loaded shared-machine project visibility policy; nil while loading or in offline Share mode.
+  var projectVisibility: CreateProjectVisibility?
   var prefs: CreatePrefs?
   /// The workspace's Agent Roles readable by this user; nil until listed (no Role row then).
   var roles: [RuntimeContract.AgentRoleItem]?
@@ -197,6 +222,9 @@ struct CreateSessionForm {
   var current = CreateSessionSelection()
   /// Set while the host re-reads an agent's capabilities on its computer.
   var refreshingAgent: CreateAgentRefreshing?
+  /// Projects added or picked outside the synced catalog (folder browser, remote GitHub repo,
+  /// seeded handoff) so live catalog refreshes preserve them until the catalog catches up.
+  private var manualProjects: [CreateProject] = []
   /// Preserves an explicit model choice seeded from Share Extension or failure recovery across
   /// async cached/live options loads so in-app `LocalStore` prefs never clobber it. Cleared once
   /// live options hydrate or the user explicitly changes any selection knob.
@@ -214,20 +242,66 @@ struct CreateSessionForm {
     return ids
   }
 
+  /// Excludes `:unassigned` sentinels and pathless local project placeholders synthesized from
+  /// `:meta` session history before a machine's catalog syncs (or after a local folder is deleted).
+  static func isCreatableProject(_ project: CreateProject) -> Bool {
+    guard !project.id.isEmpty, !project.id.hasSuffix(":unassigned") else { return false }
+    if project.id.hasPrefix("github:") || project.id.hasPrefix(CreateSessionSelection.groupPrefix) {
+      return true
+    }
+    return !project.rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  /// Whether a project may be picked in this workspace: creatable, and for local projects on
+  /// another member's personal computer, explicitly shared with the team.
+  func isProjectVisible(_ project: CreateProject) -> Bool {
+    guard Self.isCreatableProject(project) else { return false }
+    if project.id.hasPrefix("github:") || project.id.hasPrefix(CreateSessionSelection.groupPrefix) {
+      return true
+    }
+    if deferUnresolved { return true }
+    let machineId = project.machineId
+    let owner = machineOwners[machineId] ?? ""
+    let encrypted = projectVisibility?.encrypted ?? workspaceEncrypted
+    if (!userId.isEmpty && owner == userId) || projectVisibility?.ownedMachineIds.contains(machineId) == true {
+      return true
+    }
+    if !encrypted {
+      let isSharedCloudOwner = !workspaceId.isEmpty && owner == "svc_ws_\(workspaceId)"
+      if isSharedCloudOwner || projectVisibility?.sharedCloudMachineIds.contains(machineId) == true {
+        return true
+      }
+    }
+    if let visibility = projectVisibility {
+      return visibility.sharedProjectIds.contains(project.id)
+    }
+    if !owner.isEmpty && !userId.isEmpty {
+      // Another member's personal computer: fail closed until team-sharing visibility loads.
+      return false
+    }
+    return true
+  }
+
+  /// Creatable, team-visible projects across all computers in this workspace.
+  var selectableProjects: [CreateProject] {
+    projects.filter { isProjectVisible($0) }
+  }
+
   /// Shared by recent, search and the full picker. Unbound groups and GitHub repositories
   /// can run on any computer; local projects and bound groups stay on their own computer.
   var availableProjects: [CreateProject] {
     let machine = current.machine?.id ?? current.machineId
-    return projects.filter {
+    return selectableProjects.filter {
       $0.id.hasPrefix("github:") || machine.isEmpty || $0.machineId == machine
         || ($0.id.hasPrefix(CreateSessionSelection.groupPrefix) && $0.machineId.isEmpty)
     }
   }
 
   mutating func open(projectId: String?, context: String?, seeded: ShareSelectionSnapshot? = nil) {
+    let selectable = selectableProjects
     let selected = context == "chat" ? nil : (projectId
-      ?? CreateLogic.rememberedProject(prefs, projects)
-      ?? projects.first?.id)
+      ?? CreateLogic.rememberedProject(prefs, selectable)
+      ?? selectable.first?.id)
     locked = projectId != nil && context != "chat"
     current = CreateSessionSelection(projectId: selected ?? "")
     if let seeded {
@@ -257,7 +331,9 @@ struct CreateSessionForm {
     if let projectId = selection.projectId, !projectId.isEmpty {
       if projectId.hasPrefix("github:"), !projects.contains(where: { $0.id == projectId }) {
         let repo = String(projectId.dropFirst(7))
-        projects.append(CreateProject(id: projectId, machineId: "", name: repo))
+        let added = CreateProject(id: projectId, machineId: "", name: repo)
+        projects.append(added)
+        manualProjects.append(added)
       }
       current.projectId = projectId
     } else if selection.context == "chat" {
@@ -405,8 +481,76 @@ struct CreateSessionForm {
     groupMembers = Dictionary(runnable.map { (CreateSessionSelection.groupPrefix + $0.id, $0.members.count) }, uniquingKeysWith: { first, _ in first })
   }
 
+  /// Applies live catalog updates (e.g. a shared machine's `:mf:` stream completing after New
+  /// Session opened) while preserving loaded project groups and manually picked/browsed projects.
+  @discardableResult
+  mutating func syncCatalog(
+    projects nextCatalogProjects: [CreateProject],
+    machineIds nextMachineIds: [String],
+    machineNames nextMachineNames: [String: String],
+    machineOs nextMachineOs: [String: String],
+    machineOwners nextMachineOwners: [String: String]
+  ) -> Bool {
+    let existingGroups = projects.filter { $0.id.hasPrefix(CreateSessionSelection.groupPrefix) }
+    var merged: [CreateProject] = []
+    var seen = Set<String>()
+    for project in nextCatalogProjects where Self.isCreatableProject(project) {
+      if seen.insert(project.id).inserted { merged.append(project) }
+    }
+    for group in existingGroups {
+      if seen.insert(group.id).inserted { merged.append(group) }
+    }
+    for manual in manualProjects where Self.isCreatableProject(manual) {
+      if seen.insert(manual.id).inserted { merged.append(manual) }
+    }
+    let previousProjects = projects
+    let previousMachineIds = machineIds
+    let previousMachineNames = machineNames
+    let previousMachineOs = machineOs
+    let previousMachineOwners = machineOwners
+    let previousSelection = current
+    projects = merged
+    machineIds = nextMachineIds
+    machineNames = nextMachineNames
+    machineOs = nextMachineOs
+    machineOwners = nextMachineOwners
+    revalidateSelectedLocalProject()
+    return projects != previousProjects
+      || machineIds != previousMachineIds
+      || machineNames != previousMachineNames
+      || machineOs != previousMachineOs
+      || machineOwners != previousMachineOwners
+      || current != previousSelection
+  }
+
+  /// Applies loaded team-sharing visibility for local projects on other members' machines.
+  @discardableResult
+  mutating func applyProjectVisibility(_ visibility: CreateProjectVisibility) -> Bool {
+    let previousVisibility = projectVisibility
+    let previousSelection = current
+    projectVisibility = visibility
+    revalidateSelectedLocalProject()
+    return projectVisibility != previousVisibility || current != previousSelection
+  }
+
+  private mutating func revalidateSelectedLocalProject() {
+    guard !locked, current.local, !current.projectId.isEmpty else { return }
+    guard let selected = projects.first(where: { $0.id == current.projectId }),
+          isProjectVisible(selected) else {
+      current.projectId = ""
+      current.worktree = false
+      return
+    }
+  }
+
   mutating func selectProject(_ picked: CreateProject?) {
-    if let picked, !projects.contains(where: { $0.id == picked.id }) { projects.append(picked) }
+    if let picked, !projects.contains(where: { $0.id == picked.id }) {
+      projects.append(picked)
+      if !picked.id.hasPrefix(CreateSessionSelection.groupPrefix),
+         !manualProjects.contains(where: { $0.id == picked.id }) {
+        manualProjects.append(picked)
+      }
+    }
     let id = picked?.id ?? ""
     guard id != current.projectId else { return }
     let previousMcpKey = mcpProjectKey

@@ -120,9 +120,9 @@ final class CreateModelController: CreateListController {
 @MainActor
 final class CreateProjectPickerController: CreateListController {
   var onPick: ((CreateProject) -> Void)?
-  private let projects: [CreateProject]
-  private let machineNames: [String: String]
-  private let selectedId: String
+  private var projects: [CreateProject]
+  private var machineNames: [String: String]
+  private var selectedId: String
   private let loadRepositories: (() async throws -> [CreateProject])?
   private let browse: (() async -> CreateProject?)?
   private var repositories: [CreateProject]?
@@ -165,6 +165,15 @@ final class CreateProjectPickerController: CreateListController {
     list.setSelectedSegment(segment)
     fetch()
     applySearch()
+    render()
+  }
+
+  func update(projects: [CreateProject], machineNames: [String: String], selectedId: String, machineName: String?) {
+    self.projects = projects
+    self.machineNames = machineNames
+    self.selectedId = selectedId
+    if #available(iOS 26.0, *) { navigationItem.subtitle = machineName } else { navigationItem.prompt = machineName }
+    guard isViewLoaded else { return }
     render()
   }
 

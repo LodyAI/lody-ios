@@ -13,7 +13,11 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var loadRoles: (() async throws -> [RuntimeContract.AgentRoleItem])?
   var loadMcpCatalog: (() async throws -> RuntimeContract.McpCatalogResult)?
   var loadProjectGroups: (() async throws -> [RuntimeContract.ProjectGroupItem])?
+  var loadProjectVisibility: (() async throws -> CreateProjectVisibility?)?
+  var liveCatalog: (() -> CreateCatalogUpdate?)?
   private var groupsTask: Task<Void, Never>?
+  private var visibilityTask: Task<Void, Never>?
+  private(set) var visibilityLoaded = false
   private(set) var rolesTask: Task<Void, Never>?
   private(set) var rolesLoaded = false
   private(set) var mcpTask: Task<Void, Never>?
@@ -24,6 +28,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var onBranches: ((String, CreateBranches) -> Void)?
   private var branchTask: Task<Void, Never>?
   private weak var branchPicker: CreateBranchController?
+  private weak var projectPicker: CreateProjectPickerController?
   var browseProject: ((_ machineId: String?) async -> CreateProject?)?
   /// Re-reads an agent's capabilities on its computer, reporting each progress line, and returns
   /// when done (the host shows the outcome). Nil (the Share Extension) hides "Refresh <agent>".
@@ -79,6 +84,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     rolesTask?.cancel()
     mcpTask?.cancel()
     groupsTask?.cancel()
+    visibilityTask?.cancel()
 #if !LODY_SHARE_EXTENSION
     if let catalogObserver { NotificationCenter.default.removeObserver(catalogObserver) }
 #endif
@@ -208,11 +214,17 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     composer.setInputIdentifier("create-session-input")
     composer.setComposerState(CreateJSON.encode(["placeholder": String(localized: "create.composer.placeholder", bundle: .lody)]))
 #if !LODY_SHARE_EXTENSION
-    // Subscription windows and live machine telemetry arrive via catalog/presence updates.
+    // Subscription windows, live machine telemetry and late-syncing machine project catalogs
+    // arrive via catalog/presence updates.
     catalogObserver = NotificationCenter.default.addObserver(forName: .lodyCatalogDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
-        self?.renderOverview()
-        self?.renderComposer()
+        guard let self else { return }
+        if self.syncLiveCatalog() {
+          self.changed(prefs: false)
+        } else {
+          self.renderOverview()
+          self.renderComposer()
+        }
       }
     }
 #endif
@@ -223,6 +235,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     loadAgentRoles()
     loadMcp()
     loadGroups()
+    loadVisibility()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -232,6 +245,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       load(background: true)
       if !rolesLoaded { loadAgentRoles() }
       if !mcpLoaded { loadMcp() }
+      if !visibilityLoaded { loadVisibility() }
     }
   }
 
@@ -327,6 +341,20 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     }
     renderOverview()
     renderComposer()
+    updateProjectPicker()
+  }
+
+  private func updateProjectPicker() {
+    guard let picker = projectPicker else { return }
+    let machine = form.current.machine
+    let machineId = machine?.id ?? form.current.machineId
+    let machineName = form.machineNames[machineId] ?? machine?.name
+    picker.update(
+      projects: form.availableProjects,
+      machineNames: form.machineNames,
+      selectedId: form.current.projectId,
+      machineName: machineName
+    )
   }
 
   private func renderOverview() {
@@ -439,7 +467,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       form.selectBranch(option)
       changed()
     case ("project", _):
-      guard let project = form.projects.first(where: { $0.id == option }) else { return pickProject() }
+      guard let project = form.selectableProjects.first(where: { $0.id == option }) else { return pickProject() }
       apply(project)
     case ("machine", _):
       pickMachine(option)
@@ -597,6 +625,33 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       self.load(background: true, resetRetry: false)
       if !self.rolesLoaded { self.loadAgentRoles() }
       if !self.mcpLoaded { self.loadMcp() }
+      if !self.visibilityLoaded { self.loadVisibility() }
+    }
+  }
+
+  /// Syncs the open form's projects and computer metadata from the latest catalog revision.
+  @discardableResult
+  func syncLiveCatalog() -> Bool {
+    guard !sending, let update = liveCatalog?() else { return false }
+    return form.syncCatalog(
+      projects: update.projects,
+      machineIds: update.machineIds,
+      machineNames: update.machineNames,
+      machineOs: update.machineOs,
+      machineOwners: update.machineOwners
+    )
+  }
+
+  /// Loads team-sharing visibility for local projects on other members' personal computers.
+  func loadVisibility() {
+    guard !sending, !form.deferUnresolved, let loadProjectVisibility else { return }
+    visibilityTask?.cancel()
+    visibilityTask = Task { [weak self] in
+      guard let visibility = try? await loadProjectVisibility(), let self, !Task.isCancelled else { return }
+      self.visibilityLoaded = true
+      if self.form.applyProjectVisibility(visibility) {
+        self.changed(prefs: false)
+      }
     }
   }
 
@@ -661,6 +716,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       picker?.navigationController?.popViewController(animated: true)
       self.apply(project, persistPrefs: true)
     }
+    projectPicker = picker
     push(picker)
   }
 
@@ -694,7 +750,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       form.selectMachine(id)
       return changed()
     }
-    if let next = form.projects.first(where: { $0.machineId == id && !CreateProjectPicker.isGithub($0.id) }) {
+    if let next = form.selectableProjects.first(where: { $0.machineId == id && !CreateProjectPicker.isGithub($0.id) }) {
       apply(next)
     } else {
       form.selectProject(nil)

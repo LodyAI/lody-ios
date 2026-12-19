@@ -29,6 +29,8 @@ struct CreateSessionService {
   }
   /// The workspace's multi-repository projects (runtime `projectGroups`); none without a runtime.
   var projectGroups: (_ workspaceId: String) async throws -> [RuntimeContract.ProjectGroupItem] = { _ in [] }
+  /// Team-sharing visibility for local projects on other members' computers (plaintext or E2EE).
+  var projectVisibility: (_ userId: String, _ workspaceId: String) async throws -> CreateProjectVisibility? = { _, _ in nil }
 
   var cachedBranches: (_ userId: String, _ workspaceId: String, _ repo: String) async -> CreateBranches? = { _, _, _ in nil }
   var persistBranches: (_ userId: String, _ workspaceId: String, _ repo: String, _ branches: CreateBranches) -> Void = { _, _, _, _ in }
@@ -148,6 +150,19 @@ struct CreateSessionService {
           RuntimeContract.ProjectGroupsParams(workspaceId: workspace, userId: userId)
         }.groups
       },
+      projectVisibility: { userId, workspaceId in
+        guard !LodyUIVerify.enabled, !userId.isEmpty, !workspaceId.isEmpty else { return nil }
+        switch WorkspaceModePins.shared.mode(workspaceId) {
+        case .e2ee:
+          let policies = try await MachineSharingService.live.list(userId, workspaceId)
+          return Self.projectVisibility(policies: policies)
+        case .plaintext:
+          let snapshot = try await ProjectVisibilityController.cloud(.list(workspaceId), userId: userId)
+          return Self.projectVisibility(snapshot: snapshot, userId: userId)
+        case .unknown:
+          throw DataRuntime.notReady
+        }
+      },
       cachedBranches: { userId, workspaceId, repo in
         let key = branchesKey(userId: userId, workspaceId: workspaceId, repo: repo)
         let raw: String? = await withCheckedContinuation { continuation in
@@ -164,11 +179,62 @@ struct CreateSessionService {
     )
   }
 
+  static func projectVisibility(snapshot: VisibilitySnapshot, userId: String) -> CreateProjectVisibility {
+    var owned = Set(snapshot.ownedMachineIds ?? [])
+    let sharedCloud = Set(snapshot.sharedCloudMachineIds ?? [])
+    var sharedProjects = Set<String>()
+    for row in snapshot.rows {
+      if !userId.isEmpty && row.ownerUserId == userId {
+        owned.insert(row.machineId)
+      }
+      if row.sharedWithTeam {
+        sharedProjects.insert("\(row.machineId):local:\(row.localProjectId)")
+      }
+    }
+    return CreateProjectVisibility(
+      ownedMachineIds: owned,
+      sharedCloudMachineIds: sharedCloud,
+      sharedProjectIds: sharedProjects,
+      encrypted: false
+    )
+  }
+
+  static func projectVisibility(policies: [RuntimeContract.E2eeMachineSharingPolicySummary]) -> CreateProjectVisibility {
+    var owned = Set<String>()
+    var sharedProjects = Set<String>()
+    for policy in policies {
+      if policy.isOwner {
+        owned.insert(policy.machineId)
+      } else if policy.sharedWithTeam && !policy.removed && !policy.signerRevoked {
+        for localProjectId in policy.projects where !localProjectId.isEmpty {
+          sharedProjects.insert("\(policy.machineId):local:\(localProjectId)")
+        }
+      }
+    }
+    return CreateProjectVisibility(
+      ownedMachineIds: owned,
+      sharedCloudMachineIds: [],
+      sharedProjectIds: sharedProjects,
+      encrypted: true
+    )
+  }
+
   static func githubProject(_ repo: String) -> CreateProject? {
     let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
     guard repo.trimmingCharacters(in: .whitespacesAndNewlines) == repo, parts.count == 2,
           repo.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$"#, options: .regularExpression) != nil,
           ![".", ".."].contains(String(parts[1])) else { return nil }
     return CreateProject(id: "github:\(repo)", machineId: "", name: repo)
+  }
+}
+
+extension SessionCatalog {
+  /// Creatable projects sorted for New Session / Share pickers, excluding `:unassigned` sentinels
+  /// and pathless local project placeholders synthesized from `:meta` session history.
+  func creatableCreateProjects(sort: InboxSort = .activity) -> [CreateProject] {
+    InboxSections.sortProjects(projects, sessions: sessions, sort: sort)
+      .filter { !SessionRows.isChat($0.id) }
+      .map { CreateProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath) }
+      .filter(CreateSessionForm.isCreatableProject)
   }
 }

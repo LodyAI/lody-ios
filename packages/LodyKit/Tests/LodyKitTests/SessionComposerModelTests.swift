@@ -1116,6 +1116,117 @@ final class SessionComposerModelTests: XCTestCase {
     window.isHidden = true
   }
 
+  func testCreateSessionFiltersPathlessPlaceholdersSyncsCatalogAndAppliesSharedVisibility() async {
+    let placeholder = CreateProject(id: "m4:local:p1", machineId: "m4", name: "Local project", rootPath: "")
+    let blankPath = CreateProject(id: "m4:local:p2", machineId: "m4", name: "Blank", rootPath: "   ")
+    let sharedProject = CreateProject(id: "m4:local:p1", machineId: "m4", name: "Shared App", rootPath: "/Users/other/shared")
+    let privateProject = CreateProject(id: "m4:local:p3", machineId: "m4", name: "Private App", rootPath: "/Users/other/private")
+    let ownProject = CreateProject(id: "m1:local:mine", machineId: "m1", name: "My App", rootPath: "/Users/me/app")
+    let cloudProject = CreateProject(id: "m-cloud:local:svc", machineId: "m-cloud", name: "Cloud App", rootPath: "/workspace/app")
+    let githubProject = CreateProject(id: "github:LodyAI/Lody", machineId: "", name: "LodyAI/Lody")
+
+    XCTAssertFalse(CreateSessionForm.isCreatableProject(placeholder))
+    XCTAssertFalse(CreateSessionForm.isCreatableProject(blankPath))
+    XCTAssertTrue(CreateSessionForm.isCreatableProject(sharedProject))
+    XCTAssertTrue(CreateSessionForm.isCreatableProject(githubProject))
+
+    // 1. Before visibility loads: own machine and plaintext shared cloud machine stay visible,
+    // while another member's personal machine fails closed and pathless placeholders stay hidden.
+    var form = CreateSessionForm(
+      userId: "u-me",
+      workspaceId: "ws-1",
+      projects: [placeholder, blankPath, sharedProject, privateProject, ownProject, cloudProject, githubProject],
+      machineIds: ["m1", "m4", "m-cloud"],
+      machineNames: ["m1": "My Mac", "m4": "m4", "m-cloud": "Cloud"],
+      machineOwners: ["m1": "u-me", "m4": "u-other", "m-cloud": "svc_ws_ws-1"]
+    )
+    form.open(projectId: nil, context: nil)
+    XCTAssertEqual(form.current.projectId, "m1:local:mine")
+    XCTAssertEqual(
+      form.selectableProjects.map(\.id),
+      ["m1:local:mine", "m-cloud:local:svc", "github:LodyAI/Lody"]
+    )
+
+    // 2. Plaintext visibility snapshot reveals only explicitly shared projects on another member's machine.
+    let snapshot = VisibilitySnapshot(
+      userId: "u-me",
+      rows: [
+        VisibilityRow(machineId: "m4", localProjectId: "p1", ownerUserId: "u-other", sharedWithTeam: true, updatedAt: 1),
+        VisibilityRow(machineId: "m4", localProjectId: "p3", ownerUserId: "u-other", sharedWithTeam: false, updatedAt: 1),
+      ],
+      ownedMachineIds: ["m1"],
+      sharedCloudMachineIds: ["m-cloud"]
+    )
+    let plaintextVisibility = CreateSessionService.projectVisibility(snapshot: snapshot, userId: "u-me")
+    XCTAssertTrue(form.applyProjectVisibility(plaintextVisibility))
+    form.current.machineId = "m4"
+    XCTAssertEqual(form.availableProjects.map(\.id), ["m4:local:p1", "github:LodyAI/Lody"])
+
+    // 3. E2EE machine sharing policy honors sharedWithTeam, projects, removed, signerRevoked, and never allows svc_ws_.
+    let e2eeVisibility = CreateSessionService.projectVisibility(policies: [
+      .init(machineId: "m1", ownerMembershipId: "mem-me", isOwner: true, generation: "g1", revision: 1, sharedWithTeam: false, projects: [], signerRevoked: false, needsReSign: false, removed: false),
+      .init(machineId: "m4", ownerMembershipId: "mem-other", isOwner: false, generation: "g2", revision: 2, sharedWithTeam: true, projects: ["p1"], signerRevoked: false, needsReSign: false, removed: false),
+      .init(machineId: "m5", ownerMembershipId: "mem-revoked", isOwner: false, generation: "g3", revision: 1, sharedWithTeam: true, projects: ["p9"], signerRevoked: true, needsReSign: true, removed: false),
+      .init(machineId: "m6", ownerMembershipId: "mem-removed", isOwner: false, generation: "g4", revision: 1, sharedWithTeam: true, projects: ["p8"], signerRevoked: false, needsReSign: false, removed: true),
+    ])
+    var e2eeForm = form
+    e2eeForm.workspaceEncrypted = true
+    e2eeForm.projects.append(CreateProject(id: "m5:local:p9", machineId: "m5", name: "Revoked", rootPath: "/r"))
+    e2eeForm.projects.append(CreateProject(id: "m6:local:p8", machineId: "m6", name: "Removed", rootPath: "/x"))
+    e2eeForm.applyProjectVisibility(e2eeVisibility)
+    XCTAssertEqual(
+      e2eeForm.selectableProjects.map(\.id),
+      ["m4:local:p1", "m1:local:mine", "github:LodyAI/Lody"]
+    )
+
+    // 4. Live catalog updates refresh projects as `:mf:m4` catches up while preserving groups and manual picks.
+    let composer = ChatComposerView(frame: .zero)
+    let controller = CreateSessionController(composer: composer, host: composer)
+    controller.form = CreateSessionForm(
+      userId: "u-me",
+      workspaceId: "ws-1",
+      projects: [],
+      machineIds: ["m4"],
+      machineNames: ["m4": "m4"],
+      machineOwners: ["m4": "u-other"]
+    )
+    controller.form.open(projectId: nil, context: nil)
+    controller.form.applyGroups([
+      .init(
+        id: "g1",
+        name: "Multi",
+        ownerUserId: "u-me",
+        machineId: nil,
+        conflict: false,
+        members: [
+          .init(id: "m1", kind: .github, label: "a/b", path: "a"),
+          .init(id: "m2", kind: .github, label: "c/d", path: "b"),
+        ]
+      )
+    ])
+    var latestCatalog = CreateCatalogUpdate(
+      projects: [placeholder],
+      machineIds: ["m4"],
+      machineNames: ["m4": "m4"],
+      machineOs: ["m4": "darwin"],
+      machineOwners: ["m4": "u-other"]
+    )
+    controller.liveCatalog = { latestCatalog }
+    controller.loadProjectVisibility = { plaintextVisibility }
+    controller.loadViewIfNeeded()
+    for _ in 0..<5 { await Task.yield() }
+    XCTAssertTrue(controller.visibilityLoaded)
+    XCTAssertEqual(controller.form.availableProjects.map(\.id), ["group:g1"])
+
+    // Simulate `:mf:m4` completing sync and posting `.lodyCatalogDidChange`.
+    latestCatalog.projects = [sharedProject, privateProject]
+    NotificationCenter.default.post(name: .lodyCatalogDidChange, object: nil)
+    for _ in 0..<5 { await Task.yield() }
+    XCTAssertEqual(controller.form.availableProjects.map(\.id), ["m4:local:p1", "group:g1"])
+    XCTAssertEqual(controller.form.availableProjects.first?.name, "Shared App")
+    XCTAssertEqual(controller.form.availableProjects.first?.rootPath, "/Users/other/shared")
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }

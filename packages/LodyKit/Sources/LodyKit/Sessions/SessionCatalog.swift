@@ -318,6 +318,8 @@ struct SessionCatalog: Equatable, Sendable {
   var machineNames: [String: String] = [:]
   /// Computer id to OS (`darwin` / `win32` / `linux`), for its icon.
   var machineOs: [String: String] = [:]
+  /// Computer id to owner user id (or `svc_ws_<workspaceId>` for shared workspace Cloud Machines).
+  var machineOwners: [String: String] = [:]
   /// Computer id to `available` / `upgrade-required` for iOS Simulator preview (Macs only).
   var machineSimulators: [String: String] = [:]
   /// Computer id to `available` when its CLI offers Android Emulator preview, on any OS.
@@ -369,6 +371,7 @@ struct SessionCatalog: Equatable, Sendable {
       var machineIds: [Lossy<String>]
       var machineNames: Lossy<[String: String]>?
       var machineOs: Lossy<[String: String]>?
+      var machineOwners: Lossy<[String: String]>?
       var machineSimulators: Lossy<[String: String]>?
       var machineEmulators: Lossy<[String: String]>?
       var machineCapabilities: Lossy<[String: [String: Int]]>?
@@ -389,7 +392,7 @@ struct SessionCatalog: Equatable, Sendable {
     statusView?.receivedAt = wrapper.syncedAt
     return SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,
-      machineIds: shape.machineIds.compactMap(\.value), machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
+      machineIds: shape.machineIds.compactMap(\.value), machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
       machineEmulators: shape.machineEmulators?.value ?? [:], machineCapabilities: shape.machineCapabilities?.value ?? [:],
       statusView: statusView, pinSections: (shape.pinSections ?? []).compactMap(\.value)
     )

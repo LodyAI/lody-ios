@@ -167,17 +167,28 @@ export function projectRows(
     machineCapabilities: NonNullable<Catalog['machineCapabilities']> = {},
     machineOwners: NonNullable<Catalog['machineOwners']> = {};
   if (mode !== 'meta') {
+    const deleted = new Set<string>();
+    for (const row of rows) {
+      if (
+        row.key[0] === 'cmd' &&
+        row.key[1] === 'deleteLocalProject' &&
+        row.value !== undefined
+      ) {
+        const id = text(row.key[2]);
+        if (id) deleted.add(id);
+      }
+    }
     for (const row of rows) {
       if (row.key[0] !== 'localProject' || row.value === undefined) continue;
       const value = object(row.value),
         id = text(row.key[1]);
-      if (id)
-        projects.push({
-          id: `${mode}:local:${id}`,
-          machineId: mode,
-          name: text(value.name) || id,
-          rootPath: text(value.rootPath),
-        });
+      if (!id || deleted.has(id) || value.standaloneVisible === false) continue;
+      projects.push({
+        id: `${mode}:local:${id}`,
+        machineId: mode,
+        name: text(value.name) || id,
+        rootPath: text(value.rootPath),
+      });
     }
     return {
       projects,
@@ -238,6 +249,7 @@ export function projectRows(
         object(value.localProjects),
       )) {
         const project = object(item);
+        if (project.standaloneVisible === false) continue;
         projects.push({
           id: `${machineId}:local:${localId}`,
           machineId,
