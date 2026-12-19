@@ -6,6 +6,7 @@ import UIKit
 final class E2EESecuritySettingsModel: ObservableObject {
   @Published var summary: RuntimeContract.E2eeManageListResult?
   @Published var machineSharingPolicies: [RuntimeContract.E2eeMachineSharingPolicySummary] = []
+  @Published var machineNames: [String: String] = [:]
   @Published var isLoading = false
   @Published var isMutating = false
   @Published var statusBanner: String?
@@ -22,6 +23,11 @@ final class E2EESecuritySettingsModel: ObservableObject {
     self.previewMode = previewMode
     if previewMode {
       self.summary = Self.previewFixture(workspaceId: workspaceId)
+    } else {
+      let catalogWorkspace = CatalogSession.published.settings.workspace
+      if catalogWorkspace.workspaceId == workspaceId {
+        self.machineNames = catalogWorkspace.catalog.machineNames
+      }
     }
   }
 
@@ -81,6 +87,30 @@ final class E2EESecuritySettingsModel: ObservableObject {
           RuntimeContract.E2eeManageListParams(workspaceId: workspaceId)
         )
         machineSharingPolicies = (try? await sharing.list(userId, workspaceId)) ?? []
+        var names: [String: String] = [:]
+        let catalogWorkspace = CatalogSession.published.settings.workspace
+        if catalogWorkspace.workspaceId == workspaceId {
+          names = catalogWorkspace.catalog.machineNames
+        }
+        let missingIds = machineSharingPolicies
+          .map(\.machineId)
+          .filter { id in (names[id]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        if !missingIds.isEmpty, !userId.isEmpty, !workspaceId.isEmpty {
+          let cached = await SettingsSnapshotStore<MachinesSnapshot>(
+            kind: "machines-v2",
+            userId: userId,
+            workspaceId: workspaceId
+          ).read()
+          if let cached {
+            for machine in cached.machines {
+              let trimmed = machine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+              if !trimmed.isEmpty {
+                names[machine.id] = trimmed
+              }
+            }
+          }
+        }
+        machineNames = names
       } catch {
         errorMessage = error.localizedDescription
       }
@@ -262,6 +292,27 @@ final class E2EESecuritySettingsModel: ObservableObject {
     }
   }
 
+  /// Matches the runtime's `revoke_member` policy (ledger tag 8 `removeMemberAndPublishEpoch`):
+  /// only an active workspace owner may remove other non-owner members and rotate the epoch.
+  static func canRemoveMember(
+    actor: RuntimeContract.E2eeMemberSummary?,
+    target: RuntimeContract.E2eeMemberSummary
+  ) -> Bool {
+    guard let actor, !actor.revoked else { return false }
+    guard !target.revoked, target.role != .owner, target.accountId != actor.accountId else { return false }
+    return actor.role == .owner
+  }
+
+  static func machineDisplayName(for machineId: String, in machineNames: [String: String]) -> String {
+    if let name = machineNames[machineId]?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !name.isEmpty {
+      return name
+    }
+    let trimmed = machineId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > 12 else { return trimmed }
+    return "\(trimmed.prefix(8))…"
+  }
+
   static func roleDisplayLabel(_ role: RuntimeContract.E2eeMemberSummaryRole) -> String {
     switch role {
     case .owner: return String(localized: "e2ee.role.owner", bundle: .lody)
@@ -311,10 +362,11 @@ private struct E2EESecuritySettingsView: View {
 
       if let summary = model.summary {
         let ownAccountId = summary.devices.first(where: { $0.isCurrent })?.accountId
+        let currentMember = ownAccountId.flatMap { id in summary.members.first(where: { $0.accountId == id }) }
 
-        Section(header: Text(String(localized: "e2ee.security.membersHeader", bundle: .lody))) {
+        Section {
           ForEach(summary.members, id: \.accountId) { member in
-            let canRemoveMember = !member.revoked && member.role != .owner && (ownAccountId == nil || member.accountId != ownAccountId)
+            let canRemoveMember = E2EESecuritySettingsModel.canRemoveMember(actor: currentMember, target: member)
             HStack {
               VStack(alignment: .leading, spacing: 2) {
                 Text(member.name ?? member.email ?? member.accountId)
@@ -345,6 +397,10 @@ private struct E2EESecuritySettingsView: View {
             }
             .frame(minHeight: 44)
           }
+        } header: {
+          Text(String(localized: "e2ee.security.membersHeader", bundle: .lody))
+        } footer: {
+          Text(String(localized: "e2ee.security.membersFooter", bundle: .lody))
         }
       }
 
@@ -353,7 +409,7 @@ private struct E2EESecuritySettingsView: View {
           ForEach(model.machineSharingPolicies, id: \.machineId) { policy in
             VStack(alignment: .leading, spacing: 4) {
               HStack {
-                Text(policy.machineId)
+                Text(E2EESecuritySettingsModel.machineDisplayName(for: policy.machineId, in: model.machineNames))
                   .font(.body)
                 Spacer()
                 if policy.removed {

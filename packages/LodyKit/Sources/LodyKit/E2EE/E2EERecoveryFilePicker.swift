@@ -13,7 +13,7 @@ final class E2EERecoveryFilePicker: NSObject, UIDocumentPickerDelegate {
 
   func choose(from presenter: UIViewController, completion: @escaping @MainActor (E2EERecoveryDraft.File) -> Void) {
     guard !previewMode else {
-      return completion(.init(name: "lody-recovery-preview.lody-recovery", data: Data("preview".utf8)))
+      return completion(.init(name: "lody-recovery-preview.lodyrecovery", data: Data("preview".utf8)))
     }
     chosen = completion
     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item, .json], asCopy: true)

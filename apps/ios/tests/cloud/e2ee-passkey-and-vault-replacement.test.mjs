@@ -854,7 +854,7 @@ test('every unlock method can be added to an existing backup, and each one opens
   };
   const saved = await phone.recover({ operation: 'vaultSaveFile', ...unlock });
   assert.deepEqual(saved, { ok: true });
-  assert.match(files[0].fileName, /\.lody-recovery$/);
+  assert.match(files[0].fileName, /\.lodyrecovery$/);
   const again = await phone.recover({ operation: 'vaultSaveFile', ...unlock });
   assert.equal(again.errorCode, 'e2ee_recovery_file_exists');
   assert.equal(files.length, 1);

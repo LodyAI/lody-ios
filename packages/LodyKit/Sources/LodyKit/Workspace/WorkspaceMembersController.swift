@@ -36,7 +36,11 @@ enum WorkspaceMembersSections {
     var members = LodyListSection()
     members.id = "members"
     members.header = text("title")
-    members.footer = (encrypted && !unlocked) ? text("encrypted") : ""
+    if encrypted {
+      members.footer = text(unlocked ? "encryptedUnlocked" : "encrypted")
+    } else {
+      members.footer = ""
+    }
     members.rows = team.sorted(userId: userId).map { member in
       var row = LodyListRow()
       row.id = "member:\(member.id)"
@@ -71,6 +75,13 @@ enum WorkspaceMembersSections {
       approvalRow.image = "checkmark.shield"
       approvalRow.action = !busy
       e2eeSection.rows = [approvalRow]
+      var securityRow = LodyListRow()
+      securityRow.id = "e2ee-security"
+      securityRow.title = String(localized: "e2ee.security.title", bundle: .lody)
+      securityRow.subtitle = text("securityEntrySubtitle")
+      securityRow.image = "lock.shield"
+      securityRow.action = !busy
+      e2eeSection.rows.append(securityRow)
       if revoked {
         var rejoinRow = LodyListRow()
         rejoinRow.id = "e2ee-rejoin"
@@ -238,6 +249,11 @@ final class WorkspaceMembersController: UIViewController {
     LodyShell.shared.pushNative(page, title: String(localized: "e2ee.approval.title", bundle: .lody), from: self)
   }
 
+  private func openE2EESecurity() {
+    let page = E2EESecuritySettingsController(workspaceId: workspaceId)
+    LodyShell.shared.pushNative(page, title: String(localized: "e2ee.security.title", bundle: .lody), from: self)
+  }
+
   private func openE2EERejoin() {
     let page = E2EEPairingController(workspaceId: workspaceId)
     LodyShell.shared.pushNative(page, title: String(localized: "e2ee.gate.revoked.replaceButton", bundle: .lody), from: self)
@@ -251,6 +267,8 @@ final class WorkspaceMembersController: UIViewController {
         confirmLeave()
       } else if id == "e2ee-approvals" {
         openE2EEApprovals()
+      } else if id == "e2ee-security" {
+        openE2EESecurity()
       } else if id == "e2ee-rejoin" {
         openE2EERejoin()
       } else {
