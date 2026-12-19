@@ -34,7 +34,7 @@ type SyncSocket = WebSocket & {
   // Optional observer called by the pinned streams-client patch. No payload or request identity crosses the hook.
   lodySyncSample?: (signal: 'heartbeat_timeout' | 'connect_timeout') => void;
   lodyWriteObserver?: () =>
-    ((signal: 'ack' | 'ack_timeout') => void) | undefined;
+    ((signal: 'ack' | 'ack_timeout') => boolean) | undefined;
 };
 type Scores = Record<Route, number>;
 const faster = (candidate: number, current: number) =>
@@ -519,15 +519,19 @@ export class StreamsRoutes {
   private fail(state: Selection) {
     if (this.state !== state || !this.canProbe() || Date.now() >= state.expires)
       return;
+    // Keep only recent, successful candidates on this network. A second
+    // failure must not send the next write back to the first failed route.
+    const fresh = state.three && !state.pending && Date.now() < state.next;
+    const scores = fresh
+      ? { ...state.scores, [state.selected]: Infinity }
+      : undefined;
     let fallback: Route = 'direct';
-    if (state.selected === 'direct') {
-      // Only trust an alternative verified on this path, within the last TTL.
-      if (!state.three || state.pending || Date.now() >= state.next) return;
-      const via =
-        (state.scores?.tokyo ?? Infinity) + state.quality.penalty('tokyo');
-      const hk = (state.scores?.gcp ?? Infinity) + state.quality.penalty('gcp');
-      if (!Number.isFinite(Math.min(via, hk))) return;
-      fallback = via <= hk ? 'tokyo' : 'gcp';
+    if (!Number.isFinite(scores?.direct)) {
+      const via = (scores?.tokyo ?? Infinity) + state.quality.penalty('tokyo');
+      const hk = (scores?.gcp ?? Infinity) + state.quality.penalty('gcp');
+      if (Number.isFinite(Math.min(via, hk)))
+        fallback = via <= hk ? 'tokyo' : 'gcp';
+      else if (state.selected === 'direct') return;
     }
     state.cancel?.abort();
     // Invalidate in-flight probe results and late errors from this generation.
@@ -537,9 +541,9 @@ export class StreamsRoutes {
       startup: undefined,
       selected: fallback,
       cancel: undefined,
-      scores: undefined,
+      scores,
       gcpWinUntil: 0,
-      next: Date.now() + ttl,
+      next: fresh ? state.next : Date.now() + ttl,
     };
     if (state.three) this.record(fallback, 'fallback');
     this.report('fallback');
@@ -633,6 +637,22 @@ export class StreamsRoutes {
       this.fail(state);
       if (!safe) throw error;
     }
+    // Retry a safe read once. A known-bad gateway must not mask the
+    // remaining verified alternate. Writes never reach this point.
+    const next = this.state;
+    if (
+      next &&
+      next.scope === state.scope &&
+      next.selected !== 'direct' &&
+      next.selected !== route
+    ) {
+      const origin = next.selected === 'tokyo' ? tokyo : gcp;
+      return original(origin + target.pathname + target.search, {
+        ...init,
+        credentials: 'omit',
+        redirect: 'error',
+      });
+    }
     return original(input, init);
   }
 
@@ -683,8 +703,15 @@ export class StreamsRoutes {
             owner = sent;
             const start = performance.now();
             return (signal) => {
-              if (!ended)
-                this.observe(sent, route, signal, performance.now() - start);
+              if (ended) return false;
+              this.observe(sent, route, signal, performance.now() - start);
+              // Ask the SDK to retire this socket only after other in-flight
+              // writes settle. Never let a stale timeout retire a new path.
+              return (
+                signal === 'ack_timeout' &&
+                this.state?.quality === sent.quality &&
+                this.state.selected !== route
+              );
             };
           };
         }

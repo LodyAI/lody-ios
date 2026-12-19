@@ -175,6 +175,7 @@ function streamsPeer(peerOptions = {}) {
     fetch,
     auth: async () => 'synthetic',
     retry: { maxAttempts: 1 },
+    timeout: peerOptions.timeout,
     ...(peerOptions.webSocket
       ? { webSocket: { ...peerOptions.webSocket, webSocketFactory: factory } }
       : {}),
@@ -769,5 +770,67 @@ test('the pinned Streams SDK times matching ACKs, ignores duplicate/late ACKs an
   ack(peer.appends[2].frame.reqId);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(results, [['ack', 50], ['ack', 300], ['ack_timeout']]);
+  assert.equal(peer.posts.length, 0);
+});
+
+test('a routed ACK timeout retires the pool socket after other writes settle and never replays', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const options = {
+    ...streamsWebSocket(
+      async () => ({ token: 'synthetic' }),
+      GATEWAY,
+      'route-retire',
+      true,
+    ),
+  };
+  const peer = streamsPeer({
+    webSocket: options,
+    ack: false,
+    timeout: { uploadTimeoutMs: 15000 },
+  });
+  const reader = createTailReader(peer.client, {
+    ...options,
+    webSocketFactory: peer.factory,
+  });
+  const reading = new AbortController();
+  t.after(() => {
+    reading.abort();
+    reader.close();
+  });
+  void reader.read({ offset: at(5), signal: reading.signal });
+  await settle(() => peer.joined.length === 1);
+  const old = peer.sockets[0];
+  old.lodyWriteObserver = () => (signal) => signal === 'ack_timeout';
+  const send = (body) =>
+    peer.client.append({
+      part: { contentType: 'application/octet-stream', body: bytes(body) },
+    });
+  const ack = (entry) =>
+    entry.socket.push({
+      type: 'ack',
+      reqId: entry.frame.reqId,
+      nextOffset: 21n,
+      created: false,
+      duplicate: false,
+    });
+  const lost = send('lost');
+  await settle(() => peer.appends.length === 1);
+  t.mock.timers.tick(1000);
+  const other = send('other');
+  await settle(() => peer.appends.length === 2);
+  t.mock.timers.tick(14001);
+  assert.equal((await lost).ok, false);
+  assert.equal(old.closed, false);
+  const next = send('next');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(peer.appends.length, 2);
+  ack(peer.appends[1]);
+  assert.equal((await other).ok, true);
+  await settle(() => peer.appends.length === 3);
+  assert.equal(old.closed, true);
+  assert.notEqual(peer.appends[2].socket, old);
+  ack(peer.appends[2]);
+  assert.equal((await next).ok, true);
+  assert.equal(peer.appends.length, 3);
   assert.equal(peer.posts.length, 0);
 });

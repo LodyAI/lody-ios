@@ -13,7 +13,7 @@ overrides:
   loro-repo>@loro-dev/streams-crdt: 0.26.2
 
 patchedDependencies:
-  '@loro-dev/streams-client@0.17.1': b9933a82370ab2345fa9cf609d0f326e44b3a1ee453d601b5b58bd9c6ee922f5
+  '@loro-dev/streams-client@0.17.1': 703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f
 
 importers:
 
@@ -39,7 +39,7 @@ importers:
         version: 0.5.0
       '@loro-dev/streams-client':
         specifier: 0.17.1
-        version: 0.17.1(patch_hash=b9933a82370ab2345fa9cf609d0f326e44b3a1ee453d601b5b58bd9c6ee922f5)(effect@4.0.2)
+        version: 0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)
       '@loro-dev/streams-crdt':
         specifier: 0.26.2
         version: 0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.0)
@@ -103,7 +103,7 @@ importers:
         version: 0.4.0(effect@4.0.2)
       '@loro-dev/streams-client':
         specifier: 0.17.1
-        version: 0.17.1(patch_hash=b9933a82370ab2345fa9cf609d0f326e44b3a1ee453d601b5b58bd9c6ee922f5)(effect@4.0.2)
+        version: 0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)
       '@loro-dev/streams-crdt':
         specifier: 0.26.2
         version: 0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.0)
@@ -1330,19 +1330,19 @@ snapshots:
 
   '@loro-dev/roost@0.4.0(effect@4.0.2)':
     dependencies:
-      '@loro-dev/streams-client': 0.17.1(patch_hash=b9933a82370ab2345fa9cf609d0f326e44b3a1ee453d601b5b58bd9c6ee922f5)(effect@4.0.2)
+      '@loro-dev/streams-client': 0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
     transitivePeerDependencies:
       - effect
 
-  '@loro-dev/streams-client@0.17.1(patch_hash=b9933a82370ab2345fa9cf609d0f326e44b3a1ee453d601b5b58bd9c6ee922f5)(effect@4.0.2)':
+  '@loro-dev/streams-client@0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)':
     optionalDependencies:
       effect: 4.0.2
 
   '@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.0)':
     dependencies:
-      '@loro-dev/streams-client': 0.17.1(patch_hash=b9933a82370ab2345fa9cf609d0f326e44b3a1ee453d601b5b58bd9c6ee922f5)(effect@4.0.2)
+      '@loro-dev/streams-client': 0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)
       effect: 4.0.2
     optionalDependencies:
       '@loro-dev/flock-wasm': 0.5.0

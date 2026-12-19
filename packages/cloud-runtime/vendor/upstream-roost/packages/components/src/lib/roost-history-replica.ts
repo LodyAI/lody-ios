@@ -115,6 +115,7 @@ export type RoostHistoryReplicaOptions = {
   readonly isSyncAllowed?: () => boolean;
   readonly webSocketEnabled?: boolean;
   readonly wsAuthPoolKey?: string;
+  readonly webSocketFactory?: import('@loro-dev/streams-client').StreamsClientWebSocketOptions['webSocketFactory'];
   readonly webSocketAuth?: LoroStreamsWebSocketOptions['auth'];
   readonly fetch?: typeof fetch;
   readonly dbName?: string;

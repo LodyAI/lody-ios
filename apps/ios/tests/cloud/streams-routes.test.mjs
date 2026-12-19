@@ -814,3 +814,35 @@ test('new writes on retained sockets work after resume but cannot cross an accou
   await pilot(routes);
   assert.equal(socket.lodyWriteObserver(), undefined);
 });
+
+test('a failed gateway cannot hide a healthy third route after a Tokyo failure', async (t) => {
+  const routes = new StreamsRoutes(async (base) =>
+    base === gateway ? Infinity : base === tokyo ? 80 : 350,
+  );
+  t.after(() => routes.reset());
+  await pilot(routes);
+  const calls = [];
+  await request(
+    routes,
+    async (url, init) => {
+      calls.push(url);
+      assert.equal(init.credentials, 'omit');
+      assert.equal(init.redirect, 'error');
+      return new Response(null, { status: calls.length === 1 ? 503 : 200 });
+    },
+    {},
+    gateway + path,
+  );
+  assert.deepEqual(calls, [tokyo + path, gcp + path]);
+  assert.equal(await selected(routes), gcp + path);
+});
+
+test('only a live generation can request retiring a timed-out socket', async (t) => {
+  const { routes, open } = await syncTrial(t);
+  const first = open().lodyWriteObserver();
+  await routes.pathChanged();
+  assert.equal(first('ack_timeout'), false);
+  const current = open().lodyWriteObserver();
+  assert.equal(current('ack_timeout'), true);
+  assert.equal(await selected(routes), gateway + path);
+});
