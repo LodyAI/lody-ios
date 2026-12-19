@@ -13,6 +13,8 @@ final class FileMarkdownView: MarkdownTextView {
   static let searchExcluded = NSAttributedString.Key("lody-search-excluded")
   var sessionId: String = ""
   var onAttachmentSizeChanged: (() -> Void)?
+  /// `lody.sendPrompt` from a ```genui surface submits through the conversation's send path.
+  var onGenuiPrompt: ((String) -> Void)?
   /// Cached structural metadata populated once in `setContentImmediately` so scrolling and layout
   /// never perform recursive subview walks (`NSStringFromClass`) or full-string attribute scans.
   private(set) var cachedTables: [UIView] = []
@@ -86,9 +88,12 @@ final class FileMarkdownView: MarkdownTextView {
     return rewriteBlocks(ruby)
   }
 
-  static func content(_ source: MarkdownContent, streaming: Bool = false) -> MarkdownContent {
+  static func content(
+    _ source: MarkdownContent, streaming: Bool = false, genuiScope: MarkdownGenui.Scope? = nil
+  ) -> MarkdownContent {
     let ruby = MarkdownRuby.blocks(source.blocks)
-    let rendered = streaming ? ruby : MarkdownMermaid.blocks(ruby)
+    let withMermaid = streaming ? ruby : MarkdownMermaid.blocks(ruby)
+    let rendered = MarkdownGenui.blocks(withMermaid, streaming: streaming, scope: genuiScope)
     let blocks = rewriteBlocks(rendered)
     return MarkdownContent(blocks: blocks, rendered: source.rendered, highlightMaps: source.highlightMaps, locale: source.locale)
   }
@@ -152,7 +157,19 @@ final class FileMarkdownView: MarkdownTextView {
           result.append(.text(imageMarker + source))
         }
       case .html(let source):
-        result.append(.text(htmlMarker + source))
+        if let inline = GenuiInlineMarkdown.parseTag(source) {
+          if inline.selfClosing {
+            result.append(.text(GenuiInlineMarkdown.encode(GenuiInlineMarkdown.InlineTag(tag: inline.tag, props: inline.props, text: ""))))
+          } else if let pair = genuiInlinePair(nodes, openingAt: index, tag: inline.tag) {
+            let tag = GenuiInlineMarkdown.InlineTag(tag: inline.tag, props: inline.props, text: pair.text)
+            result.append(.text(GenuiInlineMarkdown.encode(tag)))
+            index = pair.closeIndex
+          } else {
+            result.append(.text(htmlMarker + source))
+          }
+        } else {
+          result.append(.text(htmlMarker + source))
+        }
       case .emphasis(let children):
         result.append(.emphasis(children: rewriteInlines(children, insideLink: insideLink, depth: depth)))
       case .strong(let children):
@@ -201,6 +218,33 @@ final class FileMarkdownView: MarkdownTextView {
       index += 1
     }
     return result
+  }
+
+  private nonisolated struct GenuiInlinePair {
+    let text: String
+    let closeIndex: Int
+  }
+
+  /// Matches `<Badge …>text</Badge>` when the opening and closing raw-HTML siblings
+  /// enclose plain text only; anything richer stays literal HTML.
+  private nonisolated static func genuiInlinePair(
+    _ nodes: [MarkdownInlineNode], openingAt index: Int, tag: String
+  ) -> GenuiInlinePair? {
+    var text = ""
+    var scan = index + 1
+    while scan < nodes.count {
+      let sibling = nodes[scan]
+      if case .html(let html) = sibling {
+        return GenuiInlineMarkdown.closingTag(html) == tag ? GenuiInlinePair(text: text, closeIndex: scan) : nil
+      }
+      if case .text(let value) = sibling {
+        text += value
+        scan += 1
+        continue
+      }
+      return nil
+    }
+    return nil
   }
 
   private struct BareAutolinkRewrite {
@@ -271,7 +315,8 @@ final class FileMarkdownView: MarkdownTextView {
       switch node {
       case .text(let text):
         if text.hasPrefix(Self.marker) || text.hasPrefix(Self.imageMarker) || text.hasPrefix(Self.htmlMarker) ||
-           text.hasPrefix(MarkdownInlineMedia.imageMarker) || text.hasPrefix(MarkdownInlineMedia.videoMarker) {
+           text.hasPrefix(MarkdownInlineMedia.imageMarker) || text.hasPrefix(MarkdownInlineMedia.videoMarker) ||
+           text.hasPrefix(MarkdownGenui.marker) || text.hasPrefix(GenuiInlineMarkdown.marker) {
           continue
         }
         if let ruby = MarkdownRuby.decode(text) {
@@ -457,6 +502,7 @@ final class FileMarkdownView: MarkdownTextView {
     lastLaidOutGeneration = contentGeneration
     lastLaidOutSize = bounds.size
     resizeResizableAttachments(width: bounds.width)
+    MarkdownGenui.resize(textLabelView, width: bounds.width)
     super.layoutSubviews()
     configureTablesIfNeeded()
     if LodyUIVerify.enabled {
@@ -467,6 +513,7 @@ final class FileMarkdownView: MarkdownTextView {
 
   override func boundingSize(for width: CGFloat) -> CGSize {
     resizeResizableAttachments(width: width)
+    MarkdownGenui.resize(textLabelView, width: width)
     return super.boundingSize(for: width)
   }
 
@@ -483,6 +530,16 @@ final class FileMarkdownView: MarkdownTextView {
     guard text.string.hasPrefix("\u{F0000}") else { return text }
     if let diagram = MarkdownMermaid.attachment(text.string, label: textLabelView, traits: traitCollection) {
       return diagram.attributedString(attributes: [.font: theme.fonts.body])
+    }
+    if let surface = MarkdownGenui.attachment(
+      text.string,
+      label: textLabelView,
+      onSendPrompt: { [weak self] prompt in self?.onGenuiPrompt?(prompt) }
+    ) {
+      return surface.attributedString(attributes: [.font: theme.fonts.body])
+    }
+    if let inline = GenuiInlineMarkdown.attachment(text.string, label: textLabelView, theme: theme) {
+      return inline.attributedString(attributes: [.font: theme.fonts.body])
     }
     if let media = MarkdownInlineMedia.attachment(
       text.string,
@@ -550,7 +607,7 @@ final class FileMarkdownView: MarkdownTextView {
     }
     // Read the parsed content, including tables and the latest streamed links,
     // rather than the label's previous frame while throttled rendering catches up.
-    return MarkdownMermaid.actions(content.blocks) + MarkdownInlineMedia.actions(in: content.blocks, onOpenFile: { [weak self] path in
+    return MarkdownGenui.actions(content.blocks) + MarkdownMermaid.actions(content.blocks) + MarkdownInlineMedia.actions(in: content.blocks, onOpenFile: { [weak self] path in
       self?.linkHandler?(.string(path), NSRange(location: 0, length: 0), .zero)
     }) + inlineNodes(content.blocks).collect { node -> [UIAccessibilityCustomAction] in
       guard case let .link(href, children) = node else { return [] }
@@ -575,7 +632,8 @@ final class FileMarkdownView: MarkdownTextView {
       switch child {
       case .text(let text):
         if text.hasPrefix(Self.marker) || text.hasPrefix(Self.imageMarker) || text.hasPrefix(Self.htmlMarker) ||
-           text.hasPrefix(MarkdownInlineMedia.imageMarker) || text.hasPrefix(MarkdownInlineMedia.videoMarker) {
+           text.hasPrefix(MarkdownInlineMedia.imageMarker) || text.hasPrefix(MarkdownInlineMedia.videoMarker) ||
+           text.hasPrefix(MarkdownGenui.marker) || text.hasPrefix(GenuiInlineMarkdown.marker) {
           return []
         }
         if let ruby = MarkdownRuby.decode(text) {

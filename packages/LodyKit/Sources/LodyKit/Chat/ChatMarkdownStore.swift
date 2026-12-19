@@ -199,6 +199,8 @@ final class ChatMarkdownStore {
       heights.removeAll()
       pool.removeAll()
       recent.removeAll()
+      // Host-owned ```genui state is session-scoped: a new conversation starts fresh.
+      GenuiBridge.shared.reset()
     }
   }
   var onRowLayoutChange: ((String) -> Void)?
@@ -266,10 +268,24 @@ final class ChatMarkdownStore {
       let content: MarkdownContent
       let features: MarkdownBlockFeatures
       if let rewritten = prepared.rewrittenAll {
-        content = MarkdownContent(blocks: rewritten.nodes, rendered: context.rendered, highlightMaps: context.highlightMaps, locale: context.locale)
-        features = rewritten.features
+        let nodes = MarkdownGenui.blocks(
+          rewritten.nodes,
+          streaming: false,
+          scope: MarkdownGenui.Scope(owner: id, firstBlock: 0)
+        )
+        content = MarkdownContent(
+          blocks: nodes,
+          rendered: context.rendered,
+          highlightMaps: context.highlightMaps,
+          locale: context.locale
+        )
+        features = MarkdownBlockFeatures.scan(nodes)
       } else {
-        content = FileMarkdownView.content(context, streaming: false)
+        content = FileMarkdownView.content(
+          context,
+          streaming: false,
+          genuiScope: MarkdownGenui.Scope(owner: id, firstBlock: 0)
+        )
         features = MarkdownBlockFeatures.scan(content.blocks)
       }
       blocks = [ChatMarkdownBlock(node: first, content: content, features: features)]
@@ -279,8 +295,22 @@ final class ChatMarkdownStore {
            index < previous.blocks.count, previous.blocks[index].node == block.sourceNode {
           return previous.blocks[index]
         }
-        let content = MarkdownContent(blocks: block.nodes, rendered: context.rendered, highlightMaps: context.highlightMaps, locale: context.locale)
-        return ChatMarkdownBlock(node: block.sourceNode, content: content, features: block.features)
+        let nodes = MarkdownGenui.blocks(
+          block.nodes,
+          streaming: true,
+          scope: MarkdownGenui.Scope(owner: id, firstBlock: index)
+        )
+        let content = MarkdownContent(
+          blocks: nodes,
+          rendered: context.rendered,
+          highlightMaps: context.highlightMaps,
+          locale: context.locale
+        )
+        return ChatMarkdownBlock(
+          node: block.sourceNode,
+          content: content,
+          features: MarkdownBlockFeatures.scan(nodes)
+        )
       }
     } else {
       let streamingNodes = ChatParseCache.streamingBlocks(from: parsed.document)
@@ -289,10 +319,22 @@ final class ChatMarkdownStore {
            index < previous.blocks.count, previous.blocks[index].node == node {
           return previous.blocks[index]
         }
-        let rewrittenNodes = FileMarkdownView.rewriteDocument([node])
-        let features = MarkdownBlockFeatures.scan(rewrittenNodes)
-        let content = MarkdownContent(blocks: rewrittenNodes, rendered: context.rendered, highlightMaps: context.highlightMaps, locale: context.locale)
-        return ChatMarkdownBlock(node: node, content: content, features: features)
+        let source = MarkdownContent(
+          blocks: [node],
+          rendered: context.rendered,
+          highlightMaps: context.highlightMaps,
+          locale: context.locale
+        )
+        let content = FileMarkdownView.content(
+          source,
+          streaming: streaming,
+          genuiScope: MarkdownGenui.Scope(owner: id, firstBlock: index)
+        )
+        return ChatMarkdownBlock(
+          node: node,
+          content: content,
+          features: MarkdownBlockFeatures.scan(content.blocks)
+        )
       }
     }
     entries[id] = Entry(text: text, secondary: secondary, streaming: streaming, context: context, math: parsed.mathContext, blocks: blocks)

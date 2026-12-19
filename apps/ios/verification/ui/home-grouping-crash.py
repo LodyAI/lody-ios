@@ -9,8 +9,9 @@ ui = UI(sys.argv[1], sys.argv[2])
 ui.element('home-chat-list')
 ui.axe('tap', '--label', catalog.text('inbox.settings.section.view'), '--post-delay', '.2')
 ui.axe('tap', '--label', catalog.text('home.scope.team'), '--post-delay', '.4')
-assert any((i.get('AXLabel') or '').startswith('Conversation ') for i in ui.state()), 'Fixture must contain visible conversations'
-pid = next(i['pid'] for i in ui.state() if i.get('pid'))
+initial = ui.state()
+assert any((i.get('AXLabel') or '').startswith('Conversation ') for i in initial), 'Fixture must contain visible conversations'
+pid = next(i['pid'] for i in initial if i.get('pid'))
 for index, grouping in enumerate(['time', 'project', 'status', 'project'] * 2):
     # Bring lower section headers into view before replacing the snapshot.
     ui.axe('drag', '--start-x', '220', '--start-y', '700', '--end-x', '220',
@@ -21,11 +22,13 @@ for index, grouping in enumerate(['time', 'project', 'status', 'project'] * 2):
                      key=lambda i: i['frame']['y'], default=None), 'Missing grouping option')
     frame = option['frame']
     ui.axe('tap', '-x', str(frame['x'] + frame['width'] / 2), '-y', str(frame['y'] + frame['height'] / 2), '--post-delay', '.4')
-    ui.element('home-chat-list')
-    assert any((i.get('AXLabel') or '').startswith('Conversation ') for i in ui.state()), 'Grouping must retain conversation rows'
-    assert any(i.get('pid') == pid for i in ui.state()), 'App must remain alive across grouping updates'
-    assert any(i.get('type') == 'Heading' or 'Header' in i.get('traits', []) for i in ui.state()), 'Grouping labels must remain semantic headings'
+    # Check the same post-tap accessibility tree for every invariant of this grouping.
+    rows = ui.wait(lambda items: items if any(i.get('AXUniqueId') == 'home-chat-list' for i in items) else None,
+                   'Missing home-chat-list')
+    assert any((i.get('AXLabel') or '').startswith('Conversation ') for i in rows), 'Grouping must retain conversation rows'
+    assert any(i.get('pid') == pid for i in rows), 'App must remain alive across grouping updates'
+    assert any(i.get('type') == 'Heading' or 'Header' in i.get('traits', []) for i in rows), 'Grouping labels must remain semantic headings'
     if index < 3:
-        ui.capture('grouping-' + grouping)
-ui.capture('grouping-survived')
+        ui.capture('grouping-' + grouping, reuse_state=True)
+ui.capture('grouping-survived', reuse_state=True)
 print('PASS: scrolled list survived eight grouping changes without restarting')

@@ -39,7 +39,9 @@ jobs:
   native:
     name: Native behavior
     runs-on: xcode-27
-    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -62,16 +64,23 @@ jobs:
       - name: Create clean Simulator
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
+          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-2)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$udid" -b
-      - name: Run all LodyKit tests on Simulator
+      # Keep compilation off the Simulator's first-boot CPU and memory peak.
+      - name: Build LodyKit tests before boot
+        id: kit_build
         if: ${{ !cancelled() && env.UI_UDID != '' }}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           pnpm prebuild
           cd packages/LodyKit
-          xcodebuild -scheme LodyKit -destination "id=$UI_UDID" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES test
+          xcodebuild -scheme LodyKit -destination "id=$UI_UDID" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES build-for-testing
+      - name: Run all LodyKit tests on Simulator
+        if: ${{ !cancelled() && steps.kit_build.outcome == 'success' }}
+        working-directory: packages/LodyKit
+        run: |
+          xcrun simctl bootstatus "$UI_UDID" -b
+          xcodebuild -scheme LodyKit -destination "id=$UI_UDID" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES test-without-building
       - name: Capture failed Simulator screen
         if: failure() && env.UI_UDID != ''
         run: |
@@ -94,6 +103,8 @@ jobs:
   build:
     name: Build iOS Simulator
     runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
@@ -143,7 +154,9 @@ jobs:
     name: Offline iOS UI (${{ matrix.suite }})
     needs: build
     runs-on: xcode-27
-    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -170,7 +183,7 @@ jobs:
         run: tar -xzf "$RUNNER_TEMP/lody-app/lody-simulator.tar.gz" -C "$RUNNER_TEMP/lody-app"
       - name: Create clean Simulator
         run: |
-          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
+          udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-2)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
@@ -179,6 +192,26 @@ jobs:
         run: |
           mkdir -p .artifacts/ui
           { sysctl -n hw.ncpu vm.loadavg; ps -Ao pcpu,pmem,etime,comm -r | head -30; } | tee .artifacts/ui/runner-load-start.txt
+      # bootstatus can finish while the first XCTest accessibility session still hangs.
+      # Warm up SpringBoard before starting the app. Keep the case deadlines unchanged.
+      - name: Warm up Simulator accessibility
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys, time
+          sys.path.insert(0, 'apps/ios/verification/ui')
+          from driver import UI, axe_session_dead
+
+          ui = UI(os.environ['UI_UDID'], '.artifacts/ui/boot')
+          deadline = time.monotonic() + 15 * 60
+          while time.monotonic() < deadline:
+              try:
+                  ui.axe('describe-ui')
+                  break
+              except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError) as error:
+                  if not axe_session_dead(error):
+                      break
+                  print('Simulator accessibility is still starting', flush=True)
+          PY
       - name: Core offline UI regression
         run: python3 apps/ios/verification/ui/run.py --udid "$UI_UDID" --app "$RUNNER_TEMP/lody-app/Lody.app" --suite "${{ matrix.suite }}"
       - name: Capture failed Simulator screen

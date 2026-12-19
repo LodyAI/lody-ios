@@ -196,11 +196,21 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertTrue(condition(), file: file, line: line)
   }
 
+  private func makeRuntimeStore(in dir: URL, file: String) -> LocalStore {
+    let store = LocalStore(url: dir.appendingPathComponent(file))
+    // The cleanup Task still owns SQLite after the client stops. XCTest runs this
+    // block before makeTempDirectory removes the database and its WAL files.
+    addTeardownBlock { @MainActor [weak store] in
+      try await self.waitForBridge { store == nil }
+    }
+    return store
+  }
+
   private func startCatalogRuntime(in dir: URL, client: RuntimeClientProbe) throws -> DataRuntime {
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
     try pins.observe("ws", mode: .plaintext)
     let runtime = DataRuntime(
-      localStore: LocalStore(url: dir.appendingPathComponent("catalog.sqlite")),
+      localStore: makeRuntimeStore(in: dir, file: "catalog.sqlite"),
       preferredBackend: .rust, rustClientFactory: { _ in client }, modePins: pins
     )
     runtime.start(workspace: "ws", owner: "owner", userId: "user")
@@ -440,7 +450,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let old = RuntimeClientProbe(), fresh = RuntimeClientProbe()
     fresh.runtimeReplies["e2eePairStart"] = #"{"pairingSessionId":"p","status":"pending","pairingCode":"123456"}"#
     var clients = [old, fresh]
-    let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("local.sqlite")),
+    let runtime = DataRuntime(localStore: makeRuntimeStore(in: dir, file: "local.sqlite"),
       preferredBackend: .rust, rustClientFactory: { _ in clients.removeFirst() }, modePins: pins)
     defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(id) }
     runtime.start(workspace: id, owner: "owner", userId: "u")
@@ -496,7 +506,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
         }
         return "{}"
       }
-      let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("local.sqlite")),
+      let runtime = DataRuntime(localStore: makeRuntimeStore(in: dir, file: "local.sqlite"),
         preferredBackend: .rust, rustClientFactory: { _ in client }, modePins: pins)
       defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(id) }
       runtime.start(workspace: id, owner: "owner", userId: "u")

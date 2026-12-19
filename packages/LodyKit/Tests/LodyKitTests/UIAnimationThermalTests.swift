@@ -102,8 +102,11 @@ final class UIAnimationThermalTests: XCTestCase {
     let host = UIHostingController(rootView: LodyWorkingGrid(size: 16))
     host.view.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
     window.addSubview(host.view)
+    // didMoveToWindow installs and removes the animations synchronously. Driving
+    // the whole application run loop here also drains unrelated pending work.
+    window.layoutIfNeeded()
     host.view.layoutIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    XCTAssertTrue(host.view.window === window)
 
     if UIApplication.shared.applicationState == .active && !UIAccessibility.isReduceMotionEnabled {
       XCTAssertEqual(animatedTileCount(in: host.view.layer), 9)
@@ -116,7 +119,7 @@ final class UIAnimationThermalTests: XCTestCase {
     }
 
     host.view.removeFromSuperview()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    XCTAssertNil(host.view.window)
     XCTAssertEqual(animatedTileCount(in: host.view.layer), 0)
   }
 

@@ -213,190 +213,204 @@
       "text": 13
     },
     {
+      "name": "acorn",
+      "version": "8.15.0",
+      "license": "MIT",
+      "url": "https://github.com/acornjs/acorn",
+      "text": 14
+    },
+    {
+      "name": "acorn-jsx",
+      "version": "5.3.2",
+      "license": "MIT",
+      "url": "https://github.com/acornjs/acorn-jsx",
+      "text": 15
+    },
+    {
       "name": "acp-extension-core",
       "version": "0.3.0",
       "license": "UNKNOWN",
       "url": "https://github.com/LodyAI/acp-extension-core",
-      "text": 14
+      "text": 16
     },
     {
       "name": "acp-extension-dsh",
       "license": "Apache-2.0",
       "url": "https://github.com/LodyAI/acp-extension-dsh",
-      "text": 15
+      "text": 17
     },
     {
       "name": "base64-js",
       "version": "1.5.1",
       "license": "MIT",
       "url": "https://github.com/beatgammit/base64-js",
-      "text": 16
+      "text": 18
     },
     {
       "name": "Beautiful Mermaid Swift",
       "license": "MIT",
       "url": "https://github.com/lukilabs/beautiful-mermaid-swift",
-      "text": 17
+      "text": 19
     },
     {
       "name": "cborg",
       "version": "6.2.1",
       "license": "Apache-2.0",
       "url": "git@github.com:rvagg/cborg",
-      "text": 18
+      "text": 20
     },
     {
       "name": "ccount",
       "version": "2.0.1",
       "license": "MIT",
       "url": "wooorm/ccount",
-      "text": 19
+      "text": 21
     },
     {
       "name": "character-entities-html4",
       "version": "2.1.0",
       "license": "MIT",
       "url": "wooorm/character-entities-html4",
-      "text": 19
+      "text": 21
     },
     {
       "name": "character-entities-legacy",
       "version": "3.0.0",
       "license": "MIT",
       "url": "wooorm/character-entities-legacy",
-      "text": 19
+      "text": 21
     },
     {
       "name": "comma-separated-tokens",
       "version": "2.0.3",
       "license": "MIT",
       "url": "wooorm/comma-separated-tokens",
-      "text": 20
+      "text": 22
     },
     {
       "name": "debug",
       "version": "4.4.3",
       "license": "MIT",
       "url": "https://github.com/debug-js/debug",
-      "text": 21
+      "text": 23
     },
     {
       "name": "dequal",
       "version": "2.0.3",
       "license": "MIT",
       "url": "lukeed/dequal",
-      "text": 22
+      "text": 24
     },
     {
       "name": "devlop",
       "version": "1.1.0",
       "license": "MIT",
       "url": "wooorm/devlop",
-      "text": 23
+      "text": 25
     },
     {
       "name": "diff",
       "version": "9.0.0",
       "license": "BSD-3-Clause",
       "url": "https://github.com/kpdecker/jsdiff",
-      "text": 24
+      "text": 26
     },
     {
       "name": "effect",
       "version": "4.0.2",
       "license": "MIT",
       "url": "https://github.com/Effect-TS/effect",
-      "text": 25
+      "text": 27
     },
     {
       "name": "ElkSwift",
       "license": "EPL-2.0",
       "url": "https://github.com/lukilabs/elk-swift",
-      "text": 26
+      "text": 28
     },
     {
       "name": "fzstd",
       "version": "0.1.1",
       "license": "MIT",
       "url": "https://github.com/101arrowz/fzstd",
-      "text": 27
+      "text": 29
     },
     {
       "name": "hast-util-to-html",
       "version": "9.0.5",
       "license": "MIT",
       "url": "syntax-tree/hast-util-to-html",
-      "text": 28
+      "text": 30
     },
     {
       "name": "hast-util-whitespace",
       "version": "3.0.0",
       "license": "MIT",
       "url": "syntax-tree/hast-util-whitespace",
-      "text": 20
+      "text": 22
     },
     {
       "name": "html-void-elements",
       "version": "3.0.0",
       "license": "MIT",
       "url": "wooorm/html-void-elements",
-      "text": 20
+      "text": 22
     },
     {
       "name": "i18next",
       "version": "25.8.4",
       "license": "MIT",
       "url": "https://github.com/i18next/i18next",
-      "text": 29
+      "text": 31
     },
     {
       "name": "immer",
       "version": "10.2.0",
       "license": "MIT",
       "url": "https://github.com/immerjs/immer",
-      "text": 30
+      "text": 32
     },
     {
       "name": "Kingfisher",
       "license": "MIT",
       "url": "https://github.com/onevcat/Kingfisher",
-      "text": 31
+      "text": 33
     },
     {
       "name": "Lexical iOS",
       "license": "MIT",
       "url": "https://github.com/facebook/lexical-ios",
-      "text": 32
+      "text": 34
     },
     {
       "name": "libdatachannel",
       "license": "MPL-2.0",
       "url": "https://github.com/paullouisageneau/libdatachannel",
-      "text": 33
+      "text": 35
     },
     {
       "name": "libjuice",
       "license": "MPL-2.0",
       "url": "https://github.com/paullouisageneau/libjuice",
-      "text": 33
+      "text": 35
     },
     {
       "name": "Litext",
       "license": "MIT",
       "url": "https://github.com/Lakr233/Litext",
-      "text": 34
+      "text": 36
     },
     {
       "name": "Lobe Icons",
       "license": "MIT",
       "url": "https://github.com/lobehub/lobe-icons",
-      "text": 35
+      "text": 37
     },
     {
       "name": "Lody E2EE PQ WASM (ML-DSA-65 / X-Wing)",
       "license": "Apache-2.0 OR MIT AND BSD-3-Clause",
       "url": "https://github.com/LodyAI/Lody",
-      "text": 36
+      "text": 38
     },
     {
       "name": "Lody for iOS",
@@ -410,191 +424,191 @@
       "version": "0.6.1",
       "license": "MIT",
       "url": "https://github.com/loro-dev/protocol",
-      "text": 37
+      "text": 39
     },
     {
       "name": "loro-crdt",
       "version": "1.21.0",
       "license": "MIT",
       "url": "https://github.com/loro-dev/loro",
-      "text": 38
+      "text": 40
     },
     {
       "name": "loro-mirror",
       "version": "2.3.2",
       "license": "MIT",
       "url": "https://github.com/loro-dev/loro-mirror",
-      "text": 37
+      "text": 39
     },
     {
       "name": "loro-protocol",
       "version": "0.3.0",
       "license": "MIT",
       "url": "https://github.com/loro-dev/protocol",
-      "text": 37
+      "text": 39
     },
     {
       "name": "loro-repo",
       "version": "0.29.2",
       "license": "MIT",
       "url": "https://github.com/loro-dev/loro-repo",
-      "text": 39
+      "text": 41
     },
     {
       "name": "loro-websocket",
       "version": "0.6.2",
       "license": "MIT",
       "url": "https://github.com/loro-dev/protocol",
-      "text": 37
+      "text": 39
     },
     {
       "name": "lru_map",
       "version": "0.4.1",
       "license": "MIT",
       "url": "https://github.com/rsms/js-lru",
-      "text": 40
+      "text": 42
     },
     {
       "name": "MarkdownView",
       "license": "MIT",
       "url": "https://github.com/Lakr233/MarkdownView",
-      "text": 41
+      "text": 43
     },
     {
       "name": "Material Icon Theme",
       "license": "MIT",
       "url": "https://github.com/material-extensions/vscode-material-icon-theme",
-      "text": 42
+      "text": 44
     },
     {
       "name": "Mbed TLS",
       "license": "Apache-2.0",
       "url": "https://github.com/Mbed-TLS/mbedtls",
-      "text": 43
+      "text": 45
     },
     {
       "name": "mdast-util-to-hast",
       "version": "13.2.1",
       "license": "MIT",
       "url": "syntax-tree/mdast-util-to-hast",
-      "text": 20
+      "text": 22
     },
     {
       "name": "micromark-util-character",
       "version": "2.1.1",
       "license": "MIT",
       "url": "https://github.com/micromark/micromark/tree/main/packages/micromark-util-character",
-      "text": 28
+      "text": 30
     },
     {
       "name": "micromark-util-encode",
       "version": "2.0.1",
       "license": "MIT",
       "url": "https://github.com/micromark/micromark/tree/main/packages/micromark-util-encode",
-      "text": 28
+      "text": 30
     },
     {
       "name": "micromark-util-sanitize-uri",
       "version": "2.0.1",
       "license": "MIT",
       "url": "https://github.com/micromark/micromark/tree/main/packages/micromark-util-sanitize-uri",
-      "text": 28
+      "text": 30
     },
     {
       "name": "micromark-util-symbol",
       "version": "2.0.1",
       "license": "MIT",
       "url": "https://github.com/micromark/micromark/tree/main/packages/micromark-util-symbol",
-      "text": 28
+      "text": 30
     },
     {
       "name": "micromark-util-types",
       "version": "2.0.2",
       "license": "MIT",
       "url": "https://github.com/micromark/micromark/tree/main/packages/micromark-util-types",
-      "text": 28
+      "text": 30
     },
     {
       "name": "ms",
       "version": "2.1.3",
       "license": "MIT",
       "url": "vercel/ms",
-      "text": 44
+      "text": 46
     },
     {
       "name": "multiformats",
       "version": "14.0.8",
       "license": "Apache-2.0 OR MIT",
       "url": "https://github.com/multiformats/js-multiformats",
-      "text": 45
+      "text": 47
     },
     {
       "name": "Octicons",
       "license": "MIT",
       "url": "https://github.com/primer/octicons",
-      "text": 46
+      "text": 48
     },
     {
       "name": "oniguruma-parser",
       "version": "0.12.2",
       "license": "MIT",
       "url": "https://github.com/slevithan/oniguruma-parser",
-      "text": 47
+      "text": 49
     },
     {
       "name": "oniguruma-to-es",
       "version": "4.3.6",
       "license": "MIT",
       "url": "https://github.com/slevithan/oniguruma-to-es",
-      "text": 48
+      "text": 50
     },
     {
       "name": "plog",
       "license": "MIT",
       "url": "https://github.com/SergiusTheBest/plog",
-      "text": 49
+      "text": 51
     },
     {
       "name": "property-information",
       "version": "7.2.0",
       "license": "MIT",
       "url": "wooorm/property-information",
-      "text": 50
+      "text": 52
     },
     {
       "name": "punycode",
       "version": "2.3.1",
       "license": "MIT",
       "url": "https://github.com/mathiasbynens/punycode.js",
-      "text": 51
+      "text": 53
     },
     {
       "name": "regex",
       "version": "6.1.0",
       "license": "MIT",
       "url": "https://github.com/slevithan/regex",
-      "text": 52
+      "text": 54
     },
     {
       "name": "regex-recursion",
       "version": "6.0.2",
       "license": "MIT",
       "url": "https://github.com/slevithan/regex-recursion",
-      "text": 52
+      "text": 54
     },
     {
       "name": "regex-utilities",
       "version": "2.3.0",
       "license": "MIT",
       "url": "https://github.com/slevithan/regex-utilities",
-      "text": 53
+      "text": 55
     },
     {
       "name": "remend",
       "version": "1.3.1",
       "license": "Apache-2.0",
       "url": "https://github.com/vercel/streamdown",
-      "text": 54
+      "text": 56
     },
     {
       "name": "shiki",
@@ -608,111 +622,111 @@
       "version": "2.0.2",
       "license": "MIT",
       "url": "wooorm/space-separated-tokens",
-      "text": 20
+      "text": 22
     },
     {
       "name": "stringify-entities",
       "version": "4.0.4",
       "license": "MIT",
       "url": "wooorm/stringify-entities",
-      "text": 55
+      "text": 57
     },
     {
       "name": "trim-lines",
       "version": "3.0.1",
       "license": "MIT",
       "url": "wooorm/trim-lines",
-      "text": 55
+      "text": 57
     },
     {
       "name": "undici-types",
       "version": "8.3.0",
       "license": "MIT",
       "url": "https://github.com/nodejs/undici",
-      "text": 56
+      "text": 58
     },
     {
       "name": "unist-util-is",
       "version": "6.0.1",
       "license": "MIT",
       "url": "syntax-tree/unist-util-is",
-      "text": 57
+      "text": 59
     },
     {
       "name": "unist-util-position",
       "version": "5.0.0",
       "license": "MIT",
       "url": "syntax-tree/unist-util-position",
-      "text": 19
+      "text": 21
     },
     {
       "name": "unist-util-stringify-position",
       "version": "4.0.0",
       "license": "MIT",
       "url": "syntax-tree/unist-util-stringify-position",
-      "text": 20
+      "text": 22
     },
     {
       "name": "unist-util-visit",
       "version": "5.1.0",
       "license": "MIT",
       "url": "syntax-tree/unist-util-visit",
-      "text": 19
+      "text": 21
     },
     {
       "name": "unist-util-visit-parents",
       "version": "6.0.2",
       "license": "MIT",
       "url": "syntax-tree/unist-util-visit-parents",
-      "text": 20
+      "text": 22
     },
     {
       "name": "usrsctp",
       "license": "BSD-3-Clause",
       "url": "https://github.com/sctplab/usrsctp",
-      "text": 58
+      "text": 60
     },
     {
       "name": "uuid",
       "version": "11.1.1",
       "license": "MIT",
       "url": "https://github.com/uuidjs/uuid",
-      "text": 59
+      "text": 61
     },
     {
       "name": "vfile",
       "version": "6.0.3",
       "license": "MIT",
       "url": "vfile/vfile",
-      "text": 60
+      "text": 62
     },
     {
       "name": "vfile-message",
       "version": "4.0.3",
       "license": "MIT",
       "url": "vfile/vfile-message",
-      "text": 28
+      "text": 30
     },
     {
       "name": "ws",
       "version": "8.21.3",
       "license": "MIT",
       "url": "https://github.com/websockets/ws",
-      "text": 61
+      "text": 63
     },
     {
       "name": "zod",
       "version": "4.6.7",
       "license": "MIT",
       "url": "https://github.com/colinhacks/zod",
-      "text": 62
+      "text": 64
     },
     {
       "name": "zwitch",
       "version": "2.0.4",
       "license": "MIT",
       "url": "wooorm/zwitch",
-      "text": 20
+      "text": 22
     }
   ],
   "texts": [
@@ -730,6 +744,8 @@
     "The MIT License (MIT)\n\nCopyright (c) Microsoft Corporation\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
     "MIT License\n\n    Copyright (c) Microsoft Corporation.\n\n    Permission is hereby granted, free of charge, to any person obtaining a copy\n    of this software and associated documentation files (the \"Software\"), to deal\n    in the Software without restriction, including without limitation the rights\n    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n    copies of the Software, and to permit persons to whom the Software is\n    furnished to do so, subject to the following conditions:\n\n    The above copyright notice and this permission notice shall be included in all\n    copies or substantial portions of the Software.\n\n    THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n    SOFTWARE",
     "ISC License\n\nCopyright (c) 2021, Andrea Giammarchi, @WebReflection\n\nPermission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee is hereby granted, provided that the above\ncopyright notice and this permission notice appear in all copies.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH\nREGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY\nAND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,\nINDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM\nLOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE\nOR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR\nPERFORMANCE OF THIS SOFTWARE.",
+    "MIT License\n\nCopyright (C) 2012-2022 by various contributors (see AUTHORS)\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.",
+    "Copyright (C) 2012-2017 by Ingvar Stepanyan\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.",
     "MIT License\n\nCopyright (c) 2026 Lody\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
     "Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   Copyright 2026 LodyAI\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License.",
     "The MIT License (MIT)\n\nCopyright (c) 2014 Jameson Little\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.",

@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2023", "DOM"],
+    "paths": {
+      "@lody/genui": [
+        "../../../../../packages/genui/src/index.ts",
+        "../../../genui/src/index.ts"
+      ],
+      "acorn": ["../../node_modules/acorn"],
+      "acorn-jsx": ["../../node_modules/acorn-jsx"]
+    }
+  },
+  "include": ["runtime/genui/**/*.ts"]
+}

@@ -3,6 +3,7 @@ import { buildDataRuntime } from '../../../packages/cloud-runtime/scripts/build.
 import { buildUpstreamE2ee } from '../../../packages/cloud-runtime/scripts/build-upstream-e2ee.mjs';
 import { buildUpstreamRoost } from '../../../packages/cloud-runtime/scripts/build-upstream-roost.mjs';
 import { build } from 'esbuild';
+import { bundleGenui } from './genui-bundle.mjs';
 import { mkdir, writeFile, readFile, copyFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -34,6 +35,15 @@ await writeFile(
 await copyFile(
   root + '../../node_modules/remend/LICENSE',
   output + '/Remend-LICENSE.txt',
+);
+await writeFile(output + '/Genui.js', await bundleGenui());
+await copyFile(
+  root + '../../node_modules/acorn/LICENSE',
+  output + '/Acorn-LICENSE.txt',
+);
+await copyFile(
+  root + '../../node_modules/acorn-jsx/LICENSE',
+  output + '/AcornJSX-LICENSE.txt',
 );
 
 const backends = loadBackendConfig();

@@ -210,7 +210,8 @@ try:
                 result['caseEntrySeconds'] = round(time.monotonic() - entry_started, 2)
                 ui.capture('before')
                 command = case_command(case, args.udid, output)
-                check_timeout = 900 if case == 'navigation' or case in PAD_CASES else 300
+                # Both Home smokes drive long sequences of gestures on the hosted Simulator.
+                check_timeout = 900 if case in SUITES['core-home'] or case in PAD_CASES else 300
                 check_started = time.monotonic()
                 with (output / 'check.log').open('w') as log:
                     env = {**os.environ, 'LODY_UI_LANGUAGE': args.language}
