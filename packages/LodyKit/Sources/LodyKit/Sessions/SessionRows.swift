@@ -78,21 +78,17 @@ enum SessionRows {
     row.subtitleMono = !(session.branchName ?? "").isEmpty
     row.modelName = session.modelNeverRan ? String(localized: "session.notRun", bundle: .lody) : session.modelName ?? ""
     row.diff = session.diff
-    row.value = LodyRelativeTime.compact(session.activityAt, now: now)
-    row.accessibilityValue = LodyRelativeTime.text(session.activityAt, now: now)
+    (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(session.activityAt, now: now)
     row.unread = needsEmphasis(session)
     row.pinned = session.pinned
     row.badge = state.badge
     if [.live, .attention, .failed].contains(state) { row.imageTint = state.tint }
     row.action = true
     row.navigates = true
-    row.actions = trailingActions(session)
-    // Archived chats only offer unarchive on the swipe; pinning waits until they return.
-    row.leadingActions = session.archived ? [] : [pin(session.pinned)]
-    let menu: [LodyListAction] = session.archived
-      ? [archive(true), share(), delete()]
-      : [rename(), pin(session.pinned), addToToday(), archive(false), share(), delete()]
-    row.menuActions = menu
+    let actions = session.archived ? archivedActions : (session.pinned ? pinnedActions : regularActions)
+    row.actions = row.unread && !session.archived ? unreadSwipe : actions.trailing
+    row.leadingActions = actions.leading
+    row.menuActions = actions.menu
     row.preview = "session"
     row.branch = session.branchName ?? ""
     row.prStatus = session.pullRequests.last?.displayStatus ?? ""
@@ -300,10 +296,25 @@ enum SessionRows {
 
   static func newChat() -> LodyListAction { action("newChat", "session.action.newChat", "square.and.pencil") }
 
-  private static func trailingActions(_ session: SessionItem) -> [LodyListAction] {
-    if session.archived { return [archive(true)] }
-    let read = action("read", "session.action.read", "envelope.open")
-    return needsEmphasis(session) ? [read, archive(false)] : [archive(false)]
+  // Only the commands are shared. Each row keeps its own read, pin and archive state.
+  private struct Commands {
+    let leading: [LodyListAction]
+    let trailing: [LodyListAction]
+    let menu: [LodyListAction]
+  }
+
+  private static let archivedActions = Commands(
+    leading: [], trailing: [archive(true)], menu: [archive(true), share(), delete()]
+  )
+  private static let regularActions = commands(pinned: false)
+  private static let pinnedActions = commands(pinned: true)
+  private static let unreadSwipe = [action("read", "session.action.read", "envelope.open"), archive(false)]
+
+  private static func commands(pinned: Bool) -> Commands {
+    Commands(
+      leading: [pin(pinned)], trailing: [archive(false)],
+      menu: [rename(), pin(pinned), addToToday(), archive(false), share(), delete()]
+    )
   }
 
   private static func rename() -> LodyListAction { action("rename", "session.action.rename", "pencil") }

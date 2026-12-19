@@ -1,3 +1,4 @@
+import Litext
 import MarkdownParser
 import UIKit
 import XCTest
@@ -106,6 +107,25 @@ final class ChatMarkdownStoreTests: XCTestCase {
     )
     XCTAssertTrue(completed === streamingV1)
     XCTAssertEqual(completed.subviews.count, 1)
+  }
+
+  func testStreamingReplySelectsAcrossBlocksAndClearsOnReuse() throws {
+    let store = ChatMarkdownStore(traits: .current)
+    let reply = store.view(
+      id: "reply", text: "First paragraph.\n\nSecond paragraph.", secondary: false, streaming: true, width: 320
+    )
+    reply.frame = CGRect(x: 0, y: 0, width: 320, height: reply.measuredHeight)
+    reply.layoutIfNeeded()
+    let group = TextSelectionGroup(labels: reply.selectionLabels)
+    XCTAssertEqual(group.labels.count, 2)
+    let first = try XCTUnwrap(group.labels.first)
+    XCTAssertNotNil(first.hitTest(CGPoint(x: 4, y: 4), with: nil))
+    group.selectAll()
+    let text = try XCTUnwrap(group.selectedPlainText())
+    XCTAssertTrue(text.contains("First paragraph."))
+    XCTAssertTrue(text.contains("Second paragraph."))
+    reply.clearSelection()
+    XCTAssertFalse(group.hasSelection)
   }
 
   func testStoreNeverEvictsAttachedViewAndResetsOnSessionChange() {
