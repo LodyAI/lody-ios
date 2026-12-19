@@ -15,7 +15,7 @@ HTML document with the existing CSP and inline WASM and copies dependency licens
 text alongside it. Platform builders supply their own output directory.
 
 The runtime and native decoder pin Flock 0.5.0, Loro Repo 0.29.2, Streams Client 0.17.1,
-Streams CRDT 0.26.2 and Loro 1.21.0, matching the Lody workspace.
+Streams CRDT 0.26.2 and Loro 1.21.2, matching the Lody workspace.
 When IndexedDB is available, `src/runtime/workspace-repo.ts` opens one workspace-scoped
 `LoroRepo` backed by `IndexedDBStorageAdaptor`, `ResilientRemoteCursorStore`,
 `IncompleteRecoveryStore`, and `StreamsTransportAdapter` so `:meta`, `:wf:workspace`,
