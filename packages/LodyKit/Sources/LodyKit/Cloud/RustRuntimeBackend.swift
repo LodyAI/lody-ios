@@ -380,7 +380,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
           }
           guard !Task.isCancelled, self.generation == scope else { return }
           self.state = .activating(.checking)
-          self.exportKeys(workspace, epoch: nil)
         }
         if self.needsLedgerSync {
           do {
@@ -389,6 +388,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
             }
             guard !Task.isCancelled, self.generation == scope else { return }
             self.state = self.state.ready ? .active(.current) : .activating(.current)
+            self.exportKeys(workspace, epoch: nil)
           } catch {
             guard !Task.isCancelled, self.generation == scope else { return }
             self.recordBackendError(operation: "sync_ledger", error: error)
@@ -398,6 +398,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
               return
             }
             self.state = self.state.ready ? .active(.retryOffline) : .activating(.retryOffline)
+            self.exportKeys(workspace, epoch: nil)
             // A locally verified unlock remains valid offline. Retry on resume,
             // including when set_active already produced Ready.
           }
@@ -445,7 +446,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   private func exportKeys(_ id: String, epoch: Int?) {
-    guard id == workspace, state.ledger != nil, let client, let genesis = modePins.genesisHash(id) else { return }
+    guard id == workspace,
+          let ledger = state.ledger, ledger == .current || ledger == .retryOffline,
+          let client, let genesis = modePins.genesisHash(id) else { return }
     if keyExport != nil && (epoch == nil || exportedEpoch == nil || epoch == exportedEpoch) { return }
     cancelKeyExport()
     exportedEpoch = epoch
@@ -467,7 +470,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         }
         guard !Task.isCancelled, self.generation == scope, self.keyExportToken == token,
               self.client === client, self.userId == account, self.workspace == id,
-              self.state.ledger != nil else { return }
+              let ledger = self.state.ledger, ledger == .current || ledger == .retryOffline else { return }
         try self.replaceKeys(id, genesis, keys)
       } catch {
         guard !Task.isCancelled, self.generation == scope, self.keyExportToken == token else { return }
@@ -480,6 +483,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     let id = state.workspaceId
     switch state.state {
     case .revoked, .upgradeRequired:
+      if id == workspace {
+        cancelKeyExport()
+        activation?.cancel()
+        self.state = .securityBlocked
+      }
+      removeKeys(id)
+    case .error where !E2EEWorkspaceState(event: state).isConnectionFailure:
       if id == workspace {
         cancelKeyExport()
         activation?.cancel()
@@ -580,7 +590,14 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   func lockE2EE(_ target: E2EELockTarget) {
     guard target.applies(to: workspace) else { return }
     lastLockTarget = target
-    if let workspace { E2EESessionStore.shared.invalidateAttachmentToken(for: workspace) }
+    cancelKeyExport()
+    if let workspace {
+      E2EESessionStore.shared.invalidateAttachmentToken(for: workspace)
+      if case .workspace(let id, let reason) = target,
+         reason == .ledgerRejected || reason == .deviceRevoked || reason == .memberRemoved {
+        removeKeys(id.rawValue)
+      }
+    }
     lockCallCount += 1
     if let client {
       do {

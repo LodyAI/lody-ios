@@ -1,7 +1,6 @@
 import LodyCore
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 enum WorkspaceCreationKind: String, CaseIterable, Sendable {
   case standard
@@ -30,29 +29,36 @@ final class CreateWorkspaceModel: ObservableObject {
   @Published var confirmPassword = ""
   @Published var availability: WorkspaceCreationAvailability?
   @Published var isCheckingAvailability = false
-  @Published var isSubmitting = false
+  @Published var isSubmitting = false {
+    didSet {
+      if isSubmitting != oldValue {
+        onSubmittingChanged?(isSubmitting)
+      }
+    }
+  }
   @Published var errorMessage: String?
   @Published var step: Step = .form
   @Published var recoverySaved = false
 
   var onStepChanged: (@MainActor (Step) -> Void)?
+  var onSubmittingChanged: (@MainActor (Bool) -> Void)?
 
   private let checkAvailability: @MainActor () async -> WorkspaceCreationAvailability?
   private let createStandardAction: @MainActor (String) async throws -> AuthWorkspace
   private let createEncryptedAction: @MainActor (String, String?) async throws -> RuntimeContract.E2eeCreateWorkspaceResult
-  let onExportRecovery: @MainActor (String, String, @escaping @MainActor (Bool) -> Void) -> Void
+  let onExportRecovery: @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void
   let onStandardComplete: @MainActor (AuthWorkspace) -> Void
   let onEncryptedComplete: @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
 
   init(
-    requiresRecoveryPassword: Bool = false,
+    requiresRecoveryPassword: Bool = true,
     initialKind: WorkspaceCreationKind = .standard,
     allowEncrypted: Bool = false,
     initialAvailability: WorkspaceCreationAvailability? = nil,
     checkAvailability: @escaping @MainActor () async -> WorkspaceCreationAvailability? = { nil },
     createStandardAction: @escaping @MainActor (String) async throws -> AuthWorkspace,
     createEncryptedAction: @escaping @MainActor (String, String?) async throws -> RuntimeContract.E2eeCreateWorkspaceResult,
-    onExportRecovery: @escaping @MainActor (String, String, @escaping @MainActor (Bool) -> Void) -> Void,
+    onExportRecovery: @escaping @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void,
     onStandardComplete: @escaping @MainActor (AuthWorkspace) -> Void,
     onEncryptedComplete: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
   ) {
@@ -72,12 +78,31 @@ final class CreateWorkspaceModel: ObservableObject {
     kind == .standard && availability?.canCreateFree == false
   }
 
+  static func normalizedPassword(_ raw: String) -> String {
+    raw.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  var normalizedRecoveryPassword: String {
+    Self.normalizedPassword(recoveryPassword)
+  }
+
+  var normalizedConfirmPassword: String {
+    Self.normalizedPassword(confirmPassword)
+  }
+
+  var passwordTooShort: Bool {
+    allowEncrypted
+      && kind == .encrypted
+      && !normalizedRecoveryPassword.isEmpty
+      && normalizedRecoveryPassword.unicodeScalars.count < E2EERecoveryDraft.passwordLength
+  }
+
   var passwordMismatch: Bool {
     allowEncrypted
       && kind == .encrypted
-      && !recoveryPassword.isEmpty
-      && !confirmPassword.isEmpty
-      && recoveryPassword != confirmPassword
+      && !normalizedRecoveryPassword.isEmpty
+      && !normalizedConfirmPassword.isEmpty
+      && normalizedRecoveryPassword != normalizedConfirmPassword
   }
 
   var canSubmit: Bool {
@@ -86,9 +111,11 @@ final class CreateWorkspaceModel: ObservableObject {
     if !allowEncrypted || kind == .standard {
       return availability?.canCreateFree != false
     }
-    // Rust only issues the mandatory export bundle when a password is supplied.
-    if requiresRecoveryPassword && recoveryPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
-    return recoveryPassword == confirmPassword
+    if requiresRecoveryPassword || !normalizedRecoveryPassword.isEmpty || !normalizedConfirmPassword.isEmpty {
+      guard normalizedRecoveryPassword.unicodeScalars.count >= E2EERecoveryDraft.passwordLength else { return false }
+      return normalizedRecoveryPassword == normalizedConfirmPassword
+    }
+    return false
   }
 
   func loadAvailability() async {
@@ -125,7 +152,9 @@ final class CreateWorkspaceModel: ObservableObject {
       return
     }
 
-    let password = recoveryPassword.isEmpty ? nil : recoveryPassword
+    let normalized = normalizedRecoveryPassword
+    guard normalized.unicodeScalars.count >= E2EERecoveryDraft.passwordLength else { return }
+    let password: String? = normalized
     Task { @MainActor in
       defer { isSubmitting = false }
       do {
@@ -143,10 +172,17 @@ final class CreateWorkspaceModel: ObservableObject {
   func exportRecoveryFile() {
     guard case .recovery(let result) = step,
           let json = result.recoveryBundleJson else { return }
+    errorMessage = nil
     let fileName = result.recoveryFileName ?? "lody-recovery-\(result.workspaceId).lodykey.json"
-    onExportRecovery(json, fileName) { [weak self] saved in
-      if saved {
-        self?.recoverySaved = true
+    onExportRecovery(json, fileName) { [weak self] saveResult in
+      guard let self else { return }
+      if saveResult.ok {
+        self.recoverySaved = true
+        self.errorMessage = nil
+      } else if saveResult.errorCode == "e2ee_recovery_file_cancelled" {
+        self.errorMessage = nil
+      } else {
+        self.errorMessage = E2EERecoveryMessage.text(code: saveResult.errorCode ?? "e2ee_recovery_file_failed")
       }
     }
   }
@@ -236,6 +272,7 @@ struct CreateWorkspaceView: View {
             .textInputAutocapitalization(.words)
             .autocorrectionDisabled()
             .submitLabel(.done)
+            .disabled(model.isSubmitting)
             .onSubmit {
               if model.canSubmit { model.submit() }
             }
@@ -281,6 +318,7 @@ struct CreateWorkspaceView: View {
                 .tag(WorkspaceCreationKind.encrypted)
             }
             .pickerStyle(.segmented)
+            .disabled(model.isSubmitting)
             .accessibilityIdentifier("workspace-create-mode-picker")
 
             if model.kind == .encrypted {
@@ -349,6 +387,7 @@ struct CreateWorkspaceView: View {
             )
             .font(.system(size: 16))
             .foregroundStyle(Color(uiColor: .lodyInk))
+            .disabled(model.isSubmitting)
             .padding(.horizontal, 14)
             .frame(minHeight: 46)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
@@ -363,11 +402,24 @@ struct CreateWorkspaceView: View {
             )
             .font(.system(size: 16))
             .foregroundStyle(Color(uiColor: .lodyInk))
+            .disabled(model.isSubmitting)
             .padding(.horizontal, 14)
             .frame(minHeight: 46)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(uiColor: .separator), lineWidth: 0.5))
             .accessibilityIdentifier("workspace-create-confirm-field")
+
+            if model.passwordTooShort {
+              Text(
+                String.localizedStringWithFormat(
+                  String(localized: "e2ee.create.passwordTooShort", bundle: .lody),
+                  E2EERecoveryDraft.passwordLength
+                )
+              )
+              .font(.footnote)
+              .foregroundStyle(Color.red)
+              .accessibilityIdentifier("workspace-create-password-too-short")
+            }
 
             if model.passwordMismatch {
               Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody))
@@ -467,6 +519,15 @@ struct CreateWorkspaceView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("workspace-create-save-recovery-button")
 
+        if let error = model.errorMessage {
+          Text(error)
+            .font(.footnote)
+            .foregroundStyle(Color.red)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .accessibilityIdentifier("workspace-create-recovery-error")
+        }
+
         Button(action: model.finish) {
           Text(String(localized: "e2ee.create.doneButton", bundle: .lody))
             .font(.system(size: 16, weight: .semibold))
@@ -489,7 +550,7 @@ struct CreateWorkspaceView: View {
 
 /// Sheet controller presenting workspace creation on an opaque `.lodyGround` surface.
 @MainActor
-final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegate {
+final class CreateWorkspaceController: UIViewController {
   static var encryptionAvailable: Bool {
     guard let runtime = DataRuntime.current, !NativeHomeFixture.active else { return false }
     return runtime.activeBackend.callsReady
@@ -511,8 +572,6 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
   private let previewAvailability: WorkspaceCreationAvailability?
   private var model: CreateWorkspaceModel!
   private var hostingController: UIHostingController<CreateWorkspaceView>?
-  private var tempExportURL: URL?
-  private var exportCompletion: (@MainActor (Bool) -> Void)?
   private var initialAccountId: String?
   private var authObserver: NSObjectProtocol?
   private lazy var cancelItem = LodyFormController.barButton(
@@ -541,7 +600,6 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
 
   isolated deinit {
     if let authObserver { NotificationCenter.default.removeObserver(authObserver) }
-    cleanupTempExportFile()
   }
 
   override func viewDidLoad() {
@@ -556,7 +614,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
       ?? WorkspaceCreationAvailability(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
 
     model = CreateWorkspaceModel(
-      requiresRecoveryPassword: isPreview ? initialKind == .encrypted : DataRuntime.current?.backendKind == .rust,
+      requiresRecoveryPassword: true,
       initialKind: initialKind,
       allowEncrypted: allowEncrypted,
       initialAvailability: (isPreview || isHomeFixture) ? resolvedPreviewAvailability : nil,
@@ -619,7 +677,6 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
         self?.close()
       },
       onEncryptedComplete: { [weak self] result in
-        self?.cleanupTempExportFile()
         if !isPreview && !isHomeFixture {
           let createdWorkspaceId = result.workspaceId
           let initial = self?.initialAccountId
@@ -634,6 +691,9 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
       }
     )
     model.onStepChanged = { [weak self] _ in
+      self?.syncNavigationChrome()
+    }
+    model.onSubmittingChanged = { [weak self] _ in
       self?.syncNavigationChrome()
     }
 
@@ -690,11 +750,12 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
     } else {
       lockedInRecovery = false
     }
-    isModalInPresentation = lockedInRecovery
-    parent?.isModalInPresentation = lockedInRecovery
-    navigationController?.isModalInPresentation = lockedInRecovery
-    navigationController?.parent?.isModalInPresentation = lockedInRecovery
-    let items: [UIBarButtonItem] = lockedInRecovery ? [] : [cancelItem]
+    let locked = lockedInRecovery || (model?.isSubmitting == true)
+    isModalInPresentation = locked
+    parent?.isModalInPresentation = locked
+    navigationController?.isModalInPresentation = locked
+    navigationController?.parent?.isModalInPresentation = locked
+    let items: [UIBarButtonItem] = locked ? [] : [cancelItem]
     if let parent {
       parent.navigationItem.leftBarButtonItems = items
     } else {
@@ -704,7 +765,6 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
 
   private func close() {
     view.endEditing(true)
-    cleanupTempExportFile()
     if parent is LodyPageController {
       LodyShell.shared.close(from: self)
     } else {
@@ -715,54 +775,20 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
   private func presentRecoveryExport(
     json: String,
     fileName: String,
-    completion: @escaping @MainActor (Bool) -> Void
+    completion: @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void
   ) {
     if previewMode {
-      completion(true)
+      completion(.init(ok: true))
       return
     }
-    cleanupTempExportFile()
-    let dir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("lody-e2ee-export-\(UUID().uuidString)", isDirectory: true)
-    do {
-      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-      let fileURL = dir.appendingPathComponent(fileName)
-      try Data(json.utf8).write(to: fileURL, options: [.atomic, .completeFileProtection])
-      tempExportURL = fileURL
-      exportCompletion = completion
-      let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
-      picker.delegate = self
-      present(picker, animated: true)
-    } catch {
-      cleanupTempExportFile()
-      completion(false)
-    }
-  }
-
-  nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    let data = Data(json.utf8)
     Task { @MainActor [weak self] in
       guard let self else { return }
-      self.cleanupTempExportFile()
-      let done = self.exportCompletion
-      self.exportCompletion = nil
-      done?(!urls.isEmpty)
+      let result = await E2EERecoveryFileSaver.shared.execute(
+        .init(fileName: fileName, dataBase64: data.base64EncodedString()),
+        from: self
+      )
+      completion(result)
     }
-  }
-
-  nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      self.cleanupTempExportFile()
-      let done = self.exportCompletion
-      self.exportCompletion = nil
-      done?(false)
-    }
-  }
-
-  private func cleanupTempExportFile() {
-    guard let url = tempExportURL else { return }
-    tempExportURL = nil
-    try? FileManager.default.removeItem(at: url)
-    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
   }
 }

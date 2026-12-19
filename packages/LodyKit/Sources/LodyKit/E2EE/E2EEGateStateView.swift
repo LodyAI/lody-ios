@@ -15,7 +15,10 @@ final class E2EEGateStateView: UIView {
   var onPairDevice: (() -> Void)?
   var onImportRecovery: (() -> Void)?
   var onReplaceCheckpoint: (() -> Void)?
+  var onOpenAppStore: (() -> Void)?
   var onRefresh: (() -> Void)?
+
+  static let appStoreURL = URL(string: "https://apps.apple.com/search?term=Lody")!
 
   init(state: E2EEWorkspaceState) {
     self.emptyView = LodyEmptyStateView(configuration: Self.configuration(for: state, handlers: nil))
@@ -99,6 +102,12 @@ final class E2EEGateStateView: UIView {
         || rawReason == legacySwitchMessage
         || rawReason.lowercased().contains("local_data_incompatible"))
     switch incompatible ? .locked : state.kind {
+    case .locked where !incompatible && reason == "sealingheld":
+      config.image = UIImage(systemName: "lock.rotation")
+      config.text = String(localized: "e2ee.gate.sealingHeld.title", bundle: .lody)
+      config.secondaryText = String(localized: "e2ee.gate.sealingHeld.body", bundle: .lody)
+      applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
+
     case .locked:
       config.image = UIImage(systemName: "lock.fill")
       config.text = String(localized: "e2ee.gate.locked.title", bundle: .lody)
@@ -122,12 +131,16 @@ final class E2EEGateStateView: UIView {
         config.secondaryText = String(localized: "e2ee.gate.awaitingApproval.body", bundle: .lody)
       }
       applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
+      config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)
+      config.secondaryButtonAction = { [weak handlers] in handlers?.onImportRecovery?() }
 
     case .awaitingKeys:
       config.image = UIImage(systemName: "key.horizontal.fill")
       config.text = String(localized: "e2ee.gate.awaitingKeys.title", bundle: .lody)
       config.secondaryText = String(localized: "e2ee.gate.awaitingKeys.body", bundle: .lody)
       applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
+      config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)
+      config.secondaryButtonAction = { [weak handlers] in handlers?.onImportRecovery?() }
 
     case .revoked:
       config.image = UIImage(systemName: "exclamationmark.shield.fill")
@@ -135,11 +148,22 @@ final class E2EEGateStateView: UIView {
       config.secondaryText = String(localized: "e2ee.gate.revoked.body", bundle: .lody)
       config.button.title = String(localized: "e2ee.gate.revoked.replaceButton", bundle: .lody)
       config.buttonAction = { [weak handlers] in handlers?.onReplaceCheckpoint?() }
+      config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)
+      config.secondaryButtonAction = { [weak handlers] in handlers?.onImportRecovery?() }
 
     case .upgradeRequired:
       config.image = UIImage(systemName: "arrow.up.circle.fill")
       config.text = String(localized: "e2ee.gate.upgrade.title", bundle: .lody)
       config.secondaryText = String(localized: "e2ee.gate.upgrade.body", bundle: .lody)
+      config.button.title = String(localized: "e2ee.gate.upgrade.openStoreButton", bundle: .lody)
+      config.buttonAction = { [weak handlers] in handlers?.onOpenAppStore?() }
+      config.secondaryButton.title = refreshing
+        ? String(localized: "e2ee.gate.refreshing", bundle: .lody)
+        : String(localized: "e2ee.gate.refreshButton", bundle: .lody)
+      config.secondaryButton.showsActivityIndicator = refreshing
+      config.secondaryButton.imagePadding = 8
+      config.secondaryButtonEnabled = !refreshing
+      config.secondaryButtonAction = { [weak handlers] in handlers?.onRefresh?() }
 
     case .error:
       // The reason is a code for diagnostics, never copy.
@@ -190,6 +214,9 @@ final class E2EEGateStateView: UIView {
         title: String(localized: "e2ee.gate.revoked.replaceButton", bundle: .lody),
         from: presenter
       )
+    }
+    onOpenAppStore = {
+      UIApplication.shared.open(Self.appStoreURL)
     }
     onRefresh = {
       E2EESessionStore.shared.requestUnlock(workspaceId: workspaceId)

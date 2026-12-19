@@ -314,7 +314,8 @@ final class HomeOnboardingView: UIView {
     case .closed, .manual: statusKey = nil
     case .failed: statusKey = "e2ee.machineOffer.statusUnusable"
     case .approval:
-      statusKey = "e2ee.machineOffer.statusPending"
+      statusKey = pairing.approvalRetryError ? "e2ee.machineOffer.statusRetry" : "e2ee.machineOffer.statusPending"
+      approve.setTitle(Self.text(pairing.approvalRetryError ? "common.retry" : "e2ee.pairing.approveButton"), for: .normal)
       approve.isHidden = false
     case .approving: statusKey = "e2ee.machineOffer.statusApproving"
     case .creating: statusKey = "home.onboarding.pairing.creating"

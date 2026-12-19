@@ -92,6 +92,7 @@ final class CreateWorkspaceTests: XCTestCase {
     var createdStandardNames: [String] = []
     var completedEncrypted: [String] = []
     var stepChanges: [CreateWorkspaceModel.Step] = []
+    var exportResult = RuntimeContract.E2eeSaveFileResult(ok: true)
 
     let defaultModel = CreateWorkspaceModel(
       createStandardAction: { name in
@@ -103,6 +104,7 @@ final class CreateWorkspaceTests: XCTestCase {
       onEncryptedComplete: { _ in }
     )
     XCTAssertFalse(defaultModel.allowEncrypted)
+    XCTAssertTrue(defaultModel.requiresRecoveryPassword)
     defaultModel.kind = .encrypted
     XCTAssertEqual(defaultModel.kind, .standard)
 
@@ -115,7 +117,7 @@ final class CreateWorkspaceTests: XCTestCase {
         return AuthWorkspace(id: "ws-std", name: name, slug: "ws-std", image: nil, contentMode: .plaintext)
       },
       createEncryptedAction: { _, password in
-        XCTAssertEqual(password, "secret")
+        XCTAssertEqual(password, "secret-passphrase")
         return RuntimeContract.E2eeCreateWorkspaceResult(
           workspaceId: "ws-e2ee",
           genesisHash: String(repeating: "a", count: 64),
@@ -125,7 +127,7 @@ final class CreateWorkspaceTests: XCTestCase {
           recoveryFileName: "test.lodykey.json"
         )
       },
-      onExportRecovery: { _, _, completion in completion(true) },
+      onExportRecovery: { _, _, completion in completion(exportResult) },
       onStandardComplete: { _ in },
       onEncryptedComplete: { completedEncrypted.append($0.workspaceId) }
     )
@@ -141,17 +143,24 @@ final class CreateWorkspaceTests: XCTestCase {
     // Switching to encrypted unblocks creation despite the free standard workspace limit.
     model.kind = .encrypted
     XCTAssertFalse(model.isStandardBlockedByLimit)
-    XCTAssertFalse(model.canSubmit, "Without a password Rust will not issue a recovery file")
+    XCTAssertFalse(model.canSubmit, "Without a password no recovery file can be unlocked")
     model.recoveryPassword = "  "
     model.confirmPassword = "  "
     XCTAssertFalse(model.canSubmit)
 
+    // Short passwords (< 12 NFC scalars) are rejected.
     model.recoveryPassword = "secret"
-    model.confirmPassword = "other"
+    model.confirmPassword = "secret"
+    XCTAssertTrue(model.passwordTooShort)
+    XCTAssertFalse(model.canSubmit)
+
+    model.recoveryPassword = "  secret-passphrase  "
+    model.confirmPassword = "other-passphrase"
+    XCTAssertFalse(model.passwordTooShort)
     XCTAssertTrue(model.passwordMismatch)
     XCTAssertFalse(model.canSubmit)
 
-    model.confirmPassword = "secret"
+    model.confirmPassword = "secret-passphrase"
     XCTAssertFalse(model.passwordMismatch)
     XCTAssertTrue(model.canSubmit)
 
@@ -167,12 +176,24 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertTrue(model.recoveryPassword.isEmpty)
     XCTAssertTrue(model.confirmPassword.isEmpty)
 
-    // Done remains gated until recovery bundle is exported.
+    // Done remains gated until recovery bundle is exported and verified.
     model.finish()
     XCTAssertTrue(completedEncrypted.isEmpty)
 
+    exportResult = .init(ok: false, errorCode: "e2ee_recovery_file_unreadable")
+    model.exportRecoveryFile()
+    XCTAssertFalse(model.recoverySaved)
+    XCTAssertNotNil(model.errorMessage)
+
+    exportResult = .init(ok: false, errorCode: "e2ee_recovery_file_cancelled")
+    model.exportRecoveryFile()
+    XCTAssertFalse(model.recoverySaved)
+    XCTAssertNil(model.errorMessage)
+
+    exportResult = .init(ok: true)
     model.exportRecoveryFile()
     XCTAssertTrue(model.recoverySaved)
+    XCTAssertNil(model.errorMessage)
     model.finish()
     XCTAssertEqual(completedEncrypted, ["ws-e2ee"])
     XCTAssertTrue(createdStandardNames.isEmpty)

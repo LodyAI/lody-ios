@@ -556,6 +556,7 @@ test('a revoked device rejoins through ordinary pairing as a new device', async 
   const phone = device();
   const { workspaceId, genesisHash } = await owner.pairing.e2eeCreateWorkspace({
     name: 'Rejoin',
+    recoveryPassword: 'test-recovery-password',
   });
 
   const pair = async () => {
@@ -625,6 +626,7 @@ test('a join keeps waiting when opening the workspace fails in a way that is ret
   const phone = device();
   const { workspaceId } = await owner.pairing.e2eeCreateWorkspace({
     name: 'Retry',
+    recoveryPassword: 'test-recovery-password',
   });
   const request = await phone.pairing.e2eePairStart({
     mode: 'requester',
@@ -686,11 +688,20 @@ const joinsEveryApprovedWorkspace = async (t, { stalls }) => {
   const computer = device();
   const phone = device();
   const [first, second] = [
-    await computer.pairing.e2eeCreateWorkspace({ name: 'First' }),
-    await computer.pairing.e2eeCreateWorkspace({ name: 'Second' }),
+    await computer.pairing.e2eeCreateWorkspace({
+      name: 'First',
+      recoveryPassword: 'test-recovery-password',
+    }),
+    await computer.pairing.e2eeCreateWorkspace({
+      name: 'Second',
+      recoveryPassword: 'test-recovery-password',
+    }),
   ];
   // A workspace this phone made itself stays open and is not asked for again.
-  const own = await phone.pairing.e2eeCreateWorkspace({ name: 'Own' });
+  const own = await phone.pairing.e2eeCreateWorkspace({
+    name: 'Own',
+    recoveryPassword: 'test-recovery-password',
+  });
   // One unreadable workspace must not stop the others.
   env.workspaces.set('ws-broken', { id: 'ws-broken' });
   const { cloud } = phone.bridge;
@@ -848,7 +859,10 @@ test('a join request ends at its own expiry, even when approved later', async (t
   };
   const computer = device();
   const phone = device();
-  const { workspaceId } = await computer.e2eeCreateWorkspace({ name: 'Late' });
+  const { workspaceId } = await computer.e2eeCreateWorkspace({
+    name: 'Late',
+    recoveryPassword: 'test-recovery-password',
+  });
   const shown = await computer.e2eePairStart({ mode: 'approver', workspaceId });
   const { pairingSessionId } = await phone.e2eePairStart({
     mode: 'requester',
@@ -888,6 +902,7 @@ test('a used pairing code is refused, and the same phone resumes its own request
   const [computer, phone, other] = devices;
   const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
     name: 'Used',
+    recoveryPassword: 'test-recovery-password',
   });
   const shown = await computer.pairing.e2eePairStart({
     mode: 'approver',
@@ -928,6 +943,7 @@ for (const kind of ['not-sent', 'reply-lost']) {
     const [computer, phone] = devices;
     const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
       name: 'Unsent',
+      recoveryPassword: 'test-recovery-password',
     });
     const shown = await computer.pairing.e2eePairStart({
       mode: 'approver',
@@ -975,6 +991,7 @@ test('a join request whose reply was lost can still be withdrawn', async () => {
   const [computer, phone] = devices;
   const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
     name: 'Withdraw',
+    recoveryPassword: 'test-recovery-password',
   });
   const shown = await computer.pairing.e2eePairStart({
     mode: 'approver',
@@ -998,8 +1015,14 @@ test('a workspace approved later in the same request is still added', async (t) 
   const accountId = 'k97twapacc0001';
   const { env, devices } = pairingDevices(accountId, ['pc', 'phone']);
   const [computer, phone] = devices;
-  const first = await computer.pairing.e2eeCreateWorkspace({ name: 'First' });
-  const second = await computer.pairing.e2eeCreateWorkspace({ name: 'Second' });
+  const first = await computer.pairing.e2eeCreateWorkspace({
+    name: 'First',
+    recoveryPassword: 'test-recovery-password',
+  });
+  const second = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Second',
+    recoveryPassword: 'test-recovery-password',
+  });
   const shown = await phone.pairing.e2eePairStart({ mode: 'requester' });
   const { pairingSessionId } = shown;
   const allow = async ({ workspaceId, genesisHash }) => {
@@ -1063,6 +1086,7 @@ for (const kind of ['not-sent', 'reply-lost']) {
     const [computer, phone] = devices;
     const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
       name: 'Publish',
+      recoveryPassword: 'test-recovery-password',
     });
     const { pairingSessionId, qrPayload } =
       await computer.pairing.e2eePairStart({ mode: 'approver', workspaceId });
@@ -1100,6 +1124,7 @@ test('cancelling on the phone withdraws its request from the computer', async ()
   const [computer, phone] = devices;
   const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
     name: 'Cancel',
+    recoveryPassword: 'test-recovery-password',
   });
   const shown = await computer.pairing.e2eePairStart({
     mode: 'approver',
@@ -1131,6 +1156,7 @@ test('a second phone on the same code cannot withdraw the first one', async () =
   const [computer, phone, other] = devices;
   const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
     name: 'Two phones',
+    recoveryPassword: 'test-recovery-password',
   });
   const { qrPayload: pairingCode, pairingSessionId } =
     await computer.pairing.e2eePairStart({ mode: 'approver', workspaceId });
@@ -1154,6 +1180,7 @@ test('withdrawing by pairingCode or attemptId cancels slow or timed-out e2eePair
   const [computer, phone, shownPhone] = devices;
   const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
     name: 'Timeout Withdraw',
+    recoveryPassword: 'test-recovery-password',
   });
 
   // Case 1: submit is still in flight when the caller times out and closes the page.
@@ -1232,6 +1259,7 @@ test('only the request that was shown can be approved', async () => {
   const [approver, shownPhone, otherPhone] = devices;
   const { workspaceId } = await approver.pairing.e2eeCreateWorkspace({
     name: 'Shown',
+    recoveryPassword: 'test-recovery-password',
   });
   const recordCount = () => env.workspaces.get(workspaceId).recordsHex.length;
   const before = recordCount();
@@ -1278,6 +1306,7 @@ test('a cancel during the install never stores a wiped identity', async () => {
   const [computer, phone] = devices;
   const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
     name: 'Race',
+    recoveryPassword: 'test-recovery-password',
   });
   const shown = await computer.pairing.e2eePairStart({
     mode: 'approver',
@@ -1327,6 +1356,7 @@ test('remote machine --offer verifies offerV2 + claimMac + bindingV2 + Tag 4 Adm
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Machine Vault',
+    recoveryPassword: 'test-recovery-password',
   });
 
   const offerRes = await onboardingA.handlers.e2eeMachineOffer({
@@ -1503,6 +1533,7 @@ test('multi-device Tag 7 rotation isolates per-recipient mailbox delivery failur
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Rotation Isolation Vault',
+    recoveryPassword: 'test-recovery-password',
   });
 
   const pairDevice = async (label) => {
@@ -1896,6 +1927,7 @@ test('byte-level golden interop: Web/Desktop loro-repo StreamsTransportAdapter <
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Golden Data Plane Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
   const genesisHash = created.genesisHash;
@@ -2296,6 +2328,7 @@ test('historical epoch chain recovery: newly paired device holding only Epoch 3 
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'History Chain Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
   const bucketId = 'lody-e2ee-content';
@@ -2438,6 +2471,7 @@ test('online live catch-up: concurrent open() on rotated Epoch 1 frames coalesce
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Live Catchup Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
 
@@ -2566,6 +2600,7 @@ test('in-flight refreshWorkspaceLedger interrupted by haltWorkspace(revoked) rej
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Halt Race Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
 
@@ -2679,6 +2714,7 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
 
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Encrypted RPC Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
   const machineId = 'machine-e2ee-rpc-1';
@@ -3015,6 +3051,7 @@ test('E2EE Schedules write signed scheduleAuthorizations (kind=3) on create, edi
   });
   const created = await onboardingA.handlers.e2eeCreateWorkspace({
     name: 'Encrypted Schedules Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
   const bucketId = 'lody-e2ee-content';
@@ -3398,6 +3435,7 @@ test('E2EE guest role preservation, best-effort reportDeviceProfile dedup, and o
 
   const created = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Guest & Delete Vault',
+    recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
 
