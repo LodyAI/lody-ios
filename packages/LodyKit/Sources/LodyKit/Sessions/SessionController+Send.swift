@@ -327,12 +327,12 @@ extension SessionController {
     }
   }
 
-  func controlTurn(_ action: String, messageId: String? = nil) {
+  func controlTurn(_ action: String, messageId: String? = nil, interruptTurnID: String? = nil) {
     guard let session = source.state.catalog.session(sessionId), let state = feed?.state else { return }
-    guard action != "steer" || state.liveStatus != nil else { return }
+    guard action != "steer" || interruptTurnID != nil || (state.liveStatus != nil && composerModel.steerable) else { return }
     control.act(
       action, messageId: messageId, session: session, transcript: state.transcript, live: state.controlReady,
-      overflow: state.overflow, steerable: composerModel.steerable
+      overflow: state.overflow, interruptTurnID: interruptTurnID
     )
   }
 
@@ -477,9 +477,9 @@ extension SessionController {
       "canMutateQueue": editable && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
-      "canSteer": context.promptBusy && control.canStop,
+      "canSteer": control.canSteer,
       "canStop": control.canStop, "stopping": control.stopping, "controlling": control.controlling,
-      "steerID": control.steerID, "steerInterrupts": control.steerInterrupts,
+      "steerID": control.steerID,
       "queuedMessageBehavior": behavior,
       "notice": feed.overflow ? String(localized: "chat.notice.syncStopped", bundle: .lody) : "",
       "quotaNotice": locked ? "" : quotaNotice(feed.billableTurnCount, live: live),
@@ -487,6 +487,9 @@ extension SessionController {
       "connection": draft ? "" : connection(feed),
       "placeholder": placeholder(session, locked: locked),
     ]
+    if editable, control.canStop, !queueEditState.busy {
+      composer["interruptTurnID"] = feed.transcript.unfinishedTurnId
+    }
     if editable, let suggestion = promptSuggestionText(for: session) {
       composer["promptSuggestion"] = suggestion.rawValue
     }

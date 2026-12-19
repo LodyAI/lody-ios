@@ -368,6 +368,37 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     XCTAssertNil(busyStore.snapshot.records.first?.acceptedAtMs)
   }
 
+  func testExplicitInterruptWithoutHeartbeatTargetsOnlyTheSelectedTurn() async {
+    let session = SessionItem(id: "s", title: "Chat", status: "idle", machineId: "m")
+    let transcript = SessionTranscriptFacts(entries: [
+      ["role": "assistant", "id": "a", "finished": false],
+    ])
+    let control = SessionControl { payload in
+      let body = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+      XCTAssertEqual(body?["turnId"] as? String, "a")
+      XCTAssertEqual(body?["messageId"] as? String, "queued")
+      XCTAssertEqual(body?["interrupt"] as? Bool, true)
+      return #"{"state":"applied"}"#
+    }
+    func snapshot(_ busy: Bool) -> SessionControl.State {
+      control.state(session: session, transcript: transcript, promptBusy: busy, live: true, overflow: false, steerable: true)
+    }
+    XCTAssertTrue(snapshot(true).canSteer)
+    XCTAssertFalse(snapshot(false).canSteer)
+    XCTAssertTrue(snapshot(false).canStop)
+    control.act("steer", messageId: "queued", session: session, transcript: transcript, live: true, overflow: false, interruptTurnID: "stale")
+    XCTAssertFalse(snapshot(false).controlling)
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      control.changed = {
+        guard !snapshot(false).controlling else { return }
+        control.changed = nil
+        done.resume()
+      }
+      control.act("steer", messageId: "queued", session: session, transcript: transcript, live: true, overflow: false, interruptTurnID: "a")
+    }
+    XCTAssertTrue(snapshot(false).canStop)
+  }
+
   func testStopReceiptReleasesComposerEvenIfTranscriptDoesNotAdvance() async {
     let session = SessionItem(id: "s", title: "Chat", status: "running", machineId: "m")
     let transcript = SessionTranscriptFacts(entries: [
@@ -385,7 +416,7 @@ final class StuckLocalWorkingStateTests: XCTestCase {
         control.changed = nil
         done.resume()
       }
-      control.act("stop", session: session, transcript: transcript, live: true, overflow: false, steerable: true)
+      control.act("stop", session: session, transcript: transcript, live: true, overflow: false)
       XCTAssertTrue(snapshot(transcript).controlling)
     }
     XCTAssertFalse(snapshot(transcript).controlling)

@@ -37,6 +37,12 @@ extension SessionController {
 
   func handleQueueAction(_ action: ChatQueueAction) {
     switch action {
+    case .interrupt(let draft, let turnID):
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        await self.waitForPendingQueueRemovals()
+        self.controlTurn("steer", messageId: draft.id, interruptTurnID: turnID)
+      }
     case .steer(let draft):
       if queueEditState.removalWorker != nil {
         Task { @MainActor [weak self] in

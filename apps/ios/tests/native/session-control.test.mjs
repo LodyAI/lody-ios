@@ -356,6 +356,52 @@ test('interrupt guidance keeps the row only in the queue with steering state and
   }
 });
 
+test('interrupt acknowledgement without completion restores the same queued action', async (t) => {
+  const fixture = await openTestSession({
+    onRpc: async ({ method, params }) => {
+      assert.equal(method, 'session/cancel');
+      assert.equal(params.pauseInbox, false);
+      assert.equal(params.turnId, control.turnId);
+      return { result: { success: true } };
+    },
+  });
+  try {
+    fixture.server.getList('history').push({
+      id: control.turnId,
+      role: 'assistant',
+      finished: false,
+      items: [],
+    });
+    fixture.server.commit();
+    await fixture.pushUpdate();
+    const queued = await fixture.runtime.sendTurn(send);
+    const request = {
+      ...control,
+      action: 'steer',
+      messageId: queued.id,
+      interrupt: true,
+    };
+    await assert.rejects(
+      fixture.runtime.controlTurn({ ...request, turnId: 'old' }),
+      /stale_turn/,
+    );
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now });
+    const steering = fixture.nextEmit(
+      (snapshot) => snapshot.queuedMessages?.[0]?.steering === true,
+    );
+    assert.equal((await fixture.runtime.controlTurn(request)).state, 'applied');
+    await steering;
+    t.mock.timers.tick(5000);
+    const latest = await fixture.pushUpdate();
+    assert.equal(latest.queuedMessages?.[0]?.canSteer, true);
+    assert.equal(latest.queuedMessages?.[0]?.id, queued.id);
+    assert.equal(fixture.server.toJSON().history.length, 1);
+  } finally {
+    fixture.close();
+  }
+});
+
 test('interrupt steering a paused non-head row moves and unpauses it without creating a duplicate bubble, and Stop clears steering', async () => {
   const rpcCalls = [];
   const fixture = await openTestSession({

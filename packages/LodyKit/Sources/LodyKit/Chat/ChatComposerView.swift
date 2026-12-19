@@ -30,7 +30,7 @@ private struct ChatComposerState: Decodable {
   var stopping: Bool?
   var controlling: Bool?
   var steerID: String?
-  var steerInterrupts: Bool?
+  var interruptTurnID: String?
   var queuedMessageBehavior: String?
   var notice = ""
   var quotaNotice: String?
@@ -1029,7 +1029,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var onQueueEditSave: (([String: Any]) -> Void)?
   var onQueueEditCancel: ((String) -> Void)?
   var guidesSubmission: Bool {
-    state.queuedMessageBehavior == "guide" && state.canSteer == true && state.steerInterrupts != true
+    state.queuedMessageBehavior == "guide" && state.canSteer == true
   }
   var queuesSubmission: Bool {
     !guidesSubmission && (state.running == true || !queuedDrafts.isEmpty)
@@ -2353,7 +2353,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         running: state.running == true,
         canSteerNow: state.canSteer == true && !sending && state.controlling != true,
         steeringID: state.steerID ?? "",
-        firstOnly: state.steerInterrupts == true,
+        interruptTurnID: !sending && state.controlling != true ? state.interruptTurnID : nil,
         editingCid: queueEdit?.cid,
         suppressedHandoffIDs: suppressedHandoff
       )
