@@ -8,6 +8,7 @@ struct CreateSessionHostParams: Decodable {
   var machineIds: [String] = []
   var machineNames: [String: String] = [:]
   var machineOs: [String: String] = [:]
+  var machineOwners: [String: String] = [:]
   var projectId: String?
   var context: String?
   var initialText: String?
@@ -28,6 +29,7 @@ struct CreateSessionHostParams: Decodable {
     machineIds = try values.decodeIfPresent([String].self, forKey: .machineIds) ?? []
     machineNames = try values.decodeIfPresent([String: String].self, forKey: .machineNames) ?? [:]
     machineOs = try values.decodeIfPresent([String: String].self, forKey: .machineOs) ?? [:]
+    machineOwners = try values.decodeIfPresent([String: String].self, forKey: .machineOwners) ?? [:]
     projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
     context = try values.decodeIfPresent(String.self, forKey: .context)
     initialText = try values.decodeIfPresent(String.self, forKey: .initialText)
@@ -39,7 +41,7 @@ struct CreateSessionHostParams: Decodable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case userId, workspaceId, projects, machineIds, machineNames, machineOs, projectId, context, initialText, initialAttachmentsJSON, initialSelection, sendHandoff, relay, pushed
+    case userId, workspaceId, projects, machineIds, machineNames, machineOs, machineOwners, projectId, context, initialText, initialAttachmentsJSON, initialSelection, sendHandoff, relay, pushed
   }
 }
 
@@ -60,6 +62,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   private var pendingOptionsRefresh = false
   private var pendingRolesRefresh = false
   private var pendingMcpRefresh = false
+  private var pendingVisibilityRefresh = false
   private var rolesRefresh: Task<Void, Never>?
   private var mcpRefresh: Task<Void, Never>?
   private var capabilityTask: Task<Void, Never>?
@@ -126,8 +129,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
           let needsOptions = optionsChanged || self.controller.optionsFailed
           let needsRoles = optionsChanged || !self.controller.rolesLoaded
           let needsMcp = optionsChanged || !self.controller.mcpLoaded
-          guard needsOptions || needsRoles || needsMcp else { return }
-          self.scheduleRefresh(options: needsOptions, roles: needsRoles, mcp: needsMcp)
+          let needsVisibility = !self.controller.visibilityLoaded
+          guard needsOptions || needsRoles || needsMcp || needsVisibility else { return }
+          self.scheduleRefresh(options: needsOptions, roles: needsRoles, mcp: needsMcp, visibility: needsVisibility)
         }
       })
       optionsObservers.add(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -137,8 +141,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
           let needsOptions = self.controller.optionsFailed
           let needsRoles = !self.controller.rolesLoaded
           let needsMcp = !self.controller.mcpLoaded
-          guard needsOptions || needsRoles || needsMcp else { return }
-          self.scheduleRefresh(options: needsOptions, roles: needsRoles, mcp: needsMcp)
+          let needsVisibility = !self.controller.visibilityLoaded
+          guard needsOptions || needsRoles || needsMcp || needsVisibility else { return }
+          self.scheduleRefresh(options: needsOptions, roles: needsRoles, mcp: needsMcp, visibility: needsVisibility)
         }
       })
       let expectedScope = "\(params.userId):\(params.workspaceId)"
@@ -179,10 +184,11 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     flushPendingRefreshes()
   }
 
-  private func scheduleRefresh(options: Bool, roles: Bool, mcp: Bool) {
+  private func scheduleRefresh(options: Bool, roles: Bool, mcp: Bool, visibility: Bool = false) {
     pendingOptionsRefresh = pendingOptionsRefresh || options
     pendingRolesRefresh = pendingRolesRefresh || roles
     pendingMcpRefresh = pendingMcpRefresh || mcp
+    pendingVisibilityRefresh = pendingVisibilityRefresh || visibility
     optionsRefresh?.cancel()
     optionsRefresh = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -195,13 +201,16 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     let refreshOptions = pendingOptionsRefresh
     let refreshRoles = pendingRolesRefresh
     let refreshMcp = pendingMcpRefresh
-    guard refreshOptions || refreshRoles || refreshMcp else { return }
+    let refreshVisibility = pendingVisibilityRefresh
+    guard refreshOptions || refreshRoles || refreshMcp || refreshVisibility else { return }
     pendingOptionsRefresh = false
     pendingRolesRefresh = false
     pendingMcpRefresh = false
+    pendingVisibilityRefresh = false
     if refreshOptions { controller.load(background: true) }
     if refreshRoles { controller.loadAgentRoles() }
     if refreshMcp { controller.loadMcp() }
+    if refreshVisibility { controller.loadVisibility() }
   }
 
   // The form loads its options when its view loads, so it is embedded only once prefs are in place.
@@ -292,6 +301,23 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       }
       return groups
     }
+    controller.loadProjectVisibility = { [weak self] in
+      guard let self else { throw CancellationError() }
+      return try await service.projectVisibility(params.userId, workspaceId)
+    }
+    if service.persistShare {
+      controller.liveCatalog = { [params] in
+        let state = (HomeController.current?.source ?? .live).state
+        guard state.userId == params.userId, state.workspaceId == params.workspaceId else { return nil }
+        return CreateCatalogUpdate(
+          projects: state.catalog.creatableCreateProjects(),
+          machineIds: state.catalog.machineIds,
+          machineNames: state.catalog.machineNames,
+          machineOs: state.catalog.machineOs,
+          machineOwners: state.catalog.machineOwners
+        )
+      }
+    }
     controller.loadRepositories = { [weak self] in
       guard let self else { throw CancellationError() }
       return try await service.repositories(workspaceId).compactMap(CreateSessionService.githubProject)
@@ -341,9 +367,19 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
 
   private func configure() async {
     let prefs = await service.readPrefs(CreateSessionService.prefsKey(userId: params.userId, workspaceId: params.workspaceId))
+    let mode = service.workspaceMode(params.workspaceId)
     controller.form = CreateSessionForm(
-      userId: params.userId, workspaceId: params.workspaceId, projects: params.projects,
-      machineIds: params.machineIds, machineNames: params.machineNames, machineOs: params.machineOs, prefs: prefs)
+      userId: params.userId,
+      workspaceId: params.workspaceId,
+      projects: params.projects.filter(CreateSessionForm.isCreatableProject),
+      machineIds: params.machineIds,
+      machineNames: params.machineNames,
+      machineOs: params.machineOs,
+      machineOwners: params.machineOwners,
+      workspaceEncrypted: mode == .e2ee,
+      prefs: prefs
+    )
+    controller.syncLiveCatalog()
     controller.form.open(projectId: params.projectId, context: params.context, seeded: params.initialSelection)
     if let text = params.initialText, !text.isEmpty { input.composer.setInitialDraft(text) }
     if let attachments = params.initialAttachmentsJSON, !attachments.isEmpty { input.composer.setInitialAttachments(attachments) }

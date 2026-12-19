@@ -1076,11 +1076,11 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       var params = CreateSessionHostParams()
       params.userId = state.userId
       params.workspaceId = state.workspaceId
-      params.projects = InboxSections.sortProjects(state.catalog.projects, sessions: state.catalog.sessions, sort: .activity)
-        .filter { !SessionRows.isChat($0.id) }
-        .map { CreateProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath) }
+      params.projects = state.catalog.creatableCreateProjects(sort: .activity)
+      params.machineIds = state.catalog.machineIds
       params.machineNames = state.catalog.machineNames
       params.machineOs = state.catalog.machineOs
+      params.machineOwners = state.catalog.machineOwners
       let crumbText = self.breadcrumbSegments().map(\.title).joined(separator: " \u{203A} ")
       let sheet = TodayConvertTaskController(
         breadcrumbText: crumbText,
