@@ -208,6 +208,10 @@ final class E2EEApprovalViewModel: ObservableObject {
       statusBanner = approve
         ? String(localized: "e2ee.approval.approvedToast", bundle: .lody)
         : String(localized: "e2ee.approval.rejectedToast", bundle: .lody)
+      if approve, let refreshed = try? await service.listPending(workspaceId) {
+        requests = refreshed.requests.filter { $0.requestId != request.requestId }
+        seatPreview = refreshed.seatPreview
+      }
       return true
     } catch {
       errorMessage = String(localized: "e2ee.approval.decideFailed", bundle: .lody)

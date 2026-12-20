@@ -45,7 +45,7 @@ function formatSafetyNumber(deviceIdBytes: Uint8Array): string {
   return groups.join(' ');
 }
 
-const PENDING_WORKSPACE_CREATE_SLOT = 'workspace.create.pending.v1';
+const PENDING_WORKSPACE_CREATE_SLOT_PREFIX = 'workspace.create.pending.v1.';
 
 interface PendingWorkspaceCreateIntent {
   v: 1;
@@ -67,15 +67,30 @@ interface PendingWorkspaceCreateIntent {
   createdAt: number;
 }
 
-const pendingCreateAad = (accountId: string) => [
+function pendingCreateSlotName(
+  trimmedName: string,
+  explicitSlug: string | undefined,
+): string {
+  const digest = bytesToHex(
+    sha256(
+      new TextEncoder().encode(
+        `lody-ios-pending-create-intent/v1\0${trimmedName}\0${explicitSlug ?? ''}`,
+      ),
+    ),
+  ).slice(0, 32);
+  return `${PENDING_WORKSPACE_CREATE_SLOT_PREFIX}${digest}`;
+}
+
+const pendingCreateAad = (accountId: string, slot: string) => [
   'lody-ios-pending-workspace-create-v1',
   accountId,
-  PENDING_WORKSPACE_CREATE_SLOT,
+  slot,
 ];
 
 async function sealPendingWorkspaceCreate(
   bridge: E2eeHostBridge,
   accountId: string,
+  slot: string,
   intent: PendingWorkspaceCreateIntent,
 ): Promise<void> {
   const plaintext = new TextEncoder().encode(JSON.stringify(intent));
@@ -84,7 +99,7 @@ async function sealPendingWorkspaceCreate(
     wrapped = await sealWithKek(
       bridge,
       accountId,
-      pendingCreateAad(accountId),
+      pendingCreateAad(accountId, slot),
       plaintext,
     );
   } finally {
@@ -93,7 +108,7 @@ async function sealPendingWorkspaceCreate(
   const writeReply = await bridge.custody({
     operation: 'writeSlot',
     accountId,
-    slot: PENDING_WORKSPACE_CREATE_SLOT,
+    slot,
     dataBase64: bytesToBase64(wrapped),
   });
   if (!writeReply.ok) {
@@ -104,11 +119,12 @@ async function sealPendingWorkspaceCreate(
 async function openPendingWorkspaceCreate(
   bridge: E2eeHostBridge,
   accountId: string,
+  slot: string,
 ): Promise<PendingWorkspaceCreateIntent | undefined> {
   const slotReply = await bridge.custody({
     operation: 'readSlot',
     accountId,
-    slot: PENDING_WORKSPACE_CREATE_SLOT,
+    slot,
   });
   if (!slotReply.ok || !slotReply.dataBase64) return undefined;
   let decrypted: Uint8Array;
@@ -116,7 +132,7 @@ async function openPendingWorkspaceCreate(
     decrypted = await openWithKek(
       bridge,
       accountId,
-      pendingCreateAad(accountId),
+      pendingCreateAad(accountId, slot),
       base64ToBytes(slotReply.dataBase64),
     );
   } catch (error) {
@@ -155,12 +171,13 @@ async function openPendingWorkspaceCreate(
 async function deletePendingWorkspaceCreate(
   bridge: E2eeHostBridge,
   accountId: string,
+  slot: string,
 ): Promise<void> {
   try {
     await bridge.custody({
       operation: 'deleteSlot',
       accountId,
-      slot: PENDING_WORKSPACE_CREATE_SLOT,
+      slot,
     });
   } catch {
     // Best-effort cleanup after workspace custody is finalized.
@@ -1155,6 +1172,10 @@ export function createE2eeOnboardingController(
       const { e2eeProtocol } = upstream;
       const trimmedName = params.name.trim();
       const normalizedExplicitSlug = params.slug?.trim() || undefined;
+      const pendingCreateSlot = pendingCreateSlotName(
+        trimmedName,
+        normalizedExplicitSlug,
+      );
 
       let seeds: DeviceKeyTriad | undefined;
       let epoch0: Uint8Array | undefined;
@@ -1171,7 +1192,11 @@ export function createE2eeOnboardingController(
       // Reuse a persisted pending creation intent on retry so idempotent server
       // reconciliation (`e2eeWorkspaces:create`) returns the already-created workspace
       // with matching keys instead of stranding an orphaned workspace.
-      const pending = await openPendingWorkspaceCreate(deps.bridge, accountId);
+      const pending = await openPendingWorkspaceCreate(
+        deps.bridge,
+        accountId,
+        pendingCreateSlot,
+      );
       if (
         pending &&
         pending.name === trimmedName &&
@@ -1319,27 +1344,32 @@ export function createE2eeOnboardingController(
         // Persist the sealed pending creation intent BEFORE submitting the create RPC
         // so a lost response can reconcile idempotently on retry.
         try {
-          await sealPendingWorkspaceCreate(deps.bridge, accountId, {
-            v: 1,
+          await sealPendingWorkspaceCreate(
+            deps.bridge,
             accountId,
-            name: trimmedName,
-            slug,
-            ...(normalizedExplicitSlug
-              ? { explicitSlug: normalizedExplicitSlug }
-              : {}),
-            requestId,
-            genesisHash,
-            genesisRecordHex,
-            deviceId: deviceIdHex,
-            safetyNumber,
-            deviceCredential: credential,
-            deviceCredentialHash: credentialHash,
-            signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
-            encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
-            transportSeedBase64: bytesToBase64(seeds.transportSeed),
-            epoch0Base64: bytesToBase64(epoch0),
-            createdAt: Date.now(),
-          });
+            pendingCreateSlot,
+            {
+              v: 1,
+              accountId,
+              name: trimmedName,
+              slug,
+              ...(normalizedExplicitSlug
+                ? { explicitSlug: normalizedExplicitSlug }
+                : {}),
+              requestId,
+              genesisHash,
+              genesisRecordHex,
+              deviceId: deviceIdHex,
+              safetyNumber,
+              deviceCredential: credential,
+              deviceCredentialHash: credentialHash,
+              signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+              encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+              transportSeedBase64: bytesToBase64(seeds.transportSeed),
+              epoch0Base64: bytesToBase64(epoch0),
+              createdAt: Date.now(),
+            },
+          );
         } catch (err) {
           seeds.signatureSeed.fill(0);
           seeds.encryptionSeed.fill(0);
@@ -1415,8 +1445,12 @@ export function createE2eeOnboardingController(
         epochKeysBase64: { '0': bytesToBase64(epoch0) },
       });
 
-      // Workspace custody is now durable under `workspaceId`; clear pending creation intent.
-      await deletePendingWorkspaceCreate(deps.bridge, accountId);
+      // Workspace custody is now durable under `workspaceId`; clear only this creation intent.
+      await deletePendingWorkspaceCreate(
+        deps.bridge,
+        accountId,
+        pendingCreateSlot,
+      );
 
       // Generate upstream recovery package and encrypt it into a portable recovery file.
       const recoveryPkg = await Effect.runPromise(

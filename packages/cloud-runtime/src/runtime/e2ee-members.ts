@@ -25,13 +25,14 @@ import { generateDeviceCredential } from './e2ee-cloud-adapter.ts';
 import type { RuntimeContext } from './handlers/context.ts';
 import {
   CUSTODY_SLOT_NAME,
-  PENDING_MEMBER_JOIN_SLOT_NAME,
+  pendingMemberJoinSlotName,
   assertDistinctDeviceSeeds,
   base64ToBytes,
   bytesToBase64,
   bytesToHex,
   hexToBytes,
   loadUpstreamE2ee,
+  openCustodySlot,
   openWithKek,
   readFreshEpochKey,
   sealCustodySlot,
@@ -84,17 +85,28 @@ interface PendingMemberJoinPayload {
   expiresAt: number;
 }
 
-const pendingMemberJoinAad = (accountId: string, workspaceId: string) => [
-  'lody-ios-pending-member-join-v1',
-  accountId,
-  workspaceId,
-  PENDING_MEMBER_JOIN_SLOT_NAME,
-];
+const pendingMemberJoinAad = (
+  accountId: string,
+  workspaceId: string,
+  slot: string,
+) => ['lody-ios-pending-member-join-v1', accountId, workspaceId, slot];
+
+function hasInstalledEpochMaterial(
+  slot: SealedDeviceStatePayload | undefined,
+): boolean {
+  return Boolean(
+    slot &&
+    !slot.pendingState &&
+    (Object.keys(slot.epochKeysBase64 ?? {}).length > 0 ||
+      Object.keys(slot.epochEnvelopes ?? {}).length > 0),
+  );
+}
 
 async function sealPendingMemberJoin(
   bridge: E2eeHostBridge,
   accountId: string,
   workspaceId: string,
+  slot: string,
   payload: PendingMemberJoinPayload,
 ): Promise<void> {
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));
@@ -103,7 +115,7 @@ async function sealPendingMemberJoin(
     wrapped = await sealWithKek(
       bridge,
       accountId,
-      pendingMemberJoinAad(accountId, workspaceId),
+      pendingMemberJoinAad(accountId, workspaceId, slot),
       plaintext,
     );
   } finally {
@@ -113,7 +125,7 @@ async function sealPendingMemberJoin(
     operation: 'writeSlot',
     accountId,
     workspaceId,
-    slot: PENDING_MEMBER_JOIN_SLOT_NAME,
+    slot,
     dataBase64: bytesToBase64(wrapped),
   });
   if (!writeReply.ok) {
@@ -125,12 +137,13 @@ async function openPendingMemberJoin(
   bridge: E2eeHostBridge,
   accountId: string,
   workspaceId: string,
+  slot: string,
 ): Promise<PendingMemberJoinPayload | undefined> {
   const slotReply = await bridge.custody({
     operation: 'readSlot',
     accountId,
     workspaceId,
-    slot: PENDING_MEMBER_JOIN_SLOT_NAME,
+    slot,
   });
   if (!slotReply.ok || !slotReply.dataBase64) return undefined;
   let decrypted: Uint8Array;
@@ -138,7 +151,7 @@ async function openPendingMemberJoin(
     decrypted = await openWithKek(
       bridge,
       accountId,
-      pendingMemberJoinAad(accountId, workspaceId),
+      pendingMemberJoinAad(accountId, workspaceId, slot),
       base64ToBytes(slotReply.dataBase64),
     );
   } catch (error) {
@@ -170,6 +183,24 @@ async function openPendingMemberJoin(
     return undefined;
   } finally {
     decrypted.fill(0);
+  }
+}
+
+async function deletePendingMemberJoin(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  workspaceId: string,
+  slot: string,
+): Promise<void> {
+  try {
+    await bridge.custody({
+      operation: 'deleteSlot',
+      accountId,
+      workspaceId,
+      slot,
+    });
+  } catch {
+    // Best-effort cleanup.
   }
 }
 
@@ -1190,6 +1221,37 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       throw new ContractError('e2ee_invalid_request_id', false);
     }
 
+    const pendingJoinSlot = pendingMemberJoinSlotName(requestIdHex);
+
+    // Never overwrite an already-installed / unlocked device record for this workspace
+    // if the user re-opens an old invite link after being approved and unlocked.
+    const existingInstalled = await openCustodySlot(
+      deps.bridge,
+      accountId,
+      workspaceId,
+    ).catch(() => undefined);
+    const liveStatus = deps.e2ee.getStatus(workspaceId);
+    if (
+      liveStatus.state === 'unlocked' ||
+      (hasInstalledEpochMaterial(existingInstalled) &&
+        existingInstalled?.genesisHash.toLowerCase() ===
+          genesisHash.toLowerCase())
+    ) {
+      await deletePendingMemberJoin(
+        deps.bridge,
+        accountId,
+        workspaceId,
+        pendingJoinSlot,
+      );
+      return {
+        requestId: requestIdHex,
+        workspaceId,
+        status: 'committed',
+        safetyNumber:
+          liveStatus.safetyNumber ?? existingInstalled?.safetyNumber,
+      };
+    }
+
     let seeds: DeviceKeyTriad | undefined;
     let credential = '';
     let deviceId = '';
@@ -1197,11 +1259,12 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     let safetyNumber = '';
 
     // Reuse persisted pending join identity (keys + requestId + signed keyPackageHex)
-    // when retrying the same invite after a lost response so idempotent server submit succeeds.
+    // keyed per requestId so retrying invite A after trying invite B preserves exact keys.
     const existingPending = await openPendingMemberJoin(
       deps.bridge,
       accountId,
       workspaceId,
+      pendingJoinSlot,
     );
     if (
       existingPending &&
@@ -1285,21 +1348,27 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       // Persist the pending join identity BEFORE submitting to the server so a lost
       // network response can be retried with the exact same keys and requestId.
       try {
-        await sealPendingMemberJoin(deps.bridge, accountId, workspaceId, {
-          v: 1,
+        await sealPendingMemberJoin(
+          deps.bridge,
+          accountId,
           workspaceId,
-          genesisHash,
-          token,
-          requestId: requestIdHex,
-          deviceId,
-          safetyNumber,
-          deviceCredential: credential,
-          signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
-          encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
-          transportSeedBase64: bytesToBase64(seeds.transportSeed),
-          keyPackageHex,
-          expiresAt: offer.expiresAt,
-        });
+          pendingJoinSlot,
+          {
+            v: 1,
+            workspaceId,
+            genesisHash,
+            token,
+            requestId: requestIdHex,
+            deviceId,
+            safetyNumber,
+            deviceCredential: credential,
+            signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+            encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+            transportSeedBase64: bytesToBase64(seeds.transportSeed),
+            keyPackageHex,
+            expiresAt: offer.expiresAt,
+          },
+        );
       } catch (err) {
         seeds.signatureSeed.fill(0);
         seeds.encryptionSeed.fill(0);
@@ -1355,6 +1424,43 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
 
     const submittedRequestId =
       submitted.requestId ?? submitted.id ?? requestIdHex;
+
+    // Recheck live/custody state after submit: never overwrite an unlocked or
+    // epoch-key-holding device record with `awaiting_approval` and empty keys.
+    const latestInstalled = await openCustodySlot(
+      deps.bridge,
+      accountId,
+      workspaceId,
+    ).catch(() => undefined);
+    const latestStatus = deps.e2ee.getStatus(workspaceId);
+    if (
+      latestStatus.state === 'unlocked' ||
+      hasInstalledEpochMaterial(latestInstalled)
+    ) {
+      seeds.signatureSeed.fill(0);
+      seeds.encryptionSeed.fill(0);
+      seeds.transportSeed.fill(0);
+      await deletePendingMemberJoin(
+        deps.bridge,
+        accountId,
+        workspaceId,
+        pendingJoinSlot,
+      );
+      return {
+        requestId: submittedRequestId,
+        workspaceId,
+        status: submitted.state ?? 'committed',
+        safetyNumber:
+          latestStatus.safetyNumber ??
+          latestInstalled?.safetyNumber ??
+          safetyNumber,
+      };
+    }
+
+    const isCommitted = submitted.state === 'committed';
+    const nextPendingState = isCommitted
+      ? 'awaiting_keys'
+      : 'awaiting_approval';
     const sealedPending: SealedDeviceStatePayload = {
       v: 2,
       workspaceId,
@@ -1369,22 +1475,37 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
       transportSeedBase64: bytesToBase64(seeds.transportSeed),
       epochKeysBase64: {},
-      pendingState: 'awaiting_approval',
-      pendingJoinRequestId: submittedRequestId,
-      pendingJoinToken: token,
+      pendingState: nextPendingState,
+      ...(isCommitted
+        ? {}
+        : {
+            pendingJoinRequestId: submittedRequestId,
+            pendingJoinToken: token,
+            pendingJoinSlot,
+          }),
     };
     await sealCustodySlot(deps.bridge, accountId, workspaceId, sealedPending);
+    if (isCommitted) {
+      await deletePendingMemberJoin(
+        deps.bridge,
+        accountId,
+        workspaceId,
+        pendingJoinSlot,
+      );
+    }
     seeds.signatureSeed.fill(0);
     seeds.encryptionSeed.fill(0);
     seeds.transportSeed.fill(0);
 
     deps.bridge.emitState({
       workspaceId,
-      state: 'awaiting_approval',
+      state: nextPendingState,
       genesisHash,
       deviceId,
       safetyNumber,
-      reason: 'member_join_submitted',
+      reason: isCommitted
+        ? 'member_join_committed_awaiting_keys'
+        : 'member_join_submitted',
     });
 
     return {

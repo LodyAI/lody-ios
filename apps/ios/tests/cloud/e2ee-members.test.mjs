@@ -5,6 +5,7 @@ import { Effect } from 'effect';
 import {
   CUSTODY_SLOT_NAME,
   PENDING_MEMBER_JOIN_SLOT_NAME,
+  pendingMemberJoinSlotName,
   E2eeSessionController,
   bytesToBase64,
   bytesToHex,
@@ -987,11 +988,15 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
   );
 
   // Pending creation intent must remain sealed in custody; workspace slot not yet created.
-  const pendingKey = `${accountId}::workspace.create.pending.v1`;
-  assert.ok(
-    custody.slots.has(pendingKey),
+  const pendingKeys = [...custody.slots.keys()].filter((k) =>
+    k.startsWith(`${accountId}::workspace.create.pending.v1.`),
+  );
+  assert.equal(
+    pendingKeys.length,
+    1,
     'Pending creation intent must be persisted before RPC',
   );
+  const pendingKey = pendingKeys[0];
 
   // Attempt 2: retry with same workspace name reuses exact requestId & device keys and unlocks.
   const result = await onboarding.handlers.e2eeCreateWorkspace({
@@ -1108,9 +1113,14 @@ test('P1-2: join request persists pending identity before submit and reuses exac
       }),
     /network_lost/,
   );
-  const pendingJoinKey = `k97b0bretry0001:${workspaceId}:${PENDING_MEMBER_JOIN_SLOT_NAME}`;
-  assert.ok(
-    inviteeCustody.slots.has(pendingJoinKey),
+  const pendingJoinKeys = [...inviteeCustody.slots.keys()].filter((k) =>
+    k.startsWith(
+      `k97b0bretry0001:${workspaceId}:${PENDING_MEMBER_JOIN_SLOT_NAME}.`,
+    ),
+  );
+  assert.equal(
+    pendingJoinKeys.length,
+    1,
     'Pending join identity must be sealed before submit RPC',
   );
 
@@ -1233,8 +1243,10 @@ test('P1-3: refresh queries e2eeMembers:claim and clears stale pending custody w
     'Stale pending device custody must be cleared after rejection',
   );
   assert.equal(
-    inviteeCustody.slots.has(
-      `k97b0brej000001:${workspaceId}:${PENDING_MEMBER_JOIN_SLOT_NAME}`,
+    [...inviteeCustody.slots.keys()].some((k) =>
+      k.startsWith(
+        `k97b0brej000001:${workspaceId}:${PENDING_MEMBER_JOIN_SLOT_NAME}`,
+      ),
     ),
     false,
     'Stale pending join slot must be cleared after rejection',
@@ -1303,4 +1315,528 @@ test('P1-4: e2eeInviteListPending surfaces optional seatPreview when present and
     workspaceId,
   });
   assert.equal('seatPreview' in withoutPreview, false);
+});
+
+test('BLOCKER 1: creating A (lost response) -> trying B (offline) -> retrying A preserves A keys and keeps B pending', async () => {
+  const accountId = 'k97cr8a00000001';
+  const custody = makeCustodyStore();
+  const committedByName = new Map();
+  const createCalls = [];
+
+  const bridge = {
+    custody: (p) => custody.handle(p),
+    async cloud(params) {
+      assert.equal(params.path, 'e2eeWorkspaces:create');
+      createCalls.push(params.args);
+      if (params.args.name === 'Workspace B') {
+        return { ok: false, status: 503, errorCode: 'offline' };
+      }
+      const existing = committedByName.get(params.args.name);
+      if (!existing) {
+        committedByName.set(params.args.name, {
+          workspaceId: 'ws_A_committed',
+          requestId: params.args.requestId,
+          slug: params.args.slug,
+          genesisRecordHex: params.args.genesisRecordHex,
+          deviceCredentialHash: params.args.deviceCredentialHash,
+        });
+        return { ok: false, status: 503, errorCode: 'network_lost' };
+      }
+      assert.equal(params.args.requestId, existing.requestId);
+      assert.equal(params.args.slug, existing.slug);
+      assert.equal(params.args.genesisRecordHex, existing.genesisRecordHex);
+      assert.equal(
+        params.args.deviceCredentialHash,
+        existing.deviceCredentialHash,
+      );
+      return {
+        ok: true,
+        status: 200,
+        value: { workspaceId: existing.workspaceId },
+      };
+    },
+    emitState() {},
+  };
+
+  const session = new E2eeSessionController(bridge);
+  const onboarding = createE2eeOnboardingController({
+    session,
+    bridge,
+    getAccountId: () => accountId,
+  });
+
+  // 1. Create A: server commits, response lost.
+  await assert.rejects(
+    () =>
+      onboarding.handlers.e2eeCreateWorkspace({
+        name: 'Workspace A',
+        recoveryPassword: 'pw-a',
+      }),
+    /network_lost/,
+  );
+  // 2. Try to create B while offline: must NOT overwrite A's pending slot.
+  await assert.rejects(
+    () =>
+      onboarding.handlers.e2eeCreateWorkspace({
+        name: 'Workspace B',
+        recoveryPassword: 'pw-b',
+      }),
+    /offline/,
+  );
+  const pendingSlotsBeforeRetry = [...custody.slots.keys()].filter((k) =>
+    k.startsWith(`${accountId}::workspace.create.pending.v1.`),
+  );
+  assert.equal(pendingSlotsBeforeRetry.length, 2);
+
+  // 3. Retry A: reuses A's exact original keys & requestId, succeeds, and deletes ONLY A's slot.
+  const createdA = await onboarding.handlers.e2eeCreateWorkspace({
+    name: 'Workspace A',
+    recoveryPassword: 'pw-a',
+  });
+  assert.equal(createdA.workspaceId, 'ws_A_committed');
+  const pendingSlotsAfterRetry = [...custody.slots.keys()].filter((k) =>
+    k.startsWith(`${accountId}::workspace.create.pending.v1.`),
+  );
+  assert.equal(
+    pendingSlotsAfterRetry.length,
+    1,
+    'Completing A must leave B pending slot intact',
+  );
+});
+
+test('BLOCKER 2: invite A (lost response) -> invite B (offline) -> retry invite A keeps exact requestId, keyPackageHex, and requestMac', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
+  const workspaceId = 'ws_multi_invite_1';
+  const adminCustody = makeCustodyStore();
+  const inviteeCustody = makeCustodyStore();
+  const invitations = new Map();
+  let acceptedA = null;
+  const submitCalls = [];
+
+  const adminBridge = {
+    custody: (p) => adminCustody.handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:createInvitation') {
+        invitations.set(params.args.offer.token, params.args.offer);
+        return { ok: true, status: 200, value: { offer: params.args.offer } };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const adminE2ee = new E2eeSessionController(adminBridge);
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
+  const adminMembers = createE2eeMemberService({
+    bridge: adminBridge,
+    e2ee: adminE2ee,
+    getAccountId: () => 'admin_1',
+    loadUpstream: async () => upstream,
+  });
+  const inviteA = await adminMembers.e2eeInviteCreate({
+    workspaceId,
+    role: 'member',
+  });
+  const inviteB = await adminMembers.e2eeInviteCreate({
+    workspaceId,
+    role: 'member',
+  });
+
+  const inviteeBridge = {
+    custody: (p) => inviteeCustody.handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:submit') {
+        submitCalls.push(params.args);
+        if (params.args.token === inviteB.invitationId) {
+          return { ok: false, status: 503, errorCode: 'offline' };
+        }
+        if (!acceptedA) {
+          acceptedA = {
+            requestId: 'req_invite_A',
+            workspaceId,
+            accountId: 'k97j0na00000001',
+            keyPackageHex: params.args.keyPackageHex,
+            requestMac: params.args.requestMac,
+            offer: invitations.get(params.args.token),
+            state: 'pending',
+            expiresAt: inviteA.expiresAt,
+          };
+          return { ok: false, status: 503, errorCode: 'network_lost' };
+        }
+        if (params.args.keyPackageHex !== acceptedA.keyPackageHex) {
+          return { ok: false, status: 409, errorCode: 'e2ee_member_conflict' };
+        }
+        assert.equal(params.args.requestMac, acceptedA.requestMac);
+        return { ok: true, status: 200, value: acceptedA };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const inviteeE2ee = new E2eeSessionController(inviteeBridge);
+  const inviteeMembers = createE2eeMemberService({
+    bridge: inviteeBridge,
+    e2ee: inviteeE2ee,
+    getAccountId: () => 'k97j0na00000001',
+    loadUpstream: async () => upstream,
+  });
+
+  // 1. Invite A accepted on server, response lost.
+  await assert.rejects(
+    () => inviteeMembers.e2eeInviteJoin({ inviteToken: inviteA.inviteUrl }),
+    /network_lost/,
+  );
+  // 2. Invite B tried offline: must not overwrite Invite A's pending join slot.
+  await assert.rejects(
+    () => inviteeMembers.e2eeInviteJoin({ inviteToken: inviteB.inviteUrl }),
+    /offline/,
+  );
+  // 3. Retry Invite A: exact same keyPackageHex & requestMac succeed cleanly!
+  const joinedA = await inviteeMembers.e2eeInviteJoin({
+    inviteToken: inviteA.inviteUrl,
+  });
+  assert.equal(joinedA.requestId, 'req_invite_A');
+  assert.equal(submitCalls[0].keyPackageHex, submitCalls[2].keyPackageHex);
+  assert.equal(submitCalls[0].requestMac, submitCalls[2].requestMac);
+});
+
+test('BLOCKER 3: mailbox key installation clears pending join slot and re-opening invite preserves unlocked epoch keys', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
+  const workspaceId = 'ws_mailbox_protect_1';
+  const adminCustody = makeCustodyStore();
+  const inviteeCustody = makeCustodyStore();
+  const invitations = new Map();
+  const requests = new Map();
+  const mailboxEnvelopes = [];
+  const ledgerRecordsHex = [fx.genesisRecordHex];
+  let ledgerHead = fx.genesisHash;
+
+  const cloudHandler = async (params) => {
+    if (params.path === 'e2eeMembers:createInvitation') {
+      invitations.set(params.args.offer.token, params.args.offer);
+      return { ok: true, status: 200, value: { offer: params.args.offer } };
+    }
+    if (params.path === 'e2eeMembers:submit') {
+      const offer = invitations.get(params.args.token);
+      const existing = [...requests.values()].find(
+        (r) => r.offer.token === params.args.token,
+      );
+      if (existing) {
+        return { ok: true, status: 200, value: existing };
+      }
+      const req = {
+        requestId: 'req_mailbox_1',
+        workspaceId,
+        accountId: 'k97mbx000000001',
+        applicantName: 'Bob',
+        applicantEmail: 'bob@example.com',
+        keyPackageHex: params.args.keyPackageHex,
+        requestMac: params.args.requestMac,
+        offer,
+        state: 'pending',
+        createdAt: 1700000000000,
+        expiresAt: offer.expiresAt,
+      };
+      requests.set(req.requestId, req);
+      return { ok: true, status: 200, value: req };
+    }
+    if (params.path === 'e2eeMembers:read') {
+      return {
+        ok: true,
+        status: 200,
+        value: requests.get(params.args.requestId),
+      };
+    }
+    if (params.path === 'e2eeWorkspaces:appendRecord') {
+      const recHex = params.args.recordHex;
+      ledgerRecordsHex.push(recHex);
+      const recHash = upstream.e2eeProtocol.hashRecordBytes(
+        Buffer.from(recHex, 'hex'),
+      );
+      ledgerHead = bytesToHex(recHash.toBytes());
+      for (const req of requests.values()) {
+        req.state = 'committed';
+      }
+      return {
+        ok: true,
+        status: 200,
+        value: { status: 'committed', recordHash: ledgerHead },
+      };
+    }
+    if (params.path === 'e2eeMailbox:put') {
+      mailboxEnvelopes.push({
+        sender: fx.deviceIdHex,
+        frameHex: params.args.frameHex ?? params.args.envelopeHex,
+      });
+      return { ok: true, status: 200, value: null };
+    }
+    if (params.path === 'e2eeEpochStaging:readGroup') {
+      return { ok: true, status: 200, value: null };
+    }
+    if (params.path === 'e2eeMailbox:fetch') {
+      return {
+        ok: true,
+        status: 200,
+        value: { items: mailboxEnvelopes, next: null },
+      };
+    }
+    if (params.path === 'e2eeMailbox:report') {
+      return { ok: true, status: 200, value: { ok: true } };
+    }
+    if (params.path === 'e2eeWorkspaces:history') {
+      return {
+        ok: true,
+        status: 200,
+        value: {
+          workspaceId,
+          genesisHash: fx.genesisHash,
+          checkpoint: { headHash: ledgerHead, length: ledgerRecordsHex.length },
+          startIndex: 0,
+          recordsHex: ledgerRecordsHex,
+          position: String(ledgerRecordsHex.length),
+          nextCursor: null,
+        },
+      };
+    }
+    return { ok: false, status: 404, errorCode: 'unknown_path' };
+  };
+
+  const adminBridge = {
+    custody: (p) => adminCustody.handle(p),
+    cloud: cloudHandler,
+    emitState() {},
+  };
+  const adminE2ee = new E2eeSessionController(adminBridge);
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
+  const adminMembers = createE2eeMemberService({
+    bridge: adminBridge,
+    e2ee: adminE2ee,
+    getAccountId: () => 'admin_1',
+    loadUpstream: async () => upstream,
+  });
+
+  const emitted = [];
+  const inviteeBridge = {
+    custody: (p) => inviteeCustody.handle(p),
+    cloud: cloudHandler,
+    emitState: (ev) => emitted.push(ev),
+  };
+  const inviteeE2ee = new E2eeSessionController(inviteeBridge);
+  inviteeE2ee.onScopeChange('ws_plain_other', 'k97mbx000000001', 'plaintext');
+  const inviteeMembers = createE2eeMemberService({
+    bridge: inviteeBridge,
+    e2ee: inviteeE2ee,
+    getAccountId: () => 'k97mbx000000001',
+    loadUpstream: async () => upstream,
+  });
+
+  const invite = await adminMembers.e2eeInviteCreate({
+    workspaceId,
+    role: 'member',
+  });
+  const joined = await inviteeMembers.e2eeInviteJoin({
+    inviteToken: invite.inviteUrl,
+  });
+  await adminMembers.e2eeInviteDecide({
+    workspaceId,
+    requestId: joined.requestId,
+    approve: true,
+  });
+
+  // Invitee refreshes and installs epoch 0 key via mailbox.
+  const unlockedEvent = await inviteeE2ee.refreshWorkspace(workspaceId);
+  assert.equal(unlockedEvent.state, 'unlocked');
+
+  // Pending join slot must be cleared on mailbox installation.
+  assert.equal(
+    [...inviteeCustody.slots.keys()].some((k) =>
+      k.startsWith(
+        `k97mbx000000001:${workspaceId}:${PENDING_MEMBER_JOIN_SLOT_NAME}`,
+      ),
+    ),
+    false,
+    'Mailbox key installation must clear pending join slot',
+  );
+  const installedBeforeReopen = await openCustodySlot(
+    inviteeBridge,
+    'k97mbx000000001',
+    workspaceId,
+  );
+  assert.equal(installedBeforeReopen?.pendingState, undefined);
+  assert.ok(
+    Object.keys(installedBeforeReopen?.epochEnvelopes ?? {}).length > 0,
+    'Installed device must hold epoch envelope from mailbox',
+  );
+
+  // Re-opening the original invite link must NOT overwrite installed keys with awaiting_approval!
+  const beforeEventCount = emitted.length;
+  const reopened = await inviteeMembers.e2eeInviteJoin({
+    inviteToken: invite.inviteUrl,
+  });
+  assert.equal(reopened.status, 'committed');
+  const installedAfterReopen = await openCustodySlot(
+    inviteeBridge,
+    'k97mbx000000001',
+    workspaceId,
+  );
+  assert.equal(installedAfterReopen?.pendingState, undefined);
+  assert.deepEqual(
+    installedAfterReopen?.epochEnvelopes,
+    installedBeforeReopen?.epochEnvelopes,
+  );
+  assert.equal(
+    emitted
+      .slice(beforeEventCount)
+      .some((e) => e.state === 'awaiting_approval'),
+    false,
+    'Re-opening an already-unlocked invite must never emit awaiting_approval',
+  );
+});
+
+test('BLOCKER 4: stale claim rejection for old request A does not delete newer request B or emit revoked', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
+  const workspaceId = 'ws_stale_claim_1';
+  const adminCustody = makeCustodyStore();
+  const inviteeCustody = makeCustodyStore();
+  const invitations = new Map();
+  let resolveOldClaim;
+  const oldClaimStarted = new Promise((r) => {
+    resolveOldClaim = r;
+  });
+  let finishOldClaim;
+  const oldClaimGate = new Promise((r) => {
+    finishOldClaim = r;
+  });
+
+  const adminBridge = {
+    custody: (p) => adminCustody.handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:createInvitation') {
+        invitations.set(params.args.offer.token, params.args.offer);
+        return { ok: true, status: 200, value: { offer: params.args.offer } };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const adminE2ee = new E2eeSessionController(adminBridge);
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
+  const adminMembers = createE2eeMemberService({
+    bridge: adminBridge,
+    e2ee: adminE2ee,
+    getAccountId: () => 'admin_1',
+    loadUpstream: async () => upstream,
+  });
+  const inviteA = await adminMembers.e2eeInviteCreate({
+    workspaceId,
+    role: 'member',
+  });
+  const inviteB = await adminMembers.e2eeInviteCreate({
+    workspaceId,
+    role: 'member',
+  });
+
+  const emitted = [];
+  const inviteeBridge = {
+    custody: (p) => inviteeCustody.handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:submit') {
+        const isA = params.args.token === inviteA.invitationId;
+        return {
+          ok: true,
+          status: 200,
+          value: {
+            requestId: isA ? 'req_old_A' : 'req_new_B',
+            workspaceId,
+            accountId: 'k97st9e00000001',
+            keyPackageHex: params.args.keyPackageHex,
+            offer: invitations.get(params.args.token),
+            state: 'pending',
+            expiresAt: inviteA.expiresAt,
+          },
+        };
+      }
+      if (params.path === 'e2eeWorkspaces:history') {
+        return { ok: false, status: 403, errorCode: 'e2ee_not_member' };
+      }
+      if (params.path === 'e2eeMembers:claim') {
+        if (params.args.requestId === 'req_old_A') {
+          resolveOldClaim();
+          await oldClaimGate;
+          return {
+            ok: true,
+            status: 200,
+            value: {
+              requestId: 'req_old_A',
+              workspaceId,
+              state: 'rejected',
+              expiresAt: Date.now() + 60_000,
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          value: {
+            requestId: params.args.requestId,
+            workspaceId,
+            state: 'pending',
+            expiresAt: Date.now() + 60_000,
+          },
+        };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState: (ev) => emitted.push(ev),
+  };
+
+  const inviteeE2ee = new E2eeSessionController(inviteeBridge);
+  inviteeE2ee.onScopeChange('ws_plain_other', 'k97st9e00000001', 'plaintext');
+  const inviteeMembers = createE2eeMemberService({
+    bridge: inviteeBridge,
+    e2ee: inviteeE2ee,
+    getAccountId: () => 'k97st9e00000001',
+    loadUpstream: async () => upstream,
+  });
+
+  // 1. Submit request A and start refresh (pauses inside claim for req_old_A).
+  await inviteeMembers.e2eeInviteJoin({ inviteToken: inviteA.inviteUrl });
+  const staleRefreshPromise = inviteeE2ee.refreshWorkspace(workspaceId);
+  await oldClaimStarted;
+
+  // 2. While claim(req_old_A) is in flight, submit new request B.
+  await inviteeMembers.e2eeInviteJoin({ inviteToken: inviteB.inviteUrl });
+  const savedB = await openCustodySlot(
+    inviteeBridge,
+    'k97st9e00000001',
+    workspaceId,
+  );
+  assert.equal(savedB?.pendingJoinRequestId, 'req_new_B');
+
+  // 3. Stale claim(req_old_A) returns rejected: must be ignored completely!
+  const beforeEvents = emitted.length;
+  finishOldClaim();
+  await staleRefreshPromise;
+
+  const afterStale = await openCustodySlot(
+    inviteeBridge,
+    'k97st9e00000001',
+    workspaceId,
+  );
+  assert.equal(
+    afterStale?.pendingJoinRequestId,
+    'req_new_B',
+    'Stale claim rejection for A must NOT delete B device custody',
+  );
+  assert.equal(afterStale?.deviceId, savedB?.deviceId);
+  assert.ok(
+    inviteeCustody.slots.has(
+      `k97st9e00000001:${workspaceId}:${savedB.pendingJoinSlot}`,
+    ),
+    'Stale claim rejection for A must NOT delete B pending join slot',
+  );
+  assert.equal(
+    emitted.slice(beforeEvents).some((e) => e.state === 'revoked'),
+    false,
+    'Stale claim rejection for A must NOT emit revoked',
+  );
 });

@@ -282,6 +282,17 @@ export const E2EE_RETRY_DELAYS_MS = [
 
 export const CUSTODY_SLOT_NAME = 'device.sealed.v2';
 export const PENDING_MEMBER_JOIN_SLOT_NAME = 'member.join.pending.v1';
+
+export function pendingMemberJoinSlotName(requestId: string): string {
+  const digest = bytesToHex(
+    sha256(
+      new TextEncoder().encode(
+        `lody-ios-pending-member-join-slot/v1\0${requestId}`,
+      ),
+    ),
+  ).slice(0, 32);
+  return `${PENDING_MEMBER_JOIN_SLOT_NAME}.${digest}`;
+}
 const CUSTODY_IV_BYTES = 12;
 
 interface SealedDeviceStatePayload {
@@ -308,6 +319,8 @@ interface SealedDeviceStatePayload {
   pendingJoinRequestId?: string;
   /** Pending member join invite token for idempotent retry binding. */
   pendingJoinToken?: string;
+  /** Per-request custody slot name for the pending member join identity. */
+  pendingJoinSlot?: string;
 }
 
 /** Runs `use` with the account's Keychain key, whose raw bytes are wiped afterwards. */
@@ -1248,17 +1261,30 @@ export class E2eeSessionController {
   private async clearPendingJoinCustody(
     accountId: string,
     workspaceId: string,
+    stored: Pick<
+      SealedDeviceStatePayload,
+      'pendingJoinSlot' | 'pendingJoinRequestId'
+    >,
     deleteDeviceSlot: boolean,
   ): Promise<void> {
-    try {
-      await this.bridge.custody({
-        operation: 'deleteSlot',
-        accountId,
-        workspaceId,
-        slot: PENDING_MEMBER_JOIN_SLOT_NAME,
-      });
-    } catch {
-      // Best-effort cleanup.
+    const slotsToDelete = new Set<string>([PENDING_MEMBER_JOIN_SLOT_NAME]);
+    if (stored.pendingJoinSlot) {
+      slotsToDelete.add(stored.pendingJoinSlot);
+    }
+    if (stored.pendingJoinRequestId) {
+      slotsToDelete.add(pendingMemberJoinSlotName(stored.pendingJoinRequestId));
+    }
+    for (const slot of slotsToDelete) {
+      try {
+        await this.bridge.custody({
+          operation: 'deleteSlot',
+          accountId,
+          workspaceId,
+          slot,
+        });
+      } catch {
+        // Best-effort cleanup.
+      }
     }
     if (deleteDeviceSlot) {
       try {
@@ -1272,6 +1298,30 @@ export class E2eeSessionController {
         // Best-effort cleanup.
       }
     }
+  }
+
+  /**
+   * Re-reads local custody before acting on an async `e2eeMembers:claim` rejection/expiry
+   * so a stale response for an older request can never delete or revoke a newer join request
+   * or an already-unlocked device.
+   */
+  private async isPendingJoinStillCurrent(
+    accountId: string,
+    workspaceId: string,
+    expected: SealedDeviceStatePayload,
+  ): Promise<boolean> {
+    if (!expected.pendingJoinRequestId) return false;
+    const latest = await openCustodySlot(
+      this.bridge,
+      accountId,
+      workspaceId,
+    ).catch(() => undefined);
+    if (!latest) return false;
+    return (
+      latest.pendingState === 'awaiting_approval' &&
+      latest.pendingJoinRequestId === expected.pendingJoinRequestId &&
+      latest.deviceId.toLowerCase() === expected.deviceId.toLowerCase()
+    );
   }
 
   private async runInactivePendingCheck(
@@ -1322,7 +1372,20 @@ export class E2eeSessionController {
             return this.getStatus(workspaceId);
           }
           if (outcome) {
-            await this.clearPendingJoinCustody(accountId, workspaceId, true);
+            const stillCurrent = await this.isPendingJoinStillCurrent(
+              accountId,
+              workspaceId,
+              stored,
+            );
+            if (!isStillSameAccount() || !stillCurrent) {
+              return this.getStatus(workspaceId);
+            }
+            await this.clearPendingJoinCustody(
+              accountId,
+              workspaceId,
+              stored,
+              true,
+            );
             return this.publishState({
               workspaceId,
               state: 'revoked',
@@ -1381,7 +1444,20 @@ export class E2eeSessionController {
           return this.getStatus(workspaceId);
         }
         if (outcome) {
-          await this.clearPendingJoinCustody(accountId, workspaceId, true);
+          const stillCurrent = await this.isPendingJoinStillCurrent(
+            accountId,
+            workspaceId,
+            stored,
+          );
+          if (!isStillSameAccount() || !stillCurrent) {
+            return this.getStatus(workspaceId);
+          }
+          await this.clearPendingJoinCustody(
+            accountId,
+            workspaceId,
+            stored,
+            true,
+          );
           return this.publishState({
             workspaceId,
             state: 'revoked',
@@ -1489,6 +1565,14 @@ export class E2eeSessionController {
               reason: 'missing_active_epoch_key',
             });
           }
+          if (stored.pendingState || stored.pendingJoinSlot) {
+            await this.clearPendingJoinCustody(
+              accountId,
+              workspaceId,
+              stored,
+              false,
+            );
+          }
         } else if (stored.pendingState) {
           const cleared: SealedDeviceStatePayload = {
             ...stored,
@@ -1499,6 +1583,7 @@ export class E2eeSessionController {
           delete cleared.pendingState;
           delete cleared.pendingJoinRequestId;
           delete cleared.pendingJoinToken;
+          delete cleared.pendingJoinSlot;
           if (isStillSameAccount()) {
             await sealCustodySlot(
               this.bridge,
@@ -1506,7 +1591,12 @@ export class E2eeSessionController {
               workspaceId,
               cleared,
             ).catch(() => {});
-            await this.clearPendingJoinCustody(accountId, workspaceId, false);
+            await this.clearPendingJoinCustody(
+              accountId,
+              workspaceId,
+              stored,
+              false,
+            );
           }
         }
       } finally {
@@ -2484,7 +2574,18 @@ export class E2eeSessionController {
         );
         if (!isCurrent()) return superseded();
         if (outcome) {
-          await this.clearPendingJoinCustody(accountId, workspaceId, true);
+          const stillCurrent = await this.isPendingJoinStillCurrent(
+            accountId,
+            workspaceId,
+            stored,
+          );
+          if (!isCurrent() || !stillCurrent) return superseded();
+          await this.clearPendingJoinCustody(
+            accountId,
+            workspaceId,
+            stored,
+            true,
+          );
           return this.haltWorkspace(workspaceId, 'revoked', outcome, {
             safetyNumber: stored.safetyNumber,
             deviceId: stored.deviceId,
@@ -2530,7 +2631,18 @@ export class E2eeSessionController {
       );
       if (!isCurrent()) return superseded();
       if (outcome) {
-        await this.clearPendingJoinCustody(accountId, workspaceId, true);
+        const stillCurrent = await this.isPendingJoinStillCurrent(
+          accountId,
+          workspaceId,
+          stored,
+        );
+        if (!isCurrent() || !stillCurrent) return superseded();
+        await this.clearPendingJoinCustody(
+          accountId,
+          workspaceId,
+          stored,
+          true,
+        );
         return this.haltWorkspace(workspaceId, 'revoked', outcome, {
           safetyNumber: stored.safetyNumber,
           deviceId: stored.deviceId,
@@ -2607,6 +2719,14 @@ export class E2eeSessionController {
           true,
         );
       }
+      if (stored.pendingState || stored.pendingJoinSlot) {
+        await this.clearPendingJoinCustody(
+          accountId,
+          workspaceId,
+          stored,
+          false,
+        );
+      }
     } else if (stored.pendingState) {
       const cleared: SealedDeviceStatePayload = {
         ...stored,
@@ -2617,8 +2737,9 @@ export class E2eeSessionController {
       delete cleared.pendingState;
       delete cleared.pendingJoinRequestId;
       delete cleared.pendingJoinToken;
+      delete cleared.pendingJoinSlot;
       await sealCustodySlot(this.bridge, accountId, workspaceId, cleared);
-      await this.clearPendingJoinCustody(accountId, workspaceId, false);
+      await this.clearPendingJoinCustody(accountId, workspaceId, stored, false);
       if (!isCurrent()) {
         keys.wipe();
         return superseded();
@@ -3466,6 +3587,29 @@ async function hydrateEpochKey(
       epochKeysBase64,
       epochEnvelopes,
     }).catch(() => {});
+    // Clear any lingering pending-join slots once epoch keys are installed.
+    const pendingSlots = new Set<string>();
+    if (args.existingStored?.pendingJoinSlot) {
+      pendingSlots.add(args.existingStored.pendingJoinSlot);
+    }
+    if (args.existingStored?.pendingJoinRequestId) {
+      pendingSlots.add(
+        pendingMemberJoinSlotName(args.existingStored.pendingJoinRequestId),
+      );
+    }
+    if (args.existingStored?.pendingState) {
+      pendingSlots.add(PENDING_MEMBER_JOIN_SLOT_NAME);
+    }
+    for (const slot of pendingSlots) {
+      await bridge
+        .custody({
+          operation: 'deleteSlot',
+          accountId: args.accountId,
+          workspaceId: args.workspaceId,
+          slot,
+        })
+        .catch(() => {});
+    }
     return true;
   };
 
