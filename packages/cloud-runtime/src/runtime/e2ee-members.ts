@@ -37,6 +37,7 @@ import {
   readFreshEpochKey,
   sealCustodySlot,
   sealWithKek,
+  withWorkspaceCustodyLock,
   type DeviceKeyTriad,
   type E2eeHostBridge,
   type E2eeSessionController,
@@ -1223,19 +1224,15 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
 
     const pendingJoinSlot = pendingMemberJoinSlotName(requestIdHex);
 
-    // Never overwrite an already-installed / unlocked device record for this workspace
-    // if the user re-opens an old invite link after being approved and unlocked.
-    const existingInstalled = await openCustodySlot(
-      deps.bridge,
-      accountId,
-      workspaceId,
-    ).catch(() => undefined);
+    // Only short-circuit before submit when the workspace is actively unlocked right now
+    // in memory. Never short-circuit purely on historical custody keys on disk, because a
+    // removed/revoked member still has old epoch keys locally and must be able to re-join
+    // with a new invite.
     const liveStatus = deps.e2ee.getStatus(workspaceId);
     if (
-      liveStatus.state === 'unlocked' ||
-      (hasInstalledEpochMaterial(existingInstalled) &&
-        existingInstalled?.genesisHash.toLowerCase() ===
-          genesisHash.toLowerCase())
+      liveStatus.state === 'unlocked' &&
+      (!liveStatus.genesisHash ||
+        liveStatus.genesisHash.toLowerCase() === genesisHash.toLowerCase())
     ) {
       await deletePendingMemberJoin(
         deps.bridge,
@@ -1247,8 +1244,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
         requestId: requestIdHex,
         workspaceId,
         status: 'committed',
-        safetyNumber:
-          liveStatus.safetyNumber ?? existingInstalled?.safetyNumber,
+        safetyNumber: liveStatus.safetyNumber,
       };
     }
 
@@ -1425,95 +1421,100 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     const submittedRequestId =
       submitted.requestId ?? submitted.id ?? requestIdHex;
 
-    // Recheck live/custody state after submit: never overwrite an unlocked or
-    // epoch-key-holding device record with `awaiting_approval` and empty keys.
-    const latestInstalled = await openCustodySlot(
-      deps.bridge,
-      accountId,
-      workspaceId,
-    ).catch(() => undefined);
-    const latestStatus = deps.e2ee.getStatus(workspaceId);
-    if (
-      latestStatus.state === 'unlocked' ||
-      hasInstalledEpochMaterial(latestInstalled)
-    ) {
+    // Serialize custody updates per `(accountId, workspaceId)` so stale-claim cleanup
+    // cannot race with writing the new pending `device.sealed.v2`.
+    return await withWorkspaceCustodyLock(accountId, workspaceId, async () => {
+      const latestInstalled = await openCustodySlot(
+        deps.bridge,
+        accountId,
+        workspaceId,
+      ).catch(() => undefined);
+      const latestStatus = deps.e2ee.getStatus(workspaceId);
+      const isCommitted = submitted.state === 'committed';
+      const shouldPreserveInstalled =
+        latestStatus.state === 'unlocked' ||
+        (isCommitted &&
+          hasInstalledEpochMaterial(latestInstalled) &&
+          latestInstalled?.genesisHash.toLowerCase() ===
+            genesisHash.toLowerCase());
+      if (shouldPreserveInstalled) {
+        seeds.signatureSeed.fill(0);
+        seeds.encryptionSeed.fill(0);
+        seeds.transportSeed.fill(0);
+        await deletePendingMemberJoin(
+          deps.bridge,
+          accountId,
+          workspaceId,
+          pendingJoinSlot,
+        );
+        return {
+          requestId: submittedRequestId,
+          workspaceId,
+          status: submitted.state ?? 'committed',
+          safetyNumber:
+            latestStatus.safetyNumber ??
+            latestInstalled?.safetyNumber ??
+            safetyNumber,
+        };
+      }
+
+      const nextPendingState = isCommitted
+        ? 'awaiting_keys'
+        : 'awaiting_approval';
+      const sealedPending: SealedDeviceStatePayload = {
+        v: 2,
+        workspaceId,
+        genesisHash,
+        deviceId,
+        safetyNumber,
+        deviceCredential: credential,
+        epoch: 0,
+        ledgerPosition: offer.checkpointPosition ?? 0,
+        ledgerHead: offer.checkpointHash ?? genesisHash,
+        signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+        encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+        transportSeedBase64: bytesToBase64(seeds.transportSeed),
+        epochKeysBase64: {},
+        pendingState: nextPendingState,
+        ...(isCommitted
+          ? {}
+          : {
+              pendingJoinRequestId: submittedRequestId,
+              pendingJoinToken: token,
+              pendingJoinSlot,
+            }),
+      };
+      await sealCustodySlot(deps.bridge, accountId, workspaceId, sealedPending);
+      if (isCommitted) {
+        await deletePendingMemberJoin(
+          deps.bridge,
+          accountId,
+          workspaceId,
+          pendingJoinSlot,
+        );
+      }
       seeds.signatureSeed.fill(0);
       seeds.encryptionSeed.fill(0);
       seeds.transportSeed.fill(0);
-      await deletePendingMemberJoin(
-        deps.bridge,
-        accountId,
+
+      deps.bridge.emitState({
         workspaceId,
-        pendingJoinSlot,
-      );
+        state: nextPendingState,
+        genesisHash,
+        deviceId,
+        safetyNumber,
+        reason: isCommitted
+          ? 'member_join_committed_awaiting_keys'
+          : 'member_join_submitted',
+      });
+
       return {
         requestId: submittedRequestId,
         workspaceId,
-        status: submitted.state ?? 'committed',
-        safetyNumber:
-          latestStatus.safetyNumber ??
-          latestInstalled?.safetyNumber ??
-          safetyNumber,
+        status: submitted.state ?? 'pending',
+        safetyNumber,
       };
-    }
-
-    const isCommitted = submitted.state === 'committed';
-    const nextPendingState = isCommitted
-      ? 'awaiting_keys'
-      : 'awaiting_approval';
-    const sealedPending: SealedDeviceStatePayload = {
-      v: 2,
-      workspaceId,
-      genesisHash,
-      deviceId,
-      safetyNumber,
-      deviceCredential: credential,
-      epoch: 0,
-      ledgerPosition: offer.checkpointPosition ?? 0,
-      ledgerHead: offer.checkpointHash ?? genesisHash,
-      signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
-      encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
-      transportSeedBase64: bytesToBase64(seeds.transportSeed),
-      epochKeysBase64: {},
-      pendingState: nextPendingState,
-      ...(isCommitted
-        ? {}
-        : {
-            pendingJoinRequestId: submittedRequestId,
-            pendingJoinToken: token,
-            pendingJoinSlot,
-          }),
-    };
-    await sealCustodySlot(deps.bridge, accountId, workspaceId, sealedPending);
-    if (isCommitted) {
-      await deletePendingMemberJoin(
-        deps.bridge,
-        accountId,
-        workspaceId,
-        pendingJoinSlot,
-      );
-    }
-    seeds.signatureSeed.fill(0);
-    seeds.encryptionSeed.fill(0);
-    seeds.transportSeed.fill(0);
-
-    deps.bridge.emitState({
-      workspaceId,
-      state: nextPendingState,
-      genesisHash,
-      deviceId,
-      safetyNumber,
-      reason: isCommitted
-        ? 'member_join_committed_awaiting_keys'
-        : 'member_join_submitted',
     });
-
-    return {
-      requestId: submittedRequestId,
-      workspaceId,
-      status: submitted.state ?? 'pending',
-      safetyNumber,
-    };
   }
 
   async function e2eeInviteListPending(

@@ -293,6 +293,39 @@ export function pendingMemberJoinSlotName(requestId: string): string {
   ).slice(0, 32);
   return `${PENDING_MEMBER_JOIN_SLOT_NAME}.${digest}`;
 }
+
+const workspaceCustodyLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * Serializes custody check-and-mutate operations for the same `(accountId, workspaceId)`
+ * so a stale `e2eeMembers:claim` cleanup cannot race with a concurrent new invite write.
+ */
+export async function withWorkspaceCustodyLock<T>(
+  accountId: string,
+  workspaceId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = `${accountId}:${workspaceId}`;
+  const prev = workspaceCustodyLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(
+    () => gate,
+    () => gate,
+  );
+  workspaceCustodyLocks.set(key, tail);
+  await prev.catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (workspaceCustodyLocks.get(key) === tail) {
+      workspaceCustodyLocks.delete(key);
+    }
+  }
+}
 const CUSTODY_IV_BYTES = 12;
 
 interface SealedDeviceStatePayload {
@@ -1335,12 +1368,16 @@ export class E2eeSessionController {
         return this.getStatus(workspaceId);
       }
       const currentKind = this.states.get(workspaceId)?.state;
+      const hasInstalledMaterial =
+        !stored.pendingState &&
+        (Object.keys(stored.epochKeysBase64 ?? {}).length > 0 ||
+          Object.keys(stored.epochEnvelopes ?? {}).length > 0);
       const isPending =
         stored.pendingState === 'awaiting_approval' ||
         stored.pendingState === 'awaiting_keys' ||
         currentKind === 'awaiting_approval' ||
         currentKind === 'awaiting_keys';
-      if (!isPending) {
+      if (!isPending && !hasInstalledMaterial) {
         return this.getStatus(workspaceId);
       }
 
@@ -1372,28 +1409,35 @@ export class E2eeSessionController {
             return this.getStatus(workspaceId);
           }
           if (outcome) {
-            const stillCurrent = await this.isPendingJoinStillCurrent(
+            const rejectedEvent = await withWorkspaceCustodyLock(
               accountId,
               workspaceId,
-              stored,
+              async () => {
+                const stillCurrent = await this.isPendingJoinStillCurrent(
+                  accountId,
+                  workspaceId,
+                  stored,
+                );
+                if (!isStillSameAccount() || !stillCurrent) {
+                  return undefined;
+                }
+                await this.clearPendingJoinCustody(
+                  accountId,
+                  workspaceId,
+                  stored,
+                  true,
+                );
+                return this.publishState({
+                  workspaceId,
+                  state: 'revoked',
+                  genesisHash: stored.genesisHash,
+                  deviceId: stored.deviceId,
+                  safetyNumber: stored.safetyNumber,
+                  reason: outcome,
+                });
+              },
             );
-            if (!isStillSameAccount() || !stillCurrent) {
-              return this.getStatus(workspaceId);
-            }
-            await this.clearPendingJoinCustody(
-              accountId,
-              workspaceId,
-              stored,
-              true,
-            );
-            return this.publishState({
-              workspaceId,
-              state: 'revoked',
-              genesisHash: stored.genesisHash,
-              deviceId: stored.deviceId,
-              safetyNumber: stored.safetyNumber,
-              reason: outcome,
-            });
+            return rejectedEvent ?? this.getStatus(workspaceId);
           }
           return this.publishState({
             workspaceId,
@@ -1444,28 +1488,35 @@ export class E2eeSessionController {
           return this.getStatus(workspaceId);
         }
         if (outcome) {
-          const stillCurrent = await this.isPendingJoinStillCurrent(
+          const rejectedEvent = await withWorkspaceCustodyLock(
             accountId,
             workspaceId,
-            stored,
+            async () => {
+              const stillCurrent = await this.isPendingJoinStillCurrent(
+                accountId,
+                workspaceId,
+                stored,
+              );
+              if (!isStillSameAccount() || !stillCurrent) {
+                return undefined;
+              }
+              await this.clearPendingJoinCustody(
+                accountId,
+                workspaceId,
+                stored,
+                true,
+              );
+              return this.publishState({
+                workspaceId,
+                state: 'revoked',
+                genesisHash: fetched.genesisHash,
+                deviceId: stored.deviceId,
+                safetyNumber: stored.safetyNumber,
+                reason: outcome,
+              });
+            },
           );
-          if (!isStillSameAccount() || !stillCurrent) {
-            return this.getStatus(workspaceId);
-          }
-          await this.clearPendingJoinCustody(
-            accountId,
-            workspaceId,
-            stored,
-            true,
-          );
-          return this.publishState({
-            workspaceId,
-            state: 'revoked',
-            genesisHash: fetched.genesisHash,
-            deviceId: stored.deviceId,
-            safetyNumber: stored.safetyNumber,
-            reason: outcome,
-          });
+          return rejectedEvent ?? this.getStatus(workspaceId);
         }
         return this.publishState({
           workspaceId,
@@ -2574,22 +2625,29 @@ export class E2eeSessionController {
         );
         if (!isCurrent()) return superseded();
         if (outcome) {
-          const stillCurrent = await this.isPendingJoinStillCurrent(
+          const rejectedEvent = await withWorkspaceCustodyLock(
             accountId,
             workspaceId,
-            stored,
+            async () => {
+              const stillCurrent = await this.isPendingJoinStillCurrent(
+                accountId,
+                workspaceId,
+                stored,
+              );
+              if (!isCurrent() || !stillCurrent) return undefined;
+              await this.clearPendingJoinCustody(
+                accountId,
+                workspaceId,
+                stored,
+                true,
+              );
+              return this.haltWorkspace(workspaceId, 'revoked', outcome, {
+                safetyNumber: stored.safetyNumber,
+                deviceId: stored.deviceId,
+              });
+            },
           );
-          if (!isCurrent() || !stillCurrent) return superseded();
-          await this.clearPendingJoinCustody(
-            accountId,
-            workspaceId,
-            stored,
-            true,
-          );
-          return this.haltWorkspace(workspaceId, 'revoked', outcome, {
-            safetyNumber: stored.safetyNumber,
-            deviceId: stored.deviceId,
-          });
+          return rejectedEvent ?? superseded();
         }
         return this.haltWorkspace(
           workspaceId,
@@ -2631,22 +2689,29 @@ export class E2eeSessionController {
       );
       if (!isCurrent()) return superseded();
       if (outcome) {
-        const stillCurrent = await this.isPendingJoinStillCurrent(
+        const rejectedEvent = await withWorkspaceCustodyLock(
           accountId,
           workspaceId,
-          stored,
+          async () => {
+            const stillCurrent = await this.isPendingJoinStillCurrent(
+              accountId,
+              workspaceId,
+              stored,
+            );
+            if (!isCurrent() || !stillCurrent) return undefined;
+            await this.clearPendingJoinCustody(
+              accountId,
+              workspaceId,
+              stored,
+              true,
+            );
+            return this.haltWorkspace(workspaceId, 'revoked', outcome, {
+              safetyNumber: stored.safetyNumber,
+              deviceId: stored.deviceId,
+            });
+          },
         );
-        if (!isCurrent() || !stillCurrent) return superseded();
-        await this.clearPendingJoinCustody(
-          accountId,
-          workspaceId,
-          stored,
-          true,
-        );
-        return this.haltWorkspace(workspaceId, 'revoked', outcome, {
-          safetyNumber: stored.safetyNumber,
-          deviceId: stored.deviceId,
-        });
+        return rejectedEvent ?? superseded();
       }
       return this.haltWorkspace(
         workspaceId,
