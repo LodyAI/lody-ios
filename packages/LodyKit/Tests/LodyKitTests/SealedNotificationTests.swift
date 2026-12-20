@@ -97,4 +97,29 @@ final class SealedNotificationTests: XCTestCase {
     )
     XCTAssertNil(SealedPush.resolve(userInfo: oneSignalInfo, showContent: false, candidatesForEpoch: candidates))
   }
+
+  func testWorkspaceIdExtractionAndFailClosedFallback() {
+    let encrypted: Set<String> = ["ws-secret"]
+
+    XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/ws-1/sessions/sess-1"), "ws-1")
+    XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/w/ws-1/s/sess-1"), "ws-1")
+    XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/session/sess-1?workspace=ws-1"), "ws-1")
+    XCTAssertNil(SealedPush.workspaceId(fromRoute: "/unknown"))
+
+    // Unsealed push missing workspaceId fails closed.
+    XCTAssertTrue(SealedPush.requiresFailClosedFallback(userInfo: ["aps": ["alert": "hi"]], encryptedWorkspaceIds: encrypted))
+    // Unsealed push targeting an encrypted workspace fails closed.
+    XCTAssertTrue(SealedPush.requiresFailClosedFallback(userInfo: ["route": "/ws-secret/sessions/s1"], encryptedWorkspaceIds: encrypted))
+    XCTAssertTrue(SealedPush.requiresFailClosedFallback(
+      userInfo: ["custom": ["a": ["workspaceId": "ws-secret", "route": "/other/sessions/s1"]]],
+      encryptedWorkspaceIds: encrypted
+    ))
+    // Unsealed push for a known non-encrypted workspace keeps normal OneSignal path.
+    XCTAssertFalse(SealedPush.requiresFailClosedFallback(userInfo: ["route": "/ws-plain/sessions/s1"], encryptedWorkspaceIds: encrypted))
+    // Sealed push always requires fail-closed fallback if decryption fails.
+    XCTAssertTrue(SealedPush.requiresFailClosedFallback(
+      userInfo: ["lodySealed": "AAEC", "route": "/ws-plain/sessions/s1"],
+      encryptedWorkspaceIds: encrypted
+    ))
+  }
 }

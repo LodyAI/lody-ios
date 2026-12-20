@@ -256,6 +256,7 @@ final class AuthSession {
   private func suspendWorkspaceAccess(accountId: String, id: String) {
     lockWorkspace?(accountId, id)
     SealedNotificationKeys.remove(workspaceId: id)
+    PushNotifications.shared.removeDelivered(workspaceId: id)
     E2EESessionStore.shared.clearWorkspace(id)
   }
 
@@ -298,6 +299,7 @@ final class AuthSession {
     } else {
       try await api.deleteWorkspace(token: fence.credential, workspaceId: id)
     }
+    PushNotifications.shared.removeDelivered(workspaceId: id)
     await removeMembership(id, fence: fence)
   }
 

@@ -6,6 +6,7 @@ final class NotificationService: UNNotificationServiceExtension {
   private var request: UNNotificationRequest?
   private var content: UNMutableNotificationContent?
   private var diagnosticFields: [String: String] = [:]
+  private var requiresGenericFallback = false
 
   override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
     self.request = request
@@ -21,14 +22,29 @@ final class NotificationService: UNNotificationServiceExtension {
       return
     }
     self.content = content
+    let userInfo = request.content.userInfo
     // Encrypted workspace: the relay supplied generic text and a sealed frame. Decrypt locally;
-    // any failure (or the lock-screen setting off) leaves the generic text untouched.
-    if SealedPush.payload(from: request.content.userInfo) != nil {
-      if let opened = SealedPush.resolve(userInfo: request.content.userInfo) {
+    // any failure (or the lock-screen setting off) replaces title/body with local generic text.
+    if SealedPush.payload(from: userInfo) != nil {
+      if let opened = SealedPush.resolve(userInfo: userInfo) {
         content.title = opened.title
         content.body = opened.body
+      } else {
+        requiresGenericFallback = true
+        content.title = SealedPush.genericTitle
+        content.body = SealedPush.genericBody
       }
       DiagnosticsStore.shared.record("notification", "extension_sealed", fields: diagnosticFields)
+      DiagnosticsStore.shared.flush()
+      contentHandler(content)
+      return
+    }
+    // Fail closed if an unsealed push targets a known encrypted workspace or omits workspaceId.
+    if SealedPush.requiresFailClosedFallback(userInfo: userInfo) {
+      requiresGenericFallback = true
+      content.title = SealedPush.genericTitle
+      content.body = SealedPush.genericBody
+      DiagnosticsStore.shared.record("notification", "extension_fallback", fields: diagnosticFields)
       DiagnosticsStore.shared.flush()
       contentHandler(content)
       return
@@ -45,6 +61,12 @@ final class NotificationService: UNNotificationServiceExtension {
     guard let request, let content, let handler else { return }
     DiagnosticsStore.shared.record("notification", "extension_expiring", fields: diagnosticFields)
     DiagnosticsStore.shared.flush()
+    if requiresGenericFallback {
+      content.title = SealedPush.genericTitle
+      content.body = SealedPush.genericBody
+      handler(content)
+      return
+    }
     OneSignalExtension.serviceExtensionTimeWillExpireRequest(request, with: content)
     handler(content)
   }

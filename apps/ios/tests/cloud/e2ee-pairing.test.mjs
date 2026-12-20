@@ -128,10 +128,7 @@ test('e2eeCreateWorkspace signs real upstream genesis, seals KEK custody, and ex
   assert.match(created.deviceId, /^[0-9a-f]{64}$/);
   assert.ok(created.safetyNumber.length >= 20);
   assert.ok(created.recoveryBundleJson);
-  assert.equal(
-    created.recoveryFileName,
-    'lody-recovery-quantum-vault.lodykey.json',
-  );
+  assert.equal(created.recoveryFileName, 'lody-recovery-ws-creat.lodykey.json');
 
   // 1. Verify Convex mutation received real signed genesis record and NO private keys.
   const createCall = cloudCalls.find((c) => c.path === 'e2eeWorkspaces:create');

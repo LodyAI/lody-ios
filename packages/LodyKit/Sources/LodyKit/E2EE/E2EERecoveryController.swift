@@ -25,16 +25,20 @@ private struct E2EERecoveryView: View {
         }
       }
       if model.canOpenWorkspace { workspaceSection } else { restoreSection }
-      if let plan = model.plan {
-        if model.canManageVault && plan.replacing { replacingSection }
-        methodsSection(plan)
-        othersSection
-      } else if let error = model.loadError {
+      if let error = model.loadError {
         Section {
           Text(error).font(.footnote).foregroundColor(.red)
+            .accessibilityIdentifier("e2ee-recovery-load-error")
           button(String(localized: "common.retry", bundle: .lody), id: "e2ee-recovery-retry-button") { Task { await model.load() } }
         }
-      } else {
+      }
+      if let plan = model.plan {
+        if model.canManageVault && plan.replacing {
+          replacingSection.disabled(model.loadError != nil)
+        }
+        methodsSection(plan).disabled(model.loadError != nil)
+        othersSection
+      } else if model.loadError == nil {
         Section { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
       }
     }
@@ -55,6 +59,7 @@ private struct E2EERecoveryView: View {
             Text(String(localized: "e2ee.recovery.backUpButton", bundle: .lody)).fontWeight(.semibold).frame(maxWidth: .infinity)
           }
           .buttonStyle(LodyProminentButtonStyle())
+          .disabled(model.loadError != nil)
           .accessibilityIdentifier("e2ee-recovery-back-up-button")
         }
       }
@@ -74,6 +79,7 @@ private struct E2EERecoveryView: View {
         Text(String(localized: "e2ee.recovery.restoreTitle", bundle: .lody)).fontWeight(.semibold).frame(maxWidth: .infinity)
       }
       .buttonStyle(LodyProminentButtonStyle())
+      .disabled(model.loadError != nil)
       .accessibilityIdentifier("e2ee-recovery-restore-button")
     } header: {
       Text(String(localized: "e2ee.recovery.workspaceHeader", bundle: .lody))

@@ -148,12 +148,7 @@ async function sealRecoveryBundleJson(
   } finally {
     plaintext.fill(0);
   }
-  const safeSlug = metadata.workspaceName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32);
-  const recoveryFileName = `lody-recovery-${safeSlug || metadata.workspaceId}.lodykey.json`;
+  const recoveryFileName = `lody-recovery-${metadata.workspaceId.slice(0, 8)}.lodykey.json`;
   const recoveryBundleJson = JSON.stringify(
     {
       v: 2,

@@ -1110,16 +1110,22 @@ export function createE2eeManagementController(
         // copy restores the key on the next activation.
         if (isActive()) {
           // A refresh may have moved past this record already; never move back.
-          if (material.ledgerPosition < rotation.position) {
+          const advanced = material.ledgerPosition < rotation.position;
+          if (advanced) {
             material.verifiedLedger = ledger;
             material.epoch = nextEpoch;
             material.ledgerPosition = rotation.position;
             material.ledgerHead = recordHash;
-            deps.session.rememberCommitted(material, record);
           }
           material.epochKeys.set(nextEpoch, nextKey);
           keepKey = true;
+          const persistedLedger = advanced
+            ? deps.session.rememberCommitted(material, record)
+            : undefined;
           await sealMaterial(deps.bridge, material).catch(() => {});
+          if (persistedLedger) {
+            await persistedLedger;
+          }
         }
 
         // Released iOS versions cannot read staged groups; they read the mailbox.

@@ -1348,6 +1348,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           resetSessionState()
         }
         if backendKind != .rust { SealedNotificationKeys.remove(workspaceId: id) }
+        PushNotifications.shared.removeDelivered(workspaceId: id)
         Task { [localStore] in
           await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: account, workspaceId: id, localStore: localStore)
         }
@@ -1357,6 +1358,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         if backendKind != .rust {
           SealedNotificationKeys.remove(workspaceId: value.workspaceId)
         }
+        PushNotifications.shared.removeDelivered(workspaceId: value.workspaceId)
       }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)

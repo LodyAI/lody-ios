@@ -159,7 +159,9 @@ enum SealedNotificationKeys {
       kSecAttrAccessGroup as String: accessGroup,
       kSecAttrAccount as String: "\(genesisHex):\(epoch)",
     ]
-    var status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: key] as CFDictionary)
+    var update: [String: Any] = [kSecValueData as String: key]
+    if !workspaceId.isEmpty { update[kSecAttrLabel as String] = workspaceId }
+    var status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
     if status == errSecItemNotFound {
       var add = base
       add[kSecValueData as String] = key
@@ -227,8 +229,40 @@ enum SealedNotificationPreference {
   static func save(_ enabled: Bool) { defaults?.set(enabled, forKey: key) }
 }
 
+/// Monotonic mirror of encrypted workspace IDs (IDs only, never names) in App Group defaults so
+/// the notification service extension can fail closed when an unsealed push arrives for one.
+enum SealedNotificationWorkspaces {
+  private static let key = "encryptedWorkspaceIds"
+  private static var defaults: UserDefaults? { UserDefaults(suiteName: SealedNotificationKeys.accessGroup) }
+  static var encryptedIds: Set<String> {
+    guard let raw = defaults?.array(forKey: key) as? [String] else { return [] }
+    return Set(raw.filter { !$0.isEmpty })
+  }
+  static func isEncrypted(_ workspaceId: String) -> Bool {
+    !workspaceId.isEmpty && encryptedIds.contains(workspaceId)
+  }
+  static func recordEncrypted(_ workspaceId: String) {
+    recordEncrypted([workspaceId])
+  }
+  static func recordEncrypted(_ workspaceIds: Set<String>) {
+    let incoming = workspaceIds.filter { !$0.isEmpty }
+    guard !incoming.isEmpty, let defaults else { return }
+    let existing = encryptedIds
+    let merged = existing.union(incoming)
+    guard merged.count != existing.count else { return }
+    defaults.set(merged.sorted(), forKey: key)
+  }
+}
+
 /// What the extension should display for one push.
 enum SealedPush {
+  static var genericTitle: String {
+    String(localized: "notification.sealed.title", defaultValue: "Lody", bundle: .main)
+  }
+  static var genericBody: String {
+    String(localized: "notification.sealed.body", defaultValue: "New notification", bundle: .main)
+  }
+
   static func payload(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any]? {
     if userInfo["lodySealed"] != nil {
       return userInfo
@@ -239,6 +273,52 @@ enum SealedPush {
       return additional
     }
     return nil
+  }
+
+  /// Extracts a workspace identifier from OneSignal `custom.a` or direct APNs `userInfo`.
+  static func workspaceId(from userInfo: [AnyHashable: Any]) -> String? {
+    let custom = userInfo["custom"] as? [AnyHashable: Any]
+    let data = custom?["a"] as? [AnyHashable: Any] ?? userInfo
+    if let direct = data["workspaceId"] as? String {
+      let trimmed = direct.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+    if let route = data["route"] as? String {
+      return workspaceId(fromRoute: route)
+    }
+    return nil
+  }
+
+  static func workspaceId(fromRoute route: String) -> String? {
+    guard route.hasPrefix("/"), route.utf8.count <= 2048 else { return nil }
+    let withoutFragment = route.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+    let parts = withoutFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+    let path = String(parts[0])
+    let segments = path.split(separator: "/", omittingEmptySubsequences: true)
+    if segments.count == 3, segments[1] == "sessions" {
+      return String(segments[0])
+    }
+    if segments.count == 4, segments[0] == "w", segments[2] == "s" {
+      return String(segments[1])
+    }
+    if segments.count == 2, segments[0] == "session", parts.count == 2,
+       let items = URLComponents(string: "lody://session?\(parts[1])")?.queryItems,
+       let ws = items.first(where: { $0.name == "workspace" })?.value,
+       !ws.isEmpty {
+      return ws
+    }
+    return nil
+  }
+
+  /// True when the extension must replace title/body with generic text if sealed decryption fails
+  /// or `lodySealed` is missing (encrypted workspace, or unsealed push missing `workspaceId`).
+  static func requiresFailClosedFallback(
+    userInfo: [AnyHashable: Any],
+    encryptedWorkspaceIds: Set<String> = SealedNotificationWorkspaces.encryptedIds
+  ) -> Bool {
+    if payload(from: userInfo) != nil { return true }
+    guard let id = workspaceId(from: userInfo) else { return true }
+    return encryptedWorkspaceIds.contains(id)
   }
 
   /// The decrypted text, or nil to keep the relay's generic fallback unchanged.

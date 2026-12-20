@@ -1,3 +1,4 @@
+import Combine
 import LodyCore
 import SwiftUI
 import UIKit
@@ -18,7 +19,13 @@ final class E2EERecoveryActionModel: ObservableObject {
   private let perform: E2EERecoveryModel.Perform
   private let saveFile: @MainActor (RuntimeContract.E2eeSaveFileParams) async -> RuntimeContract.E2eeSaveFileResult
   private let finished: @MainActor (E2EERecoveryModel.Notice?) -> Void
-  private var pendingSaveFile: RuntimeContract.E2eeSaveFileParams?
+  @Published private var pendingSaveFile: RuntimeContract.E2eeSaveFileParams?
+
+  var hasPendingSaveFile: Bool { pendingSaveFile != nil }
+
+  func discardPendingSaveFile() {
+    pendingSaveFile = nil
+  }
 
   init(
     draft: E2EERecoveryDraft,
@@ -48,7 +55,6 @@ final class E2EERecoveryActionModel: ObservableObject {
   }
 
   func submit() async {
-    guard draft.canSubmit else { return }
     if let pendingSaveFile {
       guard !isBusy else { return }
       isBusy = true
@@ -64,6 +70,7 @@ final class E2EERecoveryActionModel: ObservableObject {
       }
       return
     }
+    guard draft.canSubmit else { return }
     await run(draft.request(workspaceId: workspaceId)) { [self] result in
       if draft.action == .managePasskeys, result.ok {
         passkeys = result.passkeys ?? []
@@ -353,10 +360,11 @@ private struct E2EERecoveryActionView: View {
 }
 
 @MainActor
-final class E2EERecoveryActionController: UIViewController {
+final class E2EERecoveryActionController: UIViewController, UIAdaptivePresentationControllerDelegate {
   private let model: E2EERecoveryActionModel
   private let picker: E2EERecoveryFilePicker
   private let previewMode: Bool
+  private var modalCancellable: AnyCancellable?
 
   init(model: E2EERecoveryActionModel, previewMode: Bool) {
     self.model = model
@@ -384,10 +392,55 @@ final class E2EERecoveryActionController: UIViewController {
       )
     }
     model.close = { [weak self] in LodyShell.shared.close(from: self) }
+    modalCancellable = model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+      MainActor.assumeIsolated { self?.updatePresentationLock() }
+    }
+    updatePresentationLock()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    attachPresentationDelegate()
+    updatePresentationLock()
   }
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    attachPresentationDelegate()
+    updatePresentationLock()
     if !previewMode { E2EERecoveryFileSaver.shared.presenter = self }
+  }
+
+  private func attachPresentationDelegate() {
+    presentationController?.delegate = self
+    navigationController?.presentationController?.delegate = self
+  }
+
+  private func updatePresentationLock() {
+    let locked = model.isBusy || model.hasPendingSaveFile
+    isModalInPresentation = locked
+    navigationController?.isModalInPresentation = locked
+  }
+
+  func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+    guard !model.isBusy, model.hasPendingSaveFile else { return }
+    let alert = UIAlertController(
+      title: String(localized: "e2ee.recovery.unsavedFileTitle", bundle: .lody),
+      message: String(localized: "e2ee.recovery.unsavedFileBody", bundle: .lody),
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: String(localized: "e2ee.recovery.saveFileButton", bundle: .lody), style: .default) { [weak self] _ in
+      guard let self else { return }
+      Task { @MainActor in await self.model.submit() }
+    })
+    alert.addAction(UIAlertAction(title: String(localized: "e2ee.recovery.discardFileButton", bundle: .lody), style: .destructive) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.model.discardPendingSaveFile()
+        self.updatePresentationLock()
+        LodyShell.shared.close(from: self)
+      }
+    })
+    present(alert, animated: true)
   }
 }
