@@ -169,7 +169,10 @@ test('create a project session, open its empty history and dispatch the first tu
   };
   const bundle = await build({
     stdin: {
-      contents: `export * from './packages/cloud-runtime/src/runtime/create-session'; export { openSession, sendTurn, closeSession } from './packages/cloud-runtime/src/runtime/session';`,
+      contents: `export * from './packages/cloud-runtime/src/runtime/create-session';
+        export { openSession, sendTurn, closeSession } from './packages/cloud-runtime/src/runtime/session';
+        export { openSettings, setSettingsWorkspaceRepo } from './packages/cloud-runtime/src/runtime/settings';
+        export { bindMetaClient, stageFlockAppend } from './packages/cloud-runtime/src/runtime/flock-stage';`,
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -346,6 +349,14 @@ test('create a project session, open its empty history and dispatch the first tu
     reason: 'free_session_limit_reached',
   });
   assert.equal(order.length, 0, 'quota rejection cannot create a stream');
+  const identity = { userId: 'u1', workspace: 'w1' };
+  runtime.bindMetaClient(
+    replica.client,
+    'u1',
+    await grant(),
+    'w1:meta',
+    () => identity,
+  );
   const result = await runtime.createSession(args, options, replica, grant);
   assert.equal(result.state, 'created');
   assert.deepEqual(order, ['stream', 'metadata']);
@@ -458,6 +469,30 @@ test('create a project session, open its empty history and dispatch the first tu
     grant,
   );
   assert.equal(githubResult.state, 'created');
+  const sessionPeer = (id) =>
+    remote.getEntry(['m', `session-${id}`]).clock.peerId;
+  assert.equal(sessionPeer(result.session.id), sessionPeer(unknownId));
+  assert.notEqual(sessionPeer(unknownId), sessionPeer(github.sessionId));
+  runtime.setSettingsWorkspaceRepo(undefined, () => identity);
+  const settings = await runtime.openSettings(
+    'w1:meta',
+    grant,
+    new AbortController().signal,
+  );
+  settings.client.append = replica.client.append;
+  await runtime.stageFlockAppend(
+    settings.flock,
+    settings.client,
+    (staged) => {
+      staged.set(['m', 'machine-m1', 'name'], 'Renamed');
+    },
+    { peerKey: 'w1:meta' },
+  );
+  assert.equal(
+    remote.getEntry(['m', 'machine-m1', 'name']).clock.peerId,
+    sessionPeer(github.sessionId),
+  );
+
   const githubMeta = remote.get(['m', `session-${github.sessionId}`]);
   assert.equal(githubMeta.project.branch, 'develop');
   assert.equal(githubMeta.isWorktree, true);
@@ -486,6 +521,37 @@ test('create a project session, open its empty history and dispatch the first tu
   assert.equal(tabMeta.isWorktree, undefined);
   assert.equal(tabMeta.resume, undefined);
   assert.equal(tabResult.session.projectId, github.project.id);
+
+  // The session stream exists, but the queued Meta append has not started.
+  const retryable = {
+    ...githubArgs,
+    branch: 'develop',
+    sessionId: crypto.randomUUID(),
+  };
+  const switched = await runtime.createSession(
+    retryable,
+    github,
+    replica,
+    grant,
+    undefined,
+    undefined,
+    () => {
+      identity.userId = 'u2';
+    },
+  );
+  assert.deepEqual(switched, {
+    state: 'rejected',
+    reason: 'connection_switched',
+  });
+  assert.equal(remote.get(['e', `session-${retryable.sessionId}`]), undefined);
+  identity.userId = 'u1';
+  const restored = await runtime.createSession(
+    retryable,
+    github,
+    replica,
+    grant,
+  );
+  assert.equal(restored.state, 'created');
 
   delete globalThis.__creationClient;
 });

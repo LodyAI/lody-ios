@@ -47,7 +47,8 @@ const flockStageBundle = await build({
 const {
   buildFlockDelta,
   stageFlockAppend,
-  stagingPeerFor,
+  bindMetaClient,
+  retireMetaPeer,
   flockMutationGeneration,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(flockStageBundle.outputFiles[0].text).toString('base64')}`
@@ -231,7 +232,7 @@ test('stageFlockAppend avoids flock.version/exportJson/exportFile, reuses peer I
 
   // All 3 acknowledged writes share one stable staging peer ID.
   assert.equal(new Set(seenClocks.map((c) => c.peerId)).size, 1);
-  assert.equal(seenClocks[0].peerId, stagingPeerFor(live));
+  assert.notEqual(seenClocks[0].peerId, live.peerId());
   assert.equal(live.get(['m', 'session-1', 'title']), 'Title 3');
   assert.equal(remote.get(['m', 'session-1', 'title']), 'Title 3');
   assert.equal(flockMutationGeneration(live), beforeGen + 3);
@@ -252,7 +253,7 @@ test('stageFlockAppend avoids flock.version/exportJson/exportFile, reuses peer I
   });
   assert.equal(live.get(['m', 'session-1', 'title']), 'Recovered');
   assert.equal(remote.get(['m', 'session-1', 'title']), 'Recovered');
-  assert.equal(new Set(seenClocks.map((c) => c.peerId)).size, 1);
+  assert.notEqual(seenClocks.at(-1).peerId, seenClocks.at(-2).peerId);
   assert.equal(
     seenClocks.at(-1).physicalTime > seenClocks.at(-2).physicalTime,
     true,
@@ -466,12 +467,16 @@ test('stageFlockAppend serializes cross-instance writes sharing a peerKey in the
   const events = [];
   const deltas = [];
   const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
   let callIndex = 0;
   const makeClient = (label) => ({
     async append({ part }) {
       const idx = ++callIndex;
       events.push(`start:${label}:${idx}`);
-      if (idx === 1) await gate.promise;
+      if (idx === 1) {
+        started.resolve();
+        await gate.promise;
+      }
       const parsed = JSON.parse(
         new TextDecoder().decode(part.body.subarray(4)),
       );
@@ -499,8 +504,7 @@ test('stageFlockAppend serializes cross-instance writes sharing a peerKey in the
       { peerKey },
     );
 
-    // Yield microtasks so both calls enter the queue; B must wait until A finishes.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await started.promise;
     assert.deepEqual(events, ['start:A:1']);
     gate.resolve();
 
@@ -552,6 +556,7 @@ test('stageFlockAppend advances stream-scoped HLC past a lost ACK across separat
         },
         (staged) => {
           staged.set(['role', 'r1'], { name: 'Persisted But Unacked' });
+          staged.set(['role', 'late'], true);
         },
         { peerKey },
       ),
@@ -582,14 +587,182 @@ test('stageFlockAppend advances stream-scoped HLC past a lost ACK across separat
 
     const clockLost = parseClock(Object.values(deltaLost.entries)[0].c);
     const clockRetry = parseClock(Object.values(deltaRetry.entries)[0].c);
-    assert.equal(clockLost.peerId, clockRetry.peerId);
+    assert.notEqual(clockLost.peerId, clockRetry.peerId);
     assert.equal(clockRetry.physicalTime > clockLost.physicalTime, true);
     assert.deepEqual(remote.get(['role', 'r1']), { name: 'Winning Retry' });
 
-    // Importing the lost op into flockB still converges to the newer retry value.
-    flockB.importJson(deltaLost);
+    // A higher clock on the same peer would suppress the other, late key.
+    flockB.importJson(remote.exportJson(flockB.version()));
+    assert.equal(flockB.get(['role', 'late']), true);
     assert.deepEqual(flockB.get(['role', 'r1']), { name: 'Winning Retry' });
   } finally {
     Date.now = origDateNow;
   }
+});
+
+test('Meta replicas share a queue across reconnect, keep pending leases under cache pressure and isolate streams', async () => {
+  const remote = new Flock('server');
+  const target = {
+    gatewayBaseUrl: 'https://example.invalid/',
+    bucketId: 'lody',
+  };
+  const stream = 'workspace:meta';
+  const blocked = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const client = (account = 'account', endpoint = target, name = stream) => {
+    const value = {
+      async append({ part }) {
+        const delta = JSON.parse(
+          new TextDecoder().decode(part.body.subarray(4)),
+        );
+        if (delta.entries['["a"]']) {
+          started.resolve();
+          await blocked.promise;
+        }
+        remote.importJson(delta);
+        return { ok: true };
+      },
+    };
+    bindMetaClient(value, account, endpoint, name, () => ({
+      userId: account,
+      workspace: name.slice(0, -':meta'.length),
+    }));
+    return value;
+  };
+  const write = async (c, field, options) => {
+    const live = new Flock('reader');
+    const delta = await stageFlockAppend(
+      live,
+      c,
+      (staged) => staged.set([field], true),
+      options,
+    );
+    assert.equal(live.get([field]), true);
+    return parseClock(Object.values(delta.entries)[0].c);
+  };
+  const old = client();
+  const first = write(old, 'a');
+  await started.promise;
+  for (let i = 0; i < 70; i++) await write(client('other-' + i), 'other');
+  const second = write(
+    client('account', { gatewayBaseUrl: 'https://example.invalid' }),
+    'b',
+    { peerKey: stream },
+  );
+  await Promise.resolve();
+  assert.equal(remote.get(['b']), undefined);
+  blocked.resolve();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.peerId, b.peerId);
+  assert.ok(b.physicalTime > a.physicalTime);
+  assert.equal((await write(old, 'c')).peerId, a.peerId);
+  for (const other of [
+    client('other'),
+    client('account', { ...target, bucketId: 'other' }),
+    client('account', { gatewayBaseUrl: 'https://other.invalid' }),
+    client('account', target, 'other:meta'),
+  ])
+    assert.notEqual(
+      (await write(other, 'x', { peerKey: stream })).peerId,
+      a.peerId,
+    );
+  const unknown = await write(client(''), 'unknown', { peerKey: stream });
+  const otherUnknown = await write(client(''), 'otherUnknown', {
+    peerKey: stream,
+  });
+  assert.notEqual(unknown.peerId, otherUnknown.peerId);
+  const delay = Promise.withResolvers();
+  const staged = Promise.withResolvers();
+  const prior = write(old, 'd', {
+    beforeAppend() {
+      staged.resolve();
+      return delay.promise;
+    },
+  });
+  await staged.promise;
+  retireMetaPeer(old);
+  delay.resolve();
+  await assert.rejects(prior, /flock_peer_retired/);
+  assert.equal(remote.get(['d']), undefined);
+  assert.notEqual((await write(client(), 'e')).peerId, a.peerId);
+});
+
+test('Meta rejects a clock that cannot advance without losing precision', async () => {
+  const live = new Flock('reader');
+  const remote = new Flock('server');
+  live.set(['future'], true, Number.MAX_SAFE_INTEGER);
+  live.commit();
+  const client = {
+    async append({ part }) {
+      remote.importJson(
+        JSON.parse(new TextDecoder().decode(part.body.subarray(4))),
+      );
+      return { ok: true };
+    },
+  };
+  await assert.rejects(
+    stageFlockAppend(live, client, (staged) => staged.set(['title'], 'lost')),
+    /flock_clock_overflow/,
+  );
+  assert.equal(remote.get(['title']), undefined);
+});
+
+test('Meta rejects stale queued writes and cancelled preflights before submission', async () => {
+  const remote = new Flock('server');
+  const identity = { userId: 'a', workspace: 'workspace' };
+  const client = {
+    async append({ part }) {
+      remote.importJson(
+        JSON.parse(new TextDecoder().decode(part.body.subarray(4))),
+      );
+      return { ok: true };
+    },
+  };
+  bindMetaClient(
+    client,
+    'a',
+    { gatewayBaseUrl: 'https://example.invalid' },
+    'workspace:meta',
+    () => identity,
+  );
+  const write = (key, options) =>
+    stageFlockAppend(
+      new Flock('reader'),
+      client,
+      (staged) => staged.set([key], true),
+      options,
+    );
+  const hold = Promise.withResolvers();
+  const staged = Promise.withResolvers();
+  const first = write('first', {
+    beforeAppend() {
+      staged.resolve();
+      return hold.promise;
+    },
+  });
+  await staged.promise;
+  const second = write('waiting');
+  identity.userId = 'b';
+  hold.resolve();
+  await Promise.all([
+    assert.rejects(first, /workspace_changed/),
+    assert.rejects(second, /workspace_changed/),
+  ]);
+  identity.userId = 'a';
+  identity.workspace = 'another';
+  await assert.rejects(write('wrong-workspace'), /workspace_changed/);
+  identity.workspace = 'workspace';
+  const abort = new AbortController();
+  const cancel = write('cancelled', {
+    signal: abort.signal,
+    beforeAppend: async () => {
+      abort.abort(new Error('cancelled'));
+    },
+  });
+  await assert.rejects(cancel, /cancelled/);
+  await write('restored');
+  assert.deepEqual(
+    remote.scan().map((row) => row.key),
+    [['restored']],
+  );
 });
