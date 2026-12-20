@@ -1327,6 +1327,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       emitStatus(["creationOptionsChanged": true])
     case .e2eeStateChanged(let value):
       guard !userId.isEmpty else { return }
+      if value.state != .plaintext, !value.workspaceId.isEmpty {
+        let slug = AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == value.workspaceId })?.slug
+        SealedNotificationWorkspaces.markEncrypted(workspaceId: value.workspaceId, slug: slug)
+      }
       if value.state != .unlocked {
         attachmentTokenRefreshTasks.removeValue(forKey: value.workspaceId)?.cancel()
         E2EESessionStore.shared.invalidateAttachmentToken(for: value.workspaceId)

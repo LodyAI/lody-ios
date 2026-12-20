@@ -493,6 +493,11 @@ final class AuthSession {
   }
 
   private func publish(force: Bool = false) {
+    if let account {
+      for ws in account.workspaces where ws.resolvedMode == .e2ee || WorkspaceModePins.shared.mode(ws.id) == .e2ee {
+        SealedNotificationWorkspaces.markEncrypted(workspaceId: ws.id, slug: ws.slug)
+      }
+    }
     if localReady && (!busy || account == nil) {
       PushNotifications.shared.identify(account?.user.id, credential: credential)
     }

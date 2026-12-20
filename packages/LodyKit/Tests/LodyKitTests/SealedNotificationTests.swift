@@ -98,41 +98,51 @@ final class SealedNotificationTests: XCTestCase {
     XCTAssertNil(SealedPush.resolve(userInfo: oneSignalInfo, showContent: false, candidatesForEpoch: candidates))
   }
 
-  func testWorkspaceIdExtractionAndFailClosedFallback() {
-    let encrypted: Set<String> = ["ws-secret"]
+  func testWorkspaceIdExtractionAndFailClosedFallback() throws {
+    let encryptedIds: Set<String> = ["ws-secret"]
+    let secretSlugHash = try XCTUnwrap(SealedNotificationWorkspaces.slugHash("my-secret-org"))
+    XCTAssertEqual(secretSlugHash.count, 64)
+    XCTAssertEqual(SealedNotificationWorkspaces.slugHash("  MY-SECRET-ORG "), secretSlugHash)
+    XCTAssertNil(SealedNotificationWorkspaces.slugHash("   "))
+    let encryptedSlugHashes: Set<String> = [secretSlugHash]
+
+    let check: ([AnyHashable: Any]) -> Bool = { userInfo in
+      SealedPush.requiresFailClosedFallback(
+        userInfo: userInfo,
+        isEncryptedWorkspace: { encryptedIds.contains($0) },
+        isEncryptedSlugHash: { encryptedSlugHashes.contains($0) }
+      )
+    }
 
     XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/ws-1/sessions/sess-1"), "ws-1")
     XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/w/ws-1/s/sess-1"), "ws-1")
     XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/session/sess-1?workspace=ws-1"), "ws-1")
     XCTAssertNil(SealedPush.workspaceId(fromRoute: "/unknown"))
-    XCTAssertNil(SealedPush.explicitWorkspaceId(from: ["route": "/ws-plain/sessions/s1"]))
+    XCTAssertNil(SealedPush.explicitWorkspaceId(from: ["route": "/my-plain-org/sessions/123"]))
     XCTAssertEqual(SealedPush.explicitWorkspaceId(from: ["workspaceId": " ws-plain "]), "ws-plain")
     XCTAssertEqual(SealedPush.explicitWorkspaceId(from: ["custom": ["a": ["workspaceId": "ws-plain"]]]), "ws-plain")
 
-    // Unsealed push missing workspaceId fails closed.
-    XCTAssertTrue(SealedPush.requiresFailClosedFallback(userInfo: ["aps": ["alert": "hi"]], encryptedWorkspaceIds: encrypted))
-    // Unsealed push with only a route slug (no explicit workspaceId) fails closed.
-    XCTAssertTrue(SealedPush.requiresFailClosedFallback(userInfo: ["route": "/ws-plain/sessions/s1"], encryptedWorkspaceIds: encrypted))
-    XCTAssertTrue(SealedPush.requiresFailClosedFallback(userInfo: ["route": "/ws-secret/sessions/s1"], encryptedWorkspaceIds: encrypted))
-    // Unsealed push targeting an encrypted workspace fails closed.
-    XCTAssertTrue(SealedPush.requiresFailClosedFallback(
-      userInfo: ["custom": ["a": ["workspaceId": "ws-secret", "route": "/other/sessions/s1"]]],
-      encryptedWorkspaceIds: encrypted
-    ))
-    // Unsealed push with an explicit non-encrypted workspaceId keeps normal OneSignal path.
-    XCTAssertFalse(SealedPush.requiresFailClosedFallback(
-      userInfo: ["workspaceId": "ws-plain", "route": "/ws-plain/sessions/s1"],
-      encryptedWorkspaceIds: encrypted
-    ))
-    XCTAssertFalse(SealedPush.requiresFailClosedFallback(
-      userInfo: ["custom": ["a": ["workspaceId": "ws-plain", "route": "/team-slug/sessions/s1"]]],
-      encryptedWorkspaceIds: encrypted
-    ))
+    // Unsealed push with neither workspaceId nor route fails closed.
+    XCTAssertTrue(check(["aps": ["alert": "hi"]]))
+    XCTAssertTrue(check(["route": "/unknown"]))
+
+    // Plaintext workspace push with route `/my-plain-org/sessions/123` (no workspaceId) preserves normal text.
+    XCTAssertFalse(check(["route": "/my-plain-org/sessions/123"]))
+    XCTAssertFalse(check(["custom": ["a": ["route": "/my-plain-org/sessions/123"]]]))
+
+    // Encrypted workspace push with route `/my-secret-org/sessions/123` (no workspaceId, hashed slug match) fails closed.
+    XCTAssertTrue(check(["route": "/my-secret-org/sessions/123"]))
+    XCTAssertTrue(check(["custom": ["a": ["route": "/My-Secret-Org/sessions/123"]]]))
+    XCTAssertTrue(check(["route": "/w/ws-secret/s/123"]))
+    XCTAssertTrue(check(["route": "/session/123?workspace=ws-secret"]))
+
+    // Unsealed push with explicit workspaceId matches encrypted IDs directly.
+    XCTAssertTrue(check(["custom": ["a": ["workspaceId": "ws-secret", "route": "/other/sessions/s1"]]]))
+    XCTAssertFalse(check(["workspaceId": "ws-plain", "route": "/ws-plain/sessions/s1"]))
+    XCTAssertFalse(check(["custom": ["a": ["workspaceId": "ws-plain", "route": "/team-slug/sessions/s1"]]]))
+
     // Sealed push always requires fail-closed fallback if decryption fails.
-    XCTAssertTrue(SealedPush.requiresFailClosedFallback(
-      userInfo: ["lodySealed": "AAEC", "workspaceId": "ws-plain", "route": "/ws-plain/sessions/s1"],
-      encryptedWorkspaceIds: encrypted
-    ))
+    XCTAssertTrue(check(["lodySealed": "AAEC", "workspaceId": "ws-plain", "route": "/my-plain-org/sessions/s1"]))
   }
 
   func testLockedRecoveryStatesClearNotificationsButTransientLocksDoNot() {
