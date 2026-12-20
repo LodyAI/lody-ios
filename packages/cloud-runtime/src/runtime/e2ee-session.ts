@@ -1183,9 +1183,12 @@ export class E2eeSessionController {
   }
 
   /** User-requested attempt; joins one already running. */
-  async refreshWorkspace(workspaceId: string): Promise<E2eeStateEvent> {
+  async refreshWorkspace(
+    workspaceId: string,
+    accountIdOverride?: string,
+  ): Promise<E2eeStateEvent> {
     if (this.activeWorkspaceId !== workspaceId || this.activeMode !== 'e2ee') {
-      return this.checkInactivePendingWorkspace(workspaceId);
+      return this.checkInactivePendingWorkspace(workspaceId, accountIdOverride);
     }
     if (this.getStatus(workspaceId).state === 'unlocked' && !this.retryable) {
       return this.getStatus(workspaceId);
@@ -1201,8 +1204,9 @@ export class E2eeSessionController {
    */
   private async checkInactivePendingWorkspace(
     workspaceId: string,
+    accountIdOverride?: string,
   ): Promise<E2eeStateEvent> {
-    const accountId = this.activeAccountId;
+    const accountId = this.activeAccountId || accountIdOverride;
     if (!accountId || !workspaceId) {
       return this.getStatus(workspaceId);
     }
@@ -1361,7 +1365,8 @@ export class E2eeSessionController {
     accountId: string,
     workspaceId: string,
   ): Promise<E2eeStateEvent> {
-    const isStillSameAccount = () => this.activeAccountId === accountId;
+    const isStillSameAccount = () =>
+      !this.activeAccountId || this.activeAccountId === accountId;
     try {
       const stored = await openCustodySlot(this.bridge, accountId, workspaceId);
       if (!isStillSameAccount() || !stored) {

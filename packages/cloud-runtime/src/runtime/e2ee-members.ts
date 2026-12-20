@@ -1248,6 +1248,38 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       };
     }
 
+    // When local custody already has installed epoch keys for this workspace (e.g.
+    // non-current workspace or after a cold restart), verify current membership against
+    // the ledger BEFORE generating fresh keys or calling `e2eeMembers:submit`:
+    // - If still active (`unlocked`), return `committed` directly without sending a
+    //   conflicting new keyPackageHex for the same requestId (`e2ee_member_conflict`).
+    // - If removed/revoked, fall through to submit the new invite with a fresh identity.
+    const existingInstalled = await openCustodySlot(
+      deps.bridge,
+      accountId,
+      workspaceId,
+    ).catch(() => undefined);
+    if (
+      hasInstalledEpochMaterial(existingInstalled) &&
+      existingInstalled?.genesisHash.toLowerCase() === genesisHash.toLowerCase()
+    ) {
+      const verified = await deps.e2ee.refreshWorkspace(workspaceId, accountId);
+      if (verified.state === 'unlocked') {
+        await deletePendingMemberJoin(
+          deps.bridge,
+          accountId,
+          workspaceId,
+          pendingJoinSlot,
+        );
+        return {
+          requestId: requestIdHex,
+          workspaceId,
+          status: 'committed',
+          safetyNumber: verified.safetyNumber ?? existingInstalled.safetyNumber,
+        };
+      }
+    }
+
     let seeds: DeviceKeyTriad | undefined;
     let credential = '';
     let deviceId = '';

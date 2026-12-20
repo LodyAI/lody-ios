@@ -1852,6 +1852,7 @@ test('Remaining BLOCKER 1: active non-current member re-opening invite refreshes
   const ledgerRecordsHex = [fx.genesisRecordHex];
   let ledgerHead = fx.genesisHash;
   const submitTokens = [];
+  let simulateRevoked = false;
 
   const cloudHandler = async (params) => {
     if (params.path === 'e2eeMembers:createInvitation') {
@@ -1865,6 +1866,16 @@ test('Remaining BLOCKER 1: active non-current member re-opening invite refreshes
         (r) => r.offer.token === params.args.token,
       );
       if (existing) {
+        if (
+          params.args.keyPackageHex !== existing.keyPackageHex ||
+          params.args.requestMac !== existing.requestMac
+        ) {
+          return {
+            ok: false,
+            status: 409,
+            errorCode: 'e2ee_member_conflict',
+          };
+        }
         return { ok: true, status: 200, value: existing };
       }
       const req = {
@@ -1927,6 +1938,9 @@ test('Remaining BLOCKER 1: active non-current member re-opening invite refreshes
       return { ok: true, status: 200, value: { ok: true } };
     }
     if (params.path === 'e2eeWorkspaces:history') {
+      if (simulateRevoked) {
+        return { ok: false, status: 403, errorCode: 'e2ee_device_revoked' };
+      }
       return {
         ok: true,
         status: 200,
@@ -1996,12 +2010,18 @@ test('Remaining BLOCKER 1: active non-current member re-opening invite refreshes
   );
   assert.ok(Object.keys(installed1?.epochEnvelopes ?? {}).length > 0);
 
-  // 2. Re-opening original invite on a non-current workspace keeps installed epoch keys
-  // AND refreshWorkspace returns `unlocked` (not `plaintext`/`locked`).
+  // 2. Re-opening original invite on a non-current workspace verifies membership
+  // and returns `committed` WITHOUT submitting conflicting new keys (0 new submits).
+  const submitsBeforeReopen = submitTokens.length;
   const reopened1 = await inviteeMembers.e2eeInviteJoin({
     inviteToken: invite1.inviteUrl,
   });
   assert.equal(reopened1.status, 'committed');
+  assert.equal(
+    submitTokens.length,
+    submitsBeforeReopen,
+    'Active member re-opening original invite must not re-submit conflicting keys',
+  );
   const afterReopen = await openCustodySlot(
     inviteeBridge,
     'k97rejn00000001',
@@ -2013,8 +2033,27 @@ test('Remaining BLOCKER 1: active non-current member re-opening invite refreshes
     'unlocked',
   );
 
+  // 2b. Same after a cold restart (fresh E2eeSessionController with no onScopeChange yet).
+  const coldE2ee = new E2eeSessionController(inviteeBridge);
+  const coldMembers = createE2eeMemberService({
+    bridge: inviteeBridge,
+    e2ee: coldE2ee,
+    getAccountId: () => 'k97rejn00000001',
+    loadUpstream: async () => upstream,
+  });
+  const reopenedCold = await coldMembers.e2eeInviteJoin({
+    inviteToken: invite1.inviteUrl,
+  });
+  assert.equal(reopenedCold.status, 'committed');
+  assert.equal(
+    submitTokens.length,
+    submitsBeforeReopen,
+    'Cold-restarted active member re-opening original invite must not hit e2ee_member_conflict',
+  );
+
   // 3. Simulate member being removed/revoked while still holding historical epoch envelopes on disk:
   // Opening a NEW invite MUST submit to the server (never short-circuit to fake `committed`)!
+  simulateRevoked = true;
   const invite2 = await adminMembers.e2eeInviteCreate({
     workspaceId,
     role: 'member',
