@@ -4774,16 +4774,20 @@ extension RuntimeContract {
 
   public struct E2eeInviteListPendingResult: Codable, Sendable, Equatable {
     public var requests: [E2eePendingJoinRequest]
-    public init(requests: [E2eePendingJoinRequest]) {
+    public var seatPreview: E2eeSeatBillingPreview?
+    public init(requests: [E2eePendingJoinRequest], seatPreview: E2eeSeatBillingPreview? = nil) {
       self.requests = requests
+      self.seatPreview = seatPreview
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.requests = try c.decode([E2eePendingJoinRequest].self, forKey: Key("requests"))
+      self.seatPreview = try c.decodeIfPresent(E2eeSeatBillingPreview.self, forKey: Key("seatPreview"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.requests, forKey: Key("requests"))
+      try c.encodeIfPresent(self.seatPreview, forKey: Key("seatPreview"))
     }
   }
 
@@ -6048,6 +6052,65 @@ extension RuntimeContract {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.ok, forKey: Key("ok"))
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
+    }
+  }
+
+  public enum E2eeSeatBillingPreviewStatus: String, Codable, Sendable, Equatable, CaseIterable {
+    case notBilled = "not_billed"
+    case billed = "billed"
+  }
+
+  public enum E2eeSeatBillingPreviewInterval: String, Codable, Sendable, Equatable, CaseIterable {
+    case month = "month"
+    case year = "year"
+  }
+
+  public enum E2eeSeatBillingPreviewPaymentAction: String, Codable, Sendable, Equatable, CaseIterable {
+    case methodRequired = "method_required"
+    case paymentRequired = "payment_required"
+    case refresh = "refresh"
+  }
+
+  public struct E2eeSeatBillingPreview: Codable, Sendable, Equatable {
+    public var status: E2eeSeatBillingPreviewStatus
+    public var interval: E2eeSeatBillingPreviewInterval?
+    public var unitAmount: Double?
+    public var proratedAmount: Double?
+    public var seatCount: Int?
+    public var nextSeatCount: Int?
+    public var currency: String?
+    public var paymentAction: E2eeSeatBillingPreviewPaymentAction?
+    public init(status: E2eeSeatBillingPreviewStatus, interval: E2eeSeatBillingPreviewInterval? = nil, unitAmount: Double? = nil, proratedAmount: Double? = nil, seatCount: Int? = nil, nextSeatCount: Int? = nil, currency: String? = nil, paymentAction: E2eeSeatBillingPreviewPaymentAction? = nil) {
+      self.status = status
+      self.interval = interval
+      self.unitAmount = unitAmount
+      self.proratedAmount = proratedAmount
+      self.seatCount = seatCount
+      self.nextSeatCount = nextSeatCount
+      self.currency = currency
+      self.paymentAction = paymentAction
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.status = try c.decode(E2eeSeatBillingPreviewStatus.self, forKey: Key("status"))
+      self.interval = try c.decodeIfPresent(E2eeSeatBillingPreviewInterval.self, forKey: Key("interval"))
+      self.unitAmount = try c.decodeIfPresent(Double.self, forKey: Key("unitAmount"))
+      self.proratedAmount = try c.decodeIfPresent(Double.self, forKey: Key("proratedAmount"))
+      self.seatCount = try c.decodeIfPresent(Int.self, forKey: Key("seatCount"))
+      self.nextSeatCount = try c.decodeIfPresent(Int.self, forKey: Key("nextSeatCount"))
+      self.currency = try c.decodeIfPresent(String.self, forKey: Key("currency"))
+      self.paymentAction = try c.decodeIfPresent(E2eeSeatBillingPreviewPaymentAction.self, forKey: Key("paymentAction"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.interval, forKey: Key("interval"))
+      try c.encodeIfPresent(self.unitAmount, forKey: Key("unitAmount"))
+      try c.encodeIfPresent(self.proratedAmount, forKey: Key("proratedAmount"))
+      try c.encodeIfPresent(self.seatCount, forKey: Key("seatCount"))
+      try c.encodeIfPresent(self.nextSeatCount, forKey: Key("nextSeatCount"))
+      try c.encodeIfPresent(self.currency, forKey: Key("currency"))
+      try c.encodeIfPresent(self.paymentAction, forKey: Key("paymentAction"))
     }
   }
 

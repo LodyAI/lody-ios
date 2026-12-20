@@ -67,6 +67,7 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     case waiting(requestId: String, workspaceId: String, safetyNumber: String?)
     case awaitingKeys(workspaceId: String, safetyNumber: String?)
     case approved(workspaceId: String)
+    case rejected(workspaceId: String, expired: Bool)
     case revoked(workspaceId: String)
   }
 
@@ -106,6 +107,7 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     case .waiting(_, let workspaceId, _),
          .awaitingKeys(let workspaceId, _),
          .approved(let workspaceId),
+         .rejected(let workspaceId, _),
          .revoked(let workspaceId):
       return workspaceId
     case .form, .submitting:
@@ -118,7 +120,7 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     case .waiting(_, _, let safetyNumber),
          .awaitingKeys(_, let safetyNumber):
       return safetyNumber
-    case .form, .submitting, .approved, .revoked:
+    case .form, .submitting, .approved, .rejected, .revoked:
       return nil
     }
   }
@@ -126,7 +128,7 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   private var isPollingPhase: Bool {
     switch phase {
     case .waiting, .awaitingKeys: return true
-    case .form, .submitting, .approved, .revoked: return false
+    case .form, .submitting, .approved, .rejected, .revoked: return false
     }
   }
 
@@ -217,7 +219,14 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     case .revoked:
       stopPolling()
       errorMessage = nil
-      phase = .revoked(workspaceId: workspaceId)
+      switch event.reason {
+      case "member_join_rejected":
+        phase = .rejected(workspaceId: workspaceId, expired: false)
+      case "member_join_expired":
+        phase = .rejected(workspaceId: workspaceId, expired: true)
+      default:
+        phase = .revoked(workspaceId: workspaceId)
+      }
     case .error:
       errorMessage = String(localized: "e2ee.invite.join.refreshFailed", bundle: .lody)
     case .plaintext, .locked, .upgradeRequired:
@@ -417,6 +426,47 @@ private struct E2EEInviteJoinContentView: View {
             .buttonStyle(LodyProminentButtonStyle())
             .disabled(model.isOpeningWorkspace)
             .accessibilityIdentifier("e2ee.invite.join.openWorkspace")
+          }
+
+        case .rejected(_, let expired):
+          VStack(alignment: .leading, spacing: 14) {
+            Label(
+              expired
+                ? String(localized: "e2ee.invite.join.expiredTitle", bundle: .lody)
+                : String(localized: "e2ee.invite.join.rejectedTitle", bundle: .lody),
+              systemImage: "xmark.shield.fill"
+            )
+            .font(.headline)
+            .foregroundStyle(Color(uiColor: .systemRed))
+            .accessibilityIdentifier("e2ee.invite.join.rejectedTitle")
+
+            Text(
+              expired
+                ? String(localized: "e2ee.invite.join.expiredBody", bundle: .lody)
+                : String(localized: "e2ee.invite.join.rejectedBody", bundle: .lody)
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+
+            Button {
+              model.resetToForm()
+            } label: {
+              Text(String(localized: "e2ee.invite.join.tryAgain", bundle: .lody))
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(LodyProminentButtonStyle())
+            .accessibilityIdentifier("e2ee.invite.join.tryAgain")
+
+            Button {
+              model.leaveWaiting()
+            } label: {
+              Text(String(localized: "e2ee.invite.join.closeButton", bundle: .lody))
+                .fontWeight(.medium)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("e2ee.invite.join.close")
           }
 
         case .revoked:
