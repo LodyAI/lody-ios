@@ -4,10 +4,13 @@ import test from 'node:test';
 import { Effect } from 'effect';
 import {
   CUSTODY_SLOT_NAME,
+  PENDING_MEMBER_JOIN_SLOT_NAME,
   E2eeSessionController,
   bytesToBase64,
   bytesToHex,
+  openCustodySlot,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
+import { createE2eeOnboardingController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-onboarding.ts';
 import {
   openDocumentFrame,
   sealDocumentFrame,
@@ -921,4 +924,383 @@ test('PR-5 e2eeReplaceCheckpoint enforces pairing approval tag + recovery bundle
   assert.equal(e2ee.requireUnlocked(workspaceId).deviceId.length, 64);
   assert.ok(e2ee.requireUnlocked(workspaceId).verifiedLedger);
   upstream.e2eeProtocol.disposePairingKeys(pairingKeys);
+});
+
+test('P1-1: workspace creation persists pending intent before RPC and reconciles idempotently after lost response', async () => {
+  const accountId = 'k97create000001';
+  const custody = makeCustodyStore();
+  const createCalls = [];
+  let committedByRequestId = null;
+
+  const bridge = {
+    custody: (p) => custody.handle(p),
+    async cloud(params) {
+      assert.equal(params.transport, 'convex');
+      assert.equal(params.path, 'e2eeWorkspaces:create');
+      createCalls.push(params.args);
+      if (!committedByRequestId) {
+        // Server commits the workspace on attempt 1, then network drops the response.
+        committedByRequestId = {
+          workspaceId: 'ws_created_idempotent_1',
+          requestId: params.args.requestId,
+          slug: params.args.slug,
+          genesisRecordHex: params.args.genesisRecordHex,
+          deviceCredentialHash: params.args.deviceCredentialHash,
+        };
+        return { ok: false, status: 503, errorCode: 'network_lost' };
+      }
+      // Server idempotency check: must match exact requestId, genesisRecordHex, and credentialHash.
+      assert.equal(params.args.requestId, committedByRequestId.requestId);
+      assert.equal(params.args.slug, committedByRequestId.slug);
+      assert.equal(
+        params.args.genesisRecordHex,
+        committedByRequestId.genesisRecordHex,
+      );
+      assert.equal(
+        params.args.deviceCredentialHash,
+        committedByRequestId.deviceCredentialHash,
+      );
+      return {
+        ok: true,
+        status: 200,
+        value: { workspaceId: committedByRequestId.workspaceId },
+      };
+    },
+    emitState() {},
+  };
+
+  const session = new E2eeSessionController(bridge);
+  const onboarding = createE2eeOnboardingController({
+    session,
+    bridge,
+    getAccountId: () => accountId,
+  });
+
+  // Attempt 1: server commits, response is lost.
+  await assert.rejects(
+    () =>
+      onboarding.handlers.e2eeCreateWorkspace({
+        name: 'Acme Encrypted',
+        recoveryPassword: 'strong-recovery-password-1',
+      }),
+    /network_lost/,
+  );
+
+  // Pending creation intent must remain sealed in custody; workspace slot not yet created.
+  const pendingKey = `${accountId}::workspace.create.pending.v1`;
+  assert.ok(
+    custody.slots.has(pendingKey),
+    'Pending creation intent must be persisted before RPC',
+  );
+
+  // Attempt 2: retry with same workspace name reuses exact requestId & device keys and unlocks.
+  const result = await onboarding.handlers.e2eeCreateWorkspace({
+    name: 'Acme Encrypted',
+    recoveryPassword: 'strong-recovery-password-1',
+  });
+  assert.equal(createCalls.length, 2);
+  assert.equal(result.workspaceId, 'ws_created_idempotent_1');
+  assert.ok(result.recoveryBundleJson);
+  assert.ok(result.recoveryFileName);
+
+  // Pending intent must be cleared once finalized, and workspace custody slot must be sealed & unlocked.
+  assert.equal(
+    custody.slots.has(pendingKey),
+    false,
+    'Pending creation intent must be deleted after finalization',
+  );
+  const savedDevice = await openCustodySlot(
+    bridge,
+    accountId,
+    result.workspaceId,
+  );
+  assert.equal(savedDevice?.deviceId, result.deviceId);
+  assert.equal(savedDevice?.genesisHash, result.genesisHash);
+  const unlocked = session.requireUnlocked(result.workspaceId);
+  assert.equal(unlocked.deviceId, result.deviceId);
+  assert.equal(unlocked.genesisHash, result.genesisHash);
+});
+
+test('P1-2: join request persists pending identity before submit and reuses exact keys & requestId on retry after lost response', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
+  const workspaceId = 'ws_join_retry_1';
+  const adminCustody = makeCustodyStore();
+  const inviteeCustody = makeCustodyStore();
+  const invitations = new Map();
+  let acceptedSubmit = null;
+  const submitCalls = [];
+
+  const adminBridge = {
+    custody: (p) => adminCustody.handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:createInvitation') {
+        invitations.set(params.args.offer.token, params.args.offer);
+        return { ok: true, status: 200, value: { offer: params.args.offer } };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const adminE2ee = new E2eeSessionController(adminBridge);
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
+  const adminMembers = createE2eeMemberService({
+    bridge: adminBridge,
+    e2ee: adminE2ee,
+    getAccountId: () => 'admin_1',
+    loadUpstream: async () => upstream,
+  });
+  const invite = await adminMembers.e2eeInviteCreate({
+    workspaceId,
+    role: 'member',
+  });
+
+  const inviteeBridge = {
+    custody: (p) => inviteeCustody.handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:preview') {
+        const offer = invitations.get(params.args.token);
+        return { ok: true, status: 200, value: { status: 'available', offer } };
+      }
+      if (params.path === 'e2eeMembers:submit') {
+        submitCalls.push(params.args);
+        if (!acceptedSubmit) {
+          // Server accepts on attempt 1, then response is lost.
+          acceptedSubmit = {
+            requestId: 'req_idempotent_1',
+            workspaceId,
+            accountId: 'k97b0bretry0001',
+            keyPackageHex: params.args.keyPackageHex,
+            requestMac: params.args.requestMac,
+            offer: invitations.get(params.args.token),
+            state: 'pending',
+            expiresAt: invite.expiresAt,
+          };
+          return { ok: false, status: 503, errorCode: 'network_lost' };
+        }
+        // Server rejects if retry sends different keys/keyPackageHex!
+        if (params.args.keyPackageHex !== acceptedSubmit.keyPackageHex) {
+          return {
+            ok: false,
+            status: 409,
+            errorCode: 'e2ee_member_request_key_mismatch',
+          };
+        }
+        assert.equal(params.args.requestMac, acceptedSubmit.requestMac);
+        return { ok: true, status: 200, value: acceptedSubmit };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const inviteeE2ee = new E2eeSessionController(inviteeBridge);
+  const inviteeMembers = createE2eeMemberService({
+    bridge: inviteeBridge,
+    e2ee: inviteeE2ee,
+    getAccountId: () => 'k97b0bretry0001',
+    loadUpstream: async () => upstream,
+  });
+
+  // Attempt 1: server accepts, response lost.
+  await assert.rejects(
+    () =>
+      inviteeMembers.e2eeInviteJoin({
+        inviteToken: invite.inviteUrl,
+      }),
+    /network_lost/,
+  );
+  const pendingJoinKey = `k97b0bretry0001:${workspaceId}:${PENDING_MEMBER_JOIN_SLOT_NAME}`;
+  assert.ok(
+    inviteeCustody.slots.has(pendingJoinKey),
+    'Pending join identity must be sealed before submit RPC',
+  );
+
+  // Attempt 2: retry reuses exact keyPackageHex & requestMac and succeeds!
+  const joined = await inviteeMembers.e2eeInviteJoin({
+    inviteToken: invite.inviteUrl,
+  });
+  assert.equal(submitCalls.length, 2);
+  assert.equal(submitCalls[0].keyPackageHex, submitCalls[1].keyPackageHex);
+  assert.equal(submitCalls[0].requestMac, submitCalls[1].requestMac);
+  assert.equal(joined.requestId, 'req_idempotent_1');
+  assert.equal(joined.workspaceId, workspaceId);
+
+  const sealedDevice = await openCustodySlot(
+    inviteeBridge,
+    'k97b0bretry0001',
+    workspaceId,
+  );
+  assert.equal(sealedDevice?.pendingState, 'awaiting_approval');
+  assert.equal(sealedDevice?.pendingJoinRequestId, 'req_idempotent_1');
+});
+
+test('P1-3: refresh queries e2eeMembers:claim and clears stale pending custody when admin rejects or request expires', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
+  const workspaceId = 'ws_join_reject_1';
+  const inviteeCustody = makeCustodyStore();
+  const invitations = new Map();
+  let claimState = { state: 'pending', expiresAt: Date.now() + 60_000 };
+  const claimCalls = [];
+
+  const adminBridge = {
+    custody: (p) => makeCustodyStore().handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:createInvitation') {
+        invitations.set(params.args.offer.token, params.args.offer);
+        return { ok: true, status: 200, value: { offer: params.args.offer } };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const adminE2ee = new E2eeSessionController(adminBridge);
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
+  const adminMembers = createE2eeMemberService({
+    bridge: adminBridge,
+    e2ee: adminE2ee,
+    getAccountId: () => 'admin_1',
+    loadUpstream: async () => upstream,
+  });
+  const invite = await adminMembers.e2eeInviteCreate({
+    workspaceId,
+    role: 'member',
+  });
+
+  const inviteeBridge = {
+    custody: (p) => inviteeCustody.handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:submit') {
+        return {
+          ok: true,
+          status: 200,
+          value: {
+            requestId: 'req_reject_1',
+            workspaceId,
+            accountId: 'k97b0brej000001',
+            keyPackageHex: params.args.keyPackageHex,
+            offer: invitations.get(params.args.token),
+            state: 'pending',
+            expiresAt: invite.expiresAt,
+          },
+        };
+      }
+      if (params.path === 'e2eeWorkspaces:history') {
+        return { ok: false, status: 403, errorCode: 'e2ee_not_member' };
+      }
+      if (params.path === 'e2eeMembers:claim') {
+        claimCalls.push(params.args);
+        return {
+          ok: true,
+          status: 200,
+          value: {
+            requestId: params.args.requestId,
+            workspaceId,
+            ...claimState,
+          },
+        };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const inviteeE2ee = new E2eeSessionController(inviteeBridge);
+  // Set active account on session controller by selecting a different plaintext workspace.
+  inviteeE2ee.onScopeChange('ws_other_plain', 'k97b0brej000001', 'plaintext');
+  const inviteeMembers = createE2eeMemberService({
+    bridge: inviteeBridge,
+    e2ee: inviteeE2ee,
+    getAccountId: () => 'k97b0brej000001',
+    loadUpstream: async () => upstream,
+  });
+
+  await inviteeMembers.e2eeInviteJoin({ inviteToken: invite.inviteUrl });
+
+  // While still pending, refresh stays awaiting_approval.
+  const stillPending = await inviteeE2ee.refreshWorkspace(workspaceId);
+  assert.equal(stillPending.state, 'awaiting_approval');
+  assert.equal(claimCalls.length, 1);
+  assert.deepEqual(claimCalls[0], { workspaceId, requestId: 'req_reject_1' });
+
+  // Once admin rejects, refresh reports revoked with reason 'member_join_rejected' and clears custody!
+  claimState = { state: 'rejected', expiresAt: Date.now() + 60_000 };
+  const rejected = await inviteeE2ee.refreshWorkspace(workspaceId);
+  assert.equal(rejected.state, 'revoked');
+  assert.equal(rejected.reason, 'member_join_rejected');
+  assert.equal(
+    inviteeCustody.slots.has(
+      `k97b0brej000001:${workspaceId}:${CUSTODY_SLOT_NAME}`,
+    ),
+    false,
+    'Stale pending device custody must be cleared after rejection',
+  );
+  assert.equal(
+    inviteeCustody.slots.has(
+      `k97b0brej000001:${workspaceId}:${PENDING_MEMBER_JOIN_SLOT_NAME}`,
+    ),
+    false,
+    'Stale pending join slot must be cleared after rejection',
+  );
+
+  // Expired join request reports revoked with reason 'member_join_expired'.
+  await inviteeMembers.e2eeInviteJoin({ inviteToken: invite.inviteUrl });
+  claimState = { state: 'pending', expiresAt: Date.now() - 10_000 };
+  const expired = await inviteeE2ee.refreshWorkspace(workspaceId);
+  assert.equal(expired.state, 'revoked');
+  assert.equal(expired.reason, 'member_join_expired');
+});
+
+test('P1-4: e2eeInviteListPending surfaces optional seatPreview when present and omits it when absent', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
+  const workspaceId = 'ws_seat_preview_1';
+  let serverSeatPreview = {
+    status: 'billed',
+    interval: 'month',
+    unitAmount: 1500,
+    proratedAmount: 750,
+    seatCount: 3,
+    nextSeatCount: 4,
+    currency: 'usd',
+  };
+
+  const adminBridge = {
+    custody: (p) => makeCustodyStore().handle(p),
+    async cloud(params) {
+      if (params.path === 'e2eeMembers:pending') {
+        return {
+          ok: true,
+          status: 200,
+          value: {
+            items: [],
+            ...(serverSeatPreview ? { seatPreview: serverSeatPreview } : {}),
+          },
+        };
+      }
+      return { ok: false, errorCode: 'unexpected' };
+    },
+    emitState() {},
+  };
+  const adminE2ee = new E2eeSessionController(adminBridge);
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
+  const adminMembers = createE2eeMemberService({
+    bridge: adminBridge,
+    e2ee: adminE2ee,
+    getAccountId: () => 'admin_1',
+    loadUpstream: async () => upstream,
+  });
+
+  const withPreview = await adminMembers.e2eeInviteListPending({ workspaceId });
+  assert.deepEqual(withPreview.seatPreview, {
+    status: 'billed',
+    interval: 'month',
+    unitAmount: 1500,
+    proratedAmount: 750,
+    seatCount: 3,
+    nextSeatCount: 4,
+    currency: 'usd',
+  });
+
+  serverSeatPreview = undefined;
+  const withoutPreview = await adminMembers.e2eeInviteListPending({
+    workspaceId,
+  });
+  assert.equal('seatPreview' in withoutPreview, false);
 });

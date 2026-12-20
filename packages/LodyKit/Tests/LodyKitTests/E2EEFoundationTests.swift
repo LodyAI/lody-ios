@@ -655,6 +655,99 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
+  func testInviteJoinShowsRejectedAndExpiredStatesFromClaimReason() async {
+    let service = E2EEInviteJoinService(
+      join: { _ in
+        RuntimeContract.E2eeInviteJoinResult(
+          requestId: "req-reject",
+          workspaceId: "ws-join",
+          status: "pending",
+          safetyNumber: "11111 22222"
+        )
+      },
+      status: { workspaceId in
+        RuntimeContract.E2eeStateEvent(
+          workspaceId: workspaceId,
+          state: .revoked,
+          reason: "member_join_rejected"
+        )
+      }
+    )
+    let model = E2EEInviteJoinViewModel(pendingInvite: nil, service: service, pollIntervalNanoseconds: 0)
+    model.inviteLinkInput = "invite-token"
+    await model.submit()
+    await model.refreshStatus()
+    XCTAssertEqual(model.phase, .rejected(workspaceId: "ws-join", expired: false))
+    XCTAssertNil(model.errorMessage)
+
+    model.resetToForm()
+    model.inviteLinkInput = "invite-token-2"
+    await model.submit()
+    model.applyStatusEvent(
+      RuntimeContract.E2eeStateEvent(
+        workspaceId: "ws-join",
+        state: .revoked,
+        reason: "member_join_expired"
+      )
+    )
+    XCTAssertEqual(model.phase, .rejected(workspaceId: "ws-join", expired: true))
+  }
+
+  @MainActor
+  func testApprovalCreateInviteAlwaysUsesMemberRoleAndSurfacesSeatBillingNotice() async {
+    var createdRoles: [RuntimeContract.E2eeInviteCreateParamsRole] = []
+    let billedPreview = RuntimeContract.E2eeSeatBillingPreview(
+      status: .billed,
+      interval: .month,
+      unitAmount: 1500,
+      proratedAmount: 750,
+      seatCount: 3,
+      nextSeatCount: 4,
+      currency: "USD"
+    )
+    let service = E2EEApprovalService(
+      listPending: { _ in
+        .init(
+          requests: [
+            .init(
+              requestId: "req-1",
+              accountId: "acc-1",
+              memberName: "Alice",
+              memberEmail: "alice@example.test",
+              macStatus: .verified,
+              safetyNumber: "12345 67890",
+              createdAt: 1_700_000_000_000,
+              expiresAt: 1_700_600_000_000
+            )
+          ],
+          seatPreview: billedPreview
+        )
+      },
+      createInvite: { params in
+        createdRoles.append(params.role)
+        return .init(
+          invitationId: "inv-1",
+          inviteUrl: "https://lody.ai/join/inv-1",
+          shareSecret: "secret",
+          expiresAt: 1_700_600_000_000
+        )
+      },
+      decide: { _ in .init(ok: true, status: "approved") }
+    )
+
+    let model = E2EEApprovalViewModel(workspaceId: "ws-approval", service: service)
+    await model.load()
+    XCTAssertEqual(model.seatPreview, billedPreview)
+    XCTAssertNotNil(model.seatBillingNotice)
+
+    await model.createInvite()
+    XCTAssertEqual(createdRoles, [.member])
+
+    model.seatPreview = RuntimeContract.E2eeSeatBillingPreview(status: .notBilled)
+    XCTAssertNil(model.seatBillingNotice)
+  }
+
+  @MainActor
   private func waitUntilIdle(_ model: E2EEPairingModel) async {
     for _ in 0..<100 where model.isBusy { await Task.yield() }
     XCTAssertFalse(model.isBusy)

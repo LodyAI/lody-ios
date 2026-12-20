@@ -17,6 +17,7 @@ import type {
   E2eePendingJoinRequest,
   E2eeReplaceCheckpointParams,
   E2eeReplaceCheckpointResult,
+  E2eeSeatBillingPreview,
 } from '../contract/e2ee.ts';
 import type { z } from 'zod/v4';
 import { ContractError } from './channel.ts';
@@ -24,14 +25,17 @@ import { generateDeviceCredential } from './e2ee-cloud-adapter.ts';
 import type { RuntimeContext } from './handlers/context.ts';
 import {
   CUSTODY_SLOT_NAME,
+  PENDING_MEMBER_JOIN_SLOT_NAME,
   assertDistinctDeviceSeeds,
   base64ToBytes,
   bytesToBase64,
   bytesToHex,
   hexToBytes,
   loadUpstreamE2ee,
+  openWithKek,
   readFreshEpochKey,
   sealCustodySlot,
+  sealWithKek,
   type DeviceKeyTriad,
   type E2eeHostBridge,
   type E2eeSessionController,
@@ -64,6 +68,111 @@ interface SealedLinkSecretsPayload {
   secrets: Record<string, StoredLinkSecretEntry>;
 }
 
+interface PendingMemberJoinPayload {
+  v: 1;
+  workspaceId: string;
+  genesisHash: string;
+  token: string;
+  requestId: string;
+  deviceId: string;
+  safetyNumber: string;
+  deviceCredential: string;
+  signatureSeedBase64: string;
+  encryptionSeedBase64: string;
+  transportSeedBase64: string;
+  keyPackageHex: string;
+  expiresAt: number;
+}
+
+const pendingMemberJoinAad = (accountId: string, workspaceId: string) => [
+  'lody-ios-pending-member-join-v1',
+  accountId,
+  workspaceId,
+  PENDING_MEMBER_JOIN_SLOT_NAME,
+];
+
+async function sealPendingMemberJoin(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  workspaceId: string,
+  payload: PendingMemberJoinPayload,
+): Promise<void> {
+  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+  let wrapped: Uint8Array;
+  try {
+    wrapped = await sealWithKek(
+      bridge,
+      accountId,
+      pendingMemberJoinAad(accountId, workspaceId),
+      plaintext,
+    );
+  } finally {
+    plaintext.fill(0);
+  }
+  const writeReply = await bridge.custody({
+    operation: 'writeSlot',
+    accountId,
+    workspaceId,
+    slot: PENDING_MEMBER_JOIN_SLOT_NAME,
+    dataBase64: bytesToBase64(wrapped),
+  });
+  if (!writeReply.ok) {
+    throw new ContractError('e2ee_custody_write_failed', true);
+  }
+}
+
+async function openPendingMemberJoin(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  workspaceId: string,
+): Promise<PendingMemberJoinPayload | undefined> {
+  const slotReply = await bridge.custody({
+    operation: 'readSlot',
+    accountId,
+    workspaceId,
+    slot: PENDING_MEMBER_JOIN_SLOT_NAME,
+  });
+  if (!slotReply.ok || !slotReply.dataBase64) return undefined;
+  let decrypted: Uint8Array;
+  try {
+    decrypted = await openWithKek(
+      bridge,
+      accountId,
+      pendingMemberJoinAad(accountId, workspaceId),
+      base64ToBytes(slotReply.dataBase64),
+    );
+  } catch (error) {
+    if (
+      error instanceof ContractError &&
+      error.code !== 'e2ee_custody_corrupt'
+    ) {
+      throw error;
+    }
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(
+      new TextDecoder().decode(decrypted),
+    ) as PendingMemberJoinPayload;
+    if (
+      parsed.v !== 1 ||
+      parsed.workspaceId !== workspaceId ||
+      !parsed.token ||
+      !parsed.requestId ||
+      !parsed.deviceId ||
+      !parsed.deviceCredential ||
+      !parsed.keyPackageHex
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  } finally {
+    decrypted.fill(0);
+  }
+}
+
 interface MemberOfferWire {
   version: 2;
   workspaceId: string;
@@ -92,6 +201,60 @@ interface MemberRequestWire {
   applicantEmail?: string;
   offer: MemberOfferWire;
   requestMac?: string | null;
+}
+
+interface SeatInvitePreviewWire {
+  status?: string;
+  interval?: string;
+  unitAmount?: number | null;
+  proratedAmount?: number | null;
+  seatCount?: number;
+  nextSeatCount?: number;
+  currency?: string;
+  paymentAction?: string;
+}
+
+function normalizeSeatPreview(
+  raw: SeatInvitePreviewWire | undefined,
+): z.input<typeof E2eeSeatBillingPreview> | undefined {
+  if (!raw || (raw.status !== 'billed' && raw.status !== 'not_billed')) {
+    return undefined;
+  }
+  const interval =
+    raw.interval === 'month' || raw.interval === 'year'
+      ? raw.interval
+      : undefined;
+  const paymentAction =
+    raw.paymentAction === 'method_required' ||
+    raw.paymentAction === 'payment_required' ||
+    raw.paymentAction === 'refresh'
+      ? raw.paymentAction
+      : undefined;
+  return {
+    status: raw.status,
+    ...(interval ? { interval } : {}),
+    ...(typeof raw.unitAmount === 'number' && Number.isFinite(raw.unitAmount)
+      ? { unitAmount: raw.unitAmount }
+      : {}),
+    ...(typeof raw.proratedAmount === 'number' &&
+    Number.isFinite(raw.proratedAmount)
+      ? { proratedAmount: raw.proratedAmount }
+      : {}),
+    ...(typeof raw.seatCount === 'number' &&
+    Number.isInteger(raw.seatCount) &&
+    raw.seatCount >= 0
+      ? { seatCount: raw.seatCount }
+      : {}),
+    ...(typeof raw.nextSeatCount === 'number' &&
+    Number.isInteger(raw.nextSeatCount) &&
+    raw.nextSeatCount >= 0
+      ? { nextSeatCount: raw.nextSeatCount }
+      : {}),
+    ...(typeof raw.currency === 'string' && raw.currency.trim().length > 0
+      ? { currency: raw.currency.trim() }
+      : {}),
+    ...(paymentAction ? { paymentAction } : {}),
+  };
 }
 
 interface LedgerHistoryPageWire {
@@ -1027,52 +1190,123 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       throw new ContractError('e2ee_invalid_request_id', false);
     }
 
-    const seeds = generateDistinctSeeds();
-    const { credentialBytes, credential, credentialHash } =
-      generateDeviceCredential();
-    credentialBytes.fill(0);
-    const { deviceId } = deriveCanonicalDeviceIdentity(upstream, seeds);
-    const keySetRes = e2eeProtocol.deriveDeviceKeySet(seeds);
-    if (keySetRes._tag !== 'Success') {
-      seeds.signatureSeed.fill(0);
-      seeds.encryptionSeed.fill(0);
-      seeds.transportSeed.fill(0);
-      throw new ContractError('e2ee_device_key_derivation_failed', false);
-    }
-    const { bundle } = keySetRes.success;
+    let seeds: DeviceKeyTriad | undefined;
+    let credential = '';
+    let deviceId = '';
+    let keyPackageHex = '';
+    let safetyNumber = '';
 
-    // Encode genuine v2 member key package (`evidenceHex` + `credentialHash` + P-384 `bindingSignature`).
-    const keyPackageHex = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const signer = yield* e2eeProtocol.makeDeviceKeySigner({
-            signatureSeed: seeds.signatureSeed,
-            encryptionPublicKey: bundle.encryptionPublicKey,
-            transportPublicKey: bundle.transportPublicKey,
-          });
-          const { evidence } = yield* e2eeProtocol.prepareMemberJoin({
-            genesis: genesisRes.success,
-            requestId: requestIdRes.success,
-            userId: userIdRes.success,
-            expiresAt: offer.expiresAt,
-            signer,
-          });
-          const bindingSignature =
-            yield* e2eeProtocol.signDeviceCredentialBinding({
+    // Reuse persisted pending join identity (keys + requestId + signed keyPackageHex)
+    // when retrying the same invite after a lost response so idempotent server submit succeeds.
+    const existingPending = await openPendingMemberJoin(
+      deps.bridge,
+      accountId,
+      workspaceId,
+    );
+    if (
+      existingPending &&
+      existingPending.token === token &&
+      existingPending.requestId === requestIdHex &&
+      existingPending.genesisHash.toLowerCase() === genesisHash.toLowerCase()
+    ) {
+      try {
+        const restoredSeeds: DeviceKeyTriad = {
+          signatureSeed: base64ToBytes(existingPending.signatureSeedBase64),
+          encryptionSeed: base64ToBytes(existingPending.encryptionSeedBase64),
+          transportSeed: base64ToBytes(existingPending.transportSeedBase64),
+        };
+        const derived = deriveCanonicalDeviceIdentity(upstream, restoredSeeds);
+        if (derived.deviceId === existingPending.deviceId.toLowerCase()) {
+          seeds = restoredSeeds;
+          credential = existingPending.deviceCredential;
+          deviceId = existingPending.deviceId;
+          keyPackageHex = existingPending.keyPackageHex;
+          safetyNumber = existingPending.safetyNumber;
+        } else {
+          restoredSeeds.signatureSeed.fill(0);
+          restoredSeeds.encryptionSeed.fill(0);
+          restoredSeeds.transportSeed.fill(0);
+        }
+      } catch {
+        // Damaged pending join slot: fall through to generate a fresh identity.
+      }
+    }
+
+    if (!seeds) {
+      const freshSeeds = generateDistinctSeeds();
+      const generatedCredential = generateDeviceCredential();
+      generatedCredential.credentialBytes.fill(0);
+      const derived = deriveCanonicalDeviceIdentity(upstream, freshSeeds);
+      const keySetRes = e2eeProtocol.deriveDeviceKeySet(freshSeeds);
+      if (keySetRes._tag !== 'Success') {
+        freshSeeds.signatureSeed.fill(0);
+        freshSeeds.encryptionSeed.fill(0);
+        freshSeeds.transportSeed.fill(0);
+        throw new ContractError('e2ee_device_key_derivation_failed', false);
+      }
+      const { bundle } = keySetRes.success;
+
+      // Encode genuine v2 member key package (`evidenceHex` + `credentialHash` + P-384 `bindingSignature`).
+      keyPackageHex = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+              signatureSeed: freshSeeds.signatureSeed,
+              encryptionPublicKey: bundle.encryptionPublicKey,
+              transportPublicKey: bundle.transportPublicKey,
+            });
+            const { evidence } = yield* e2eeProtocol.prepareMemberJoin({
               genesis: genesisRes.success,
-              pairingSessionId: requestIdRes.success.toBytes(),
-              credentialHash: hexToBytes(credentialHash),
+              requestId: requestIdRes.success,
+              userId: userIdRes.success,
+              expiresAt: offer.expiresAt,
               signer,
             });
-          return e2eeMember.encodeMemberKeyPackage({
-            evidence,
-            credentialHash,
-            bindingSignature,
-          }) as string;
-        }),
-      ) as Effect.Effect<string, unknown, never>,
-    );
-    const safetyNumber = await deriveSafetyNumberFromHex(keyPackageHex);
+            const bindingSignature =
+              yield* e2eeProtocol.signDeviceCredentialBinding({
+                genesis: genesisRes.success,
+                pairingSessionId: requestIdRes.success.toBytes(),
+                credentialHash: hexToBytes(generatedCredential.credentialHash),
+                signer,
+              });
+            return e2eeMember.encodeMemberKeyPackage({
+              evidence,
+              credentialHash: generatedCredential.credentialHash,
+              bindingSignature,
+            }) as string;
+          }),
+        ) as Effect.Effect<string, unknown, never>,
+      );
+      safetyNumber = await deriveSafetyNumberFromHex(keyPackageHex);
+      seeds = freshSeeds;
+      credential = generatedCredential.credential;
+      deviceId = derived.deviceId;
+
+      // Persist the pending join identity BEFORE submitting to the server so a lost
+      // network response can be retried with the exact same keys and requestId.
+      try {
+        await sealPendingMemberJoin(deps.bridge, accountId, workspaceId, {
+          v: 1,
+          workspaceId,
+          genesisHash,
+          token,
+          requestId: requestIdHex,
+          deviceId,
+          safetyNumber,
+          deviceCredential: credential,
+          signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+          encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+          transportSeedBase64: bytesToBase64(seeds.transportSeed),
+          keyPackageHex,
+          expiresAt: offer.expiresAt,
+        });
+      } catch (err) {
+        seeds.signatureSeed.fill(0);
+        seeds.encryptionSeed.fill(0);
+        seeds.transportSeed.fill(0);
+        throw err;
+      }
+    }
 
     let requestMac: string | undefined;
     let transientSecret = parsed.shareSecret;
@@ -1099,18 +1333,28 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       transientSecret = undefined;
     }
 
-    const submitted = await callConvex<MemberRequestWire>(
-      deps.bridge,
-      'mutation',
-      'e2eeMembers:submit',
-      {
-        token,
-        keyPackageHex,
-        ...(requestMac ? { requestMac } : {}),
-      },
-      workspaceId,
-    );
+    let submitted: MemberRequestWire;
+    try {
+      submitted = await callConvex<MemberRequestWire>(
+        deps.bridge,
+        'mutation',
+        'e2eeMembers:submit',
+        {
+          token,
+          keyPackageHex,
+          ...(requestMac ? { requestMac } : {}),
+        },
+        workspaceId,
+      );
+    } catch (err) {
+      seeds.signatureSeed.fill(0);
+      seeds.encryptionSeed.fill(0);
+      seeds.transportSeed.fill(0);
+      throw err;
+    }
 
+    const submittedRequestId =
+      submitted.requestId ?? submitted.id ?? requestIdHex;
     const sealedPending: SealedDeviceStatePayload = {
       v: 2,
       workspaceId,
@@ -1126,6 +1370,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       transportSeedBase64: bytesToBase64(seeds.transportSeed),
       epochKeysBase64: {},
       pendingState: 'awaiting_approval',
+      pendingJoinRequestId: submittedRequestId,
+      pendingJoinToken: token,
     };
     await sealCustodySlot(deps.bridge, accountId, workspaceId, sealedPending);
     seeds.signatureSeed.fill(0);
@@ -1142,7 +1388,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     });
 
     return {
-      requestId: submitted.requestId ?? submitted.id ?? token,
+      requestId: submittedRequestId,
       workspaceId,
       status: submitted.state ?? 'pending',
       safetyNumber,
@@ -1158,7 +1404,10 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     }
     const material = deps.e2ee.requireUnlocked(params.workspaceId);
     const upstream = await getUpstream();
-    const reply = await callConvex<{ items?: MemberRequestWire[] }>(
+    const reply = await callConvex<{
+      items?: MemberRequestWire[];
+      seatPreview?: SeatInvitePreviewWire;
+    }>(
       deps.bridge,
       'query',
       'e2eeMembers:pending',
@@ -1197,7 +1446,11 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
         expiresAt: item.expiresAt,
       });
     }
-    return { requests };
+    const seatPreview = normalizeSeatPreview(reply?.seatPreview);
+    return {
+      requests,
+      ...(seatPreview ? { seatPreview } : {}),
+    };
   }
 
   async function e2eeInviteDecide(

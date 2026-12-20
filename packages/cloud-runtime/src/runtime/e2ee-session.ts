@@ -281,6 +281,7 @@ export const E2EE_RETRY_DELAYS_MS = [
 ] as const;
 
 export const CUSTODY_SLOT_NAME = 'device.sealed.v2';
+export const PENDING_MEMBER_JOIN_SLOT_NAME = 'member.join.pending.v1';
 const CUSTODY_IV_BYTES = 12;
 
 interface SealedDeviceStatePayload {
@@ -303,6 +304,10 @@ interface SealedDeviceStatePayload {
     { senderDeviceId: string; frameBase64: string }
   >;
   pendingState?: 'awaiting_approval' | 'awaiting_keys';
+  /** Pending member join request id for `e2eeMembers:claim` status polling. */
+  pendingJoinRequestId?: string;
+  /** Pending member join invite token for idempotent retry binding. */
+  pendingJoinToken?: string;
 }
 
 /** Runs `use` with the account's Keychain key, whose raw bytes are wiped afterwards. */
@@ -1171,6 +1176,104 @@ export class E2eeSessionController {
     return task;
   }
 
+  private async checkPendingJoinRequestOutcome(
+    accountId: string,
+    workspaceId: string,
+    stored: SealedDeviceStatePayload,
+  ): Promise<'member_join_rejected' | 'member_join_expired' | undefined> {
+    if (
+      stored.pendingState !== 'awaiting_approval' ||
+      !stored.pendingJoinRequestId
+    ) {
+      return undefined;
+    }
+    if (this.activeAccountId !== accountId) return undefined;
+    try {
+      const reply = await this.bridge.cloud({
+        transport: 'convex',
+        kind: 'query',
+        path: 'e2eeMembers:claim',
+        workspaceId,
+        args: {
+          workspaceId,
+          requestId: stored.pendingJoinRequestId,
+        },
+      });
+      if (!reply.ok) {
+        const code = (reply.errorCode ?? '').toLowerCase();
+        if (
+          code === 'e2ee_member_request_rejected' ||
+          code === 'e2ee_join_request_rejected' ||
+          code === 'e2ee_member_request_cancelled'
+        ) {
+          return 'member_join_rejected';
+        }
+        if (
+          code === 'e2ee_member_request_expired' ||
+          code === 'e2ee_join_request_expired'
+        ) {
+          return 'member_join_expired';
+        }
+        return undefined;
+      }
+      const claim =
+        reply.value && typeof reply.value === 'object'
+          ? (reply.value as { state?: string; expiresAt?: number })
+          : undefined;
+      if (!claim) return undefined;
+      const state =
+        typeof claim.state === 'string' ? claim.state.toLowerCase() : '';
+      if (
+        state === 'rejected' ||
+        state === 'cancelled' ||
+        state === 'declined'
+      ) {
+        return 'member_join_rejected';
+      }
+      if (
+        state === 'expired' ||
+        (state === 'pending' &&
+          typeof claim.expiresAt === 'number' &&
+          claim.expiresAt > 0 &&
+          claim.expiresAt <= Date.now())
+      ) {
+        return 'member_join_expired';
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async clearPendingJoinCustody(
+    accountId: string,
+    workspaceId: string,
+    deleteDeviceSlot: boolean,
+  ): Promise<void> {
+    try {
+      await this.bridge.custody({
+        operation: 'deleteSlot',
+        accountId,
+        workspaceId,
+        slot: PENDING_MEMBER_JOIN_SLOT_NAME,
+      });
+    } catch {
+      // Best-effort cleanup.
+    }
+    if (deleteDeviceSlot) {
+      try {
+        await this.bridge.custody({
+          operation: 'deleteSlot',
+          accountId,
+          workspaceId,
+          slot: CUSTODY_SLOT_NAME,
+        });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  }
+
   private async runInactivePendingCheck(
     accountId: string,
     workspaceId: string,
@@ -1210,6 +1313,25 @@ export class E2eeSessionController {
           fetched.haltState === 'error' &&
           PENDING_APPROVAL_EXPECTED_ERRORS.has(fetched.errorCode)
         ) {
+          const outcome = await this.checkPendingJoinRequestOutcome(
+            accountId,
+            workspaceId,
+            stored,
+          );
+          if (!isStillSameAccount()) {
+            return this.getStatus(workspaceId);
+          }
+          if (outcome) {
+            await this.clearPendingJoinCustody(accountId, workspaceId, true);
+            return this.publishState({
+              workspaceId,
+              state: 'revoked',
+              genesisHash: stored.genesisHash,
+              deviceId: stored.deviceId,
+              safetyNumber: stored.safetyNumber,
+              reason: outcome,
+            });
+          }
           return this.publishState({
             workspaceId,
             state: 'awaiting_approval',
@@ -1250,6 +1372,25 @@ export class E2eeSessionController {
         });
       }
       if (classification !== 'active') {
+        const outcome = await this.checkPendingJoinRequestOutcome(
+          accountId,
+          workspaceId,
+          stored,
+        );
+        if (!isStillSameAccount()) {
+          return this.getStatus(workspaceId);
+        }
+        if (outcome) {
+          await this.clearPendingJoinCustody(accountId, workspaceId, true);
+          return this.publishState({
+            workspaceId,
+            state: 'revoked',
+            genesisHash: fetched.genesisHash,
+            deviceId: stored.deviceId,
+            safetyNumber: stored.safetyNumber,
+            reason: outcome,
+          });
+        }
         return this.publishState({
           workspaceId,
           state: 'awaiting_approval',
@@ -1356,6 +1497,8 @@ export class E2eeSessionController {
             ledgerHead: fetched.checkpoint.headHash,
           };
           delete cleared.pendingState;
+          delete cleared.pendingJoinRequestId;
+          delete cleared.pendingJoinToken;
           if (isStillSameAccount()) {
             await sealCustodySlot(
               this.bridge,
@@ -1363,6 +1506,7 @@ export class E2eeSessionController {
               workspaceId,
               cleared,
             ).catch(() => {});
+            await this.clearPendingJoinCustody(accountId, workspaceId, false);
           }
         }
       } finally {
@@ -2333,6 +2477,19 @@ export class E2eeSessionController {
         fetched.haltState === 'error' &&
         PENDING_APPROVAL_EXPECTED_ERRORS.has(fetched.errorCode)
       ) {
+        const outcome = await this.checkPendingJoinRequestOutcome(
+          accountId,
+          workspaceId,
+          stored,
+        );
+        if (!isCurrent()) return superseded();
+        if (outcome) {
+          await this.clearPendingJoinCustody(accountId, workspaceId, true);
+          return this.haltWorkspace(workspaceId, 'revoked', outcome, {
+            safetyNumber: stored.safetyNumber,
+            deviceId: stored.deviceId,
+          });
+        }
         return this.haltWorkspace(
           workspaceId,
           'awaiting_approval',
@@ -2366,6 +2523,19 @@ export class E2eeSessionController {
       });
     }
     if (classification !== 'active') {
+      const outcome = await this.checkPendingJoinRequestOutcome(
+        accountId,
+        workspaceId,
+        stored,
+      );
+      if (!isCurrent()) return superseded();
+      if (outcome) {
+        await this.clearPendingJoinCustody(accountId, workspaceId, true);
+        return this.haltWorkspace(workspaceId, 'revoked', outcome, {
+          safetyNumber: stored.safetyNumber,
+          deviceId: stored.deviceId,
+        });
+      }
       return this.haltWorkspace(
         workspaceId,
         'awaiting_approval',
@@ -2445,7 +2615,10 @@ export class E2eeSessionController {
         ledgerHead: page.checkpoint.headHash,
       };
       delete cleared.pendingState;
+      delete cleared.pendingJoinRequestId;
+      delete cleared.pendingJoinToken;
       await sealCustodySlot(this.bridge, accountId, workspaceId, cleared);
+      await this.clearPendingJoinCustody(accountId, workspaceId, false);
       if (!isCurrent()) {
         keys.wipe();
         return superseded();

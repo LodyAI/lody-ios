@@ -396,9 +396,25 @@ export const E2eeInviteListPendingParams = z
   })
   .meta({ id: 'E2eeInviteListPendingParams' });
 
+export const E2eeSeatBillingPreview = z
+  .object({
+    status: z.enum(['not_billed', 'billed']),
+    interval: z.enum(['month', 'year']).optional(),
+    unitAmount: z.number().optional(),
+    proratedAmount: z.number().optional(),
+    seatCount: z.number().int().nonnegative().optional(),
+    nextSeatCount: z.number().int().nonnegative().optional(),
+    currency: z.string().optional(),
+    paymentAction: z
+      .enum(['method_required', 'payment_required', 'refresh'])
+      .optional(),
+  })
+  .meta({ id: 'E2eeSeatBillingPreview' });
+
 export const E2eeInviteListPendingResult = z
   .object({
     requests: z.array(E2eePendingJoinRequest),
+    seatPreview: E2eeSeatBillingPreview.optional(),
   })
   .meta({ id: 'E2eeInviteListPendingResult' });
 

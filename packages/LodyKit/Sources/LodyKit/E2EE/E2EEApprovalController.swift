@@ -4,7 +4,7 @@ import UIKit
 
 @MainActor
 struct E2EEApprovalService {
-  var listPending: @MainActor (String) async throws -> [RuntimeContract.E2eePendingJoinRequest]
+  var listPending: @MainActor (String) async throws -> RuntimeContract.E2eeInviteListPendingResult
   var createInvite: @MainActor (RuntimeContract.E2eeInviteCreateParams) async throws -> RuntimeContract.E2eeInviteCreateResult
   var decide: @MainActor (RuntimeContract.E2eeInviteDecideParams) async throws -> RuntimeContract.E2eeInviteDecideResult
 
@@ -15,7 +15,7 @@ struct E2EEApprovalService {
         return try await runtime.perform(
           RuntimeContract.Calls.E2eeInviteListPending.self,
           .init(workspaceId: workspaceId)
-        ).requests
+        )
       },
       createInvite: { params in
         let runtime = try DataRuntime.requireCurrent()
@@ -32,11 +32,11 @@ struct E2EEApprovalService {
 @MainActor
 final class E2EEApprovalViewModel: ObservableObject {
   @Published var requests: [RuntimeContract.E2eePendingJoinRequest] = []
+  @Published var seatPreview: RuntimeContract.E2eeSeatBillingPreview?
   @Published var loading = true
   @Published var loadFailed = false
   @Published var busy = false
   @Published var emailInput = ""
-  @Published var selectedRole: RuntimeContract.E2eeInviteCreateParamsRole = .member
   @Published var generatedInviteURL: String?
   @Published var generatedIsEmail = false
   @Published var unverifiedPromptRequest: RuntimeContract.E2eePendingJoinRequest?
@@ -57,12 +57,59 @@ final class E2EEApprovalViewModel: ObservableObject {
     raw.split(whereSeparator: \.isWhitespace).joined()
   }
 
+  private static let zeroDecimalCurrencies: Set<String> = [
+    "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA",
+    "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF",
+  ]
+
+  static func formatSeatAmount(_ minorUnits: Double?, currency: String?) -> String? {
+    guard let minorUnits, minorUnits.isFinite, minorUnits >= 0 else { return nil }
+    let code = (currency ?? "USD").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    let resolvedCode = code.isEmpty ? "USD" : code
+    let amount = zeroDecimalCurrencies.contains(resolvedCode) ? minorUnits : minorUnits / 100.0
+    let formatter = NumberFormatter()
+    formatter.numberStyle = .currency
+    formatter.currencyCode = resolvedCode
+    return formatter.string(from: NSNumber(value: amount))
+  }
+
+  var seatBillingNotice: String? {
+    guard let preview = seatPreview, preview.status == .billed else { return nil }
+    let formattedUnit = Self.formatSeatAmount(preview.unitAmount, currency: preview.currency)
+    let formattedProrated = Self.formatSeatAmount(preview.proratedAmount, currency: preview.currency)
+    if let formattedUnit, let interval = preview.interval {
+      let intervalLabel: String
+      switch interval {
+      case .month:
+        intervalLabel = String(localized: "e2ee.approval.seatBilling.interval.month", bundle: .lody)
+      case .year:
+        intervalLabel = String(localized: "e2ee.approval.seatBilling.interval.year", bundle: .lody)
+      }
+      if let formattedProrated {
+        return String.localizedStringWithFormat(
+          String(localized: "e2ee.approval.seatBilling.proratedNotice", bundle: .lody),
+          formattedUnit,
+          intervalLabel,
+          formattedProrated
+        )
+      }
+      return String.localizedStringWithFormat(
+        String(localized: "e2ee.approval.seatBilling.unitNotice", bundle: .lody),
+        formattedUnit,
+        intervalLabel
+      )
+    }
+    return String(localized: "e2ee.approval.seatBilling.genericNotice", bundle: .lody)
+  }
+
   func load() async {
     loading = true
     loadFailed = false
     errorMessage = nil
     do {
-      requests = try await service.listPending(workspaceId)
+      let result = try await service.listPending(workspaceId)
+      requests = result.requests
+      seatPreview = result.seatPreview
     } catch {
       loadFailed = true
       errorMessage = String(localized: "e2ee.approval.loadFailed", bundle: .lody)
@@ -78,7 +125,7 @@ final class E2EEApprovalViewModel: ObservableObject {
     let email: String? = trimmedEmail.isEmpty ? nil : trimmedEmail
     do {
       let created = try await service.createInvite(
-        .init(workspaceId: workspaceId, email: email, role: selectedRole)
+        .init(workspaceId: workspaceId, email: email, role: .member)
       )
       generatedInviteURL = created.inviteUrl
       generatedIsEmail = email != nil
@@ -218,14 +265,6 @@ private struct E2EEApprovalContentView: View {
         .font(.footnote)
         .foregroundStyle(.secondary)
 
-      Picker(String(localized: "e2ee.approval.roleLabel", bundle: .lody), selection: $model.selectedRole) {
-        Text(String(localized: "workspace.members.role.member", bundle: .lody))
-          .tag(RuntimeContract.E2eeInviteCreateParamsRole.member)
-        Text(String(localized: "workspace.members.role.admin", bundle: .lody))
-          .tag(RuntimeContract.E2eeInviteCreateParamsRole.admin)
-      }
-      .pickerStyle(.segmented)
-
       TextField(
         String(localized: "e2ee.approval.emailPlaceholder", bundle: .lody),
         text: $model.emailInput
@@ -318,6 +357,15 @@ private struct E2EEApprovalContentView: View {
           .foregroundStyle(.secondary)
           .padding(.vertical, 8)
       } else {
+        if let billingNotice = model.seatBillingNotice {
+          Label(billingNotice, systemImage: "creditcard")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityIdentifier("e2ee.approval.seatBillingNotice")
+        }
         ForEach(model.requests, id: \.requestId) { request in
           requestCard(request)
         }
@@ -565,7 +613,7 @@ enum E2EEApprovalPreview {
       ),
     ]
     let service = E2EEApprovalService(
-      listPending: { _ in initial },
+      listPending: { _ in .init(requests: initial) },
       createInvite: { params in
         let isEmail = !(params.email ?? "").isEmpty
         let secret = isEmail ? "email" : "AbCdEfGhIjKlMnOpQrStUv"
