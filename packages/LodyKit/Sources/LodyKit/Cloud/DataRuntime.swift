@@ -1352,9 +1352,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         Task { [localStore] in
           await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: account, workspaceId: id, localStore: localStore)
         }
-      } else if !value.workspaceId.isEmpty,
-                value.state == .upgradeRequired
-                  || (value.state == .error && !E2EEWorkspaceState(event: value).isConnectionFailure) {
+      } else if !value.workspaceId.isEmpty, E2EEWorkspaceState(event: value).clearsNotifications {
         if backendKind != .rust {
           SealedNotificationKeys.remove(workspaceId: value.workspaceId)
         }

@@ -79,7 +79,6 @@ private struct E2EERecoveryView: View {
         Text(String(localized: "e2ee.recovery.restoreTitle", bundle: .lody)).fontWeight(.semibold).frame(maxWidth: .infinity)
       }
       .buttonStyle(LodyProminentButtonStyle())
-      .disabled(model.loadError != nil)
       .accessibilityIdentifier("e2ee-recovery-restore-button")
     } header: {
       Text(String(localized: "e2ee.recovery.workspaceHeader", bundle: .lody))

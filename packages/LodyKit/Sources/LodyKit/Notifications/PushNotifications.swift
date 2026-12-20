@@ -345,11 +345,24 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
     }
   }
 
+  /// True only when running inside an `.app` host bundle; `UNUserNotificationCenter.current()`
+  /// throws `NSInternalInconsistencyException` in SwiftPM `xctest` executables without one.
+  private static var hasAppBundle: Bool {
+    Bundle.main.bundleURL.pathExtension == "app"
+  }
+
+  /// Test seam: when set, intercepts delivered-notification cleanup instead of querying `UNUserNotificationCenter`.
+  var deliveredNotificationRemover: ((_ workspaceId: String, _ workspaceSlug: String?) -> Void)?
+
   func removeDelivered(workspaceId: String, workspaceSlug: String? = nil) {
     guard !workspaceId.isEmpty, !LodyUIVerify.enabled, !LodyUIVerify.offline else { return }
     let resolvedSlug = workspaceSlug ?? AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == workspaceId })?.slug
-    let center = UNUserNotificationCenter.current()
-    center.getDeliveredNotifications { notifications in
+    if let deliveredNotificationRemover {
+      deliveredNotificationRemover(workspaceId, resolvedSlug)
+      return
+    }
+    guard Self.hasAppBundle else { return }
+    UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
       let ids = notifications.compactMap { notification -> String? in
         Self.notificationMatchesWorkspace(
           notification.request.content.userInfo,
@@ -358,7 +371,7 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
         ) ? notification.request.identifier : nil
       }
       guard !ids.isEmpty else { return }
-      center.removeDeliveredNotifications(withIdentifiers: ids)
+      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
     }
   }
 
@@ -388,6 +401,7 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
   }
 
   private func clearDelivered() {
+    guard Self.hasAppBundle else { return }
     UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     UNUserNotificationCenter.current().setBadgeCount(0)
   }

@@ -16,6 +16,12 @@ extension LodyPageOwnedHeader {
   var hostedNavigation: UINavigationController { get }
 }
 
+/// Content that can intercept the sheet's shared close button (e.g. to confirm discarding unsaved state).
+@MainActor protocol LodyPageCloseInterceptor: AnyObject {
+  /// Returns `true` when the sheet may dismiss immediately, or `false` when the content handles the attempt itself.
+  func lodyPageShouldDismiss() -> Bool
+}
+
 struct ShellPageSpec {
   var title: String
   var style: String
@@ -89,9 +95,13 @@ final class LodyPageController: UIViewController {
     guard !ownsHeader, inSheet, spec.style != "push", spec.headerShown,
           navigationItem.rightBarButtonItems?.isEmpty ?? true, navigationItem.leftBarButtonItems?.isEmpty ?? true else { return }
     let close = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: "xmark")) { [weak self] _ in
+      guard let self else { return }
+      if let interceptor = self.content as? LodyPageCloseInterceptor, !interceptor.lodyPageShouldDismiss() {
+        return
+      }
       // An active search controller is presented by this page; dismissing the page itself would only end the search.
-      let sheet = self?.navigationController ?? self
-      sheet?.presentingViewController?.dismiss(animated: true)
+      let sheet = self.navigationController ?? self
+      sheet.presentingViewController?.dismiss(animated: true)
     })
     close.accessibilityLabel = String.localizedStringWithFormat(String(localized: "accessibility.closeSheet", bundle: .lody), String(describing: spec.title))
     navigationItem.rightBarButtonItems = [close]

@@ -22,6 +22,7 @@ final class E2EERecoveryActionModel: ObservableObject {
   @Published private var pendingSaveFile: RuntimeContract.E2eeSaveFileParams?
 
   var hasPendingSaveFile: Bool { pendingSaveFile != nil }
+  var canSubmit: Bool { hasPendingSaveFile || draft.canSubmit }
 
   func discardPendingSaveFile() {
     pendingSaveFile = nil
@@ -244,7 +245,13 @@ private struct E2EERecoveryActionView: View {
     }
     errorSection
     Section {
-      primaryButton(model.draft.action.submitTitle, id: "e2ee-recovery-submit-button", enabled: model.draft.canSubmit) {
+      primaryButton(
+        model.hasPendingSaveFile
+          ? String(localized: "e2ee.recovery.saveFileButton", bundle: .lody)
+          : model.draft.action.submitTitle,
+        id: "e2ee-recovery-submit-button",
+        enabled: model.canSubmit
+      ) {
         Task { await model.submit() }
       }
     }
@@ -360,7 +367,7 @@ private struct E2EERecoveryActionView: View {
 }
 
 @MainActor
-final class E2EERecoveryActionController: UIViewController, UIAdaptivePresentationControllerDelegate {
+final class E2EERecoveryActionController: UIViewController, UIAdaptivePresentationControllerDelegate, LodyPageCloseInterceptor {
   private let model: E2EERecoveryActionModel
   private let picker: E2EERecoveryFilePicker
   private let previewMode: Bool
@@ -419,11 +426,25 @@ final class E2EERecoveryActionController: UIViewController, UIAdaptivePresentati
   private func updatePresentationLock() {
     let locked = model.isBusy || model.hasPendingSaveFile
     isModalInPresentation = locked
+    parent?.isModalInPresentation = locked
     navigationController?.isModalInPresentation = locked
+  }
+
+  func lodyPageShouldDismiss() -> Bool {
+    if model.isBusy { return false }
+    if model.hasPendingSaveFile {
+      confirmPendingSaveFileDismissal()
+      return false
+    }
+    return true
   }
 
   func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
     guard !model.isBusy, model.hasPendingSaveFile else { return }
+    confirmPendingSaveFileDismissal()
+  }
+
+  private func confirmPendingSaveFileDismissal() {
     let alert = UIAlertController(
       title: String(localized: "e2ee.recovery.unsavedFileTitle", bundle: .lody),
       message: String(localized: "e2ee.recovery.unsavedFileBody", bundle: .lody),

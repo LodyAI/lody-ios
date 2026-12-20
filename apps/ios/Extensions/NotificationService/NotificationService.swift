@@ -28,10 +28,12 @@ final class NotificationService: UNNotificationServiceExtension {
     if SealedPush.payload(from: userInfo) != nil {
       if let opened = SealedPush.resolve(userInfo: userInfo) {
         content.title = opened.title
+        content.subtitle = ""
         content.body = opened.body
       } else {
         requiresGenericFallback = true
         content.title = SealedPush.genericTitle
+        content.subtitle = ""
         content.body = SealedPush.genericBody
       }
       DiagnosticsStore.shared.record("notification", "extension_sealed", fields: diagnosticFields)
@@ -43,6 +45,7 @@ final class NotificationService: UNNotificationServiceExtension {
     if SealedPush.requiresFailClosedFallback(userInfo: userInfo) {
       requiresGenericFallback = true
       content.title = SealedPush.genericTitle
+      content.subtitle = ""
       content.body = SealedPush.genericBody
       DiagnosticsStore.shared.record("notification", "extension_fallback", fields: diagnosticFields)
       DiagnosticsStore.shared.flush()
@@ -63,6 +66,7 @@ final class NotificationService: UNNotificationServiceExtension {
     DiagnosticsStore.shared.flush()
     if requiresGenericFallback {
       content.title = SealedPush.genericTitle
+      content.subtitle = ""
       content.body = SealedPush.genericBody
       handler(content)
       return

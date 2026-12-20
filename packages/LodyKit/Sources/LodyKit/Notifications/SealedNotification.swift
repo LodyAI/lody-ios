@@ -275,14 +275,26 @@ enum SealedPush {
     return nil
   }
 
-  /// Extracts a workspace identifier from OneSignal `custom.a` or direct APNs `userInfo`.
-  static func workspaceId(from userInfo: [AnyHashable: Any]) -> String? {
+  /// Extracts only an explicit `workspaceId` field from OneSignal `custom.a` or direct APNs `userInfo`.
+  /// Never falls back to route slugs (e.g. `/<slug>/sessions/<id>`), which cannot be reliably matched
+  /// against encrypted workspace IDs in the Notification Service Extension.
+  static func explicitWorkspaceId(from userInfo: [AnyHashable: Any]) -> String? {
     let custom = userInfo["custom"] as? [AnyHashable: Any]
     let data = custom?["a"] as? [AnyHashable: Any] ?? userInfo
     if let direct = data["workspaceId"] as? String {
       let trimmed = direct.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty { return trimmed }
     }
+    return nil
+  }
+
+  /// Extracts a workspace identifier (or route workspace slug) from OneSignal `custom.a` or direct APNs `userInfo`.
+  static func workspaceId(from userInfo: [AnyHashable: Any]) -> String? {
+    if let explicit = explicitWorkspaceId(from: userInfo) {
+      return explicit
+    }
+    let custom = userInfo["custom"] as? [AnyHashable: Any]
+    let data = custom?["a"] as? [AnyHashable: Any] ?? userInfo
     if let route = data["route"] as? String {
       return workspaceId(fromRoute: route)
     }
@@ -310,14 +322,14 @@ enum SealedPush {
     return nil
   }
 
-  /// True when the extension must replace title/body with generic text if sealed decryption fails
-  /// or `lodySealed` is missing (encrypted workspace, or unsealed push missing `workspaceId`).
+  /// True when the extension must replace title/subtitle/body with generic text if sealed decryption fails
+  /// or `lodySealed` is missing (encrypted workspace, or unsealed push missing an explicit `workspaceId`).
   static func requiresFailClosedFallback(
     userInfo: [AnyHashable: Any],
     encryptedWorkspaceIds: Set<String> = SealedNotificationWorkspaces.encryptedIds
   ) -> Bool {
     if payload(from: userInfo) != nil { return true }
-    guard let id = workspaceId(from: userInfo) else { return true }
+    guard let id = explicitWorkspaceId(from: userInfo) else { return true }
     return encryptedWorkspaceIds.contains(id)
   }
 
