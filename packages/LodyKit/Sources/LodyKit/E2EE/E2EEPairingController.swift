@@ -143,12 +143,8 @@ final class E2EEPairingModel: ObservableObject {
     self.mode = initialMode
     self.workspaceId = workspaceId
     self.previewMode = previewMode
-    withdrawRequest = { sessionId in
-      if !previewMode { Self.withdraw(pairingSessionId: sessionId) }
-    }
-    withdrawUnstarted = { attemptId, pairingCode in
-      if !previewMode { Self.withdraw(attemptId: attemptId, pairingCode: pairingCode) }
-    }
+    withdrawRequest = { _ in }
+    withdrawUnstarted = { _, _ in }
     performPairStart = { params in
       let runtime = try DataRuntime.requireCurrent()
       return try await runtime.performE2EE(
@@ -156,6 +152,22 @@ final class E2EEPairingModel: ObservableObject {
         params,
         timeout: RuntimeContract.Calls.E2eePairStart.timeout
       )
+    }
+    withdrawRequest = { [weak self] sessionId in
+      if !previewMode {
+        Self.withdraw(pairingSessionId: sessionId, onCompleted: { [weak self] in
+          guard let self, self.pairingSessionId == sessionId else { return }
+          self.finish(.joined)
+        })
+      }
+    }
+    withdrawUnstarted = { [weak self] attemptId, pairingCode in
+      if !previewMode {
+        Self.withdraw(attemptId: attemptId, pairingCode: pairingCode, onCompleted: { [weak self] in
+          guard let self, self.pairingSessionId == nil, self.outcome == nil else { return }
+          self.finish(.joined)
+        })
+      }
     }
     if let initialCode, !initialCode.isEmpty {
       self.codeInput = initialCode
@@ -227,10 +239,11 @@ final class E2EEPairingModel: ObservableObject {
   private static func withdraw(
     pairingSessionId: String? = nil,
     attemptId: String? = nil,
-    pairingCode: String? = nil
+    pairingCode: String? = nil,
+    onCompleted: (@MainActor () -> Void)? = nil
   ) {
     Task { @MainActor in
-      _ = try? await DataRuntime.current?.performE2EE(
+      if let reply = try? await DataRuntime.current?.performE2EE(
         RuntimeContract.Calls.E2eePairApprove.self,
         RuntimeContract.E2eePairApproveParams(
           pairingSessionId: pairingSessionId,
@@ -239,7 +252,9 @@ final class E2EEPairingModel: ObservableObject {
           approve: false
         ),
         timeout: RuntimeContract.Calls.E2eePairApprove.timeout
-      )
+      ), reply.ok, reply.status == "completed" {
+        onCompleted?()
+      }
     }
   }
 

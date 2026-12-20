@@ -145,7 +145,7 @@ final class CreateWorkspaceModel: ObservableObject {
              code.contains("limit") {
             errorMessage = String(localized: "workspace.create.freeLimitGeneric", bundle: .lody)
           } else {
-            errorMessage = error.localizedDescription
+            errorMessage = String(localized: "workspace.create.failed", bundle: .lody)
           }
         }
       }
@@ -164,7 +164,12 @@ final class CreateWorkspaceModel: ObservableObject {
         step = .recovery(result)
         onStepChanged?(.recovery(result))
       } catch {
-        errorMessage = error.localizedDescription
+        let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
+        if let code {
+          errorMessage = E2EERecoveryMessage.text(code: code) ?? String(localized: "workspace.create.failed", bundle: .lody)
+        } else {
+          errorMessage = String(localized: "workspace.create.failed", bundle: .lody)
+        }
       }
     }
   }
@@ -173,7 +178,7 @@ final class CreateWorkspaceModel: ObservableObject {
     guard case .recovery(let result) = step,
           let json = result.recoveryBundleJson else { return }
     errorMessage = nil
-    let fileName = result.recoveryFileName ?? "lody-recovery-\(result.workspaceId).lodykey.json"
+    let fileName = result.recoveryFileName ?? "lody-recovery-\(String(result.workspaceId.prefix(8))).lodykey.json"
     onExportRecovery(json, fileName) { [weak self] saveResult in
       guard let self else { return }
       if saveResult.ok {
@@ -649,13 +654,14 @@ final class CreateWorkspaceController: UIViewController {
       },
       createEncryptedAction: { name, password in
         if isPreview || isHomeFixture {
+          let previewWorkspaceId = "ws-e2ee-preview"
           return RuntimeContract.E2eeCreateWorkspaceResult(
-            workspaceId: "ws-e2ee-preview",
+            workspaceId: previewWorkspaceId,
             genesisHash: String(repeating: "a1b2c3d4", count: 8),
             deviceId: String(repeating: "e5f60718", count: 8),
             safetyNumber: "48291 03745 91824 65012 37489 10293",
             recoveryBundleJson: "{\"v\":2,\"kind\":\"lody-e2ee-recovery-bundle\",\"cipher\":{\"alg\":\"AES-256-GCM\"}}",
-            recoveryFileName: "lody-recovery-\(name.lowercased().replacingOccurrences(of: " ", with: "-")).lodykey.json"
+            recoveryFileName: "lody-recovery-\(String(previewWorkspaceId.prefix(8))).lodykey.json"
           )
         }
         let runtime = try DataRuntime.requireCurrent()

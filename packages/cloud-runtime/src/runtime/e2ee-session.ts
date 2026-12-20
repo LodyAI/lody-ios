@@ -2115,8 +2115,11 @@ export class E2eeSessionController {
   }
 
   /** Keeps a record this phone has just committed, so a restart cannot forget it. */
-  rememberCommitted(material: WorkspaceKeyMaterial, record: Uint8Array): void {
-    void this.ledgers.extend(
+  async rememberCommitted(
+    material: WorkspaceKeyMaterial,
+    record: Uint8Array,
+  ): Promise<void> {
+    await this.ledgers.extend(
       material.accountId,
       material.workspaceId,
       material.verifiedLedger,
@@ -2628,7 +2631,16 @@ export class E2eeSessionController {
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
     }
-    this.ledgers.clearMemory();
+    const disposeVersion = this.activationVersion;
+    if (this.ledgers.hasPendingWrites) {
+      void this.ledgers.flush().finally(() => {
+        if (this.activationVersion === disposeVersion) {
+          this.ledgers.clearMemory();
+        }
+      });
+    } else {
+      this.ledgers.clearMemory();
+    }
     this.pendingLedgerRefreshes.clear();
     this.reportedDeviceProfiles.clear();
     this.reportedInstallations.clear();

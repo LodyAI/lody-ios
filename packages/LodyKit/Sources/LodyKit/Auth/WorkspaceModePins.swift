@@ -8,12 +8,16 @@ enum WorkspaceContentMode: String, Codable, Sendable {
 
 /// Encrypted identity is durable. Plaintext classification has an independent, optional cache.
 final class WorkspaceModePins: @unchecked Sendable {
-  static let shared = WorkspaceModePins(file: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    .appendingPathComponent("workspace-modes" + BackendEnvironment.storageSuffix + ".json"))
+  static let shared = WorkspaceModePins(
+    file: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("workspace-modes" + BackendEnvironment.storageSuffix + ".json"),
+    onEncrypted: { SealedNotificationWorkspaces.recordEncrypted($0) }
+  )
   typealias Writer = @Sendable (Data, URL) throws -> Void
   private static let lock = NSLock()
   private let file: URL
   private let write: Writer
+  private let onEncrypted: @Sendable (Set<String>) -> Void
   private var encrypted: Set<String> = []
   private var verifiedPlaintext: Set<String> = []
   private var unconfirmed: Set<String> = []
@@ -21,7 +25,11 @@ final class WorkspaceModePins: @unchecked Sendable {
   private var cachedPlaintext: [String: String]?
   init(file: URL, write: @escaping Writer = { data, url in
     try StorageProtection.writeProtected(data, to: url, protectParentDirectory: false)
-  }) { self.file = file; self.write = write }
+  }, onEncrypted: @escaping @Sendable (Set<String>) -> Void = { _ in }) {
+    self.file = file
+    self.write = write
+    self.onEncrypted = onEncrypted
+  }
 
   private var plaintextFile: URL { file.appendingPathExtension("plaintext") }
   private func load(_ url: URL) throws -> [String: String] {
@@ -32,6 +40,8 @@ final class WorkspaceModePins: @unchecked Sendable {
     if let cachedPins { return cachedPins }
     let loaded = try load(file)
     cachedPins = loaded
+    let encryptedIds = Set(loaded.compactMap { $0.value != "plaintext" ? $0.key : nil })
+    if !encryptedIds.isEmpty { onEncrypted(encryptedIds) }
     return loaded
   }
   private func plaintextCacheLocked() -> [String: String] {
@@ -94,7 +104,10 @@ final class WorkspaceModePins: @unchecked Sendable {
   @discardableResult
   func observe(_ id: String, mode: WorkspaceContentMode, genesis: String? = nil) throws -> WorkspaceContentMode {
     defer {
-      if mode == .e2ee { NotificationCenter.default.post(name: .lodyWorkspaceEncryptionObserved, object: id) }
+      if mode == .e2ee {
+        onEncrypted([id])
+        NotificationCenter.default.post(name: .lodyWorkspaceEncryptionObserved, object: id)
+      }
     }
     return try Self.lock.withLock {
       if mode == .e2ee { encrypted.insert(id); verifiedPlaintext.remove(id) }

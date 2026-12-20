@@ -97,4 +97,86 @@ final class SealedNotificationTests: XCTestCase {
     )
     XCTAssertNil(SealedPush.resolve(userInfo: oneSignalInfo, showContent: false, candidatesForEpoch: candidates))
   }
+
+  func testWorkspaceIdExtractionAndFailClosedFallback() throws {
+    let encryptedIds: Set<String> = ["ws-secret"]
+    let secretSlugHash = try XCTUnwrap(SealedNotificationWorkspaces.slugHash("my-secret-org"))
+    XCTAssertEqual(secretSlugHash.count, 64)
+    XCTAssertEqual(SealedNotificationWorkspaces.slugHash("  MY-SECRET-ORG "), secretSlugHash)
+    XCTAssertNil(SealedNotificationWorkspaces.slugHash("   "))
+    let encryptedSlugHashes: Set<String> = [secretSlugHash]
+
+    let check: ([AnyHashable: Any]) -> Bool = { userInfo in
+      SealedPush.requiresFailClosedFallback(
+        userInfo: userInfo,
+        isEncryptedWorkspace: { encryptedIds.contains($0) },
+        isEncryptedSlugHash: { encryptedSlugHashes.contains($0) }
+      )
+    }
+
+    XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/ws-1/sessions/sess-1"), "ws-1")
+    XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/w/ws-1/s/sess-1"), "ws-1")
+    XCTAssertEqual(SealedPush.workspaceId(fromRoute: "/session/sess-1?workspace=ws-1"), "ws-1")
+    XCTAssertNil(SealedPush.workspaceId(fromRoute: "/unknown"))
+    XCTAssertNil(SealedPush.explicitWorkspaceId(from: ["route": "/my-plain-org/sessions/123"]))
+    XCTAssertEqual(SealedPush.explicitWorkspaceId(from: ["workspaceId": " ws-plain "]), "ws-plain")
+    XCTAssertEqual(SealedPush.explicitWorkspaceId(from: ["custom": ["a": ["workspaceId": "ws-plain"]]]), "ws-plain")
+
+    // Unsealed push with neither workspaceId nor route fails closed.
+    XCTAssertTrue(check(["aps": ["alert": "hi"]]))
+    XCTAssertTrue(check(["route": "/unknown"]))
+
+    // Plaintext workspace push with route `/my-plain-org/sessions/123` (no workspaceId) preserves normal text.
+    XCTAssertFalse(check(["route": "/my-plain-org/sessions/123"]))
+    XCTAssertFalse(check(["custom": ["a": ["route": "/my-plain-org/sessions/123"]]]))
+
+    // Encrypted workspace push with route `/my-secret-org/sessions/123` (no workspaceId, hashed slug match) fails closed.
+    XCTAssertTrue(check(["route": "/my-secret-org/sessions/123"]))
+    XCTAssertTrue(check(["custom": ["a": ["route": "/My-Secret-Org/sessions/123"]]]))
+    XCTAssertTrue(check(["route": "/w/ws-secret/s/123"]))
+    XCTAssertTrue(check(["route": "/session/123?workspace=ws-secret"]))
+
+    // Unsealed push with explicit workspaceId matches encrypted IDs directly.
+    XCTAssertTrue(check(["custom": ["a": ["workspaceId": "ws-secret", "route": "/other/sessions/s1"]]]))
+    XCTAssertFalse(check(["workspaceId": "ws-plain", "route": "/ws-plain/sessions/s1"]))
+    XCTAssertFalse(check(["custom": ["a": ["workspaceId": "ws-plain", "route": "/team-slug/sessions/s1"]]]))
+
+    // Sealed push always requires fail-closed fallback if decryption fails.
+    XCTAssertTrue(check(["lodySealed": "AAEC", "workspaceId": "ws-plain", "route": "/my-plain-org/sessions/s1"]))
+  }
+
+  func testLockedRecoveryStatesClearNotificationsButTransientLocksDoNot() {
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws-1", kind: .locked, reason: "missing_device_keys", requiresRecovery: true).clearsNotifications)
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws-1", kind: .locked, reason: "corrupt_device_slot", requiresRecovery: true).clearsNotifications)
+    XCTAssertFalse(E2EEWorkspaceState(workspaceId: "ws-1", kind: .locked, reason: "sealing_held", requiresRecovery: false).clearsNotifications)
+    XCTAssertFalse(E2EEWorkspaceState(workspaceId: "ws-1", kind: .locked).clearsNotifications)
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws-1", kind: .revoked).clearsNotifications)
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws-1", kind: .upgradeRequired).clearsNotifications)
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws-1", kind: .error, reason: "corrupt_local_data", requiresRecovery: true).clearsNotifications)
+    XCTAssertFalse(E2EEWorkspaceState(workspaceId: "ws-1", kind: .error, reason: "offline", requiresRecovery: false).clearsNotifications)
+    XCTAssertFalse(E2EEWorkspaceState(workspaceId: "ws-1", kind: .unlocked).clearsNotifications)
+    XCTAssertFalse(E2EEWorkspaceState(workspaceId: "ws-1", kind: .awaitingKeys).clearsNotifications)
+  }
+
+  @MainActor
+  func testRemoveDeliveredDoesNotCrashWithoutAppBundleAndMatchesWorkspace() {
+    var removed: [(String, String?)] = []
+    PushNotifications.shared.deliveredNotificationRemover = { wsId, slug in
+      removed.append((wsId, slug))
+    }
+    defer { PushNotifications.shared.deliveredNotificationRemover = nil }
+
+    PushNotifications.shared.removeDelivered(workspaceId: "ws-1", workspaceSlug: "team-slug")
+    XCTAssertEqual(removed.count, 1)
+    XCTAssertEqual(removed.first?.0, "ws-1")
+    XCTAssertEqual(removed.first?.1, "team-slug")
+
+    // Without an injected remover, SwiftPM xctest has no .app host bundle and must not crash.
+    PushNotifications.shared.deliveredNotificationRemover = nil
+    PushNotifications.shared.removeDelivered(workspaceId: "ws-1", workspaceSlug: "team-slug")
+
+    XCTAssertTrue(PushNotifications.notificationMatchesWorkspace(["workspaceId": "ws-1"], workspaceId: "ws-1"))
+    XCTAssertTrue(PushNotifications.notificationMatchesWorkspace(["route": "/team-slug/sessions/s1"], workspaceId: "ws-1", workspaceSlug: "team-slug"))
+    XCTAssertFalse(PushNotifications.notificationMatchesWorkspace(["workspaceId": "ws-2"], workspaceId: "ws-1", workspaceSlug: "team-slug"))
+  }
 }

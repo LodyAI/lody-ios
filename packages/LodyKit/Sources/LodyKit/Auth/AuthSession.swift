@@ -256,6 +256,7 @@ final class AuthSession {
   private func suspendWorkspaceAccess(accountId: String, id: String) {
     lockWorkspace?(accountId, id)
     SealedNotificationKeys.remove(workspaceId: id)
+    PushNotifications.shared.removeDelivered(workspaceId: id)
     E2EESessionStore.shared.clearWorkspace(id)
   }
 
@@ -298,6 +299,7 @@ final class AuthSession {
     } else {
       try await api.deleteWorkspace(token: fence.credential, workspaceId: id)
     }
+    PushNotifications.shared.removeDelivered(workspaceId: id)
     await removeMembership(id, fence: fence)
   }
 
@@ -491,6 +493,11 @@ final class AuthSession {
   }
 
   private func publish(force: Bool = false) {
+    if let account {
+      for ws in account.workspaces where ws.resolvedMode == .e2ee || WorkspaceModePins.shared.mode(ws.id) == .e2ee {
+        SealedNotificationWorkspaces.markEncrypted(workspaceId: ws.id, slug: ws.slug)
+      }
+    }
     if localReady && (!busy || account == nil) {
       PushNotifications.shared.identify(account?.user.id, credential: credential)
     }

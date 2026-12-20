@@ -127,7 +127,7 @@ final class E2EERecoveryModel: ObservableObject {
 
   /// Methods change only while this phone can open the workspace and nothing is being replaced.
   var canChangeMethods: Bool {
-    canManageVault && canOpenWorkspace && plan?.hasVault == true && plan?.replacing == false
+    canManageVault && canOpenWorkspace && loadError == nil && plan?.hasVault == true && plan?.replacing == false
   }
 
   /// Returns once the page shows a read that started after this call.
@@ -144,7 +144,13 @@ final class E2EERecoveryModel: ObservableObject {
       do {
         let result = try await perform(.init(operation: .vaultPlan, workspaceId: workspaceId))
         if let plan = result.vaultPlan { self.plan = plan }
-        loadError = result.ok ? nil : E2EERecoveryMessage.text(code: result.errorCode)
+        if !result.ok {
+          loadError = E2EERecoveryMessage.text(code: result.errorCode)
+        } else if result.vaultPlan == nil {
+          loadError = E2EERecoveryMessage.text(code: "e2ee_recovery_storage")
+        } else {
+          loadError = nil
+        }
       } catch {
         loadError = E2EERecoveryMessage.text(for: error)
       }
