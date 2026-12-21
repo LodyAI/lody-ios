@@ -486,6 +486,42 @@ test('a changed offer keeps healthy sockets on routes it still allows and closes
   assert.ok(viaTokyo.closed);
 });
 
+test('a socket kept across an offer change still retires on an ACK timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  const times = { [gateway]: 800, [tokyo]: 400, [gcp]: 100 };
+  const routes = new StreamsRoutes(async (host) => times[host]);
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = original;
+  });
+  await routes.configure(gateway, ['gcp'], expiry(), new Set(), null);
+  const viaGcp = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  assert.equal(viaGcp.url, 'wss://streams-api.loro.dev/ds/ws');
+  // Widening the offer keeps GCP allowed and fastest: the socket stays.
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.ok(!viaGcp.closed);
+  assert.equal(await selected(routes), gcp + path);
+  // A write sent after the change is still observed: its timeout retires the
+  // socket and moves the next request off GCP.
+  const write = viaGcp.lodyWriteObserver();
+  assert.equal(typeof write, 'function');
+  assert.equal(write('ack_timeout'), true);
+  assert.notEqual(await selected(routes), gcp + path);
+});
+
 test('a healthy GCP can rescue both failed primary handshakes, never replay an ambiguous POST', async (t) => {
   const routes = new StreamsRoutes(async (host, ws) =>
     host !== gcp && ws ? 3500 : 100,

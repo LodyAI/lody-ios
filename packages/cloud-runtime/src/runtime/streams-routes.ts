@@ -240,6 +240,7 @@ export class StreamsRoutes {
       this.reset();
       return;
     }
+    let scope: symbol | undefined;
     if (
       this.state &&
       (this.state.direct !== direct ||
@@ -250,15 +251,19 @@ export class StreamsRoutes {
     else if (
       this.state &&
       (this.state.tokyo !== offersTokyo || this.state.three !== three)
-    )
-      // A changed offer restarts the race but keeps sockets on routes it still allows.
+    ) {
+      // A changed offer restarts the race but keeps sockets on routes it still
+      // allows. They keep their scope, so writes sent from now on are still
+      // observed; receipts of earlier writes stay with the old quality.
+      scope = this.state.scope;
       this.reset((route) => (route === 'gcp' ? three : offersTokyo));
+    }
     if (expires <= Date.now()) return;
     if (!this.state) {
       this.state = {
         direct,
         expires,
-        scope: Symbol(),
+        scope: scope ?? Symbol(),
         origins: new Set(),
         samples: [],
         quality: new StreamsQuality(),
