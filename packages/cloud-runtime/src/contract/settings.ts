@@ -150,6 +150,16 @@ export const ProviderItem = z
     readOnly: z.boolean(),
     /** Found in the shared document before the machine owned its Agents; cannot run until kept. */
     needsReview: z.boolean().optional(),
+    /** Preset brand; a branded row is not a plain built-in of its agent type. */
+    brandId: z.string().optional(),
+    /** Which login the provider runs with; absent means the machine's own sign-in. */
+    account: z
+      .enum(['custom-api', 'isolated', 'isolated-shared', 'gateway'])
+      .optional(),
+    /** When the machine last read this provider's models and modes (epoch ms). */
+    capabilitiesReadAt: z.number().optional(),
+    /** The machine can re-read this provider's subscription quota. */
+    quotaRefreshable: z.boolean().optional(),
   })
   .meta({ id: 'ProviderItem' });
 export const ProviderReview = z
@@ -250,6 +260,8 @@ export const AgentProvidersResult = z
         online: z.boolean(),
         supportsSetup: z.boolean(),
         supportsCodexProfiles: z.boolean().optional(),
+        /** Claude, Grok and MiniMax providers can use an isolated account. */
+        supportsAgentProfiles: z.boolean().optional(),
         supportsAuthentication: z.boolean().optional(),
         supportsPiExtensions: z.boolean().optional(),
       }),

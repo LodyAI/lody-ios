@@ -9,6 +9,8 @@ struct AgentProviderMachine: Codable, Equatable, Sendable {
   var os: String?
   var supportsSetup: Bool = false
   var supportsCodexProfiles: Bool?
+  /// Claude, Grok and MiniMax providers may use an isolated account.
+  var supportsAgentProfiles: Bool?
   var supportsAuthentication: Bool?
   var supportsPiExtensions: Bool?
   /// Why this device cannot manage the machine's Agents: `not-owner` or `outdated`.
@@ -16,6 +18,14 @@ struct AgentProviderMachine: Codable, Equatable, Sendable {
 
   /// Whether Agent configuration may be changed here; refreshing and signing in only need `!readOnly`.
   var canManage: Bool { !readOnly && agentBlock == nil }
+
+  /// Desktop's management block, in its order: `not-owner`, then `outdated`, then `offline`. A
+  /// blocked machine lists its Agents read-only (icon and name) under the notice naming the reason.
+  var block: String? {
+    if let agentBlock { return agentBlock }
+    if readOnly { return "not-owner" }
+    return online ? nil : "offline"
+  }
 }
 
 struct AgentProviderItem: Codable, Equatable, Sendable {
@@ -30,6 +40,14 @@ struct AgentProviderItem: Codable, Equatable, Sendable {
   var args: [String] = []
   /// Saved in the workspace before its machine stored Agents; it cannot run until its owner keeps it.
   var needsReview: Bool?
+  /// A preset brand; a branded row is not a plain built-in of its agent type.
+  var brandId: String?
+  /// The login it runs with: `custom-api`, `isolated`, `isolated-shared` or `gateway`; nil is the machine's own.
+  var account: String?
+  /// When the machine last read this provider's models and modes (epoch ms).
+  var capabilitiesReadAt: Double?
+  /// The machine can re-read this provider's subscription quota.
+  var quotaRefreshable: Bool?
 }
 
 struct AgentProviderSetup: Codable, Equatable, Sendable {
@@ -82,6 +100,11 @@ struct AgentProviderSnapshot: Codable, Equatable, Sendable {
 }
 
 enum AgentProviderSections {
+  /// Built-ins that may run on an isolated account instead of the machine's own login.
+  static let managedAccountAgents: Set<String> = ["claude", "grok", "minimax"]
+  /// Built-ins whose terms rule out isolated accounts: they always share the machine's login.
+  static let restrictedAccountAgents: Set<String> = ["antigravity", "kimi"]
+
   static func merging(_ next: AgentProviderSnapshot, into previous: AgentProviderSnapshot?, machineID: String) -> AgentProviderSnapshot {
     let machines = Set(next.machines.map(\.id))
     var merged = next
@@ -92,22 +115,37 @@ enum AgentProviderSections {
     return merged
   }
 
+  /// The chosen computer, else the first one the user owns, else the first listed (online first, then by name).
   static func selected(_ snapshot: AgentProviderSnapshot, id: String?) -> AgentProviderMachine? {
-    snapshot.machines.first { $0.id == id } ?? snapshot.machines.first
+    snapshot.machines.first { $0.id == id } ?? snapshot.machines.first { !$0.readOnly } ?? snapshot.machines.first
+  }
+
+  /// Native built-ins of `agentType` already on the machine, providers and setups alike, apart from `excluding`.
+  static func sameTypeCount(_ snapshot: AgentProviderSnapshot?, machineID: String, agentType: String, excluding: String?) -> Int {
+    guard let snapshot else { return 0 }
+    var ids: Set<String> = []
+    for provider in snapshot.providers where provider.id != excluding && provider.machineId == machineID
+      && provider.cliType == "builtin" && provider.agentType == agentType && (provider.brandId ?? "").isEmpty
+      && provider.account != "gateway" {
+      ids.insert(provider.id)
+    }
+    for setup in snapshot.setups where setup.id != excluding && setup.machineId == machineID && setup.agentType == agentType {
+      ids.insert(setup.id)
+    }
+    return ids.count
   }
 
   /// The selected computer's line and its providers (tap to open; long-press for actions; a trailing
   /// Refresh button where the machine can read the provider's models and modes). A provider
   /// with subscription windows carries their compact summary as its accessibility value; the page draws
   /// it as the row's quota line (`AgentProviderRowContent`). Adding lives in the bar's "+".
-  /// `refreshing` names the provider whose capabilities are being refreshed and the progress
-  /// line shown in place of its subtitle.
+  /// `refreshing` maps each provider being refreshed (`refreshKey`) to the progress line shown in
+  /// place of its subtitle; several providers may refresh at once. A blocked machine (`block`)
+  /// lists its providers by icon and name only, under the notice, with no actions or setups.
   static func make(_ snapshot: AgentProviderSnapshot, selectedID: String?, busy: Bool, usage: [String: AgentUsage] = [:],
                    now: Double = Date().timeIntervalSince1970 * 1000,
-                   refreshing: (machineId: String, id: String, text: String)? = nil) -> [LodyListSection] {
+                   refreshing: [String: String] = [:]) -> [LodyListSection] {
     guard let machine = selected(snapshot, id: selectedID) else { return [] }
-    // Built-in config IDs can be identical on two computers.
-    let refreshing = refreshing?.machineId == machine.id ? refreshing : nil
     var computers = LodyListSection()
     computers.id = "provider-machine"
     var selector = machineRow(machine)
@@ -121,14 +159,21 @@ enum AgentProviderSections {
     providers.header = text("title")
     let locked = machine.readOnly
     let manage = machine.canManage
-    var blocked: [LodyListRow] = []
     if let message = blockedMessage(machine) {
       var notice = LodyListRow()
       notice.id = "providers-blocked"
       notice.title = message
-      notice.image = "lock"
+      notice.image = machine.block == "offline" ? "wifi.slash" : "lock"
       notice.wrapSubtitle = true
-      blocked = [notice]
+      providers.rows = [notice] + visibleProviders(snapshot, machineID: machine.id).map { provider in
+        var row = LodyListRow()
+        row.id = "provider:\(provider.id)"
+        row.title = displayName(provider)
+        row.image = provider.cliType == "custom" ? "terminal" : "sparkles"
+        row.imageAsset = LodyAgentIcon.asset(cliType: provider.cliType, agentType: provider.agentType) ?? ""
+        return row
+      }
+      return [computers, providers]
     }
     providers.rows = snapshot.setups.filter { $0.machineId == machine.id && $0.agentType != "sorbet" }.map { setup in
       var row = LodyListRow()
@@ -149,16 +194,18 @@ enum AgentProviderSections {
       return row
     }
     let windows = usageWindows(snapshot, machine: machine, usage: usage, now: now)
-    providers.rows += snapshot.providers.filter { $0.machineId == machine.id && !($0.cliType == "builtin" && $0.agentType == "sorbet") }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map { provider in
+    providers.rows += visibleProviders(snapshot, machineID: machine.id).map { provider in
       var row = LodyListRow()
       row.id = "provider:\(provider.id)"
-      row.title = provider.name.isEmpty ? RemoteSettingsSections.agentName(provider.agentType) : provider.name
+      row.title = displayName(provider)
+      // Built-in config IDs can be identical on two computers.
+      let progress = refreshing[refreshKey(machineId: machine.id, id: provider.id)]
       row.image = provider.cliType == "custom" ? "terminal" : "sparkles"
       row.imageAsset = LodyAgentIcon.asset(cliType: provider.cliType, agentType: provider.agentType) ?? ""
-      row.subtitle = provider.needsReview == true ? text("needsReview") : subtitle(provider)
+      row.subtitle = subtitle(provider)
       row.accessibilityValue = quotaSummary(windows[provider.id] ?? [])
-      if let refreshing, refreshing.id == provider.id {
-        row.subtitle = refreshing.text
+      if let progress {
+        row.subtitle = progress
         row.wrapSubtitle = true
       }
       row.action = true
@@ -170,14 +217,16 @@ enum AgentProviderSections {
       row.actions = row.menuActions
       // Refresh is the row's own button, not a menu entry, offered on the terms the menu had; it
       // stays in place (unavailable) while another change runs, and spins on the provider it reads.
+      // Its hint is desktop's "Last read" tooltip.
       if !locked, !provider.readOnly, machine.online, provider.needsReview != true {
-        row.trailingAction = action("refresh", "refreshModels", "arrow.clockwise")
-        if refreshing?.id == provider.id { row.trailingActionState = .running }
+        var refresh = action("refresh", "refreshModels", "arrow.clockwise")
+        refresh.hint = lastRead(provider.capabilitiesReadAt, now: now) ?? ""
+        row.trailingAction = refresh
+        if progress != nil { row.trailingActionState = .running }
         else if busy { row.trailingActionState = .disabled }
       }
       return row
     }
-    providers.rows = blocked + providers.rows
     if providers.rows.isEmpty {
       var empty = LodyListRow()
       empty.id = "providers-empty"
@@ -189,6 +238,25 @@ enum AgentProviderSections {
       providers.rows = [empty]
     }
     return [computers, providers]
+  }
+
+  /// The machine's providers as listed, without unreleased Lody Agent entries, by name.
+  static func visibleProviders(_ snapshot: AgentProviderSnapshot, machineID: String) -> [AgentProviderItem] {
+    snapshot.providers.filter { $0.machineId == machineID && !($0.cliType == "builtin" && $0.agentType == "sorbet") }
+      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  static func displayName(_ provider: AgentProviderItem) -> String {
+    provider.name.isEmpty ? RemoteSettingsSections.agentName(provider.agentType) : provider.name
+  }
+
+  /// One provider's refresh, keyed by its machine as well: built-in config IDs repeat across computers.
+  static func refreshKey(machineId: String, id: String) -> String { machineId + "\u{0}" + id }
+
+  /// Desktop's "Last read 5 minutes ago" for a provider whose models and modes the machine has read.
+  static func lastRead(_ readAt: Double?, now: Double = LodyRelativeTime.now()) -> String? {
+    guard let readAt, readAt.isFinite, readAt > 0 else { return nil }
+    return String.localizedStringWithFormat(agentText("provider.lastRefreshed"), LodyRelativeTime.text(readAt, now: now))
   }
 
   /// Subscription windows per provider id, as the shared usage projection reports them.
@@ -205,14 +273,22 @@ enum AgentProviderSections {
     return result
   }
 
+  /// Desktop's provider facts: review, then the kind (none for built-ins), then the account of a
+  /// plain Codex, Claude, Grok or MiniMax built-in.
   static func subtitle(_ provider: AgentProviderItem) -> String {
     var parts: [String] = []
-    if provider.cliType == "custom" {
-      parts.append(provider.command.isEmpty ? text("custom") : provider.command)
-    } else {
-      let kind = RemoteSettingsSections.agentName(provider.agentType)
-      if kind != provider.name { parts.append(kind) }
-      if provider.cliType == "registry" { parts.append(text("registry")) }
+    if provider.needsReview == true { parts.append(text("needsReview")) }
+    if provider.cliType == "custom" { parts.append(agentText("dialog.group.custom")) }
+    else if provider.cliType != "builtin" { parts.append(agentText("dialog.group.registry")) }
+    let accountAgents = managedAccountAgents.union(["codex"])
+    if provider.cliType == "builtin", (provider.brandId ?? "").isEmpty, provider.account != "gateway",
+       accountAgents.contains(provider.agentType) {
+      let keys = [
+        "custom-api": "codex.customApi",
+        "isolated": "provider.isolatedAccount",
+        "isolated-shared": "provider.isolatedSharedAssets",
+      ]
+      parts.append(agentText(provider.account.flatMap { keys[$0] } ?? "provider.machineDefaultAccount"))
     }
     return parts.joined(separator: " · ")
   }
@@ -308,6 +384,11 @@ enum AgentProviderSections {
     String(localized: String.LocalizationValue("settings.providers." + key), bundle: .lody)
   }
 
+  /// Copy shared with desktop under its `settings.agent.` keys.
+  static func agentText(_ key: String) -> String {
+    String(localized: String.LocalizationValue("settings.agent." + key), bundle: .lody)
+  }
+
   /// "Reading options for GPT-6 Astra (2/7)": the model a capability refresh is reading.
   static func refreshProgress(modelName: String, index: Int, total: Int) -> String {
     String.localizedStringWithFormat(text("readingModelOptions"), modelName, index, total)
@@ -315,9 +396,12 @@ enum AgentProviderSections {
 
   /// The machine keeps every launch field itself; this says why this device may not change them.
   static func blockedMessage(_ machine: AgentProviderMachine) -> String? {
-    switch machine.agentBlock {
+    switch machine.block {
     case "not-owner": return text("notOwner")
     case "outdated": return text("blockedOutdated")
+    case "offline":
+      let name = machine.name.isEmpty ? machine.id : machine.name
+      return String.localizedStringWithFormat(agentText("machineOwned.offline"), name, "lody daemon start")
     default: return nil
     }
   }

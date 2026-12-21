@@ -913,6 +913,198 @@ test('presets, Codex profiles and custom launch commands reach the machine as on
   assert.equal(store.configs.get(customId).config.name, 'Renamed');
 });
 
+test('Claude, Grok and MiniMax isolated accounts follow the desktop account modes', async () => {
+  const { meta, machine, store, run, readDetail } = providerFixture();
+  const accountProfile = {
+    mode: 'oauth',
+    profileId: '20000000-0000-4000-8000-000000000002',
+  };
+  const claude = {
+    ...providerFields,
+    name: 'Work Claude',
+    agentType: 'claude',
+  };
+  await assert.rejects(
+    run({ ...providerSave, fields: { ...claude, accountProfile } }),
+    /agent_profiles_unsupported/,
+  );
+  meta.set(['m', 'machine-m1', 'protocolCapabilities'], {
+    providerSetup: 1,
+    machineAgentConfig: 1,
+    agentAccountProfiles: 1,
+  });
+  const listed = await run({ ...providerScope, action: 'list' });
+  assert.equal(listed.machines[0].supportsAgentProfiles, true);
+  for (const agentType of ['antigravity', 'minimax'])
+    assert.ok(
+      listed.catalog.some(
+        (item) => item.cliType === 'builtin' && item.agentType === agentType,
+      ),
+    );
+  // An isolated account cannot carry the agent's own login keys.
+  await assert.rejects(
+    run({
+      ...providerSave,
+      fields: {
+        ...claude,
+        accountProfile,
+        envPatch: { ANTHROPIC_API_KEY: 'synthetic-private-key' },
+      },
+    }),
+    /invalid_account_profile/,
+  );
+  // Only Claude, Grok and MiniMax built-ins have isolated accounts.
+  await assert.rejects(
+    run({ ...providerSave, fields: { ...providerFields, accountProfile } }),
+    /invalid_account_profile/,
+  );
+  await run({
+    ...providerSave,
+    fields: { ...claude, accountProfile, profileSharedAssets: true },
+  });
+  const sent = store.ops.at(-1).config;
+  assert.deepEqual(sent.accountProfile, accountProfile);
+  assert.equal(sent.profileSharedAssets, true);
+  // Shared assets only mean something with an isolated account.
+  await run({
+    ...providerSave,
+    id: '10000000-0000-4000-8000-000000000006',
+    fields: { ...claude, profileSharedAssets: true },
+  });
+  assert.equal(store.ops.at(-1).config.profileSharedAssets, undefined);
+
+  // The machine publishes the account; rows and the detail show it without the launch guard.
+  store.setups.clear();
+  seed(store, {
+    ...claude,
+    env: { MINIMAX_CODE_PATH: '\0lody-account-profile-v1' },
+    runtimeOverrides: { claudeCodeExecutable: '\0lody-account-profile-v1' },
+    accountProfile,
+    profileSharedAssets: true,
+  });
+  store.change(providerId, {});
+  machine.set(['agentConfig', providerId], {
+    ...machine.get(['agentConfig', providerId]),
+    accountProfile,
+    profileSharedAssets: true,
+  });
+  const row = (await run({ ...providerScope, action: 'list' })).providers.find(
+    (item) => item.id === providerId,
+  );
+  assert.equal(row.account, 'isolated-shared');
+  const detail = await readDetail();
+  assert.deepEqual(detail.accountProfile, accountProfile);
+  assert.equal(detail.profileSharedAssets, true);
+  assert.equal(detail.supportsAgentProfiles, true);
+  assert.deepEqual(detail.runtimeOverrides, {});
+  assert.equal(
+    detail.env.some((entry) => entry.key === 'MINIMAX_CODE_PATH'),
+    false,
+  );
+  // The account is fixed once created; the shared-assets switch is not.
+  await assert.rejects(
+    run({
+      ...providerSave,
+      base: row,
+      fields: {
+        ...claude,
+        detailRevision: detail.revision,
+        accountProfile: {
+          mode: 'oauth',
+          profileId: '20000000-0000-4000-8000-000000000003',
+        },
+      },
+    }),
+    /provider_identity_immutable/,
+  );
+  await run({
+    ...providerSave,
+    base: row,
+    fields: {
+      ...claude,
+      detailRevision: detail.revision,
+      profileSharedAssets: false,
+    },
+  });
+  assert.equal(
+    store.configs.get(providerId).config.profileSharedAssets,
+    undefined,
+  );
+  assert.deepEqual(
+    store.configs.get(providerId).config.accountProfile,
+    accountProfile,
+  );
+});
+
+test('rows say when models were last read and whether quota can be refreshed, as desktop rows do', async () => {
+  const { meta, machine, run } = providerFixture();
+  machine.set(['agentConfig', providerId], {
+    id: providerId,
+    machineId: 'm1',
+    ...providerFields,
+    env: {},
+  });
+  machine.set(['acpCapability', providerId], {
+    cliType: 'builtin',
+    agentType: 'codex',
+    modes: [],
+    models: [{ id: 'gpt', name: 'GPT' }],
+    fetchedAt: 1_700_000_000_000,
+    rateLimits: { query: true },
+  });
+  let row = (await run({ ...providerScope, action: 'list' })).providers[0];
+  assert.equal(row.capabilitiesReadAt, 1_700_000_000_000);
+  // Without the machine's quota request the row offers no quota refresh.
+  assert.equal(row.quotaRefreshable, undefined);
+  meta.set(['m', 'machine-m1', 'protocolCapabilities'], {
+    providerSetup: 1,
+    machineAgentConfig: 1,
+    providerRateLimitsRefresh: 1,
+  });
+  row = (await run({ ...providerScope, action: 'list' })).providers[0];
+  assert.equal(row.quotaRefreshable, true);
+  // A capability read for another agent is not this provider's.
+  machine.set(['acpCapability', providerId], {
+    cliType: 'builtin',
+    agentType: 'claude',
+    modes: [],
+    models: [],
+    fetchedAt: 5,
+  });
+  row = (await run({ ...providerScope, action: 'list' })).providers[0];
+  assert.equal(row.capabilitiesReadAt, undefined);
+  assert.equal(row.quotaRefreshable, undefined);
+});
+
+test('machines are listed online first, then by name, as on desktop', async () => {
+  const { meta, run } = providerFixture();
+  for (const [id, name, owner] of [
+    ['m2', 'Alpha', 'teammate'],
+    ['m3', 'Zulu', 'owner'],
+  ]) {
+    meta.set(['e', `machine-${id}`], true);
+    meta.set(['m', `machine-${id}`], {
+      name,
+      os: 'linux',
+      ownerUserId: owner,
+      protocolCapabilities: { providerSetup: 1, machineAgentConfig: 1 },
+    });
+  }
+  const listed = await agentProviders(
+    { ...providerScope, action: 'list' },
+    async () => ({ token: 'fixture', gatewayBaseUrl: 'https://example.com' }),
+    new AbortController().signal,
+    { state: 'live', onlineMachineIds: ['m1', 'm2'] },
+    () => {},
+    { meta, machines: new Map() },
+  );
+  assert.deepEqual(
+    listed.machines.map((item) => item.name),
+    ['Alpha', 'Laptop', 'Zulu'],
+  );
+  void run;
+});
+
 test('provider refresh uses the persisted target and returns only the safe auth-required state', async () => {
   const { machine, run } = providerFixture();
   machine.set(['agentConfig', providerId], {

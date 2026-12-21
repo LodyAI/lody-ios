@@ -110,6 +110,7 @@ final class LodyListAccessoryButton: UIButton {
     if running { spinner.startAnimating() } else { spinner.stopAnimating() }
     isEnabled = state == .ready
     accessibilityLabel = action.title
+    accessibilityHint = action.hint.isEmpty ? nil : action.hint
   }
 
   /// UIKit orders trailing accessories from the content toward the trailing edge.

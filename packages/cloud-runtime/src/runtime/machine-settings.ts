@@ -234,6 +234,17 @@ export async function removeMachineMeta(
   });
 }
 
+/** The ping's own deadline or the RPC wait ran out. */
+export function isPingTimeout(error: unknown, signal?: AbortSignal) {
+  const reason = signal?.aborted ? signal.reason : undefined;
+  const named = (value: unknown) =>
+    !!value &&
+    typeof value === 'object' &&
+    ((value as { name?: unknown }).name === 'TimeoutError' ||
+      (value as { code?: unknown }).code === 'timeout');
+  return named(error) || named(reason);
+}
+
 export async function pingWorkspaceMachine(
   args: { workspaceId: string; machineId: string },
   grant: Grant,
@@ -248,16 +259,23 @@ export async function pingWorkspaceMachine(
   )
     throw new Error('machine_unavailable');
   const startedAt = Date.now();
-  const reply = await rpc(
-    args.workspaceId,
-    args.machineId,
-    'machine/ping',
-    { requestId: crypto.randomUUID() },
-    grant,
-    signal,
-    undefined,
-    25_000,
-  );
+  let reply;
+  try {
+    reply = await rpc(
+      args.workspaceId,
+      args.machineId,
+      'machine/ping',
+      { requestId: crypto.randomUUID() },
+      grant,
+      signal,
+      undefined,
+      25_000,
+    );
+  } catch (error) {
+    // No answer in time is its own outcome ("Ping timed out"), not a failed write.
+    if (isPingTimeout(error, signal)) throw new Error('machine_ping_timeout');
+    throw error;
+  }
   check?.();
   if (reply.error) {
     throw new Error(

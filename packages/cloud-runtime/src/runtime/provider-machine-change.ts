@@ -39,6 +39,8 @@ const builtinTypes = new Set([
   'pi',
   'bub',
   'dimcode',
+  'antigravity',
+  'minimax',
 ]);
 
 /**

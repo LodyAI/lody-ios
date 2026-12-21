@@ -20,6 +20,7 @@ class MachinesController: UIViewController {
   private var live = false
   private var version = 0
   private var observer: NSObjectProtocol?
+  private var pingObserver: NSObjectProtocol?
 
   private var store: SettingsSnapshotStore<MachinesSnapshot>? {
     guard !fixedScope, !userId.isEmpty, !workspaceId.isEmpty else { return nil }
@@ -40,6 +41,7 @@ class MachinesController: UIViewController {
 
   isolated deinit {
     if let observer { NotificationCenter.default.removeObserver(observer) }
+    if let pingObserver { NotificationCenter.default.removeObserver(pingObserver) }
   }
 
   override func viewDidLoad() {
@@ -71,6 +73,9 @@ class MachinesController: UIViewController {
       observer = NotificationCenter.default.addObserver(forName: .lodyCatalogDidChange, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.syncScope() }
       }
+    }
+    pingObserver = NotificationCenter.default.addObserver(forName: .lodyMachinePingChanged, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.render() }
     }
     syncScope(force: true)
   }
@@ -255,6 +260,10 @@ class MachinesController: UIViewController {
     if let online = machine.online(presenceState: snapshot.presenceState) {
       row.status = online ? "online" : "offline"
       spoken.append(String(localized: String.LocalizationValue(online ? "devices.online" : "devices.offline"), bundle: .lody))
+    }
+    // Desktop's fleet row: the latency of this session's last successful ping, while the machine is up.
+    if machine.online(presenceState: snapshot.presenceState) == true, let latency = MachinePingStore.latencyText(machine.id) {
+      row.value = latency
     }
     if MachinesProjection.showsPrivateMark(machine, snapshot: snapshot) {
       row.trailingSymbol = "lock"

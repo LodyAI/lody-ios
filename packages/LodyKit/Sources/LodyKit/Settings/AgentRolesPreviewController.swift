@@ -13,7 +13,7 @@ final class AgentRolesPreviewController: AgentRolesController {
       scope: SettingsScope(change: AgentRolesFixture.change) { fixture.workspace },
       service: { try await fixture.request($0) }
     )
-    title = "Agent Roles"
+    title = "Roles"
   }
 
   @available(*, unavailable)

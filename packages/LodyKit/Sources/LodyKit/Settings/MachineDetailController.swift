@@ -11,9 +11,7 @@ final class MachineDetailController: UIViewController {
   private let onMutated: @MainActor () -> Void
 
   private var busy = false
-  private var pinging = false
-  private var pingLatencyMs: Int?
-  private var pingFailed = false
+  private var pingObserver: NSObjectProtocol?
   private var revocableCredentials = 0
   private var pendingShare: Bool?
   private var version = 0
@@ -48,6 +46,10 @@ final class MachineDetailController: UIViewController {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  isolated deinit {
+    if let pingObserver { NotificationCenter.default.removeObserver(pingObserver) }
+  }
+
   private var canRename: Bool { live && machine.access.isOwn && !busy }
   private var isOnline: Bool { machine.online(presenceState: snapshot.presenceState) == true }
 
@@ -60,6 +62,13 @@ final class MachineDetailController: UIViewController {
     list.setRefreshEnabled(true)
     list.setPlaceholder("")
     view.addSubview(list)
+    pingObserver = NotificationCenter.default.addObserver(forName: .lodyMachinePingChanged, object: nil, queue: .main) { [weak self] notification in
+      let machineId = notification.object as? String
+      MainActor.assumeIsolated {
+        guard let self, machineId == self.machine.id else { return }
+        self.render()
+      }
+    }
     render()
     loadCredentials()
   }
@@ -170,20 +179,9 @@ final class MachineDetailController: UIViewController {
     }
     if !resources.isEmpty { sections.append(section("resources", resources)) }
 
+    // Only the user's own machines that are online (cloud machines never list here).
     if live, machine.access.isOwn, isOnline {
-      var ping = LodyListRow()
-      ping.id = "ping"
-      ping.image = "waveform.path.ecg"
-      ping.title = MachinesProjection.text("ping")
-      ping.action = !busy && !pinging
-      if pinging {
-        ping.valueSegments = [LodyListValueSegment(text: "…")]
-      } else if let ms = pingLatencyMs {
-        ping.valueSegments = [LodyListValueSegment(text: String(format: MachinesProjection.text("pingLatency"), ms), tint: "green")]
-      } else if pingFailed {
-        ping.valueSegments = [LodyListValueSegment(text: MachinesProjection.text("pingFailed"), tint: "danger")]
-      }
-      sections.append(section("ping", [ping]))
+      sections.append(section("ping", [MachinePingStore.row(id: "ping", machineId: machine.id, enabled: !busy)]))
     }
 
     var danger: [LodyListRow] = []
@@ -296,19 +294,9 @@ final class MachineDetailController: UIViewController {
   }
 
   private func runPing() {
-    guard !pinging, !busy else { return }
-    pinging = true
-    pingFailed = false
-    render()
+    guard !busy, live, machine.access.isOwn, isOnline else { return }
     let userId = snapshot.userId, workspaceId = snapshot.workspaceId, machineId = machine.id
-    Task { [weak self, service] in
-      let latency = try? await service.ping(userId, workspaceId, machineId)
-      guard let self else { return }
-      self.pingLatencyMs = latency
-      self.pingFailed = latency == nil
-      self.pinging = false
-      self.render()
-    }
+    MachinePingStore.ping(machineId) { [service] in try await service.ping(userId, workspaceId, machineId) }
   }
 
   private func openEncryptedSharing() {

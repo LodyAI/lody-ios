@@ -35,11 +35,15 @@ struct ProviderDetail: Codable, Equatable, Sendable {
   var runtimeOverrides: [String: ProviderJSON]
   var titleGeneration: ProviderJSON?
   var codexAuth: ProviderJSON?
+  /// An isolated Claude, Grok or MiniMax account (`{mode: "oauth", profileId}`).
+  var accountProfile: ProviderJSON?
+  var profileSharedAssets: Bool?
   var presetId: String?
   var capabilities: ProviderCapabilities
   var supportsAuthentication: Bool
   var supportsMethodSelection: Bool
   var supportsCodexProfiles: Bool
+  var supportsAgentProfiles: Bool?
   var supportsPiExtensions: Bool
   var supportsRateLimitsRefresh: Bool?
   struct Unavailable: Codable, Equatable, Sendable { var action: String; var reason: String }

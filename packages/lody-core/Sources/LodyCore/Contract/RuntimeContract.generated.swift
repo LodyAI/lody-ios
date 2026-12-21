@@ -323,15 +323,18 @@ extension RuntimeContract {
     public var runtimeOverrides: ProviderRuntimeOverrides
     public var titleGeneration: ProviderTitleGeneration?
     public var codexAuth: ProviderCodexAuth?
+    public var accountProfile: ProviderAccountProfile?
+    public var profileSharedAssets: Bool?
     public var presetId: String?
     public var capabilities: ProviderCapabilities
     public var supportsAuthentication: Bool
     public var supportsMethodSelection: Bool
     public var supportsCodexProfiles: Bool
+    public var supportsAgentProfiles: Bool?
     public var supportsPiExtensions: Bool
     public var supportsRateLimitsRefresh: Bool?
     public var unavailableActions: [AgentProviderDetailUnavailableActionsItem]
-    public init(id: String, machineId: String, revision: String, description: String, env: [AgentProviderDetailEnvItem], endpoints: [AgentProviderDetailEndpointsItem], runtimeOverrides: ProviderRuntimeOverrides, titleGeneration: ProviderTitleGeneration?, codexAuth: ProviderCodexAuth? = nil, presetId: String? = nil, capabilities: ProviderCapabilities, supportsAuthentication: Bool, supportsMethodSelection: Bool, supportsCodexProfiles: Bool, supportsPiExtensions: Bool, supportsRateLimitsRefresh: Bool? = nil, unavailableActions: [AgentProviderDetailUnavailableActionsItem]) {
+    public init(id: String, machineId: String, revision: String, description: String, env: [AgentProviderDetailEnvItem], endpoints: [AgentProviderDetailEndpointsItem], runtimeOverrides: ProviderRuntimeOverrides, titleGeneration: ProviderTitleGeneration?, codexAuth: ProviderCodexAuth? = nil, accountProfile: ProviderAccountProfile? = nil, profileSharedAssets: Bool? = nil, presetId: String? = nil, capabilities: ProviderCapabilities, supportsAuthentication: Bool, supportsMethodSelection: Bool, supportsCodexProfiles: Bool, supportsAgentProfiles: Bool? = nil, supportsPiExtensions: Bool, supportsRateLimitsRefresh: Bool? = nil, unavailableActions: [AgentProviderDetailUnavailableActionsItem]) {
       self.id = id
       self.machineId = machineId
       self.revision = revision
@@ -341,11 +344,14 @@ extension RuntimeContract {
       self.runtimeOverrides = runtimeOverrides
       self.titleGeneration = titleGeneration
       self.codexAuth = codexAuth
+      self.accountProfile = accountProfile
+      self.profileSharedAssets = profileSharedAssets
       self.presetId = presetId
       self.capabilities = capabilities
       self.supportsAuthentication = supportsAuthentication
       self.supportsMethodSelection = supportsMethodSelection
       self.supportsCodexProfiles = supportsCodexProfiles
+      self.supportsAgentProfiles = supportsAgentProfiles
       self.supportsPiExtensions = supportsPiExtensions
       self.supportsRateLimitsRefresh = supportsRateLimitsRefresh
       self.unavailableActions = unavailableActions
@@ -361,11 +367,14 @@ extension RuntimeContract {
       self.runtimeOverrides = try c.decode(ProviderRuntimeOverrides.self, forKey: Key("runtimeOverrides"))
       self.titleGeneration = try c.decode(ProviderTitleGeneration?.self, forKey: Key("titleGeneration"))
       self.codexAuth = try c.decodeIfPresent(ProviderCodexAuth.self, forKey: Key("codexAuth"))
+      self.accountProfile = try c.decodeIfPresent(ProviderAccountProfile.self, forKey: Key("accountProfile"))
+      self.profileSharedAssets = try c.decodeIfPresent(Bool.self, forKey: Key("profileSharedAssets"))
       self.presetId = try c.decodeIfPresent(String.self, forKey: Key("presetId"))
       self.capabilities = try c.decode(ProviderCapabilities.self, forKey: Key("capabilities"))
       self.supportsAuthentication = try c.decode(Bool.self, forKey: Key("supportsAuthentication"))
       self.supportsMethodSelection = try c.decode(Bool.self, forKey: Key("supportsMethodSelection"))
       self.supportsCodexProfiles = try c.decode(Bool.self, forKey: Key("supportsCodexProfiles"))
+      self.supportsAgentProfiles = try c.decodeIfPresent(Bool.self, forKey: Key("supportsAgentProfiles"))
       self.supportsPiExtensions = try c.decode(Bool.self, forKey: Key("supportsPiExtensions"))
       self.supportsRateLimitsRefresh = try c.decodeIfPresent(Bool.self, forKey: Key("supportsRateLimitsRefresh"))
       self.unavailableActions = try c.decode([AgentProviderDetailUnavailableActionsItem].self, forKey: Key("unavailableActions"))
@@ -381,11 +390,14 @@ extension RuntimeContract {
       try c.encode(self.runtimeOverrides, forKey: Key("runtimeOverrides"))
       try c.encode(self.titleGeneration, forKey: Key("titleGeneration"))
       try c.encodeIfPresent(self.codexAuth, forKey: Key("codexAuth"))
+      try c.encodeIfPresent(self.accountProfile, forKey: Key("accountProfile"))
+      try c.encodeIfPresent(self.profileSharedAssets, forKey: Key("profileSharedAssets"))
       try c.encodeIfPresent(self.presetId, forKey: Key("presetId"))
       try c.encode(self.capabilities, forKey: Key("capabilities"))
       try c.encode(self.supportsAuthentication, forKey: Key("supportsAuthentication"))
       try c.encode(self.supportsMethodSelection, forKey: Key("supportsMethodSelection"))
       try c.encode(self.supportsCodexProfiles, forKey: Key("supportsCodexProfiles"))
+      try c.encodeIfPresent(self.supportsAgentProfiles, forKey: Key("supportsAgentProfiles"))
       try c.encode(self.supportsPiExtensions, forKey: Key("supportsPiExtensions"))
       try c.encodeIfPresent(self.supportsRateLimitsRefresh, forKey: Key("supportsRateLimitsRefresh"))
       try c.encode(self.unavailableActions, forKey: Key("unavailableActions"))
@@ -927,10 +939,12 @@ extension RuntimeContract {
     public var runtimeOverrides: AgentProvidersParamsSaveFieldsRuntimeOverrides?
     public var titleGeneration: AgentProvidersParamsSaveFieldsTitleGeneration?
     public var codexAuth: ProviderCodexAuth?
+    public var accountProfile: ProviderAccountProfile?
+    public var profileSharedAssets: Bool?
     public var presetId: String?
     public var presetModeId: String?
     public var presetEndpoint: String?
-    public init(name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], detailRevision: String? = nil, description: String? = nil, envPatch: [String: String?]? = nil, runtimeOverrides: AgentProvidersParamsSaveFieldsRuntimeOverrides? = nil, titleGeneration: AgentProvidersParamsSaveFieldsTitleGeneration? = nil, codexAuth: ProviderCodexAuth? = nil, presetId: String? = nil, presetModeId: String? = nil, presetEndpoint: String? = nil) {
+    public init(name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], detailRevision: String? = nil, description: String? = nil, envPatch: [String: String?]? = nil, runtimeOverrides: AgentProvidersParamsSaveFieldsRuntimeOverrides? = nil, titleGeneration: AgentProvidersParamsSaveFieldsTitleGeneration? = nil, codexAuth: ProviderCodexAuth? = nil, accountProfile: ProviderAccountProfile? = nil, profileSharedAssets: Bool? = nil, presetId: String? = nil, presetModeId: String? = nil, presetEndpoint: String? = nil) {
       self.name = name
       self.prompt = prompt
       self.cliType = cliType
@@ -943,6 +957,8 @@ extension RuntimeContract {
       self.runtimeOverrides = runtimeOverrides
       self.titleGeneration = titleGeneration
       self.codexAuth = codexAuth
+      self.accountProfile = accountProfile
+      self.profileSharedAssets = profileSharedAssets
       self.presetId = presetId
       self.presetModeId = presetModeId
       self.presetEndpoint = presetEndpoint
@@ -961,6 +977,8 @@ extension RuntimeContract {
       self.runtimeOverrides = try c.decodeIfPresent(AgentProvidersParamsSaveFieldsRuntimeOverrides.self, forKey: Key("runtimeOverrides"))
       self.titleGeneration = try c.decodeIfPresent(AgentProvidersParamsSaveFieldsTitleGeneration.self, forKey: Key("titleGeneration"))
       self.codexAuth = try c.decodeIfPresent(ProviderCodexAuth.self, forKey: Key("codexAuth"))
+      self.accountProfile = try c.decodeIfPresent(ProviderAccountProfile.self, forKey: Key("accountProfile"))
+      self.profileSharedAssets = try c.decodeIfPresent(Bool.self, forKey: Key("profileSharedAssets"))
       self.presetId = try c.decodeIfPresent(String.self, forKey: Key("presetId"))
       self.presetModeId = try c.decodeIfPresent(String.self, forKey: Key("presetModeId"))
       self.presetEndpoint = try c.decodeIfPresent(String.self, forKey: Key("presetEndpoint"))
@@ -979,6 +997,8 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.runtimeOverrides, forKey: Key("runtimeOverrides"))
       try c.encodeIfPresent(self.titleGeneration, forKey: Key("titleGeneration"))
       try c.encodeIfPresent(self.codexAuth, forKey: Key("codexAuth"))
+      try c.encodeIfPresent(self.accountProfile, forKey: Key("accountProfile"))
+      try c.encodeIfPresent(self.profileSharedAssets, forKey: Key("profileSharedAssets"))
       try c.encodeIfPresent(self.presetId, forKey: Key("presetId"))
       try c.encodeIfPresent(self.presetModeId, forKey: Key("presetModeId"))
       try c.encodeIfPresent(self.presetEndpoint, forKey: Key("presetEndpoint"))
@@ -1248,9 +1268,10 @@ extension RuntimeContract {
     public var online: Bool
     public var supportsSetup: Bool
     public var supportsCodexProfiles: Bool?
+    public var supportsAgentProfiles: Bool?
     public var supportsAuthentication: Bool?
     public var supportsPiExtensions: Bool?
-    public init(id: String, name: String, os: String, readOnly: Bool, agentBlock: AgentProvidersResultMachinesItemAgentBlock? = nil, online: Bool, supportsSetup: Bool, supportsCodexProfiles: Bool? = nil, supportsAuthentication: Bool? = nil, supportsPiExtensions: Bool? = nil) {
+    public init(id: String, name: String, os: String, readOnly: Bool, agentBlock: AgentProvidersResultMachinesItemAgentBlock? = nil, online: Bool, supportsSetup: Bool, supportsCodexProfiles: Bool? = nil, supportsAgentProfiles: Bool? = nil, supportsAuthentication: Bool? = nil, supportsPiExtensions: Bool? = nil) {
       self.id = id
       self.name = name
       self.os = os
@@ -1259,6 +1280,7 @@ extension RuntimeContract {
       self.online = online
       self.supportsSetup = supportsSetup
       self.supportsCodexProfiles = supportsCodexProfiles
+      self.supportsAgentProfiles = supportsAgentProfiles
       self.supportsAuthentication = supportsAuthentication
       self.supportsPiExtensions = supportsPiExtensions
     }
@@ -1272,6 +1294,7 @@ extension RuntimeContract {
       self.online = try c.decode(Bool.self, forKey: Key("online"))
       self.supportsSetup = try c.decode(Bool.self, forKey: Key("supportsSetup"))
       self.supportsCodexProfiles = try c.decodeIfPresent(Bool.self, forKey: Key("supportsCodexProfiles"))
+      self.supportsAgentProfiles = try c.decodeIfPresent(Bool.self, forKey: Key("supportsAgentProfiles"))
       self.supportsAuthentication = try c.decodeIfPresent(Bool.self, forKey: Key("supportsAuthentication"))
       self.supportsPiExtensions = try c.decodeIfPresent(Bool.self, forKey: Key("supportsPiExtensions"))
     }
@@ -1285,6 +1308,7 @@ extension RuntimeContract {
       try c.encode(self.online, forKey: Key("online"))
       try c.encode(self.supportsSetup, forKey: Key("supportsSetup"))
       try c.encodeIfPresent(self.supportsCodexProfiles, forKey: Key("supportsCodexProfiles"))
+      try c.encodeIfPresent(self.supportsAgentProfiles, forKey: Key("supportsAgentProfiles"))
       try c.encodeIfPresent(self.supportsAuthentication, forKey: Key("supportsAuthentication"))
       try c.encodeIfPresent(self.supportsPiExtensions, forKey: Key("supportsPiExtensions"))
     }
@@ -11333,6 +11357,25 @@ extension RuntimeContract {
     }
   }
 
+  public struct ProviderAccountProfile: Codable, Sendable, Equatable {
+    public var mode: String
+    public var profileId: String
+    public init(mode: String, profileId: String) {
+      self.mode = mode
+      self.profileId = profileId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.mode = try c.decode(String.self, forKey: Key("mode"))
+      self.profileId = try c.decode(String.self, forKey: Key("profileId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.mode, forKey: Key("mode"))
+      try c.encode(self.profileId, forKey: Key("profileId"))
+    }
+  }
+
   public enum ProviderAuthFieldType: String, Codable, Sendable, Equatable, CaseIterable {
     case text = "text"
     case secret = "secret"
@@ -11591,6 +11634,13 @@ extension RuntimeContract {
     }
   }
 
+  public enum ProviderItemAccount: String, Codable, Sendable, Equatable, CaseIterable {
+    case customApi = "custom-api"
+    case isolated = "isolated"
+    case isolatedShared = "isolated-shared"
+    case gateway = "gateway"
+  }
+
   public struct ProviderItem: Codable, Sendable, Equatable {
     public var id: String
     public var machineId: String
@@ -11602,7 +11652,11 @@ extension RuntimeContract {
     public var args: [String]
     public var readOnly: Bool
     public var needsReview: Bool?
-    public init(id: String, machineId: String, name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], readOnly: Bool, needsReview: Bool? = nil) {
+    public var brandId: String?
+    public var account: ProviderItemAccount?
+    public var capabilitiesReadAt: Double?
+    public var quotaRefreshable: Bool?
+    public init(id: String, machineId: String, name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], readOnly: Bool, needsReview: Bool? = nil, brandId: String? = nil, account: ProviderItemAccount? = nil, capabilitiesReadAt: Double? = nil, quotaRefreshable: Bool? = nil) {
       self.id = id
       self.machineId = machineId
       self.name = name
@@ -11613,6 +11667,10 @@ extension RuntimeContract {
       self.args = args
       self.readOnly = readOnly
       self.needsReview = needsReview
+      self.brandId = brandId
+      self.account = account
+      self.capabilitiesReadAt = capabilitiesReadAt
+      self.quotaRefreshable = quotaRefreshable
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -11626,6 +11684,10 @@ extension RuntimeContract {
       self.args = try c.decode([String].self, forKey: Key("args"))
       self.readOnly = try c.decode(Bool.self, forKey: Key("readOnly"))
       self.needsReview = try c.decodeIfPresent(Bool.self, forKey: Key("needsReview"))
+      self.brandId = try c.decodeIfPresent(String.self, forKey: Key("brandId"))
+      self.account = try c.decodeIfPresent(ProviderItemAccount.self, forKey: Key("account"))
+      self.capabilitiesReadAt = try c.decodeIfPresent(Double.self, forKey: Key("capabilitiesReadAt"))
+      self.quotaRefreshable = try c.decodeIfPresent(Bool.self, forKey: Key("quotaRefreshable"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -11639,6 +11701,10 @@ extension RuntimeContract {
       try c.encode(self.args, forKey: Key("args"))
       try c.encode(self.readOnly, forKey: Key("readOnly"))
       try c.encodeIfPresent(self.needsReview, forKey: Key("needsReview"))
+      try c.encodeIfPresent(self.brandId, forKey: Key("brandId"))
+      try c.encodeIfPresent(self.account, forKey: Key("account"))
+      try c.encodeIfPresent(self.capabilitiesReadAt, forKey: Key("capabilitiesReadAt"))
+      try c.encodeIfPresent(self.quotaRefreshable, forKey: Key("quotaRefreshable"))
     }
   }
 

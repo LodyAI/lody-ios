@@ -41,6 +41,10 @@ export const ProviderCodexAuth = z
     }),
   ])
   .meta({ id: 'ProviderCodexAuth' });
+/** An isolated Claude, Grok or MiniMax login; carries no credential or path. */
+export const ProviderAccountProfile = z
+  .object({ mode: z.literal('oauth'), profileId: z.uuid() })
+  .meta({ id: 'ProviderAccountProfile' });
 export const providerAdvancedFields = {
   detailRevision: z.string().max(32000).optional(),
   description: text.optional(),
@@ -70,6 +74,10 @@ export const providerAdvancedFields = {
     ])
     .optional(),
   codexAuth: ProviderCodexAuth.optional(),
+  /** Set only when the provider is created; the machine keeps the account fixed. */
+  accountProfile: ProviderAccountProfile.optional(),
+  /** Shares host skills and instruction files into an isolated account. */
+  profileSharedAssets: z.boolean().optional(),
   presetId: z.string().max(128).optional(),
   presetModeId: z.string().max(128).optional(),
   presetEndpoint: z.string().max(2048).optional(),
@@ -131,11 +139,14 @@ export const AgentProviderDetail = z
     runtimeOverrides: ProviderRuntimeOverrides,
     titleGeneration: ProviderTitleGeneration.nullable(),
     codexAuth: ProviderCodexAuth.optional(),
+    accountProfile: ProviderAccountProfile.optional(),
+    profileSharedAssets: z.boolean().optional(),
     presetId: z.string().optional(),
     capabilities: ProviderCapabilities,
     supportsAuthentication: z.boolean(),
     supportsMethodSelection: z.boolean(),
     supportsCodexProfiles: z.boolean(),
+    supportsAgentProfiles: z.boolean().optional(),
     supportsPiExtensions: z.boolean(),
     supportsRateLimitsRefresh: z.boolean().optional(),
     unavailableActions: z.array(

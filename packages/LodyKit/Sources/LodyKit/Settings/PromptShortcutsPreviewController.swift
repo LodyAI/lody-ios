@@ -9,7 +9,7 @@ final class PromptShortcutsPreviewController: PromptShortcutsController {
       workspace: SettingsWorkspace(userId: "owner", workspaceId: "shortcuts-fixture"),
       service: { try await fixture.request($0) }
     )
-    title = "Prompt Shortcuts"
+    title = "Prompts"
   }
 
   @available(*, unavailable)
