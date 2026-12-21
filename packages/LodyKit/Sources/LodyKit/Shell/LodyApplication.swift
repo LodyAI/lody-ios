@@ -27,6 +27,7 @@ public final class LodyApplication {
     _ = push.application(application, didFinishLaunchingWithOptions: options)
   }
   public func active() {
+    if !LodyUIVerify.enabled { AuthSession.shared.setMembershipForeground(true) }
     accent.applicationDidBecomeActive(.shared)
     push.applicationDidBecomeActive(.shared)
     let auth = AuthSession.shared.snapshot
@@ -36,6 +37,7 @@ public final class LodyApplication {
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
   public func pushRegistrationFailed() { DiagnosticsStore.shared.record("notification", "apns_registration_failed") }
   public func background() {
+    AuthSession.shared.setMembershipForeground(false)
     push.applicationDidEnterBackground(.shared)
     if !LodyUIVerify.enabled { activities.handleDidEnterBackground() }
   }
