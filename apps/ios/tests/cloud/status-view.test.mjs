@@ -368,7 +368,7 @@ test('rows nest under their opener, through a Tab; My tasks lists only own conve
           pinned: true,
           pinSectionId: 's1',
         }),
-        // Carried into the Pinned area by its pinned opener.
+        // Remains in Focus despite its parent being in a named section.
         session('carried', {
           userId: 'u2',
           openedBySessionId: 'theirs-pinned',
@@ -378,19 +378,19 @@ test('rows nest under their opener, through a Tab; My tasks lists only own conve
       { sections: [{ id: 's1', name: 'One', orderKey: '80' }] },
     ),
   );
-  assert.deepEqual(ids(view.team.focus).sort(), ['root', 'theirs']);
+  assert.deepEqual(ids(view.team.focus).sort(), ['carried', 'root', 'theirs']);
   const root = view.team.focus.find((row) => row.id === 'root');
   assert.deepEqual(ids(root.children), ['child']);
   // As desktop's isSessionInMyScope: the user's own conversation, alone; its
   // teammate opener is not listed, so it renders top-level.
   assert.deepEqual(ids(view.mine.focus), ['child']);
   assert.deepEqual(view.mine.focus[0].children, []);
-  // The scope hid the pinned row and the row it carries, under its section.
+  // Only the explicitly placed row counts toward the hidden section.
   assert.deepEqual(
     view.mine.pinned.map((s) => [s.sectionId, s.hiddenCount]),
     [
       [null, 0],
-      ['s1', 2],
+      ['s1', 1],
     ],
   );
   assert.deepEqual(

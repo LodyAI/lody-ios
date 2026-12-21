@@ -41,12 +41,11 @@ final class StatusViewActions {
 
   // MARK: Menus
 
-  /// Whether the conversation itself is pinned. An opened child carried under a pinned opener renders
-  /// in the Pinned area (`tier == .pinned`) without being pinned.
+  /// Only the default section offers Unpin. Named sections share the storage flag.
   private func isPinned(_ row: StatusViewRow) -> Bool {
     let state = source.state
     let flag = holds?.pinned(of: row.id, in: state.key, scope: HomeScope.stored) ?? state.catalog.session(row.id)?.pinned
-    return row.tier == .pinned && flag != false
+    return row.tier == .pinned && layout?.root(of: row.id)?.area == .pinned(nil) && flag != false
   }
 
   /// A Home row's status menu, laid out cleanly below the conversation tail preview:
@@ -92,7 +91,7 @@ final class StatusViewActions {
           quickItems.append(laterMenu(row, from: controller))
           quickItems.append(focusAction(id, from: controller, compact: true))
         case .pinned:
-          // An unpinned opened child carried under a pinned opener keeps its own status actions.
+          // A named section can be replaced with another status.
           quickItems.append(laterMenu(row, from: controller, includeFocus: true))
           quickItems.append(settle)
         }
@@ -101,9 +100,7 @@ final class StatusViewActions {
         quickItems.append(UIAction(
           title: text("session.action.pin"), image: UIImage(systemName: "pin")
         ) { [weak self] _ in self?.run(.setPinned(sessionId: id, pinned: true)) })
-        if row.tier != .pinned {
-          organizeItems.append(sectionMenu(row, layout: layout, from: controller))
-        }
+        organizeItems.append(sectionMenu(row, layout: layout, from: controller))
       }
     }
 
@@ -142,9 +139,7 @@ final class StatusViewActions {
     // Spec: Later is offered on every tier; Settled adds Move to Focus instead of Settle.
     case .settled: return [laterMenu(row, from: controller), focusAction(id, from: controller)]
     case .pinned:
-      // Settle is offered on any pinned conversation (it unpins into Settled). An unpinned child
-      // carried under a pinned opener keeps its own status, which the layout does not show, so it
-      // gets every status action.
+      // Named sections offer the same status actions as other active conversations.
       guard !isPinned(row) else { return [settle] }
       return [laterMenu(row, from: controller), settle, focusAction(id, from: controller)]
     }
@@ -307,19 +302,12 @@ final class StatusViewActions {
   }
 
   func settle(_ id: String, from controller: UIViewController) {
-    guard let current = row(id) else { return }
-    // Settling a pinned row unpins it; Undo pins it back where it sat.
-    var pins: [String: (area: StatusViewArea, beforeId: String?)] = [:]
-    if isPinned(current), let layout, let found = layout.root(of: id), found.row.id == id, let area = found.area {
-      let ids = layout.rows(in: area).map(\.id)
-      let next = ids.firstIndex(of: id).flatMap { $0 + 1 < ids.count ? ids[$0 + 1] : nil }
-      pins[id] = (area, next)
-    }
+    guard row(id) != nil else { return }
     askOpened(id, action: "settle", from: controller) { [weak self] opened in
       guard let self else { return }
       self.confirming(
         .settle(sessionId: id, includeOpened: opened), previous: self.snapshot(id, opened: opened),
-        message: self.text("home.status.toast.settled"), pins: pins
+        message: self.text("home.status.toast.settled")
       )
     }
   }
@@ -462,9 +450,16 @@ final class StatusViewActions {
 
   /// Settle and Later confirm with an Undo notice that puts every changed conversation back where it was.
   private func confirming(
-    _ command: StatusViewCommand, previous: [StatusViewRow], message: String,
-    pins: [String: (area: StatusViewArea, beforeId: String?)] = [:]
+    _ command: StatusViewCommand, previous: [StatusViewRow], message: String
   ) {
+    var places: [String: (area: StatusViewArea, beforeId: String?)] = [:]
+    for group in layout?.pinned ?? [] {
+      for (index, root) in group.rows.enumerated() {
+        let next = index + 1 < group.rows.count ? group.rows[index + 1].id : nil
+        for member in root.family { places[member.id] = (.pinned(group.sectionId), next) }
+      }
+    }
+    let pins = places
     let workspaceId = source.state.workspaceId
     let task = run(command)
     Task { [weak self] in

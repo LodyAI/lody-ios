@@ -109213,49 +109213,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Its conversations stay pinned and return to Pinned."
+            "value": "Its conversations return to Focus."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "其中的对话仍保持置顶，并回到“已置顶”。"
+            "value": "其中的对话将移回「进行中」。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "其中的對話仍會保持釘選，並回到「已釘選」。"
+            "value": "其中的對話將移回「進行中」。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "含まれる会話はピン留めされたまま「ピン留め」に戻ります。"
+            "value": "含まれる会話は「フォーカス」に戻ります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "포함된 대화는 고정 상태가 유지되며 ‘고정됨’으로 돌아갑니다."
+            "value": "포함된 대화는 ‘집중’으로 돌아갑니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sus conversaciones siguen fijadas y vuelven a Fijadas."
+            "value": "Sus conversaciones vuelven a Enfoque."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ses conversations restent épinglées et reviennent dans Épinglées."
+            "value": "Ses conversations reviennent dans Focus."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Его беседы останутся закреплёнными и вернутся в «Закреплённые»."
+            "value": "Диалоги вернутся в раздел «Фокус»."
           }
         }
       }

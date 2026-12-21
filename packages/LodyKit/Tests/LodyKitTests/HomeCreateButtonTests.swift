@@ -593,6 +593,25 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertNil(Self.findSessionController(in: home), "Deleting the root conversation must clear its unsent draft Tab")
   }
 
+  func testActiveChildSurvivesSettledParentInEveryGrouping() {
+    let layout = StatusViewLayout(
+      focus: [StatusViewRow(id: "child", tier: .focus, canManage: true)],
+      settled: [StatusViewRow(id: "parent", tier: .settled, canManage: true)]
+    )
+    let catalog = SessionCatalog(sessions: [
+      SessionItem(id: "parent"), SessionItem(id: "child", openedBySessionId: "parent")
+    ])
+    for grouping in [HomeGrouping.time, .project, .status] {
+      let sections = InboxSections.home(catalog, grouping: grouping, layout: layout)
+      let active = sections.dropLast().flatMap(\.rows).filter { $0.id == "child" }
+      XCTAssertEqual(active.count, 1)
+      XCTAssertEqual(active.first?.actions.first?.id, InboxSections.statusActions.settle)
+      XCTAssertEqual(sections.last?.id, InboxSections.settledId)
+      XCTAssertEqual(sections.last?.rows.map(\.id), ["parent"])
+      XCTAssertEqual(sections.last?.rows.first?.actions.first?.id, "archive")
+    }
+  }
+
   func testStatusViewHoldCoversSettleSnoozeMoveToFocusAndSetPinned() throws {
     let opener = StatusViewRow(
       id: "opener",
@@ -659,7 +678,7 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(heldSnooze.later[1].snoozedUntil, 2_500)
     XCTAssertEqual(heldSnooze.focus.map(\.id), ["woken", "child-1", "child-2"])
     XCTAssertTrue(snoozeHold.released(by: heldSnooze))
-    XCTAssertNil(snoozeHold.pinnedOverride(for: "opener"))
+    XCTAssertEqual(snoozeHold.pinnedOverride(for: "opener"), false)
 
     // Re-snoozing from `heldSnooze` (2_500) to 4_000 is not yet landed in `heldSnooze`.
     let resnooze = try XCTUnwrap(StatusViewHold(.snooze(sessionId: "opener", until: 4_000, includeOpened: false), base: heldSnooze))
@@ -683,7 +702,7 @@ final class HomeCreateButtonTests: XCTestCase {
     let pinnedLayout = pinHold.apply(to: base)
     XCTAssertEqual(pinnedLayout.pinned.first?.sectionId, nil)
     XCTAssertEqual(pinnedLayout.pinned.first?.rows.map(\.id), ["opener"])
-    XCTAssertEqual(pinnedLayout.focus.map(\.id), ["woken"])
+    XCTAssertEqual(pinnedLayout.focus.map(\.id), ["woken", "child-1", "child-2"])
     XCTAssertTrue(pinHold.released(by: pinnedLayout))
     XCTAssertEqual(pinHold.pinnedOverride(for: "opener"), true)
 

@@ -213,14 +213,6 @@ enum InboxSections {
         let pending = pendingFamilies(catalog, home: home, owner: owner, pinnedIds: layout.pinnedIds, filter: filter)
         return pinned + tiers(layout, home: home, pending: pending, settledExpanded: settledExpanded)
       }
-      var ids = layout.pinnedIds
-      for row in layout.settled { ids.formUnion(row.family.map(\.id)) }
-      if !ids.isEmpty {
-        home.families.removeAll { ids.contains($0.session.id) }
-        for i in home.families.indices {
-          home.families[i].children.removeAll { ids.contains($0.id) }
-        }
-      }
     } else {
       // Older catalogs pin whole families by flag and fall back to time buckets.
       func isPinned(_ family: SessionRows.Family) -> Bool { family.session.pinned || family.children.contains(where: \.pinned) }
@@ -242,7 +234,7 @@ enum InboxSections {
       home.families.removeAll(where: isPinned)
     }
     var sections = pinned + (grouping == .project ? (projects ?? ProjectGroups()).sections(home) : timeline(home))
-    if let layout = effectiveLayout, !layout.settled.isEmpty {
+    if let layout = effectiveLayout {
       sections.append(settledSection(layout, home: home, expanded: settledExpanded))
     }
     return sections
@@ -337,6 +329,7 @@ enum InboxSections {
       rows.append(toggle)
     }
     var settled = section(settledId, header: String(localized: "home.status.settled", bundle: .lody), rows: rows)
+    settled.keepsEmpty = true
     settled.headerValue = String(layout.settled.flatMap(\.family).count)
     return settled
   }
@@ -400,8 +393,6 @@ enum InboxSections {
   private static let pinSwipe = [SessionRows.pin(false)]
   private static let unpinSwipe = [SessionRows.pin(true)]
 
-  /// `customPin`: the row renders in a user pin section, where a pinned row offers a quick Settle
-  /// swipe as desktop's hover Settle (the default Pinned section keeps only pin and unpin).
   static func decorate(
     _ row: LodyListRow, _ source: StatusViewRow, _ session: SessionItem, now: Double, customPin: Bool = false
   ) -> LodyListRow {
@@ -422,20 +413,11 @@ enum InboxSections {
       let date = Date(timeIntervalSince1970: until / 1000).formatted(date: .abbreviated, time: .shortened)
       row.accessibilityValue = String.localizedStringWithFormat(String(localized: "home.status.returns", bundle: .lody), date)
     }
-    // An opened child carried under a pinned opener renders in the Pinned area without being pinned.
-    row.pinned = source.tier == .pinned && session.pinned
+    row.pinned = source.tier == .pinned && !customPin && session.pinned
     switch source.tier {
-    case .focus, .later:
-      row.actions = focusSwipe
-    case .settled:
-      row.actions = settledSwipe
-    case .pinned:
-      // Settling a pinned conversation unpins it into Settled (the planner writes both).
-      // Do not inherit the generic Archive / Mark Read swipe in the Pinned area.
-      row.actions = []
-      if customPin && session.pinned {
-        row.actions = [settleAction]
-      }
+    case .focus, .later: row.actions = focusSwipe
+    case .settled: row.actions = settledSwipe
+    case .pinned: row.actions = [settleAction]
     }
     // Pin moves into the status menu beside Move to section; the rest of the menu stays.
     row.menuActions.removeAll { $0.id == "pin" }
@@ -612,6 +594,13 @@ enum InboxSections {
         // Per-session filtering: cross-machine / cross-owner matching children promote standalone if their opener is filtered out.
         visible = visible.filter { filter.matches($0) }
       }
+      // Partition first. Removing a family after nesting also removes children
+      // that belong in a different section from their parent.
+      if let layout, !archived {
+        var lifted = layout.pinnedIds
+        for row in layout.settled { lifted.formUnion(row.family.map(\.id)) }
+        visible.removeAll { lifted.contains($0.id) }
+      }
       families = SessionRows.tree(visible, indexed: indexed, parents: archived ? nil : catalog.statusView?.parents)
       // Determine My tasks ownership on the complete family when no explicit multi-select owner filter is active.
       if let owner, filter.ownerIds.isEmpty {
@@ -623,13 +612,15 @@ enum InboxSections {
       SessionRows.isChat(session.projectId) ? chatId : session.projectId
     }
 
-    /// Time and project rows keep their native actions, subject to layout permissions.
+    /// Use the same quick action across time, project and status lists.
     func bucketRows(_ families: [SessionRows.Family], hidingProject: String? = nil) -> [LodyListRow] {
       let rows = rows(families, hidingProject: hidingProject)
       guard !index.isEmpty else { return rows }
       return rows.map { row in
         guard let source = index[row.id] else { return row }
-        var row = restrict(row, source)
+        var row = row
+        row.actions = focusSwipe
+        row = restrict(row, source)
         row.menuActions.removeAll { $0.id == "pin" }
         return markIdle(row, source)
       }
