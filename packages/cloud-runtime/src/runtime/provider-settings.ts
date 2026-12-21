@@ -12,7 +12,7 @@ import { machineRpc } from './machine-rpc';
 import { machineOwnsAgentConfig, type AgentConfigSender } from './agent-config';
 import { changeThroughMachine } from './provider-machine-change';
 import { registryProviderCatalog } from '../protocol/provider-catalog';
-import { presetCatalog } from './provider-detail';
+import { ownsOrSharesMachine, presetCatalog } from './provider-detail';
 import { isSubscriptionQuotaEligible } from '../protocol/subscription-quota';
 
 type Request = z.infer<typeof AgentProvidersParams>;
@@ -34,22 +34,20 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string')
     : [];
-/**
- * Whether this account may refresh, sign in to or change a machine's Agents: the machine's
- * owner, or any signed-in member for a cloud machine of the workspace. Display only; the
- * machine checks again.
- */
+/** {@link ownsOrSharesMachine} for a machine of the workspace metadata. */
 export function managesMachine(
   meta: Flock,
   machineId: string,
   userId: string | undefined,
+  workspaceId: string,
 ) {
   const room = `machine-${machineId}`;
-  const owner = text(
+  return ownsOrSharesMachine(
     meta.get(['m', room, 'ownerUserId']) ??
       object(meta.get(['m', room])).ownerUserId,
+    userId,
+    workspaceId,
   );
-  return !!userId && (owner === userId || owner.startsWith('svc_ws_'));
 }
 const builtinNames: Record<string, string> = {
   deepseek: 'DeepSeek Harness',
@@ -122,7 +120,7 @@ function capabilityFacts(
   id: string,
   config: Record<string, unknown>,
   quotaRequest: boolean,
-): Pick<Item, 'capabilitiesReadAt' | 'quotaRefreshable'> {
+): Pick<Item, 'capabilitiesReadAt' | 'modelListReadAt' | 'quotaRefreshable'> {
   const capability = object(flock.get(['acpCapability', id]));
   if (
     capability.cliType !== config.cliType ||
@@ -130,10 +128,26 @@ function capabilityFacts(
   )
     return {};
   const readAt = capability.fetchedAt;
+  const read =
+    typeof readAt === 'number' && Number.isFinite(readAt) && readAt > 0;
+  // Desktop's previousModelListTime: a list with models, or a model selector with choices,
+  // and no model selector left empty.
+  const modelSelects = (
+    Array.isArray(capability.configOptions) ? capability.configOptions : []
+  )
+    .map(object)
+    .filter(
+      (option) => option.type === 'select' && option.category === 'model',
+    );
+  const usable =
+    !modelSelects.some(
+      (option) => !Array.isArray(option.options) || !option.options.length,
+    ) &&
+    ((Array.isArray(capability.models) && capability.models.length > 0) ||
+      modelSelects.length > 0);
   return {
-    ...(typeof readAt === 'number' && Number.isFinite(readAt) && readAt > 0
-      ? { capabilitiesReadAt: readAt }
-      : {}),
+    ...(read ? { capabilitiesReadAt: readAt } : {}),
+    ...(read && usable ? { modelListReadAt: readAt } : {}),
     ...(quotaRequest &&
     object(capability.rateLimits).query === true &&
     isSubscriptionQuotaEligible(config)
@@ -249,7 +263,12 @@ export async function agentProviders(
       root = object(meta.flock.get(['m', room]));
     const field = (name: string) =>
       meta.flock.get(['m', room, name]) ?? root[name];
-    const manages = managesMachine(meta.flock, item.id, request.userId);
+    const manages = managesMachine(
+      meta.flock,
+      item.id,
+      request.userId,
+      request.workspaceId,
+    );
     const protocol = object(field('protocolCapabilities'));
     if (Number(protocol.providerRateLimitsRefresh) >= 1)
       quotaRequests.add(item.id);

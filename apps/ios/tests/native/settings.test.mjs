@@ -63,7 +63,7 @@ const detailBundle = await build({
     ).pathname,
   ],
 });
-const { providerDetail, providerRevision } = await import(
+const { providerDetail, providerRevision, capabilityProjection } = await import(
   `data:text/javascript;base64,${Buffer.from(detailBundle.outputFiles[0].text).toString('base64')}`
 );
 const detailRequest = {
@@ -1074,6 +1074,153 @@ test('rows say when models were last read and whether quota can be refreshed, as
   row = (await run({ ...providerScope, action: 'list' })).providers[0];
   assert.equal(row.capabilitiesReadAt, undefined);
   assert.equal(row.quotaRefreshable, undefined);
+});
+
+test('a cloud machine of this workspace is opened by any member, as desktop allows', async () => {
+  const { meta, store, run } = providerFixture();
+  seed(store);
+  store.republish();
+  const member = { ...detailRequest, userId: 'member' };
+  const open = () =>
+    providerDetail(
+      member,
+      async () => ({ token: 'fixture', gatewayBaseUrl: 'https://example.com' }),
+      new AbortController().signal,
+      () => {},
+      store.send,
+    );
+  meta.set(['m', 'machine-m1', 'ownerUserId'], 'svc_ws_w1');
+  let listed = await run({
+    ...providerScope,
+    userId: 'member',
+    action: 'list',
+  });
+  assert.equal(listed.machines[0].agentBlock, undefined);
+  assert.equal((await open()).id, providerId);
+  // Another workspace's cloud machine is never this member's to manage.
+  meta.set(['m', 'machine-m1', 'ownerUserId'], 'svc_ws_w2');
+  listed = await run({ ...providerScope, userId: 'member', action: 'list' });
+  assert.equal(listed.machines[0].agentBlock, 'not-owner');
+  await assert.rejects(open(), /setting_read_only/);
+  await assert.rejects(
+    run({ ...providerSave, userId: 'member' }),
+    /setting_read_only/,
+  );
+});
+
+test('an Agent the machine cannot read now is not opened from the display row', async () => {
+  const { store } = providerFixture();
+  const accountProfile = {
+    mode: 'oauth',
+    profileId: '20000000-0000-4000-8000-000000000002',
+  };
+  seed(store, {
+    agentType: 'claude',
+    accountProfile,
+    profileSharedAssets: true,
+  });
+  store.republish();
+  const open = (send) =>
+    providerDetail(
+      detailRequest,
+      async () => ({ token: 'fixture', gatewayBaseUrl: 'https://example.com' }),
+      new AbortController().signal,
+      () => {},
+      send,
+    );
+  // The display row lacks the account; opening it would show the machine default account.
+  await assert.rejects(
+    open(async () => {
+      throw new Error('machine_write_unknown');
+    }),
+    /provider_detail_unavailable/,
+  );
+  await assert.rejects(
+    open(async () => ({ ok: false, code: 'busy', error: 'synthetic' })),
+    /provider_detail_unavailable/,
+  );
+  // Trying again once the machine answers opens the full Agent.
+  const detail = await open(store.send);
+  assert.deepEqual(detail.accountProfile, accountProfile);
+});
+
+test('model options keep their category, so an empty model list is judged as desktop does', () => {
+  const projected = capabilityProjection({
+    configOptions: [
+      {
+        id: 'engine',
+        name: 'Engine',
+        type: 'select',
+        category: 'model',
+        options: [],
+      },
+      {
+        id: 'model_style',
+        name: 'Style',
+        type: 'select',
+        category: 'mode',
+        options: [{ value: 'a', name: 'A' }],
+      },
+    ],
+  });
+  assert.deepEqual(
+    projected.options.map((option) => [option.id, option.category]),
+    [
+      ['engine', 'model'],
+      ['model_style', 'mode'],
+    ],
+  );
+});
+
+test('rows tell when the machine last read a usable model list, as desktop toasts do', async () => {
+  const { machine, run } = providerFixture();
+  machine.set(['agentConfig', providerId], {
+    id: providerId,
+    machineId: 'm1',
+    ...providerFields,
+    env: {},
+  });
+  machine.set(['acpCapability', providerId], {
+    cliType: 'builtin',
+    agentType: 'codex',
+    modes: [],
+    models: [{ id: 'gpt', name: 'GPT' }],
+    fetchedAt: 1_700_000_000_000,
+  });
+  let row = (await run({ ...providerScope, action: 'list' })).providers[0];
+  assert.equal(row.modelListReadAt, 1_700_000_000_000);
+  // A read that produced an empty model selector is not a usable list.
+  machine.set(['acpCapability', providerId], {
+    cliType: 'builtin',
+    agentType: 'codex',
+    modes: [],
+    models: [],
+    configOptions: [
+      { id: 'engine', type: 'select', category: 'model', options: [] },
+    ],
+    fetchedAt: 1_700_000_000_000,
+  });
+  row = (await run({ ...providerScope, action: 'list' })).providers[0];
+  assert.equal(row.capabilitiesReadAt, 1_700_000_000_000);
+  assert.equal(row.modelListReadAt, undefined);
+  // Models offered only through a model selector still count.
+  machine.set(['acpCapability', providerId], {
+    cliType: 'builtin',
+    agentType: 'codex',
+    modes: [],
+    models: [],
+    configOptions: [
+      {
+        id: 'engine',
+        type: 'select',
+        category: 'model',
+        options: [{ value: 'a', name: 'A' }],
+      },
+    ],
+    fetchedAt: 1_700_000_000_000,
+  });
+  row = (await run({ ...providerScope, action: 'list' })).providers[0];
+  assert.equal(row.modelListReadAt, 1_700_000_000_000);
 });
 
 test('machines are listed online first, then by name, as on desktop', async () => {

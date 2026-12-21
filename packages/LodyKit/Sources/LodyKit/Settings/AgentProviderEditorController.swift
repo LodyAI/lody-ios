@@ -160,6 +160,7 @@ final class AgentProviderEditorController: LodyFormController {
   private var detailRetryTask: Task<Void, Never>?
   /// When the machine last read this provider's models and modes; a successful refresh moves it on.
   private var capabilitiesReadAt: Double?
+  private var modelListReadAt: Double?
 
   private lazy var saveItem = Self.barButton(
     symbol: "checkmark",
@@ -198,6 +199,7 @@ final class AgentProviderEditorController: LodyFormController {
     }
     self.draft = AgentProviderDraft(machine: machine, item: item, selected: resolved, presets: presets, sameTypeCount: sameTypeCount)
     self.capabilitiesReadAt = item?.capabilitiesReadAt
+    self.modelListReadAt = item?.modelListReadAt
     super.init(nibName: nil, bundle: nil)
     title = item?.name.isEmpty == false ? item?.name : (resolved?.name ?? AgentProviderSections.text("provider"))
   }
@@ -753,7 +755,7 @@ final class AgentProviderEditorController: LodyFormController {
     draft.notifyChanged()
     var request = target
     request.readModelOptions = true
-    let name = providerName, readAt = capabilitiesReadAt
+    let name = providerName, readAt = modelListReadAt
     Task { [weak self, details] in
       let result: Result<ProviderProbe, Error>
       do { result = .success(try await details.probe(request)) } catch { result = .failure(error) }
@@ -764,13 +766,18 @@ final class AgentProviderEditorController: LodyFormController {
       self.draft.refreshingModels = false
       if case .success(let probe) = result {
         self.draft.updateCapabilities(probe.capabilities, authRequired: probe.authRequired)
-        if outcome.kind == .success { self.capabilitiesReadAt = LodyRelativeTime.now() }
+        if outcome.kind == .success {
+          self.capabilitiesReadAt = LodyRelativeTime.now()
+          self.modelListReadAt = self.capabilitiesReadAt
+        }
       }
       if outcome.kind == .error {
         self.draft.refreshError = String.localizedStringWithFormat(AgentProviderSections.agentText("provider.refreshFailed"), name)
       }
       self.draft.notifyChanged()
-      if case .success = result { self.loadDetail(attempt: 0) }
+      // Refreshing writes no configuration. Re-reading the Agent would replace unsaved edits
+      // (name, shared assets, …) with the machine's values, so it is skipped while there are any.
+      if case .success = result, !self.draft.hasChanges { self.loadDetail(attempt: 0) }
     }
   }
 

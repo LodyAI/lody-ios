@@ -158,6 +158,8 @@ export const ProviderItem = z
       .optional(),
     /** When the machine last read this provider's models and modes (epoch ms). */
     capabilitiesReadAt: z.number().optional(),
+    /** When the machine last read a usable model list for this provider. */
+    modelListReadAt: z.number().optional(),
     /** The machine can re-read this provider's subscription quota. */
     quotaRefreshable: z.boolean().optional(),
   })

@@ -46,6 +46,8 @@ struct AgentProviderItem: Codable, Equatable, Sendable {
   var account: String?
   /// When the machine last read this provider's models and modes (epoch ms).
   var capabilitiesReadAt: Double?
+  /// When the machine last read a usable model list (desktop's `previousModelListTime`).
+  var modelListReadAt: Double?
   /// The machine can re-read this provider's subscription quota.
   var quotaRefreshable: Bool?
 }
@@ -97,6 +99,19 @@ struct AgentProviderSnapshot: Codable, Equatable, Sendable {
   var authRequired: Bool?
   var presets: [ProviderPreset]?
   var review: AgentProviderReview?
+
+  /// What may be kept on disk: launch commands and arguments can carry credentials and the
+  /// cached list is read-only, so they are dropped with the pending review and the sign-in state.
+  var cacheable: AgentProviderSnapshot {
+    var saved = self
+    saved.authRequired = nil
+    saved.review = nil
+    for index in saved.providers.indices {
+      saved.providers[index].command = ""
+      saved.providers[index].args = []
+    }
+    return saved
+  }
 }
 
 enum AgentProviderSections {

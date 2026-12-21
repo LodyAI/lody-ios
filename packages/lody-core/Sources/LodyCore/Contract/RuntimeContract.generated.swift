@@ -11580,12 +11580,14 @@ extension RuntimeContract {
     public var id: String
     public var name: String
     public var type: ProviderCapabilitiesOptionsItemType
+    public var category: String?
     public var value: JSONValue?
     public var choices: [ProviderCapabilitiesOptionsItemChoicesItem]
-    public init(id: String, name: String, type: ProviderCapabilitiesOptionsItemType, value: JSONValue? = nil, choices: [ProviderCapabilitiesOptionsItemChoicesItem]) {
+    public init(id: String, name: String, type: ProviderCapabilitiesOptionsItemType, category: String? = nil, value: JSONValue? = nil, choices: [ProviderCapabilitiesOptionsItemChoicesItem]) {
       self.id = id
       self.name = name
       self.type = type
+      self.category = category
       self.value = value
       self.choices = choices
     }
@@ -11594,6 +11596,7 @@ extension RuntimeContract {
       self.id = try c.decode(String.self, forKey: Key("id"))
       self.name = try c.decode(String.self, forKey: Key("name"))
       self.type = try c.decode(ProviderCapabilitiesOptionsItemType.self, forKey: Key("type"))
+      self.category = try c.decodeIfPresent(String.self, forKey: Key("category"))
       self.value = try c.decodeIfPresent(JSONValue.self, forKey: Key("value"))
       self.choices = try c.decode([ProviderCapabilitiesOptionsItemChoicesItem].self, forKey: Key("choices"))
     }
@@ -11602,6 +11605,7 @@ extension RuntimeContract {
       try c.encode(self.id, forKey: Key("id"))
       try c.encode(self.name, forKey: Key("name"))
       try c.encode(self.type, forKey: Key("type"))
+      try c.encodeIfPresent(self.category, forKey: Key("category"))
       try c.encodeIfPresent(self.value, forKey: Key("value"))
       try c.encode(self.choices, forKey: Key("choices"))
     }
@@ -11718,8 +11722,9 @@ extension RuntimeContract {
     public var brandId: String?
     public var account: ProviderItemAccount?
     public var capabilitiesReadAt: Double?
+    public var modelListReadAt: Double?
     public var quotaRefreshable: Bool?
-    public init(id: String, machineId: String, name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], readOnly: Bool, needsReview: Bool? = nil, brandId: String? = nil, account: ProviderItemAccount? = nil, capabilitiesReadAt: Double? = nil, quotaRefreshable: Bool? = nil) {
+    public init(id: String, machineId: String, name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], readOnly: Bool, needsReview: Bool? = nil, brandId: String? = nil, account: ProviderItemAccount? = nil, capabilitiesReadAt: Double? = nil, modelListReadAt: Double? = nil, quotaRefreshable: Bool? = nil) {
       self.id = id
       self.machineId = machineId
       self.name = name
@@ -11733,6 +11738,7 @@ extension RuntimeContract {
       self.brandId = brandId
       self.account = account
       self.capabilitiesReadAt = capabilitiesReadAt
+      self.modelListReadAt = modelListReadAt
       self.quotaRefreshable = quotaRefreshable
     }
     public init(from decoder: any Decoder) throws {
@@ -11750,6 +11756,7 @@ extension RuntimeContract {
       self.brandId = try c.decodeIfPresent(String.self, forKey: Key("brandId"))
       self.account = try c.decodeIfPresent(ProviderItemAccount.self, forKey: Key("account"))
       self.capabilitiesReadAt = try c.decodeIfPresent(Double.self, forKey: Key("capabilitiesReadAt"))
+      self.modelListReadAt = try c.decodeIfPresent(Double.self, forKey: Key("modelListReadAt"))
       self.quotaRefreshable = try c.decodeIfPresent(Bool.self, forKey: Key("quotaRefreshable"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -11767,6 +11774,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.brandId, forKey: Key("brandId"))
       try c.encodeIfPresent(self.account, forKey: Key("account"))
       try c.encodeIfPresent(self.capabilitiesReadAt, forKey: Key("capabilitiesReadAt"))
+      try c.encodeIfPresent(self.modelListReadAt, forKey: Key("modelListReadAt"))
       try c.encodeIfPresent(self.quotaRefreshable, forKey: Key("quotaRefreshable"))
     }
   }

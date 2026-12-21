@@ -13,6 +13,8 @@ struct ProviderCapabilities: Codable, Equatable, Sendable {
     var id: String
     var name: String
     var type: String
+    /// The agent's option category; `model` marks its model selector.
+    var category: String?
     var value: ProviderJSON?
     var choices: [ProviderChoice]
   }

@@ -255,9 +255,7 @@ final class AgentProvidersController: UIViewController {
     loadedAt = LodyRelativeTime.now()
     failed = false
     live = true
-    var saved = next
-    saved.authRequired = nil
-    store.write(saved)
+    store.write(next.cacheable)
   }
 
   private func render() {
@@ -598,7 +596,7 @@ final class AgentProvidersController: UIViewController {
     refreshing[target] = AgentProviderSections.agentText("provider.refreshing")
     render()
     let request = ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: item.id, readModelOptions: true)
-    let name = AgentProviderSections.displayName(item), readAt = item.capabilitiesReadAt
+    let name = AgentProviderSections.displayName(item), readAt = item.modelListReadAt
     Task { [weak self, details] in
       let result: Result<ProviderProbe, Error>
       do { result = .success(try await details.probe(request)) } catch { result = .failure(error) }
@@ -615,7 +613,7 @@ final class AgentProvidersController: UIViewController {
   /// How a capability refresh ends, for Settings › Agents and the new-chat Agent picker alike, in
   /// desktop's words: "Refreshed <name>"; sign in on that computer first; or "Failed to refresh
   /// <name>" with the reason (no usable models, the agent failed, or an unconfirmed result) and,
-  /// when the machine had read the provider before, how old its cached model list is.
+  /// when the machine last read a usable model list, how old that list is.
   static func refreshOutcome(_ result: Result<ProviderProbe, Error>, name: String,
                              previousReadAt: Double? = nil) -> (message: String, kind: LodyToastKind) {
     let reason: String
@@ -640,12 +638,9 @@ final class AgentProvidersController: UIViewController {
   }
 
   /// Desktop's `hasEmptyModelSelectOption`: the agent offers a model selector but listed no models.
-  /// An agent without any model selector is not empty. The runtime omits option categories, so a
-  /// select option whose id names a model stands for desktop's `category == "model"`.
+  /// An agent without any model selector is not empty.
   static func emptyCatalog(_ capabilities: ProviderCapabilities) -> Bool {
-    capabilities.options.contains {
-      $0.type == "select" && $0.id.lowercased().contains("model") && $0.choices.isEmpty
-    }
+    capabilities.options.contains { $0.type == "select" && $0.category == "model" && $0.choices.isEmpty }
   }
 
   static func cloud(_ request: AgentProviderRequest) async throws -> AgentProviderSnapshot {

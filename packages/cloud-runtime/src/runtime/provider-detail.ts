@@ -136,6 +136,7 @@ export function capabilityProjection(
         id: text(o.id),
         name: text(o.name) || text(o.id),
         type: o.type === 'boolean' ? ('boolean' as const) : ('select' as const),
+        ...(text(o.category) ? { category: text(o.category) } : {}),
         ...(typeof o.currentValue === 'string' ||
         typeof o.currentValue === 'boolean'
           ? { value: o.currentValue }
@@ -148,6 +149,22 @@ export function capabilityProjection(
         }),
       })),
   };
+}
+/**
+ * Whether this account may refresh, sign in to or change a machine's Agents: the machine's
+ * owner, or any signed-in member for a cloud machine of this workspace (`svc_ws_<workspaceId>`,
+ * never another workspace's). Display only; the machine checks again.
+ */
+export function ownsOrSharesMachine(
+  owner: unknown,
+  userId: string | undefined,
+  workspaceId: string,
+) {
+  return (
+    !!userId &&
+    typeof owner === 'string' &&
+    (owner === userId || owner === `svc_ws_${workspaceId}`)
+  );
 }
 export async function readProviderMachine(
   args: Omit<ProviderScope, 'id'>,
@@ -166,7 +183,7 @@ export async function readProviderMachine(
     meta.flock.get(['m', room, name]) ?? root[name];
   if (meta.flock.get(['e', room]) !== true)
     throw new Error('machine_unavailable');
-  if (!args.userId || field('ownerUserId') !== args.userId)
+  if (!ownsOrSharesMachine(field('ownerUserId'), args.userId, args.workspaceId))
     throw new Error('setting_read_only');
   return { protocol: record(field('protocolCapabilities')) };
 }
@@ -211,10 +228,12 @@ export async function providerDetail(
   const { flock, protocol } = read;
   let config = read.config;
   let revision = providerRevision(flock, args.id);
-  // The document row is display data only; the machine holds the rest. An offline, older or
-  // encrypted machine keeps showing the row.
+  // The document row is display data only; the machine holds the rest. An older machine keeps
+  // showing the row. A machine that holds the Agent but cannot answer now is not shown from the
+  // row: it lacks the account and launch settings, so the editor would show the wrong ones.
   let envKeys: { key: string; hasValue: boolean }[] | undefined;
   if (machineOwnsAgentConfig(protocol)) {
+    let answered = false;
     try {
       const list = { action: 'list' };
       const outcome = await (send
@@ -237,10 +256,14 @@ export async function providerDetail(
         config = { ...rest, env: readable };
         revision = String(stored);
         envKeys = Object.keys(names).map((key) => ({ key, hasValue: true }));
+        answered = true;
       }
     } catch (error) {
       if (error instanceof Error && error.message === 'cancelled') throw error;
     }
+    // A setup still being added exists only as its row until the machine finishes it.
+    if (!answered && !read.pending)
+      throw new Error('provider_detail_unavailable');
   }
   const env = record(config.env),
     runtime = record(config.runtimeOverrides),

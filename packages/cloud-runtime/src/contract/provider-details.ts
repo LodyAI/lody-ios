@@ -96,6 +96,8 @@ export const ProviderCapabilities = z
         id: z.string(),
         name: z.string(),
         type: z.enum(['select', 'boolean']),
+        /** The agent's option category; `model` marks its model selector. */
+        category: z.string().optional(),
         value: z.unknown().optional(),
         choices: z.array(choice),
       }),
