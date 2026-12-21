@@ -133,13 +133,17 @@ struct StatusViewLayout: Equatable, Sendable {
     for index in pinned.indices { body(&pinned[index].rows) }
   }
 
-  fileprivate mutating func extractRow(id: String) -> StatusViewRow? {
+  fileprivate mutating func extractRow(id: String, keepChildren: Bool) -> StatusViewRow? {
     var found: StatusViewRow?
     mutateRowLists { rows in
       var next: [StatusViewRow] = []
       next.reserveCapacity(rows.count)
       for var row in rows {
         if row.id == id {
+          if !keepChildren {
+            next.append(contentsOf: row.children)
+            row.children = []
+          }
           found = row
           continue
         }
@@ -611,8 +615,8 @@ struct StatusViewHold: Equatable, Sendable {
       (ids, false)
     case .setPinned(let pinned):
       ([sessionId], pinned)
-    case .snooze, .moveToFocus:
-      nil
+    case .snooze(_, let ids), .moveToFocus(let ids):
+      (ids, false)
     }
   }
 
@@ -649,11 +653,10 @@ struct StatusViewHold: Equatable, Sendable {
     case let .moveToFocus(ids):
       return Self.targetsLanded(ids, in: layout) { $0.tier == .focus && !$0.woken }
     case let .setPinned(pinned):
-      let isPinnedRoot = layout.pinned.contains { $0.rows.contains { $0.id == sessionId } }
-      if let session = catalog?.session(sessionId) {
-        return session.pinned == pinned && (pinned || !isPinnedRoot)
-      }
-      return pinned ? isPinnedRoot : (!isPinnedRoot && layout.index[sessionId] != nil)
+      // The catalog flag is also true in named sections. Wait for the destination itself.
+      if let session = catalog?.session(sessionId), session.pinned != pinned { return false }
+      let destination: StatusViewArea = pinned ? .pinned(nil) : .focus
+      return layout.root(of: sessionId)?.area == destination
     }
   }
 
@@ -687,7 +690,7 @@ struct StatusViewHold: Equatable, Sendable {
   ) -> StatusViewLayout {
     // A nested row moves on its own (desktop): it leaves its opener's children for the target area.
     var result = layout
-    guard let extracted = result.extractRow(id: sessionId) else { return layout }
+    guard let extracted = result.extractRow(id: sessionId, keepChildren: layout.root(of: sessionId)?.area == area) else { return layout }
     let moved = Self.retier(extracted, to: area.tier)
     result.insertRow(moved, in: area, beforeId: beforeId, atTop: atTop)
     return result

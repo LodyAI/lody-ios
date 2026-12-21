@@ -257,24 +257,11 @@ function statusViewStateFromShared(
     visible = active.filter(
       (s) => !!userId && listed.get(s.id)!.userId === userId,
     );
-    // Desktop's rule: every row the unscoped Pinned area holds (pinned roots and
-    // the rows they carry) that this scope does not, under its pinned root's section.
-    const activeById = new Map(active.map((s) => [s.id, s]));
-    const shownPinned = statusViewPinnedIds(visible);
-    for (const id of statusViewPinnedIds(active)) {
-      if (shownPinned.has(id)) continue;
-      let root = activeById.get(id);
-      const seen = new Set<string>();
-      while (root && !root.isPinned) {
-        const opener = root.openedById;
-        if (!opener || seen.has(opener)) {
-          root = undefined;
-          break;
-        }
-        seen.add(opener);
-        root = activeById.get(opener);
-      }
-      const key = root?.pinSectionId ?? '';
+    const shown = new Set(visible.map((s) => s.id));
+    const placed = statusViewPinnedIds(active, sources);
+    for (const session of active) {
+      if (shown.has(session.id) || !placed.has(session.id)) continue;
+      const key = session.pinSectionId ?? '';
       scopeHiddenCounts[key] = (scopeHiddenCounts[key] ?? 0) + 1;
     }
   }
