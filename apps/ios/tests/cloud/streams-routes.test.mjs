@@ -452,6 +452,40 @@ test('GCP competes equally, keeps hysteresis and never replaces an existing sock
   assert.equal(await selected(routes), gateway + path);
 });
 
+test('a changed offer keeps healthy sockets on routes it still allows and closes the rest', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  const routes = new StreamsRoutes(async (host) =>
+    host === tokyo ? 100 : 800,
+  );
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = original;
+  });
+  const socket = () =>
+    routes.webSocketFactory(gateway.replace('https:', 'wss:') + '/ds/ws', {
+      protocols: ['loro-ds-v1'],
+    });
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  const viaTokyo = socket();
+  assert.equal(viaTokyo.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  // Widening the offer restarts the race; Tokyo is still allowed, so its socket stays.
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.ok(!viaTokyo.closed);
+  // Narrowing to GCP only withdraws Tokyo: its socket closes.
+  await routes.configure(gateway, ['gcp'], expiry(), new Set(), null);
+  assert.ok(viaTokyo.closed);
+});
+
 test('a healthy GCP can rescue both failed primary handshakes, never replay an ambiguous POST', async (t) => {
   const routes = new StreamsRoutes(async (host, ws) =>
     host !== gcp && ws ? 3500 : 100,
@@ -540,6 +574,12 @@ test('the cold start budget lets an already verified GCP win when a primary hang
     [['tokyo', 'gcp'], { [tokyo]: 200, [gcp]: 40 }, gcp],
     [['tokyo', 'gcp'], { [gateway]: 300, [gcp]: 40 }, gcp],
     [['tokyo', 'gcp'], { [gateway]: 300, [tokyo]: 60 }, tokyo],
+    // Three-route mode: the fastest verified route wins outright, even a slow one,
+    // instead of the unreachable gateway.
+    [['gcp'], { [gcp]: 700 }, gcp],
+    [['tokyo', 'gcp'], { [gcp]: 680 }, gcp],
+    [['tokyo', 'gcp'], { [tokyo]: 700, [gcp]: 800 }, tokyo],
+    [['tokyo', 'gcp'], { [gateway]: 300, [gcp]: 250 }, gcp],
   ]) {
     // A host without a time never answers within the budget.
     const routes = new StreamsRoutes((host) =>

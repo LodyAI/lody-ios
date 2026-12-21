@@ -169,7 +169,7 @@ export class StreamsRoutes {
   private network?: NetworkHint;
   private settleTimer?: ReturnType<typeof setTimeout>;
   private reportedHttp = false;
-  private readonly proxiedSockets = new Set<WebSocket>();
+  private readonly proxiedSockets = new Map<WebSocket, Route>();
   private measure: typeof probe;
   report: (route: string) => void;
   diagnostic: (
@@ -185,7 +185,9 @@ export class StreamsRoutes {
 
   flushDiagnostics = () => {};
 
-  reset() {
+  // `keep` names routes the offer still allows: their healthy sockets survive
+  // the selector reset; every other proxied socket closes.
+  reset(keep: (route: Route) => boolean = () => false) {
     this.flushDiagnostics();
     this.state?.cancel?.abort();
     this.state = undefined;
@@ -193,8 +195,11 @@ export class StreamsRoutes {
     this.settleTimer = undefined;
     this.reportedHttp = false;
     // Never renew credentials on a socket after the offer is withdrawn.
-    for (const socket of this.proxiedSockets) socket.close(1000);
-    this.proxiedSockets.clear();
+    for (const [socket, route] of this.proxiedSockets) {
+      if (keep(route)) continue;
+      socket.close(1000);
+      this.proxiedSockets.delete(socket);
+    }
   }
 
   configure(
@@ -238,12 +243,16 @@ export class StreamsRoutes {
     if (
       this.state &&
       (this.state.direct !== direct ||
-        this.state.tokyo !== offersTokyo ||
-        this.state.three !== three ||
         this.state.expires <= Date.now() ||
         expires <= Date.now())
     )
       this.reset();
+    else if (
+      this.state &&
+      (this.state.tokyo !== offersTokyo || this.state.three !== three)
+    )
+      // A changed offer restarts the race but keeps sockets on routes it still allows.
+      this.reset((route) => (route === 'gcp' ? three : offersTokyo));
     if (expires <= Date.now()) return;
     if (!this.state) {
       this.state = {
@@ -282,20 +291,25 @@ export class StreamsRoutes {
           timer = setTimeout(() => {
             // Any alternative already verified on both protocols may win.
             const scores = state.scores ?? {};
+            const verified = {
+              direct: scores.direct ?? Infinity,
+              tokyo: scores.tokyo ?? Infinity,
+              gcp: scores.gcp ?? Infinity,
+            };
             const alternative: Route =
-              (scores.gcp ?? Infinity) < (scores.tokyo ?? Infinity)
-                ? 'gcp'
-                : 'tokyo';
+              verified.gcp < verified.tokyo ? 'gcp' : 'tokyo';
             if (
               state === this.state &&
               Date.now() < state.expires &&
-              state.pending === decision &&
-              faster(
-                scores[alternative] ?? Infinity,
-                Math.min(budget, scores.direct ?? Infinity),
+              state.pending === decision
+            ) {
+              // Three-route cold race: the fastest verified route, as the full race would.
+              if (state.three) state.selected = choose(undefined, verified);
+              else if (
+                faster(verified[alternative], Math.min(budget, verified.direct))
               )
-            )
-              state.selected = alternative;
+                state.selected = alternative;
+            }
             resolve();
           }, budget);
         }),
@@ -686,7 +700,7 @@ export class StreamsRoutes {
         ...init.protocols,
       ]);
       if (state) {
-        if (proxied) this.proxiedSockets.add(socket);
+        if (proxied) this.proxiedSockets.set(socket, route);
         // The SDK can signal a timeout, then the browser sends error + close.
         // Count one transport failure for the entire socket.
         let ended = false;
