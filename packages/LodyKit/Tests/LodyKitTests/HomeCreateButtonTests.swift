@@ -723,8 +723,8 @@ final class HomeCreateButtonTests: XCTestCase {
         StatusViewPinnedSection(rows: [
           StatusViewRow(
             id: "opener",
-            tier: .focus,
-            children: [StatusViewRow(id: "child-1", tier: .focus, canManage: true, canPrefer: true)],
+            tier: .pinned,
+            children: [StatusViewRow(id: "child-1", tier: .pinned, canManage: true, canPrefer: true)],
             canManage: true,
             canPrefer: true
           ),
@@ -741,7 +741,16 @@ final class HomeCreateButtonTests: XCTestCase {
       SessionItem(id: "opener", pinned: true),
       SessionItem(id: "child-1", pinned: false, openedBySessionId: "opener"),
     ])
-    XCTAssertTrue(unpinNestedHold.released(by: nestedPinnedLayout, catalog: confirmedUnpinnedCatalog))
+    XCTAssertFalse(unpinNestedHold.released(by: nestedPinnedLayout, catalog: confirmedUnpinnedCatalog))
+    XCTAssertTrue(unpinNestedHold.released(by: unpinNestedHold.apply(to: nestedPinnedLayout), catalog: confirmedUnpinnedCatalog))
+
+    var named = nestedPinnedLayout
+    named.pinned[0].sectionId = "work"
+    let pinChild = try XCTUnwrap(StatusViewHold(.setPinned(sessionId: "child-1", pinned: true), base: named))
+    XCTAssertFalse(pinChild.released(by: named, catalog: stillPinnedCatalog, acknowledged: true))
+    let moved = pinChild.apply(to: named)
+    XCTAssertEqual(moved.root(of: "opener")?.area, .pinned("work"))
+    XCTAssertTrue(pinChild.released(by: moved, catalog: stillPinnedCatalog))
   }
 
   func testArchiveHoldOptimisticallyUpdatesCatalogAndLayout() {

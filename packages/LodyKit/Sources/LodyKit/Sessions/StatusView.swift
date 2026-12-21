@@ -653,11 +653,10 @@ struct StatusViewHold: Equatable, Sendable {
     case let .moveToFocus(ids):
       return Self.targetsLanded(ids, in: layout) { $0.tier == .focus && !$0.woken }
     case let .setPinned(pinned):
-      let isPinnedRoot = layout.pinned.contains { $0.rows.contains { $0.id == sessionId } }
-      if let session = catalog?.session(sessionId) {
-        return session.pinned == pinned && (pinned || !isPinnedRoot)
-      }
-      return pinned ? isPinnedRoot : (!isPinnedRoot && layout.index[sessionId] != nil)
+      // The catalog flag is also true in named sections. Wait for the destination itself.
+      if let session = catalog?.session(sessionId), session.pinned != pinned { return false }
+      let destination: StatusViewArea = pinned ? .pinned(nil) : .focus
+      return layout.root(of: sessionId)?.area == destination
     }
   }
 
