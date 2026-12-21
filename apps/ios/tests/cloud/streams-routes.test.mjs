@@ -15,7 +15,8 @@ const direct = 'https://api.test.loro.dev';
 const shard = 'https://control-1.test.loro.dev';
 const tokyo = 'https://tokyo-streams.lody.ai';
 const path = '/ds/test/w%3Ameta?offset=123%2B7';
-const expiry = () => Date.now() + 300000;
+// Longer than the ten-minute routine race, as a renewed grant keeps it alive.
+const expiry = () => Date.now() + 3_600_000;
 const fast = async (base) => (base === tokyo ? 60 : 300);
 const request = (routes, original, init = {}, url = direct + path) =>
   routes.fetch(original, new URL(url), url, init);
@@ -292,26 +293,90 @@ const selected = async (routes) => {
   return url;
 };
 
-test('only a local trial for the exact managed gateway can probe GCP', async (t) => {
+test('GCP is raced only when the grant or a local trial offers it, and only for the managed gateway', async (t) => {
   const seen = [];
   const routes = new StreamsRoutes(async (base, socket) => {
     seen.push([base, socket]);
     return 150;
   });
   t.after(() => routes.reset());
-  await routes.configure(gateway, ['tokyo', 'gcp', gcp], expiry());
-  await routes.configure(direct, undefined, expiry(), new Set(), {
-    gateway: direct,
-  });
-  assert.equal(seen.length, 8);
-  assert.ok(seen.every(([host]) => host !== gcp));
+  const probed = async (gatewayUrl, candidates) => {
+    routes.reset();
+    seen.length = 0;
+    await routes.configure(gatewayUrl, candidates, expiry(), new Set(), null);
+    return [...new Set(seen.map(([host]) => host))].sort();
+  };
+  assert.deepEqual(await probed(gateway, ['tokyo']), [gateway, tokyo].sort());
+  assert.deepEqual(
+    await probed(direct, ['tokyo', 'gcp']),
+    [direct, tokyo].sort(),
+  );
+  assert.deepEqual(await probed(direct, ['gcp']), []);
+  assert.deepEqual(
+    await probed(gateway, ['tokyo', 'gcp']),
+    [gateway, tokyo, gcp].sort(),
+  );
+  assert.deepEqual(await probed(gateway, ['gcp']), [gateway, gcp].sort());
+  assert.deepEqual(await probed(gateway, [gcp, 'unknown']), []);
+  routes.reset();
+  seen.length = 0;
   await pilot(routes);
   assert.deepEqual(seen.slice(-2), [
     [gcp, false],
     [gcp, true],
   ]);
-  await routes.configure(gateway, ['tokyo'], expiry());
-  assert.equal(seen.length, 18);
+});
+
+test('routine races run every ten minutes; a failure re-measures after one', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  let probes = 0;
+  const routes = new StreamsRoutes(async (base) => {
+    probes++;
+    return base === tokyo ? 60 : 300;
+  });
+  t.after(() => routes.reset());
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  assert.equal(probes, 4);
+  t.mock.timers.tick(5 * 60_000);
+  await selected(routes);
+  assert.equal(probes, 4);
+  t.mock.timers.tick(5 * 60_000 + 1);
+  await selected(routes);
+  await routes.refresh();
+  assert.equal(probes, 8);
+  // Tokyo fails in transport: fall back, then measure again a minute later.
+  await request(
+    routes,
+    async (url) => {
+      if (String(url).startsWith(tokyo)) throw new Error('reset');
+      return new Response();
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(await selected(routes), gateway + path);
+  t.mock.timers.tick(60_001);
+  await selected(routes);
+  await routes.refresh();
+  assert.equal(probes, 12);
+});
+
+test('a GCP-only grant never sends traffic to Tokyo', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const times = { [gateway]: 800, [tokyo]: 10, [gcp]: 100 };
+  const routes = new StreamsRoutes(async (host) => times[host]);
+  t.after(() => routes.reset());
+  await routes.configure(gateway, ['gcp'], expiry(), new Set(), null);
+  // GCP needs two consecutive wins; Tokyo is never measured or used.
+  assert.equal(await selected(routes), gateway + path);
+  t.mock.timers.tick(600001);
+  await routes.refresh();
+  assert.equal(await selected(routes), gcp + path);
+  // A renewal that swaps the offer to Tokyo starts over without GCP.
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), tokyo + path);
+  await routes.configure(gateway, undefined, expiry(), new Set(), null);
+  assert.equal(await selected(routes), gateway + path);
 });
 
 test('GCP needs consecutive significant wins and never replaces an existing socket on a soft switch', async (t) => {
@@ -340,7 +405,7 @@ test('GCP needs consecutive significant wins and never replaces an existing sock
   assert.equal(await selected(routes), tokyo + path);
   const first = socket();
   assert.equal(first.url, 'wss://tokyo-streams.lody.ai/ds/ws');
-  t.mock.timers.tick(60001);
+  t.mock.timers.tick(600001);
   await routes.refresh();
   assert.equal(await selected(routes), gcp + path);
   const second = socket();
@@ -349,7 +414,7 @@ test('GCP needs consecutive significant wins and never replaces an existing sock
   first.dispatchEvent(new Event('error'));
   assert.equal(await selected(routes), gcp + path);
   times[gcp] = 420;
-  t.mock.timers.tick(60001);
+  t.mock.timers.tick(600001);
   await routes.refresh();
   assert.equal(await selected(routes), gcp + path);
   // A renewed grant no longer inherits a separate build-time shutdown timer.
@@ -654,12 +719,14 @@ test('a heartbeat timeout, error and close count once, remain penalized after a 
     events.map((x) => x[2]),
     ['selected', 'heartbeat_timeout', 'fallback'],
   );
+  // The fallback retries after a minute; the penalty still holds.
   now += 61000;
   t.mock.timers.tick(61000);
   await routes.refresh();
   assert.equal(await selected(routes), gateway + path);
-  now += 61000;
-  t.mock.timers.tick(61000);
+  // The next routine race, ten minutes later, sees the penalty expired.
+  now += 600001;
+  t.mock.timers.tick(600001);
   await routes.refresh();
   assert.equal(await selected(routes), tokyo + path);
 });

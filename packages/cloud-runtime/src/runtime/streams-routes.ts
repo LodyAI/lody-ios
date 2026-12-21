@@ -29,7 +29,10 @@ export function managedGatewayFor(origin: string): string | undefined {
   url.hostname = url.hostname.replace(/^[^.]+/u, 'api');
   return url.origin;
 }
-const ttl = 60_000;
+// Routine re-race. Network, foreground and online changes still race at once.
+const interval = 10 * 60_000;
+// After a transport failure falls back, measure again sooner.
+const retry = 60_000;
 type SyncSocket = WebSocket & {
   // Optional observer called by the pinned streams-client patch. No payload or request identity crosses the hook.
   lodySyncSample?: (signal: 'heartbeat_timeout' | 'connect_timeout') => void;
@@ -153,6 +156,8 @@ type Selection = {
   origins: Set<string>;
   expires: number;
   selected: Route;
+  // Grant offers. `three` also races GCP and scores write ACKs.
+  tokyo: boolean;
   three: boolean;
   gcpWinUntil: number;
   next: number;
@@ -210,11 +215,11 @@ export class StreamsRoutes {
         this.reset();
         return;
       }
-      candidates = ['tokyo'];
+      candidates = ['tokyo', 'gcp'];
     }
     if (
       !Array.isArray(candidates) ||
-      !candidates.includes('tokyo') ||
+      !(candidates.includes('tokyo') || candidates.includes('gcp')) ||
       !/^https:\/\/[a-z0-9.-]+\.loro\.dev\/?$/u.test(gateway)
     ) {
       this.reset();
@@ -227,10 +232,18 @@ export class StreamsRoutes {
       this.reset();
       return;
     }
-    const three = !!trial && direct === managedGatewayFor(direct);
+    const offersTokyo = candidates.includes('tokyo');
+    // GCP serves only the managed gateway's deployment.
+    const three =
+      candidates.includes('gcp') && direct === managedGatewayFor(direct);
+    if (!offersTokyo && !three) {
+      this.reset();
+      return;
+    }
     if (
       this.state &&
       (this.state.direct !== direct ||
+        this.state.tokyo !== offersTokyo ||
         this.state.three !== three ||
         this.state.expires <= Date.now() ||
         expires <= Date.now())
@@ -246,6 +259,7 @@ export class StreamsRoutes {
         samples: [],
         quality: new StreamsQuality(),
         selected: 'direct',
+        tokyo: offersTokyo,
         three,
         gcpWinUntil: 0,
         next: 0,
@@ -417,7 +431,7 @@ export class StreamsRoutes {
     const coldTrial = state.three && !state.next;
     const primary = Promise.all([
       score('direct', state.direct),
-      score('tokyo', tokyo),
+      state.tokyo ? score('tokyo', tokyo) : Infinity,
     ]);
     const pending = Promise.all([
       primary,
@@ -429,7 +443,7 @@ export class StreamsRoutes {
         const raw = { direct, tokyo: via, gcp: hk };
         const at = performance.now();
         state.samples = state.samples
-          .filter((x) => at - x.at < 5 * ttl)
+          .filter((x) => at - x.at < 5 * interval)
           .slice(-4);
         state.samples.push({ at, scores: raw });
         const cost = (route: Route) =>
@@ -447,9 +461,10 @@ export class StreamsRoutes {
           ranked,
           gcpWon && now < state.gcpWinUntil,
         );
-        const interval = this.network?.constrained ? 3 * ttl : ttl;
-        state.gcpWinUntil = gcpWon ? now + interval + 2 * ttl : 0;
-        state.next = now + interval;
+        const wait = this.network?.constrained ? 3 * interval : interval;
+        // The streak survives until shortly after the next routine race.
+        state.gcpWinUntil = gcpWon ? now + wait + 2 * retry : 0;
+        state.next = now + wait;
         if (state.selected !== selected)
           this.state = {
             ...state,
@@ -543,7 +558,7 @@ export class StreamsRoutes {
       cancel: undefined,
       scores,
       gcpWinUntil: 0,
-      next: fresh ? state.next : Date.now() + ttl,
+      next: fresh ? state.next : Date.now() + retry,
     };
     if (state.three) this.record(fallback, 'fallback');
     this.report('fallback');
