@@ -11,14 +11,17 @@ import {
   appendLedgerRecord,
   retryLedgerConflict,
   assertDistinctDeviceSeeds,
+  base64ToBytes,
   bytesToBase64,
   bytesToHex,
   fetchAndVerifyWorkspaceLedger,
   hexToBytes,
   loadUpstreamE2ee,
   openCustodySlot,
+  openWithKek,
   sealCustodySlot,
   sealEpochEnvelopeForRecipient,
+  sealWithKek,
   type DeviceKeyTriad,
   type E2eeHostBridge,
   type E2eeSessionController,
@@ -40,6 +43,145 @@ function formatSafetyNumber(deviceIdBytes: Uint8Array): string {
     groups.push(String(value).padStart(5, '0'));
   }
   return groups.join(' ');
+}
+
+const PENDING_WORKSPACE_CREATE_SLOT_PREFIX = 'workspace.create.pending.v1.';
+
+interface PendingWorkspaceCreateIntent {
+  v: 1;
+  accountId: string;
+  name: string;
+  slug: string;
+  explicitSlug?: string;
+  requestId: string;
+  genesisHash: string;
+  genesisRecordHex: string;
+  deviceId: string;
+  safetyNumber: string;
+  deviceCredential: string;
+  deviceCredentialHash: string;
+  signatureSeedBase64: string;
+  encryptionSeedBase64: string;
+  transportSeedBase64: string;
+  epoch0Base64: string;
+  createdAt: number;
+}
+
+function pendingCreateSlotName(
+  trimmedName: string,
+  explicitSlug: string | undefined,
+): string {
+  const digest = bytesToHex(
+    sha256(
+      new TextEncoder().encode(
+        `lody-ios-pending-create-intent/v1\0${trimmedName}\0${explicitSlug ?? ''}`,
+      ),
+    ),
+  ).slice(0, 32);
+  return `${PENDING_WORKSPACE_CREATE_SLOT_PREFIX}${digest}`;
+}
+
+const pendingCreateAad = (accountId: string, slot: string) => [
+  'lody-ios-pending-workspace-create-v1',
+  accountId,
+  slot,
+];
+
+async function sealPendingWorkspaceCreate(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  slot: string,
+  intent: PendingWorkspaceCreateIntent,
+): Promise<void> {
+  const plaintext = new TextEncoder().encode(JSON.stringify(intent));
+  let wrapped: Uint8Array;
+  try {
+    wrapped = await sealWithKek(
+      bridge,
+      accountId,
+      pendingCreateAad(accountId, slot),
+      plaintext,
+    );
+  } finally {
+    plaintext.fill(0);
+  }
+  const writeReply = await bridge.custody({
+    operation: 'writeSlot',
+    accountId,
+    slot,
+    dataBase64: bytesToBase64(wrapped),
+  });
+  if (!writeReply.ok) {
+    throw new ContractError('e2ee_custody_write_failed', true);
+  }
+}
+
+async function openPendingWorkspaceCreate(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  slot: string,
+): Promise<PendingWorkspaceCreateIntent | undefined> {
+  const slotReply = await bridge.custody({
+    operation: 'readSlot',
+    accountId,
+    slot,
+  });
+  if (!slotReply.ok || !slotReply.dataBase64) return undefined;
+  let decrypted: Uint8Array;
+  try {
+    decrypted = await openWithKek(
+      bridge,
+      accountId,
+      pendingCreateAad(accountId, slot),
+      base64ToBytes(slotReply.dataBase64),
+    );
+  } catch (error) {
+    if (
+      error instanceof ContractError &&
+      error.code !== 'e2ee_custody_corrupt'
+    ) {
+      throw error;
+    }
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(
+      new TextDecoder().decode(decrypted),
+    ) as PendingWorkspaceCreateIntent;
+    if (
+      parsed.v !== 1 ||
+      parsed.accountId !== accountId ||
+      !parsed.requestId ||
+      !parsed.genesisHash ||
+      !parsed.genesisRecordHex ||
+      !parsed.deviceId ||
+      !parsed.deviceCredential ||
+      !parsed.deviceCredentialHash
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  } finally {
+    decrypted.fill(0);
+  }
+}
+
+async function deletePendingWorkspaceCreate(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  slot: string,
+): Promise<void> {
+  try {
+    await bridge.custody({
+      operation: 'deleteSlot',
+      accountId,
+      slot,
+    });
+  } catch {
+    // Best-effort cleanup after workspace custody is finalized.
+  }
 }
 
 function generateDistinctDeviceSeeds(): DeviceKeyTriad {
@@ -148,12 +290,7 @@ async function sealRecoveryBundleJson(
   } finally {
     plaintext.fill(0);
   }
-  const safeSlug = metadata.workspaceName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32);
-  const recoveryFileName = `lody-recovery-${safeSlug || metadata.workspaceId}.lodykey.json`;
+  const recoveryFileName = `lody-recovery-${metadata.workspaceId.slice(0, 8)}.lodykey.json`;
   const recoveryBundleJson = JSON.stringify(
     {
       v: 2,
@@ -1033,39 +1170,128 @@ export function createE2eeOnboardingController(
       }
       const upstream = await loadUpstreamE2ee();
       const { e2eeProtocol } = upstream;
-      const seeds = generateDistinctDeviceSeeds();
-      const epoch0 = randomBytes(32);
-      const membershipIdBytes = randomBytes(16);
-      const { credentialBytes, credential, credentialHash } =
-        generateDeviceCredential();
-      const userIdRes = e2eeProtocol.accountUserId(accountId);
-      const membershipRes = e2eeProtocol.Bytes.membershipId(membershipIdBytes);
-      const epochKeyRes = e2eeProtocol.Bytes.epochKey(epoch0);
-      const keySetRes = e2eeProtocol.deriveDeviceKeySet(seeds);
-      credentialBytes.fill(0);
+      const trimmedName = params.name.trim();
+      const normalizedExplicitSlug = params.slug?.trim() || undefined;
+      const pendingCreateSlot = pendingCreateSlotName(
+        trimmedName,
+        normalizedExplicitSlug,
+      );
+
+      let seeds: DeviceKeyTriad | undefined;
+      let epoch0: Uint8Array | undefined;
+      let credential = '';
+      let credentialHash = '';
+      let deviceIdHex = '';
+      let safetyNumber = '';
+      let genesisHash = '';
+      let genesisRecordHex = '';
+      let verifiedLedger: unknown;
+      let requestId = '';
+      let slug = '';
+
+      // Reuse a persisted pending creation intent on retry so idempotent server
+      // reconciliation (`e2eeWorkspaces:create`) returns the already-created workspace
+      // with matching keys instead of stranding an orphaned workspace.
+      const pending = await openPendingWorkspaceCreate(
+        deps.bridge,
+        accountId,
+        pendingCreateSlot,
+      );
       if (
-        userIdRes._tag !== 'Success' ||
-        membershipRes._tag !== 'Success' ||
-        epochKeyRes._tag !== 'Success' ||
-        keySetRes._tag !== 'Success'
+        pending &&
+        pending.name === trimmedName &&
+        (pending.explicitSlug ?? undefined) === normalizedExplicitSlug
       ) {
-        seeds.signatureSeed.fill(0);
-        seeds.encryptionSeed.fill(0);
-        seeds.transportSeed.fill(0);
-        epoch0.fill(0);
-        throw new ContractError('e2ee_key_generation_failed', false);
+        try {
+          const restoredSeeds: DeviceKeyTriad = {
+            signatureSeed: base64ToBytes(pending.signatureSeedBase64),
+            encryptionSeed: base64ToBytes(pending.encryptionSeedBase64),
+            transportSeed: base64ToBytes(pending.transportSeedBase64),
+          };
+          const restoredEpoch0 = base64ToBytes(pending.epoch0Base64);
+          assertDistinctDeviceSeeds(restoredSeeds);
+          const derived = e2eeProtocol.deriveDeviceKeySet(restoredSeeds);
+          const genesisBytes = hexToBytes(pending.genesisHash);
+          const recordBytes = hexToBytes(pending.genesisRecordHex);
+          const anchorRes = e2eeProtocol.Bytes.genesisHash(genesisBytes);
+          const headRes = e2eeProtocol.Bytes.recordHash(genesisBytes);
+          if (
+            restoredEpoch0.byteLength === 32 &&
+            derived._tag === 'Success' &&
+            bytesToHex(derived.success.deviceId) ===
+              pending.deviceId.toLowerCase() &&
+            anchorRes._tag === 'Success' &&
+            headRes._tag === 'Success'
+          ) {
+            const verifyRes = e2eeProtocol.verifyLedger({
+              anchor: anchorRes.success,
+              records: [recordBytes],
+              checkpoint: { head: headRes.success, length: 1 },
+            });
+            if (verifyRes._tag === 'Success') {
+              seeds = restoredSeeds;
+              epoch0 = restoredEpoch0;
+              credential = pending.deviceCredential;
+              credentialHash = pending.deviceCredentialHash;
+              deviceIdHex = pending.deviceId;
+              safetyNumber = pending.safetyNumber;
+              genesisHash = pending.genesisHash;
+              genesisRecordHex = pending.genesisRecordHex;
+              verifiedLedger = verifyRes.success;
+              requestId = pending.requestId;
+              slug = pending.slug;
+            } else {
+              restoredSeeds.signatureSeed.fill(0);
+              restoredSeeds.encryptionSeed.fill(0);
+              restoredSeeds.transportSeed.fill(0);
+              restoredEpoch0.fill(0);
+            }
+          } else {
+            restoredSeeds.signatureSeed.fill(0);
+            restoredSeeds.encryptionSeed.fill(0);
+            restoredSeeds.transportSeed.fill(0);
+            restoredEpoch0.fill(0);
+          }
+        } catch {
+          // Damaged pending intent: fall through to generate a fresh one.
+        }
       }
 
-      const { bundle, deviceId } = keySetRes.success;
-      const deviceIdHex = bytesToHex(deviceId);
-      const safetyNumber = formatSafetyNumber(deviceId);
+      if (!seeds || !epoch0) {
+        const freshSeeds = generateDistinctDeviceSeeds();
+        const freshEpoch0 = randomBytes(32);
+        const membershipIdBytes = randomBytes(16);
+        const generatedCredential = generateDeviceCredential();
+        const userIdRes = e2eeProtocol.accountUserId(accountId);
+        const membershipRes =
+          e2eeProtocol.Bytes.membershipId(membershipIdBytes);
+        const epochKeyRes = e2eeProtocol.Bytes.epochKey(freshEpoch0);
+        const keySetRes = e2eeProtocol.deriveDeviceKeySet(freshSeeds);
+        generatedCredential.credentialBytes.fill(0);
+        if (
+          userIdRes._tag !== 'Success' ||
+          membershipRes._tag !== 'Success' ||
+          epochKeyRes._tag !== 'Success' ||
+          keySetRes._tag !== 'Success'
+        ) {
+          freshSeeds.signatureSeed.fill(0);
+          freshSeeds.encryptionSeed.fill(0);
+          freshSeeds.transportSeed.fill(0);
+          freshEpoch0.fill(0);
+          throw new ContractError('e2ee_key_generation_failed', false);
+        }
 
-      const { genesisHash, genesisRecordHex, verifiedLedger } =
-        await Effect.runPromise(
+        const { bundle, deviceId } = keySetRes.success;
+        deviceIdHex = bytesToHex(deviceId);
+        safetyNumber = formatSafetyNumber(deviceId);
+        credential = generatedCredential.credential;
+        credentialHash = generatedCredential.credentialHash;
+
+        const signed = await Effect.runPromise(
           Effect.scoped(
             Effect.gen(function* () {
               const signer = yield* e2eeProtocol.makeDeviceKeySigner({
-                signatureSeed: seeds.signatureSeed,
+                signatureSeed: freshSeeds.signatureSeed,
                 encryptionPublicKey: bundle.encryptionPublicKey,
                 transportPublicKey: bundle.transportPublicKey,
               });
@@ -1107,26 +1333,77 @@ export function createE2eeOnboardingController(
           >,
         );
 
-      const requestId = bytesToHex(randomBytes(16));
-      const trimmedName = params.name.trim();
-      const slug = makeWorkspaceSlug(trimmedName, params.slug);
+        genesisHash = signed.genesisHash;
+        genesisRecordHex = signed.genesisRecordHex;
+        verifiedLedger = signed.verifiedLedger;
+        requestId = bytesToHex(randomBytes(16));
+        slug = makeWorkspaceSlug(trimmedName, normalizedExplicitSlug);
+        seeds = freshSeeds;
+        epoch0 = freshEpoch0;
+
+        // Persist the sealed pending creation intent BEFORE submitting the create RPC
+        // so a lost response can reconcile idempotently on retry.
+        try {
+          await sealPendingWorkspaceCreate(
+            deps.bridge,
+            accountId,
+            pendingCreateSlot,
+            {
+              v: 1,
+              accountId,
+              name: trimmedName,
+              slug,
+              ...(normalizedExplicitSlug
+                ? { explicitSlug: normalizedExplicitSlug }
+                : {}),
+              requestId,
+              genesisHash,
+              genesisRecordHex,
+              deviceId: deviceIdHex,
+              safetyNumber,
+              deviceCredential: credential,
+              deviceCredentialHash: credentialHash,
+              signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+              encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+              transportSeedBase64: bytesToBase64(seeds.transportSeed),
+              epoch0Base64: bytesToBase64(epoch0),
+              createdAt: Date.now(),
+            },
+          );
+        } catch (err) {
+          seeds.signatureSeed.fill(0);
+          seeds.encryptionSeed.fill(0);
+          seeds.transportSeed.fill(0);
+          epoch0.fill(0);
+          throw err;
+        }
+      }
 
       // Register encrypted workspace with Convex using exact `@lody/cloud-api`
       // `E2eeWorkspaceCreateRequest` schema (never send seeds, credential, or epoch0!).
-      const createReply = await deps.bridge.cloud({
-        transport: 'convex',
-        kind: 'action',
-        path: 'e2eeWorkspaces:create',
-        args: {
-          accountId,
-          name: trimmedName,
-          slug,
-          requestId,
-          genesisRecordHex,
-          deviceCredentialHash: credentialHash,
-          developerMode: true,
-        },
-      });
+      let createReply: Awaited<ReturnType<E2eeHostBridge['cloud']>>;
+      try {
+        createReply = await deps.bridge.cloud({
+          transport: 'convex',
+          kind: 'action',
+          path: 'e2eeWorkspaces:create',
+          args: {
+            accountId,
+            name: trimmedName,
+            slug,
+            requestId,
+            genesisRecordHex,
+            deviceCredentialHash: credentialHash,
+            developerMode: true,
+          },
+        });
+      } catch (err) {
+        seeds.signatureSeed.fill(0);
+        seeds.encryptionSeed.fill(0);
+        seeds.transportSeed.fill(0);
+        epoch0.fill(0);
+        throw err;
+      }
       if (
         !createReply.ok ||
         !createReply.value ||
@@ -1167,6 +1444,13 @@ export function createE2eeOnboardingController(
         transportSeedBase64: bytesToBase64(seeds.transportSeed),
         epochKeysBase64: { '0': bytesToBase64(epoch0) },
       });
+
+      // Workspace custody is now durable under `workspaceId`; clear only this creation intent.
+      await deletePendingWorkspaceCreate(
+        deps.bridge,
+        accountId,
+        pendingCreateSlot,
+      );
 
       // Generate upstream recovery package and encrypt it into a portable recovery file.
       const recoveryPkg = await Effect.runPromise(

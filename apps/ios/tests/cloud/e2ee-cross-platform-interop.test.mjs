@@ -3438,6 +3438,9 @@ test('E2EE guest role preservation, best-effort reportDeviceProfile dedup, and o
     recoveryPassword: 'test-recovery-password',
   });
   const workspaceId = created.workspaceId;
+  // Creation cleans up its pending intent slot once workspace custody is finalized;
+  // reset counter so the deletion assertions below track only delete_workspace deletes.
+  custodyDeletes = 0;
 
   // Flush microtasks for non-blocking reportDeviceProfile.
   await new Promise((resolve) => setTimeout(resolve, 10));

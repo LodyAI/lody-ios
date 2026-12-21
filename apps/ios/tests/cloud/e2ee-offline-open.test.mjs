@@ -57,9 +57,26 @@ async function openedBefore(t) {
   session.dispose();
   return world;
 }
+const readMark = async (device) => {
+  const raw = mark(device);
+  if (!raw) return undefined;
+  const plain = await openWithKek(
+    device.bridge,
+    ACCOUNT,
+    ['lody-ios-ledger-mark-v1', ACCOUNT, WORKSPACE],
+    base64ToBytes(raw),
+  );
+  return JSON.parse(new TextDecoder().decode(plain));
+};
 /** Waits until the copy on the phone has changed from `before`. */
 const saved = (device, before) =>
   until(() => mark(device) !== before, 'the newer copy');
+/** Waits until the decoded mark length grows beyond `beforeLength`. */
+const savedLength = (device, beforeLength) =>
+  until(
+    async () => ((await readMark(device))?.length ?? 0) > beforeLength,
+    'the longer ledger copy',
+  );
 
 async function assertReadsAndWrites(session) {
   const plaintext = new TextEncoder().encode('written without a connection');
@@ -445,7 +462,7 @@ test('a device this phone revoked stays revoked after an offline restart', async
   const { server, old, phone } = await openedBefore(t);
   const { session } = await launch(server, phone, { t });
   await until(() => !session.isRetryable(WORKSPACE), 'the ledger');
-  const before = mark(phone);
+  const beforeLength = (await readMark(phone))?.length ?? 0;
   await createE2eeManagementController({
     session,
     bridge: phone.bridge,
@@ -455,7 +472,7 @@ test('a device this phone revoked stays revoked after an offline restart', async
     action: 'revoke_device',
     targetId: old.id,
   });
-  await saved(phone, before);
+  await savedLength(phone, beforeLength);
   session.dispose();
   disconnect(server);
   const next = await launch(server, phone, { t });
@@ -483,4 +500,73 @@ test('an update first opened offline unlocks by itself once connected', async (t
   assert.throws(() => updated.session.requireUnlocked(WORKSPACE));
   reconnect(server);
   await until(() => stateOf(updated.session) === 'unlocked', 'the unlock');
+});
+
+test('a queued ledger write survives dispose() and clearMemory(), and unchanged marks skip writes', async (t) => {
+  const { server, old, phone } = await openedBefore(t);
+  const { session } = await launch(server, phone, { t });
+  await until(() => !session.isRetryable(WORKSPACE), 'the ledger');
+
+  // Record writeSlot calls once initial sync settles.
+  let markWrites = 0;
+  let releaseWrite;
+  let writeStarted = false;
+  const originalCustody = phone.bridge.custody.bind(phone.bridge);
+  phone.bridge.custody = async (params) => {
+    if (params.operation === 'writeSlot' && params.slot === 'ledger.mark.v1') {
+      markWrites += 1;
+      if (!releaseWrite) {
+        writeStarted = true;
+        await new Promise((resolve) => (releaseWrite = resolve));
+      }
+    }
+    return originalCustody(params);
+  };
+
+  // Trigger a revoke without waiting for the write, then dispose while queued.
+  const revokePromise = createE2eeManagementController({
+    session,
+    bridge: phone.bridge,
+    getAccountId: () => ACCOUNT,
+  }).handlers.e2eeManageAction({
+    workspaceId: WORKSPACE,
+    action: 'revoke_device',
+    targetId: old.id,
+  });
+  await until(() => writeStarted, 'the queued mark write to start');
+  const markWritesDuringRevoke = markWrites;
+  session.dispose();
+  releaseWrite();
+  await revokePromise;
+
+  // Offline restart must still see the revoked device and epoch 1.
+  disconnect(server);
+  const next = await launch(server, phone, { t });
+  assert.equal(next.opened.state, 'unlocked', next.opened.reason);
+  const material = next.session.requireUnlocked(WORKSPACE);
+  assert.equal(material.epoch, 1);
+  assert.equal(
+    material.verifiedLedger.inspectState().devices.has(old.id),
+    false,
+  );
+  assert.equal(markWritesDuringRevoke, 1);
+});
+
+test('remember() skips writeMark when the decoded mark is unchanged', async (t) => {
+  const { server, phone } = await openedBefore(t);
+  const { session } = await launch(server, phone, { t });
+  await until(() => !session.isRetryable(WORKSPACE), 'the ledger');
+  const before = mark(phone);
+  let markWrites = 0;
+  const originalCustody = phone.bridge.custody.bind(phone.bridge);
+  phone.bridge.custody = async (params) => {
+    if (params.operation === 'writeSlot' && params.slot === 'ledger.mark.v1') {
+      markWrites += 1;
+    }
+    return originalCustody(params);
+  };
+  await session.refreshWorkspaceLedger(WORKSPACE);
+  await session.ledgers.flush();
+  assert.equal(markWrites, 0);
+  assert.equal(mark(phone), before);
 });

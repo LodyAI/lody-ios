@@ -563,7 +563,7 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recov
     `file vaultSetup failed: ${setupRes.errorCode}`,
   );
   assert.equal(setupRes.fileBase64, undefined, 'the host already has the file');
-  assert.ok(saved.fileName.endsWith('.lody-recovery'));
+  assert.ok(saved.fileName.endsWith('.lodyrecovery'));
 
   // ---- Security check 1: missing serviceLocator fails closed with e2ee_recovery_disabled ----
   const bridgeNoLoc = env.makeDeviceBridge();

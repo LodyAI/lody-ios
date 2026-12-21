@@ -95,6 +95,9 @@ public final class E2EEPasskey {
         userHandle: userHandle,
         excludeCredentialIds: p.excludeCredentialIds
       )
+      guard result.prfEnabled else {
+        return .init(ok: false, errorCode: "e2ee_recovery_prf-unavailable")
+      }
       return .init(ok: true, credentialId: Self.base64URLEncode(result.id), prfEnabled: result.prfEnabled)
 
     case .authenticate(let p):
@@ -116,10 +119,13 @@ public final class E2EEPasskey {
         prfInput: prfInput,
         allowCredentialIds: p.allowCredentialIds.compactMap(Self.base64URLDecode)
       )
+      guard result.userVerified, let prfOutput = result.prfOutput, prfOutput.count == 32 else {
+        return .init(ok: false, errorCode: "e2ee_recovery_prf-unavailable")
+      }
       return .init(
         ok: true, credentialId: Self.base64URLEncode(result.id),
         userHandleBase64: result.userHandle.isEmpty ? nil : result.userHandle.base64EncodedString(),
-        userVerified: result.userVerified, prfFirstBase64: result.prfOutput?.base64EncodedString()
+        userVerified: result.userVerified, prfFirstBase64: prfOutput.base64EncodedString()
       )
     }
   }

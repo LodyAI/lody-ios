@@ -63,6 +63,14 @@ extension DataRuntime {
         if let workspaceId = p.workspaceId { SealedNotificationKeys.remove(workspaceId: workspaceId) }
         channel.reply(Call.self, id: id, .init(ok: true))
       case .syncNotificationKeys(let p):
+        if !p.keys.isEmpty {
+          guard workspace == p.workspaceId,
+                modePins.mode(p.workspaceId) == .e2ee,
+                E2EESessionStore.shared.isUnlocked(p.workspaceId) else {
+            channel.fail(id: id, method: Call.method, code: "e2ee_workspace_locked")
+            return
+          }
+        }
         // Subkeys of the newest epochs, derived by the runtime; the extension never sees an epoch key.
         let keys = p.keys.compactMap { item -> (epoch: UInt32, key: Data)? in
           guard let epoch = UInt32(exactly: item.epoch), let key = Data(base64Encoded: item.keyBase64), key.count == 32

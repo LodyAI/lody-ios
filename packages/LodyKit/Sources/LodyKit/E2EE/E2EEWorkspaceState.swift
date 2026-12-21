@@ -45,6 +45,22 @@ public struct E2EEWorkspaceState: Equatable, Sendable {
     }
   }
 
+  /// True when this state means the device can no longer read workspace notifications and must
+  /// purge delivered notifications and sealed notification subkeys for the workspace.
+  /// Excludes transient connection failures and temporary locks that do not require recovery.
+  var clearsNotifications: Bool {
+    switch kind {
+    case .revoked, .upgradeRequired:
+      return true
+    case .error:
+      return !isConnectionFailure
+    case .locked:
+      return requiresRecovery
+    case .plaintext, .unlocked, .awaitingApproval, .awaitingKeys:
+      return false
+    }
+  }
+
   public init(
     workspaceId: String,
     kind: RuntimeContract.E2eeWorkspaceStateKind,

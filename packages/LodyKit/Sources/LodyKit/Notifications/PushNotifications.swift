@@ -1,4 +1,5 @@
 @preconcurrency import ActivityKit
+import LodyCore
 import OneSignalFramework
 @preconcurrency import OneSignalLiveActivities
 import UserNotifications
@@ -344,7 +345,63 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
     }
   }
 
+  /// True only when running inside an `.app` host bundle; `UNUserNotificationCenter.current()`
+  /// throws `NSInternalInconsistencyException` in SwiftPM `xctest` executables without one.
+  private static var hasAppBundle: Bool {
+    Bundle.main.bundleURL.pathExtension == "app"
+  }
+
+  /// Test seam: when set, intercepts delivered-notification cleanup instead of querying `UNUserNotificationCenter`.
+  var deliveredNotificationRemover: ((_ workspaceId: String, _ workspaceSlug: String?) -> Void)?
+
+  func removeDelivered(workspaceId: String, workspaceSlug: String? = nil) {
+    guard !workspaceId.isEmpty, !LodyUIVerify.enabled, !LodyUIVerify.offline else { return }
+    let resolvedSlug = workspaceSlug ?? AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == workspaceId })?.slug
+    if let deliveredNotificationRemover {
+      deliveredNotificationRemover(workspaceId, resolvedSlug)
+      return
+    }
+    guard Self.hasAppBundle else { return }
+    UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+      let ids = notifications.compactMap { notification -> String? in
+        Self.notificationMatchesWorkspace(
+          notification.request.content.userInfo,
+          workspaceId: workspaceId,
+          workspaceSlug: resolvedSlug
+        ) ? notification.request.identifier : nil
+      }
+      guard !ids.isEmpty else { return }
+      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+    }
+  }
+
+  nonisolated static func notificationMatchesWorkspace(
+    _ userInfo: [AnyHashable: Any],
+    workspaceId: String,
+    workspaceSlug: String? = nil
+  ) -> Bool {
+    guard !workspaceId.isEmpty else { return false }
+    func matches(_ candidate: String) -> Bool {
+      if candidate == workspaceId { return true }
+      if let workspaceSlug, !workspaceSlug.isEmpty,
+         candidate.caseInsensitiveCompare(workspaceSlug) == .orderedSame {
+        return true
+      }
+      return false
+    }
+    if let wsId = SealedPush.workspaceId(from: userInfo), matches(wsId) {
+      return true
+    }
+    if let payload = PushClickBuffer.payload(userInfo),
+       case .session(let routeWorkspace?, _) = AppLink.parse("lody://" + payload.route),
+       matches(routeWorkspace) {
+      return true
+    }
+    return false
+  }
+
   private func clearDelivered() {
+    guard Self.hasAppBundle else { return }
     UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     UNUserNotificationCenter.current().setBadgeCount(0)
   }

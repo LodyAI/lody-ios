@@ -244,4 +244,69 @@ final class E2EERecoveryTests: XCTestCase {
     XCTAssertEqual(model.isSet(.password), true)
     XCTAssertEqual(model.isSet(.file), false)
   }
+
+  func testPendingSaveFileAllowsResaveWithoutDraftCanSubmitAndBlocksClose() async {
+    let observed = Observed()
+    var performCount = 0
+    var savedFiles: [RuntimeContract.E2eeSaveFileParams] = []
+    var saveFileDraft = draft(.saveFile, plan())
+    saveFileDraft.openPassword = "existing password"
+    let action = E2EERecoveryActionModel(
+      draft: saveFileDraft,
+      workspaceId: "this",
+      perform: { _ in
+        performCount += 1
+        return Result(
+          ok: false,
+          recoveryFileB64: "AQI=",
+          fileName: "backup.lodyrecovery",
+          errorCode: "e2ee_recovery_file_cancelled"
+        )
+      },
+      saveFile: { params in
+        savedFiles.append(params)
+        return .init(ok: true)
+      },
+      finished: { observed.notices.append($0) }
+    )
+    action.close = { observed.closed = true }
+
+    await action.submit()
+    XCTAssertEqual(performCount, 1)
+    XCTAssertTrue(action.hasPendingSaveFile)
+    XCTAssertFalse(observed.closed)
+
+    // Even if the user clears the form password so draft.canSubmit is false, re-saving remains enabled.
+    action.draft.openPassword = ""
+    XCTAssertFalse(action.draft.canSubmit)
+    XCTAssertTrue(action.canSubmit)
+
+    let controller = E2EERecoveryActionController(model: action, previewMode: true)
+    controller.loadViewIfNeeded()
+    action.close = { observed.closed = true }
+    XCTAssertFalse(controller.lodyPageShouldDismiss())
+
+    await action.submit()
+    XCTAssertEqual(performCount, 1, "Re-saving must reuse the pending file instead of re-running perform")
+    XCTAssertEqual(savedFiles.count, 1)
+    XCTAssertEqual(savedFiles.first?.fileName, "backup.lodyrecovery")
+    XCTAssertEqual(savedFiles.first?.dataBase64, "AQI=")
+    XCTAssertFalse(action.hasPendingSaveFile)
+    XCTAssertTrue(observed.closed)
+    XCTAssertTrue(controller.lodyPageShouldDismiss())
+  }
+
+  func testLoadErrorKeepsPlanMutationsDisabledWhileAllowingStandaloneFileRestore() async {
+    let model = E2EERecoveryModel(
+      workspaceId: "this",
+      canOpen: { false },
+      perform: { _ in Result(ok: false, errorCode: "e2ee_network_unavailable") }
+    )
+    await model.load()
+    XCTAssertNotNil(model.loadError)
+    XCTAssertFalse(model.canChangeMethods)
+
+    let restoreAction = model.makeAction(.restore)
+    XCTAssertTrue(restoreAction.draft.openMethods.contains(.file))
+  }
 }

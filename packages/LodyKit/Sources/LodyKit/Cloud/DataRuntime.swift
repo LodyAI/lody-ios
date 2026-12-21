@@ -1327,6 +1327,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       emitStatus(["creationOptionsChanged": true])
     case .e2eeStateChanged(let value):
       guard !userId.isEmpty else { return }
+      if value.state != .plaintext, !value.workspaceId.isEmpty {
+        let slug = AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == value.workspaceId })?.slug
+        SealedNotificationWorkspaces.markEncrypted(workspaceId: value.workspaceId, slug: slug)
+      }
       if value.state != .unlocked {
         attachmentTokenRefreshTasks.removeValue(forKey: value.workspaceId)?.cancel()
         E2EESessionStore.shared.invalidateAttachmentToken(for: value.workspaceId)
@@ -1348,15 +1352,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           resetSessionState()
         }
         if backendKind != .rust { SealedNotificationKeys.remove(workspaceId: id) }
+        PushNotifications.shared.removeDelivered(workspaceId: id)
         Task { [localStore] in
           await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: account, workspaceId: id, localStore: localStore)
         }
-      } else if !value.workspaceId.isEmpty,
-                value.state == .upgradeRequired
-                  || (value.state == .error && !E2EEWorkspaceState(event: value).isConnectionFailure) {
+      } else if !value.workspaceId.isEmpty, E2EEWorkspaceState(event: value).clearsNotifications {
         if backendKind != .rust {
           SealedNotificationKeys.remove(workspaceId: value.workspaceId)
         }
+        PushNotifications.shared.removeDelivered(workspaceId: value.workspaceId)
       }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)

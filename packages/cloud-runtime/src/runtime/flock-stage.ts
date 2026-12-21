@@ -8,47 +8,98 @@ import {
 } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
 import { encodeFrame } from '../frames.ts';
+import { resolveStreamsBucketId } from './streams-bucket.ts';
 
 type StagingScope = {
-  peer: string;
+  peer?: string;
   lastTimestamp: number;
-  queue: Promise<void>;
+  queue?: Promise<void>;
 };
 
 const scopesByFlock = new WeakMap<Flock, StagingScope>();
 const scopesByKey = new Map<string, StagingScope>();
+export type CurrentMetaIdentity = () => {
+  userId: string;
+  workspace: string;
+  workspaceMode?: string;
+  genesisHash?: string;
+  workspaceReadOnly?: boolean;
+};
+const metaClients = new WeakMap<
+  StreamsClient,
+  { key: string; check: () => void }
+>();
 const flockGenerations = new WeakMap<Flock, number>();
 const stageBeforeGenerations = new WeakMap<Flock, number>();
+const MAX_IDLE_SCOPES = 64;
 
-function createStagingScope(): StagingScope {
-  return {
-    peer: `lody-ios-stage-${crypto.randomUUID()}`,
-    lastTimestamp: 0,
-    queue: Promise.resolve(),
-  };
+type StreamTarget = {
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  encrypted?: boolean;
+};
+
+function metaKey(accountId: string, target: StreamTarget, stream: string) {
+  return JSON.stringify([
+    accountId,
+    target.gatewayBaseUrl.replace(/\/+$/, ''),
+    resolveStreamsBucketId(target),
+    stream,
+  ]);
 }
 
-/**
- * Resolves the single staging scope owning `(peer, lastTimestamp, queue)`.
- * Every caller that shares a staging peer ID therefore shares the exact same
- * monotonic HLC clock and serialized write queue, preventing duplicate
- * `(physicalTime, logicalCounter, peerId)` entries across Flock instances.
- */
-function stagingScopeFor(flock: Flock, key?: string): StagingScope {
-  if (key) {
-    let scope = scopesByKey.get(key);
-    if (!scope) {
-      scope = scopesByFlock.get(flock) ?? createStagingScope();
-      scopesByKey.set(key, scope);
-    }
-    if (!scopesByFlock.has(flock)) {
-      scopesByFlock.set(flock, scope);
-    }
+/** Capture identity when the client is created, never from mutable state at write time. */
+export function bindMetaClient(
+  client: StreamsClient,
+  accountId: string,
+  target: StreamTarget,
+  stream: string,
+  currentIdentity: CurrentMetaIdentity,
+) {
+  if (!accountId || !stream.endsWith(':meta')) return;
+  const { workspaceMode, genesisHash, workspaceReadOnly } = currentIdentity();
+  metaClients.set(client, {
+    key: metaKey(accountId, target, stream),
+    check() {
+      const current = currentIdentity();
+      if (
+        current.userId !== accountId ||
+        `${current.workspace}:meta` !== stream ||
+        current.workspaceMode !== workspaceMode ||
+        current.genesisHash !== genesisHash ||
+        current.workspaceReadOnly !== workspaceReadOnly
+      )
+        throw new Error('workspace_changed');
+    },
+  });
+}
+
+/** A missing stream can be recreated empty. In-flight ACKs cannot restore this peer. */
+export function retireMetaPeer(client: StreamsClient) {
+  const key = metaClients.get(client)?.key;
+  const scope = key && scopesByKey.get(key);
+  if (scope) scope.peer = undefined;
+}
+
+function stagingScopeFor(
+  flock: Flock,
+  client: StreamsClient,
+  key?: string,
+): StagingScope {
+  // A Meta client always selects its bound queue, including callers passing a raw peerKey.
+  // A bare :meta name has no account or endpoint. Never pool by that alone.
+  const stream =
+    metaClients.get(client)?.key ??
+    (key && !key.endsWith(':meta') && JSON.stringify([key]));
+  if (stream) {
+    const scope = scopesByKey.get(stream) ?? { lastTimestamp: 0 };
+    scopesByKey.delete(stream);
+    scopesByKey.set(stream, scope);
     return scope;
   }
   let scope = scopesByFlock.get(flock);
   if (!scope) {
-    scope = createStagingScope();
+    scope = { lastTimestamp: 0 };
     scopesByFlock.set(flock, scope);
   }
   return scope;
@@ -83,16 +134,6 @@ export function finishStagedFlockImport(flock: Flock, before: number): number {
   const current = flockMutationGeneration(flock);
   if (current === before) return bumpFlockGeneration(flock);
   return current;
-}
-
-/**
- * Returns one stable staging peer ID per live Flock instance, guaranteed
- * distinct from the live Flock's own peerId so StreamsCrdt never treats the
- * imported ACK as a local write, while preventing unbounded peer accumulation
- * in inclusiveVersion / serverLowerBoundVersion.
- */
-export function stagingPeerFor(flock: Flock, key?: string): string {
-  return stagingScopeFor(flock, key).peer;
 }
 
 function compareClocks(a: EntryClock, b: EntryClock): number {
@@ -153,26 +194,28 @@ function nextTimestampForScope(scope: StagingScope, flock: Flock): number {
       ? flock.getMaxPhysicalTime()
       : 0;
   const now = Math.max(Date.now(), maxLive + 1, scope.lastTimestamp + 1);
+  if (!Number.isSafeInteger(now)) throw new Error('flock_clock_overflow');
   scope.lastTimestamp = now;
   return now;
 }
 
-/** Strictly monotonic physical time strictly ahead of every entry in `flock` and prior writes on its staging peer. */
-export function nextStagingTimestamp(flock: Flock, key?: string): number {
-  return nextTimestampForScope(stagingScopeFor(flock, key), flock);
-}
-
-/** Serializes staged mutations sharing the same staging peer scope so HLC clocks stay strictly monotonic. */
+// The queue is the sole lease holder. It never transfers its peer to a replica.
+// Pending queues stay reachable until their final append completes, even under eviction.
 function serializeScopeWrite<T>(
   scope: StagingScope,
   work: () => Promise<T>,
 ): Promise<T> {
-  const prev = scope.queue;
-  const next = prev.catch(() => {}).then(work);
-  const tail = next.then(
-    () => {},
-    () => {},
-  );
+  const next = (scope.queue ?? Promise.resolve()).then(work);
+  const done = () => {
+    if (scope.queue !== tail) return;
+    scope.queue = undefined;
+    if (scopesByKey.size <= MAX_IDLE_SCOPES) return;
+    for (const [key, entry] of scopesByKey) {
+      if (!entry.queue) scopesByKey.delete(key);
+      if (scopesByKey.size <= MAX_IDLE_SCOPES) break;
+    }
+  };
+  const tail = next.then(done, done);
   scope.queue = tail;
   return next;
 }
@@ -195,6 +238,9 @@ export type StagedFlock = Pick<Flock, 'get' | 'set' | 'delete'>;
 export type StageFlockAppendOptions = {
   /** Stable stream key for sharing a staging peer across fresh replicas of the same stream. */
   peerKey?: string;
+  signal?: AbortSignal;
+  /** Synchronous submission marker after all checks and frame encoding. */
+  onSubmit?: () => void;
   /** Runs after local staging succeeds and immediately before `client.append(...)`. */
   beforeAppend?: () => void | Promise<void>;
 };
@@ -213,10 +259,18 @@ export function stageFlockAppend(
   mutate: (staged: StagedFlock) => void,
   options?: StageFlockAppendOptions,
 ): Promise<ExportBundle> {
-  const scope = stagingScopeFor(flock, options?.peerKey);
+  const scope = stagingScopeFor(flock, client, options?.peerKey);
+  const binding = metaClients.get(client);
+  const check = () => {
+    options?.signal?.throwIfAborted();
+    binding?.check();
+  };
   return serializeScopeWrite(scope, async () => {
+    check();
     const now = nextTimestampForScope(scope, flock);
-    const staged = new Flock(scope.peer);
+    scope.peer ??= `lody-ios-stage-${crypto.randomUUID()}`;
+    const peer = scope.peer;
+    const staged = new Flock(peer);
     const localWrites = new Map<string, Value | undefined>();
     const touchedKeys = new Map<string, KeyPart[]>();
     const facade: StagedFlock = {
@@ -238,7 +292,9 @@ export function stageFlockAppend(
           : flock.get(key) !== undefined;
         if (!present) return;
         if (staged.get(key) === undefined) {
-          staged.set(key, true, now - 1);
+          // Use a logical tick for the tombstone. Even the temporary value
+          // must not repeat the previous batch's physical clock.
+          staged.set(key, true, now);
         }
         localWrites.set(id, undefined);
         touchedKeys.set(id, key);
@@ -247,18 +303,30 @@ export function stageFlockAppend(
     };
     mutate(facade);
     staged.commit();
+    const high = staged.getMaxPhysicalTime();
+    if (!Number.isSafeInteger(high)) throw new Error('flock_clock_overflow');
+    scope.lastTimestamp = Math.max(scope.lastTimestamp, high);
     const update = buildFlockDelta(staged, [...touchedKeys.values()]);
-    if (options?.beforeAppend) await options.beforeAppend();
-    const result = await client.append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(new TextEncoder().encode(JSON.stringify(update))),
-      },
-    });
-    if (!result.ok) throw streamErrorFromResult(result.result);
-    const before = recordStagedBeforeGeneration(flock);
-    flock.importJson(update);
-    finishStagedFlockImport(flock, before);
+    const ready = options?.beforeAppend?.();
+    if (ready) await ready;
+    if (scope.peer !== peer) throw new Error('flock_peer_retired');
+    const body = encodeFrame(new TextEncoder().encode(JSON.stringify(update)));
+    check();
+    options?.onSubmit?.();
+    try {
+      const result = await client.append({
+        part: { contentType: 'application/octet-stream', body },
+      });
+      if (!result.ok) throw streamErrorFromResult(result.result);
+      const before = recordStagedBeforeGeneration(flock);
+      flock.importJson(update);
+      finishStagedFlockImport(flock, before);
+    } catch (error) {
+      // A late append can land after its successor. Never hide it behind that
+      // successor's higher version on the same peer. Retain the time floor.
+      scope.peer = undefined;
+      throw error;
+    }
     return update;
   });
 }

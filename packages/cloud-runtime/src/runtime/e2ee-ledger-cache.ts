@@ -128,10 +128,21 @@ function unpackRecords(bytes: Uint8Array): Uint8Array[] {
 export class E2eeLedgerCache {
   private readonly bridge: E2eeHostBridge;
   private readonly known = new Map<string, KnownLedger>();
+  private readonly versions = new Map<string, number>();
+  private pendingWrites = 0;
   private writes: Promise<void> = Promise.resolve();
 
   constructor(bridge: E2eeHostBridge) {
     this.bridge = bridge;
+  }
+
+  get hasPendingWrites(): boolean {
+    return this.pendingWrites > 0;
+  }
+
+  /** Waits for every queued ledger write to settle. */
+  flush(): Promise<void> {
+    return this.writes;
   }
 
   /** Drops verified ledgers from memory, for example when the account changes. */
@@ -237,8 +248,10 @@ export class E2eeLedgerCache {
       return this.writes;
     }
     this.known.set(key, ledger);
+    const version = (this.versions.get(key) ?? 0) + 1;
+    this.versions.set(key, version);
     return this.enqueue(async () => {
-      if (this.known.get(key) !== ledger) return;
+      if (this.versions.get(key) !== version) return;
       const length = Number(ledger.view.length);
       const mark = await this.readMark(accountId, workspaceId).catch(
         () => undefined,
@@ -250,13 +263,15 @@ export class E2eeLedgerCache {
           () => {},
         );
       }
-      await this.writeMark(accountId, workspaceId, {
+      const nextMark: LedgerMark = {
         v: 1,
         genesisHash: ledger.genesisHash,
         headHash: bytesToHex(ledger.view.head.toBytes()),
         length,
         ...(mark?.refusal ? { refusal: mark.refusal } : {}),
-      });
+      };
+      if (mark && sameMark(mark, nextMark)) return;
+      await this.writeMark(accountId, workspaceId, nextMark);
     });
   }
 
@@ -306,10 +321,12 @@ export class E2eeLedgerCache {
         if (!mark) return;
         if (!refusal && !mark.refusal) return;
         const { refusal: _previous, ...rest } = mark;
-        await this.writeMark(accountId, workspaceId, {
+        const nextMark: LedgerMark = {
           ...rest,
           ...(refusal ? { refusal } : {}),
-        });
+        };
+        if (sameMark(mark, nextMark)) return;
+        await this.writeMark(accountId, workspaceId, nextMark);
       } catch {
         // Without a stored refusal the local copy must not unlock this device.
         if (refusal) await this.removeRecords(accountId, workspaceId);
@@ -318,7 +335,9 @@ export class E2eeLedgerCache {
   }
 
   forget(accountId: string, workspaceId: string): Promise<void> {
-    this.known.delete(scopeKey(accountId, workspaceId));
+    const key = scopeKey(accountId, workspaceId);
+    this.known.delete(key);
+    this.versions.set(key, (this.versions.get(key) ?? 0) + 1);
     return this.enqueue(async () => {
       await this.removeRecords(accountId, workspaceId);
       await this.bridge.custody({
@@ -331,7 +350,13 @@ export class E2eeLedgerCache {
   }
 
   private enqueue(write: () => Promise<void>): Promise<void> {
-    this.writes = this.writes.then(write).catch(() => {});
+    this.pendingWrites += 1;
+    this.writes = this.writes
+      .then(write)
+      .catch(() => {})
+      .finally(() => {
+        this.pendingWrites -= 1;
+      });
     return this.writes;
   }
 
@@ -430,6 +455,14 @@ const markAad = (accountId: string, workspaceId: string) => [
   workspaceId,
 ];
 const sameHash = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const sameMark = (a: LedgerMark, b: LedgerMark) =>
+  a.v === b.v &&
+  sameHash(a.genesisHash, b.genesisHash) &&
+  sameHash(a.headHash, b.headHash) &&
+  a.length === b.length &&
+  a.refusal?.state === b.refusal?.state &&
+  a.refusal?.reason === b.refusal?.reason &&
+  a.refusal?.deviceId === b.refusal?.deviceId;
 
 function holdsTip(
   upstream: UpstreamE2eeModule,

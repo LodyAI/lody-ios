@@ -249,6 +249,9 @@ struct AuthAPI: Sendable {
     var rows = workspaces.map { row in
       var next = row
       next.contentMode = (try? modePins.observe(row.id, mode: row.contentMode == .e2ee || row.genesisHash != nil ? .e2ee : .unknown, genesis: row.genesisHash)) ?? modePins.mode(row.id)
+      if next.contentMode == .e2ee {
+        SealedNotificationWorkspaces.markEncrypted(workspaceId: row.id, slug: row.slug)
+      }
       return next
     }
     // Organization membership alone is incomplete for encrypted-only members.
@@ -273,6 +276,7 @@ struct AuthAPI: Sendable {
     if e2eeMemberWorkspaces == nil { rows += unconfirmed }
     for item in e2eeMemberWorkspaces ?? [] {
       let mode = (try? modePins.observe(item.id, mode: .e2ee, genesis: item.genesisHash)) ?? .e2ee
+      SealedNotificationWorkspaces.markEncrypted(workspaceId: item.id, slug: item.slug)
       if let existingIndex = rows.firstIndex(where: { $0.id == item.id }) {
         rows[existingIndex].contentMode = mode
         rows[existingIndex].genesisHash = item.genesisHash ?? rows[existingIndex].genesisHash
@@ -369,6 +373,9 @@ struct AuthAPI: Sendable {
       else { mode = .unknown }
       if mode == .unknown { modePins.rejectPlaintext(row.id) }
       result.contentMode = try modePins.observe(row.id, mode: mode, genesis: genesis)
+      if result.contentMode == .e2ee {
+        SealedNotificationWorkspaces.markEncrypted(workspaceId: row.id, slug: row.slug)
+      }
       result.genesisHash = genesis ?? row.genesisHash
     } catch { result.contentMode = modePins.mode(row.id) }
     return result

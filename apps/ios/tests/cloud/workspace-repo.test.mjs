@@ -33,7 +33,7 @@ async function loadWorkspaceRepoModules() {
         export * from './packages/cloud-runtime/src/runtime/workspace-repo.ts';
         export * from './packages/cloud-runtime/src/runtime/native-sqlite-repo-store.ts';
         export { Flock } from '@loro-dev/flock-wasm/base64';
-        export { stageFlockAppend } from './packages/cloud-runtime/src/runtime/flock-stage.ts';
+        export { bindMetaClient, stageFlockAppend } from './packages/cloud-runtime/src/runtime/flock-stage.ts';
         export { openSettings, forgetSettings, setSettingsWorkspaceRepo } from './packages/cloud-runtime/src/runtime/settings.ts';
         export { sessionMcpSelection } from './packages/cloud-runtime/src/runtime/mcp.ts';
         export { resolveTurnRole, workspaceRoleMentions } from './packages/cloud-runtime/src/runtime/agent-roles.ts';
@@ -708,6 +708,71 @@ test('getLoroStreamsShardUrls validates shardHostSuffix and builds per-traffic p
     'https://api-a.streams.example.test',
     'https://api-b.streams.example.test',
   ]);
+});
+
+test('Meta catch-up reads an earlier acknowledged key even after importing a later clock on the same peer', async (t) => {
+  const mod = await loadWorkspaceRepoModules();
+  const host = createSqliteRepoHost();
+  const seed = new Flock('seed');
+  seed.set(['seed'], true);
+  seed.commit();
+  const frames = [encodeFlockUpdateFrame(seed.exportJson())];
+  const start = padOffset(frames[0].byteLength);
+  const server = await startSyntheticStreamsServer(
+    new Map([['w1:meta', { frames }]]),
+  );
+  const getGrant = async () => ({
+    gatewayBaseUrl: server.baseUrl,
+    token: 'synthetic',
+    expiresIn: 3600,
+  });
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'account',
+    workspaceId: 'w1',
+    getGrant,
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+  t.after(async () => {
+    await repo.destroy();
+    await server.close();
+    host.close();
+  });
+  const initial = await repo.syncMetaOnce();
+  assert.equal(initial.result.ok, true);
+  server.requests.length = 0;
+  const write = async (live, field) => {
+    const client = {
+      async append({ part }) {
+        frames.push(part.body);
+        return { ok: true };
+      },
+    };
+    mod.bindMetaClient(client, 'account', await getGrant(), 'w1:meta', () => ({
+      userId: 'account',
+      workspace: 'w1',
+    }));
+    await mod.stageFlockAppend(live, client, (staged) =>
+      staged.set([field], true),
+    );
+    return live.getEntry([field]).clock;
+  };
+  const a = await write(new Flock('settings-reader'), 'earlier');
+  const b = await write(initial.flock, 'later');
+  assert.equal(a.peerId, b.peerId);
+  assert.ok(a.physicalTime < b.physicalTime);
+  assert.equal(initial.flock.get(['earlier']), undefined);
+  const synced = await repo.syncMetaOnce();
+  assert.equal(synced.result.ok, true);
+  assert.equal(synced.flock.get(['earlier']), true);
+  assert.equal(synced.flock.get(['later']), true);
+  assert.ok(
+    server.requests.some((req) => req.method === 'GET' && req.offset === start),
+  );
+  assert.equal(
+    server.requests.some((req) => req.kind === 'bootstrap'),
+    false,
+  );
 });
 
 test('stageFlockAppend reuses one stable staging peer and isolates failed appends', async () => {

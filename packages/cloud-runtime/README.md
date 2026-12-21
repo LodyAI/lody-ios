@@ -35,6 +35,31 @@ Run `pnpm --filter @lody/cloud-runtime typecheck`. Existing behavioral fixtures
 under `apps/ios/tests` now load these shared production sources, retaining
 protocol, write ordering, uncertain delivery and recovery checks.
 
+## Peer leases
+
+A Meta peer identifies an ordered sequence of writes. `flock-stage.ts` keeps one
+queue per account, gateway, bucket and stream within this WebView. Bind the
+actual client, including a protected client, when opening the stream. A fresh
+settings replica and an older live replica then serialize through the same
+queue. Check the original account, workspace, access mode and cancellation
+signal at dequeue and after asynchronous preparation. A change before submission
+rejects the write without marking it as an unknown delivery.
+
+Only the queue creates short-lived staging Flocks with its peer. It
+advances the physical clock past both the live state and its own high-water mark.
+
+An append ACK from that stream and a successful local import allow reuse. After
+an uncertain append, failed import or missing stream, the next write uses a fresh
+peer. Otherwise a late write could be hidden by a higher version from the same
+peer. A local ACK import never advances the stream read cursor. A replica
+that receives the second ACK before reading the first batch still imports that
+first batch by byte offset. Never substitute the replica's visible version
+vector for the read cursor.
+
+Eviction drops idle leases only. WebView replacement loses all leases,
+so a restored cache or a second WebView cannot issue the same ID. Session
+LoroDoc operations use a separate contiguous counter and staging policy.
+
 ## Streams WebSocket
 
 Built runtimes enable `LODY_MOBILE_STREAMS_WS` by default (set

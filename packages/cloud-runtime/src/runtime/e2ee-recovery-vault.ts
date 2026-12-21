@@ -232,7 +232,7 @@ function makeRecoveryFileSaver(
           const parsed = upstream.e2eeProtocol.parseRecoveryFile(file);
           parsed.unlock.fill(0);
           const reply = await bridge.saveFile({
-            fileName: `lody-recovery-${parsed.vaultId.slice(0, 8)}.lody-recovery`,
+            fileName: `lody-recovery-${parsed.vaultId.slice(0, 8)}.lodyrecovery`,
             dataBase64: bytesToBase64(file),
           });
           if (!reply.ok) {

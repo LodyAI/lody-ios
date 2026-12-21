@@ -690,6 +690,7 @@ export function createTodayManager(env: TodayManagerEnv) {
             staged.set(['m', page.docId, 'userId'], page.userId);
             staged.set(['m', page.docId, 'date'], page.date);
           },
+          { signal: page.controller.signal },
         );
         page.registeredInMeta = true;
         page.registerFailures = 0;

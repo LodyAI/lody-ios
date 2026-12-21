@@ -159,7 +159,9 @@ enum SealedNotificationKeys {
       kSecAttrAccessGroup as String: accessGroup,
       kSecAttrAccount as String: "\(genesisHex):\(epoch)",
     ]
-    var status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: key] as CFDictionary)
+    var update: [String: Any] = [kSecValueData as String: key]
+    if !workspaceId.isEmpty { update[kSecAttrLabel as String] = workspaceId }
+    var status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
     if status == errSecItemNotFound {
       var add = base
       add[kSecValueData as String] = key
@@ -227,8 +229,78 @@ enum SealedNotificationPreference {
   static func save(_ enabled: Bool) { defaults?.set(enabled, forKey: key) }
 }
 
+/// Monotonic mirror of encrypted workspace IDs and SHA-256-hashed lowercased slugs (never plaintext
+/// names or slugs) in App Group defaults so the notification service extension can fail closed when
+/// an unsealed push arrives for an encrypted workspace by ID or route slug.
+enum SealedNotificationWorkspaces {
+  private static let idsKey = "encryptedWorkspaceIds"
+  private static let slugHashesKey = "encryptedWorkspaceSlugHashes"
+  private static var defaults: UserDefaults? { UserDefaults(suiteName: SealedNotificationKeys.accessGroup) }
+
+  static func slugHash(_ slug: String) -> String? {
+    let normalized = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !normalized.isEmpty else { return nil }
+    let digest = SHA256.hash(data: Data(normalized.utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  static var encryptedIds: Set<String> {
+    guard let raw = defaults?.array(forKey: idsKey) as? [String] else { return [] }
+    return Set(raw.filter { !$0.isEmpty })
+  }
+
+  static var encryptedSlugHashes: Set<String> {
+    guard let raw = defaults?.array(forKey: slugHashesKey) as? [String] else { return [] }
+    return Set(raw.filter { !$0.isEmpty })
+  }
+
+  static func isEncrypted(_ workspaceId: String) -> Bool {
+    !workspaceId.isEmpty && encryptedIds.contains(workspaceId)
+  }
+
+  static func isEncryptedSlugHash(_ hash: String) -> Bool {
+    !hash.isEmpty && encryptedSlugHashes.contains(hash)
+  }
+
+  static func markEncrypted(workspaceId: String, slug: String? = nil) {
+    recordEncrypted([workspaceId])
+    if let slug, let hash = slugHash(slug) {
+      recordEncryptedSlugHashes([hash])
+    }
+  }
+
+  static func recordEncrypted(_ workspaceId: String) {
+    recordEncrypted([workspaceId])
+  }
+
+  static func recordEncrypted(_ workspaceIds: Set<String>) {
+    let incoming = workspaceIds.filter { !$0.isEmpty }
+    guard !incoming.isEmpty, let defaults else { return }
+    let existing = encryptedIds
+    let merged = existing.union(incoming)
+    guard merged.count != existing.count else { return }
+    defaults.set(merged.sorted(), forKey: idsKey)
+  }
+
+  static func recordEncryptedSlugHashes(_ hashes: Set<String>) {
+    let incoming = hashes.filter { !$0.isEmpty }
+    guard !incoming.isEmpty, let defaults else { return }
+    let existing = encryptedSlugHashes
+    let merged = existing.union(incoming)
+    guard merged.count != existing.count else { return }
+    defaults.set(merged.sorted(), forKey: slugHashesKey)
+  }
+}
+
 /// What the extension should display for one push.
 enum SealedPush {
+  static var genericTitle: String {
+    String(localized: "notification.sealed.title", defaultValue: "Lody", bundle: .main)
+  }
+  static var genericBody: String {
+    String(localized: "notification.sealed.body", defaultValue: "New notification", bundle: .main)
+  }
+
   static func payload(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any]? {
     if userInfo["lodySealed"] != nil {
       return userInfo
@@ -239,6 +311,96 @@ enum SealedPush {
       return additional
     }
     return nil
+  }
+
+  /// Extracts only an explicit `workspaceId` field from OneSignal `custom.a` or direct APNs `userInfo`.
+  /// Never falls back to route slugs (e.g. `/<slug>/sessions/<id>`), which cannot be reliably matched
+  /// against encrypted workspace IDs in the Notification Service Extension.
+  static func explicitWorkspaceId(from userInfo: [AnyHashable: Any]) -> String? {
+    let custom = userInfo["custom"] as? [AnyHashable: Any]
+    let data = custom?["a"] as? [AnyHashable: Any] ?? userInfo
+    if let direct = data["workspaceId"] as? String {
+      let trimmed = direct.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+    return nil
+  }
+
+  /// Extracts a workspace identifier (or route workspace slug) from OneSignal `custom.a` or direct APNs `userInfo`.
+  static func workspaceId(from userInfo: [AnyHashable: Any]) -> String? {
+    if let explicit = explicitWorkspaceId(from: userInfo) {
+      return explicit
+    }
+    let custom = userInfo["custom"] as? [AnyHashable: Any]
+    let data = custom?["a"] as? [AnyHashable: Any] ?? userInfo
+    if let route = data["route"] as? String {
+      return workspaceId(fromRoute: route)
+    }
+    return nil
+  }
+
+  static func workspaceId(fromRoute route: String) -> String? {
+    guard route.hasPrefix("/"), route.utf8.count <= 2048 else { return nil }
+    let withoutFragment = route.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+    let parts = withoutFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+    let path = String(parts[0])
+    let segments = path.split(separator: "/", omittingEmptySubsequences: true)
+    if segments.count == 3, segments[1] == "sessions" {
+      return String(segments[0])
+    }
+    if segments.count == 4, segments[0] == "w", segments[2] == "s" {
+      return String(segments[1])
+    }
+    if segments.count == 2, segments[0] == "session", parts.count == 2,
+       let items = URLComponents(string: "lody://session?\(parts[1])")?.queryItems,
+       let ws = items.first(where: { $0.name == "workspace" })?.value,
+       !ws.isEmpty {
+      return ws
+    }
+    return nil
+  }
+
+  /// Extracts a workspace segment from a `route` or `url` field in OneSignal `custom.a` or direct APNs `userInfo`.
+  static func routeWorkspaceSegment(from userInfo: [AnyHashable: Any]) -> String? {
+    let custom = userInfo["custom"] as? [AnyHashable: Any]
+    let data = custom?["a"] as? [AnyHashable: Any] ?? userInfo
+    if let route = data["route"] as? String, let seg = workspaceId(fromRoute: route) {
+      return seg
+    }
+    if let urlString = data["url"] as? String ?? userInfo["url"] as? String,
+       let url = URL(string: urlString) {
+      let pathWithQuery = url.query.map { "\(url.path)?\($0)" } ?? url.path
+      if let seg = workspaceId(fromRoute: pathWithQuery) {
+        return seg
+      }
+    }
+    return nil
+  }
+
+  /// True when the extension must replace title/subtitle/body with generic text if sealed decryption fails
+  /// or `lodySealed` is missing:
+  /// - Any `lodySealed` payload fails closed.
+  /// - An explicit `workspaceId` fails closed iff it is a known encrypted workspace ID.
+  /// - Otherwise a parsed route workspace segment fails closed iff it matches a known encrypted
+  ///   workspace ID or a hashed encrypted workspace slug (preserving plaintext `/<slug>/sessions/<id>` pushes).
+  /// - An unsealed push with neither `workspaceId` nor a recognizable route workspace segment fails closed.
+  static func requiresFailClosedFallback(
+    userInfo: [AnyHashable: Any],
+    isEncryptedWorkspace: (String) -> Bool = SealedNotificationWorkspaces.isEncrypted,
+    isEncryptedSlugHash: (String) -> Bool = SealedNotificationWorkspaces.isEncryptedSlugHash
+  ) -> Bool {
+    if payload(from: userInfo) != nil { return true }
+    if let id = explicitWorkspaceId(from: userInfo) {
+      return isEncryptedWorkspace(id)
+    }
+    if let seg = routeWorkspaceSegment(from: userInfo) {
+      if isEncryptedWorkspace(seg) { return true }
+      if let hash = SealedNotificationWorkspaces.slugHash(seg), isEncryptedSlugHash(hash) {
+        return true
+      }
+      return false
+    }
+    return true
   }
 
   /// The decrypted text, or nil to keep the relay's generic fallback unchanged.

@@ -2848,7 +2848,8 @@
         "requests": {
           "type": "array",
           "items": { "$ref": "E2eePendingJoinRequest" }
-        }
+        },
+        "seatPreview": { "$ref": "E2eeSeatBillingPreview" }
       },
       "required": ["requests"]
     },
@@ -3446,6 +3447,31 @@
         "errorCode": { "type": "string" }
       },
       "required": ["ok"]
+    },
+    "E2eeSeatBillingPreview": {
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["not_billed", "billed"] },
+        "interval": { "type": "string", "enum": ["month", "year"] },
+        "unitAmount": { "type": "number" },
+        "proratedAmount": { "type": "number" },
+        "seatCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "nextSeatCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "currency": { "type": "string" },
+        "paymentAction": {
+          "type": "string",
+          "enum": ["method_required", "payment_required", "refresh"]
+        }
+      },
+      "required": ["status"]
     },
     "E2eeSecurityEventSummary": {
       "type": "object",
