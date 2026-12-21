@@ -7,6 +7,8 @@ struct LodyListAction: Equatable {
   var tint: String = ""
   var destructive: Bool = false
   var selected: Bool = false
+  /// VoiceOver hint for a trailing action button (a provider Refresh's "Last read 5 minutes ago").
+  var hint: String = ""
 }
 
 /// A row's trailing action button: tappable, shown but unavailable while other work runs, or

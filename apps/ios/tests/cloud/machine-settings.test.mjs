@@ -5,6 +5,7 @@ import {
   listMachinesFromMeta,
   renameMachineMeta,
   removeMachineMeta,
+  pingWorkspaceMachine,
 } from '../../../../packages/cloud-runtime/src/runtime/machine-settings.ts';
 
 function fakeClient() {
@@ -185,5 +186,35 @@ test('removeMachineMeta blocks online machines and enforces owner/admin permissi
       (m) => m.id === 'm3',
     ),
     false,
+  );
+});
+
+test('a ping with no answer in time is reported as a timeout, as desktop says "Ping timed out"', async () => {
+  const presence = { state: 'live', onlineMachineIds: ['m1'] };
+  const timedOut = async () => {
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  };
+  await assert.rejects(
+    pingWorkspaceMachine(
+      { workspaceId: 'w', machineId: 'm1' },
+      async () => ({ token: 't', gatewayBaseUrl: 'https://example.com' }),
+      new AbortController().signal,
+      presence,
+      timedOut,
+    ),
+    /machine_ping_timeout/,
+  );
+  const refused = async () => ({
+    error: { code: 'denied', message: 'denied' },
+  });
+  await assert.rejects(
+    pingWorkspaceMachine(
+      { workspaceId: 'w', machineId: 'm1' },
+      async () => ({ token: 't', gatewayBaseUrl: 'https://example.com' }),
+      new AbortController().signal,
+      presence,
+      refused,
+    ),
+    /denied/,
   );
 });

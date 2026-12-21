@@ -55,6 +55,7 @@ enum AgentProvidersPreview {
     private var envKeys: [String: Set<String>] = [:]
     private var runtimes: [String: [String: ProviderJSON]] = [:]
     private var titles: [String: ProviderJSON] = [:]
+    private var sharedAssets = true
     var capabilities: ProviderCapabilities {
       ProviderCapabilities(
         models: [
@@ -82,20 +83,26 @@ enum AgentProvidersPreview {
     }
     func detail(_ target: ProviderTarget) throws -> ProviderDetail {
       guard snapshot.providers.contains(where: { $0.id == target.id && $0.machineId == target.machineId }) || snapshot.setups.contains(where: { $0.id == target.id && $0.machineId == target.machineId }) else { throw SettingsError("provider_not_found") }
+      let isolated = target.id == "claude-work"
       return ProviderDetail(id: target.id, machineId: target.machineId, revision: String(revisions[target.id] ?? 0),
                             description: descriptions[target.id] ?? "", env: (envKeys[target.id] ?? ["EXISTING_FIXTURE_VALUE"]).sorted().map { .init(key: $0, hasValue: true) }, endpoints: [],
-                            runtimeOverrides: runtimes[target.id] ?? [:], titleGeneration: titles[target.id], capabilities: capabilities,
-                            supportsAuthentication: true, supportsMethodSelection: true, supportsCodexProfiles: true, supportsPiExtensions: true, unavailableActions: [])
+                            runtimeOverrides: runtimes[target.id] ?? [:], titleGeneration: titles[target.id],
+                            accountProfile: isolated ? .object(["mode": .string("oauth"), "profileId": .string("00000000-0000-4000-8000-00000000c1a0")]) : nil,
+                            profileSharedAssets: isolated ? sharedAssets : nil, capabilities: capabilities,
+                            supportsAuthentication: true, supportsMethodSelection: true, supportsCodexProfiles: true, supportsAgentProfiles: true,
+                            supportsPiExtensions: true, unavailableActions: [])
     }
     var snapshot = AgentProviderSnapshot(
       machines: [
-        AgentProviderMachine(id: "studio", name: "Studio Mac", online: true, readOnly: false, os: "darwin", supportsSetup: true, supportsCodexProfiles: true, supportsAuthentication: true, supportsPiExtensions: true),
+        AgentProviderMachine(id: "studio", name: "Studio Mac", online: true, readOnly: false, os: "darwin", supportsSetup: true, supportsCodexProfiles: true, supportsAgentProfiles: true, supportsAuthentication: true, supportsPiExtensions: true),
         AgentProviderMachine(id: "empty", name: "Build Linux", online: true, readOnly: false, os: "linux", supportsSetup: true),
         AgentProviderMachine(id: "team", name: "Team Mac", online: false, readOnly: true, os: "darwin"),
       ],
       providers: [
         AgentProviderItem(id: "codex", machineId: "studio", name: "Codex", cliType: "builtin", agentType: "codex", prompt: "Keep changes focused."),
         AgentProviderItem(id: "claude", machineId: "studio", name: "Claude Code", cliType: "builtin", agentType: "claude"),
+        AgentProviderItem(id: "claude-work", machineId: "studio", name: "Claude Work", cliType: "builtin", agentType: "claude",
+                          account: "isolated-shared"),
         AgentProviderItem(id: "team-codex", machineId: "team", name: "Team Codex", cliType: "builtin", agentType: "codex", readOnly: true),
       ],
       setups: [AgentProviderSetup(id: "setup", machineId: "studio", name: "Kimi setup", agentType: "kimi", status: "failed",
@@ -105,6 +112,9 @@ enum AgentProvidersPreview {
         AgentProviderCatalogItem(id: "claude", name: "Claude Code", cliType: "builtin", agentType: "claude"),
         AgentProviderCatalogItem(id: "deepseek", name: "DeepSeek Harness", cliType: "builtin", agentType: "deepseek"),
         AgentProviderCatalogItem(id: "kimi", name: "Kimi Code", cliType: "builtin", agentType: "kimi"),
+        AgentProviderCatalogItem(id: "antigravity", name: "Antigravity", cliType: "builtin", agentType: "antigravity"),
+        AgentProviderCatalogItem(id: "grok", name: "Grok", cliType: "builtin", agentType: "grok"),
+        AgentProviderCatalogItem(id: "minimax", name: "MiniMax Code", cliType: "builtin", agentType: "minimax"),
         AgentProviderCatalogItem(id: "registry:gemini", name: "Gemini CLI", cliType: "registry", agentType: "gemini"),
         AgentProviderCatalogItem(id: "registry:opencode", name: "OpenCode", cliType: "registry", agentType: "opencode"),
         AgentProviderCatalogItem(id: "custom", name: "Custom ACP", cliType: "custom", agentType: "custom"),
@@ -119,6 +129,9 @@ enum AgentProvidersPreview {
         guard snapshot.machines.first(where: { $0.id == machine })?.readOnly == false else { throw SettingsError("setting_read_only") }
         if let revision = fields.detailRevision, revision != String(revisions[id] ?? 0) { throw SettingsError("provider_conflict") }
         if fields.name.contains("Rejected fixture") { throw SettingsError("setting_write_unknown") }
+        // The account is fixed when a provider is created.
+        if request.base != nil, fields.codexAuth != nil || fields.accountProfile != nil { throw SettingsError("provider_identity_immutable") }
+        if id == "claude-work", let shared = fields.profileSharedAssets { sharedAssets = shared }
         if let description = fields.description { descriptions[id] = description }
         var keys = envKeys[id] ?? ["EXISTING_FIXTURE_VALUE"]
         for (key, value) in fields.envPatch ?? [:] {
@@ -141,9 +154,12 @@ enum AgentProvidersPreview {
                                                    status: "queued", attempt: 1, canDelete: true))
           return result(request)
         }
+        var account = snapshot.providers.first { $0.id == id }?.account
+        if id == "claude-work" { account = sharedAssets ? "isolated-shared" : "isolated" }
         snapshot.providers.removeAll { $0.id == id }
         snapshot.providers.append(AgentProviderItem(id: id, machineId: machine, name: fields.name, cliType: fields.cliType,
-                                                    agentType: fields.agentType, prompt: fields.prompt, command: fields.command, args: fields.args))
+                                                    agentType: fields.agentType, prompt: fields.prompt, command: fields.command, args: fields.args,
+                                                    account: account))
       case "delete": snapshot.providers.removeAll { $0.id == request.base?.id }
       case "refresh":
         refreshCount += 1

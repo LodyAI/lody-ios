@@ -851,11 +851,14 @@
           "anyOf": [{ "$ref": "ProviderTitleGeneration" }, { "type": "null" }]
         },
         "codexAuth": { "$ref": "ProviderCodexAuth" },
+        "accountProfile": { "$ref": "ProviderAccountProfile" },
+        "profileSharedAssets": { "type": "boolean" },
         "presetId": { "type": "string" },
         "capabilities": { "$ref": "ProviderCapabilities" },
         "supportsAuthentication": { "type": "boolean" },
         "supportsMethodSelection": { "type": "boolean" },
         "supportsCodexProfiles": { "type": "boolean" },
+        "supportsAgentProfiles": { "type": "boolean" },
         "supportsPiExtensions": { "type": "boolean" },
         "supportsRateLimitsRefresh": { "type": "boolean" },
         "unavailableActions": {
@@ -1125,6 +1128,8 @@
                   ]
                 },
                 "codexAuth": { "$ref": "ProviderCodexAuth" },
+                "accountProfile": { "$ref": "ProviderAccountProfile" },
+                "profileSharedAssets": { "type": "boolean" },
                 "presetId": { "type": "string", "maxLength": 128 },
                 "presetModeId": { "type": "string", "maxLength": 128 },
                 "presetEndpoint": { "type": "string", "maxLength": 2048 }
@@ -1246,6 +1251,7 @@
               "online": { "type": "boolean" },
               "supportsSetup": { "type": "boolean" },
               "supportsCodexProfiles": { "type": "boolean" },
+              "supportsAgentProfiles": { "type": "boolean" },
               "supportsAuthentication": { "type": "boolean" },
               "supportsPiExtensions": { "type": "boolean" }
             },
@@ -5807,6 +5813,18 @@
       },
       "required": ["suggestions"]
     },
+    "ProviderAccountProfile": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "const": "oauth" },
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["mode", "profileId"]
+    },
     "ProviderAuthField": {
       "type": "object",
       "properties": {
@@ -5870,6 +5888,7 @@
               "id": { "type": "string" },
               "name": { "type": "string" },
               "type": { "type": "string", "enum": ["select", "boolean"] },
+              "category": { "type": "string" },
               "value": {},
               "choices": {
                 "type": "array",
@@ -5938,7 +5957,15 @@
           "items": { "type": "string", "maxLength": 4096 }
         },
         "readOnly": { "type": "boolean" },
-        "needsReview": { "type": "boolean" }
+        "needsReview": { "type": "boolean" },
+        "brandId": { "type": "string" },
+        "account": {
+          "type": "string",
+          "enum": ["custom-api", "isolated", "isolated-shared", "gateway"]
+        },
+        "capabilitiesReadAt": { "type": "number" },
+        "modelListReadAt": { "type": "number" },
+        "quotaRefreshable": { "type": "boolean" }
       },
       "required": [
         "id",

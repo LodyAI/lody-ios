@@ -215,6 +215,7 @@ enum MachineSettingsCloud {
     if raw.contains("machine_read_only") { return .readOnly }
     if raw.contains("machine_conflict") { return .conflict }
     if raw.contains("machine_online") { return .onlineBlocked }
+    if raw.contains("timeout") { return .timeout }
     return .unavailable
   }
 }

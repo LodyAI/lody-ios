@@ -1,5 +1,8 @@
 import type { z } from 'zod/v4';
-import { ProviderCodexAuth } from '../contract/provider-details.ts';
+import {
+  ProviderAccountProfile,
+  ProviderCodexAuth,
+} from '../contract/provider-details.ts';
 import type {
   AgentProviderDetailParams,
   AgentProviderDetail,
@@ -30,6 +33,22 @@ export const overrideKeys = [
   'piPath',
   'piExtensions',
 ] as const;
+/** Agents whose built-in can run on an isolated account besides the machine's own login. */
+export const accountProfileAgents = new Set(['claude', 'grok', 'minimax']);
+/** The machine marks an isolated account's launch with this value; it is not a setting. */
+const accountGuard = '\0lody-account-profile-v1';
+const accountGuardKeys: Record<string, { override?: string; env?: string }> = {
+  claude: { override: 'claudeCodeExecutable' },
+  grok: { override: 'grokPath' },
+  minimax: { env: 'MINIMAX_CODE_PATH' },
+};
+const accountProtectedEnv: Record<string, RegExp> = {
+  claude: /^(CLAUDE_|ANTHROPIC_|AWS_BEARER_TOKEN_BEDROCK$|CLOUD_ML_REGION$)/i,
+  grok: /^(GROK_|XAI_)/i,
+  minimax: /^(MINIMAX_|MCODE_)/i,
+};
+const commonProtectedEnv =
+  /^(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME|XDG_DATA_HOME|DBUS_SESSION_BUS_ADDRESS|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i;
 const endpointKeys = new Set([
   'ANTHROPIC_BASE_URL',
   'DEEPSEEK_BASE_URL',
@@ -117,6 +136,7 @@ export function capabilityProjection(
         id: text(o.id),
         name: text(o.name) || text(o.id),
         type: o.type === 'boolean' ? ('boolean' as const) : ('select' as const),
+        ...(text(o.category) ? { category: text(o.category) } : {}),
         ...(typeof o.currentValue === 'string' ||
         typeof o.currentValue === 'boolean'
           ? { value: o.currentValue }
@@ -129,6 +149,22 @@ export function capabilityProjection(
         }),
       })),
   };
+}
+/**
+ * Whether this account may refresh, sign in to or change a machine's Agents: the machine's
+ * owner, or any signed-in member for a cloud machine of this workspace (`svc_ws_<workspaceId>`,
+ * never another workspace's). Display only; the machine checks again.
+ */
+export function ownsOrSharesMachine(
+  owner: unknown,
+  userId: string | undefined,
+  workspaceId: string,
+) {
+  return (
+    !!userId &&
+    typeof owner === 'string' &&
+    (owner === userId || owner === `svc_ws_${workspaceId}`)
+  );
 }
 export async function readProviderMachine(
   args: Omit<ProviderScope, 'id'>,
@@ -147,7 +183,7 @@ export async function readProviderMachine(
     meta.flock.get(['m', room, name]) ?? root[name];
   if (meta.flock.get(['e', room]) !== true)
     throw new Error('machine_unavailable');
-  if (!args.userId || field('ownerUserId') !== args.userId)
+  if (!ownsOrSharesMachine(field('ownerUserId'), args.userId, args.workspaceId))
     throw new Error('setting_read_only');
   return { protocol: record(field('protocolCapabilities')) };
 }
@@ -192,10 +228,12 @@ export async function providerDetail(
   const { flock, protocol } = read;
   let config = read.config;
   let revision = providerRevision(flock, args.id);
-  // The document row is display data only; the machine holds the rest. An offline, older or
-  // encrypted machine keeps showing the row.
+  // The document row is display data only; the machine holds the rest. An older machine keeps
+  // showing the row. A machine that holds the Agent but cannot answer now is not shown from the
+  // row: it lacks the account and launch settings, so the editor would show the wrong ones.
   let envKeys: { key: string; hasValue: boolean }[] | undefined;
   if (machineOwnsAgentConfig(protocol)) {
+    let answered = false;
     try {
       const list = { action: 'list' };
       const outcome = await (send
@@ -218,21 +256,31 @@ export async function providerDetail(
         config = { ...rest, env: readable };
         revision = String(stored);
         envKeys = Object.keys(names).map((key) => ({ key, hasValue: true }));
+        answered = true;
       }
     } catch (error) {
       if (error instanceof Error && error.message === 'cancelled') throw error;
     }
+    // A setup still being added exists only as its row until the machine finishes it.
+    if (!answered && !read.pending)
+      throw new Error('provider_detail_unavailable');
   }
   const env = record(config.env),
     runtime = record(config.runtimeOverrides),
     title = record(config.titleGeneration);
   const runtimeOverrides: Record<string, unknown> = {};
+  // Launch guards of isolated accounts start with NUL; they are the machine's, not settings.
   for (const key of overrideKeys)
-    if (
-      runtime[key] !== undefined &&
-      !(key === 'codexPath' && text(runtime[key]).startsWith('\0'))
-    )
+    if (runtime[key] !== undefined && !text(runtime[key]).startsWith('\0'))
       runtimeOverrides[key] = runtime[key];
+  let safeAccount: z.infer<typeof ProviderAccountProfile> | undefined;
+  try {
+    if (config.accountProfile !== undefined && !config.codexAuth)
+      safeAccount = ProviderAccountProfile.parse(config.accountProfile);
+  } catch {
+    /* A malformed account reference is not projected. */
+  }
+  const guardEnv = safeAccount ? accountGuardKeys.minimax.env : undefined;
   const endpoints = Object.entries(env)
     .filter(([key]) => endpointKeys.has(key))
     .flatMap(([key, value]) => {
@@ -307,12 +355,16 @@ export async function providerDetail(
     machineId: args.machineId,
     revision,
     description: text(config.description),
-    env:
+    env: (
       envKeys ??
       Object.entries(env).map(([key, value]) => ({
         key,
         hasValue: !!text(value),
-      })),
+      }))
+    ).filter(
+      (entry) =>
+        entry.key !== guardEnv && text(env[entry.key]) !== accountGuard,
+    ),
     endpoints,
     runtimeOverrides,
     titleGeneration: config.titleGeneration
@@ -327,6 +379,10 @@ export async function providerDetail(
         }
       : null,
     ...(safeProfile ? { codexAuth: safeProfile } : {}),
+    ...(safeAccount ? { accountProfile: safeAccount } : {}),
+    ...((safeProfile || safeAccount) && config.profileSharedAssets === true
+      ? { profileSharedAssets: true }
+      : {}),
     ...(preset ? { presetId: preset.id } : {}),
     capabilities: capabilityProjection(
       flock.get(['acpCapability', args.id]),
@@ -338,6 +394,7 @@ export async function providerDetail(
     supportsMethodSelection:
       Number(protocol.acpAuthenticationMethodSelection) >= 1,
     supportsCodexProfiles: Number(protocol.codexAuthProfiles) >= 1,
+    supportsAgentProfiles: Number(protocol.agentAccountProfiles) >= 1,
     supportsPiExtensions: Number(protocol.piExtensions) >= 1,
     supportsRateLimitsRefresh,
     unavailableActions,
@@ -445,6 +502,8 @@ export function applyProviderAdvanced(
     'runtimeOverrides',
     'titleGeneration',
     'codexAuth',
+    'accountProfile',
+    'profileSharedAssets',
     'presetId',
     'presetModeId',
     'presetEndpoint',
@@ -589,5 +648,48 @@ export function applyProviderAdvanced(
     if (Object.keys(env).some((key) => protectedKeys.test(key)))
       throw new Error('invalid_codex_profile');
     config.runtimeOverrides = { codexPath: '\0lody-codex-profile-v1' };
+  }
+  if (fields.accountProfile !== undefined) {
+    const next = record(fields.accountProfile);
+    if (
+      editing &&
+      ['mode', 'profileId'].some(
+        (key) => record(config.accountProfile)[key] !== next[key],
+      )
+    )
+      throw new Error('provider_identity_immutable');
+    if (Number(protocol.agentAccountProfiles ?? 0) < 1)
+      throw new Error('agent_profiles_unsupported');
+    config.accountProfile = ProviderAccountProfile.parse(next);
+  }
+  if (config.accountProfile) {
+    const agent = text(config.agentType);
+    const guard = accountGuardKeys[agent];
+    const env = record(config.env);
+    if (
+      config.codexAuth ||
+      config.cliType !== 'builtin' ||
+      !accountProfileAgents.has(agent) ||
+      config.customAcp ||
+      config.brandId ||
+      config.magpieGatewayUrl ||
+      Object.entries(record(config.runtimeOverrides)).some(
+        ([key, value]) => key !== guard?.override || value !== accountGuard,
+      ) ||
+      Object.entries(env).some(
+        ([key, value]) =>
+          !(key === guard?.env && value === accountGuard) &&
+          (commonProtectedEnv.test(key) ||
+            accountProtectedEnv[agent]!.test(key)),
+      )
+    )
+      throw new Error('invalid_account_profile');
+  }
+  if (fields.profileSharedAssets !== undefined || config.profileSharedAssets) {
+    const shared =
+      fields.profileSharedAssets ?? config.profileSharedAssets === true;
+    if (shared === true && (config.codexAuth || config.accountProfile))
+      config.profileSharedAssets = true;
+    else delete config.profileSharedAssets;
   }
 }

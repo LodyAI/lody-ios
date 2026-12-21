@@ -6,14 +6,25 @@ enum SettingsSections {
     let workspace = account == nil ? nil : state.workspace
     var sections = [
       section("account", rows: [accountRow(account)]),
-      section("personal", header: text("section.personal"), rows: [
+      // Desktop's personal group has no heading.
+      section("personal", rows: [
         row("preferences", text("preferences.title"), image: "slider.horizontal.3"),
       ]),
     ]
     if account != nil {
       sections.append(remote(workspace, connection: state.connection, now: now))
+      if workspace != nil {
+        sections.append(section("agent", header: text("section.agent"), rows: [
+          row("remote-agent", text("remote.agent"), image: "sparkles"),
+          row("agent-roles", text("roles.title"), image: "person.crop.square"),
+          row("prompt-shortcuts", text("shortcuts.title"), image: "doc.text"),
+        ]))
+        sections.append(section("usage-billing", header: text("section.usageBilling"), rows: [
+          row("ai-usage", text("aiUsage.title"), image: "chart.bar.xaxis"),
+        ]))
+      }
     }
-    sections.append(section("other", header: text("section.additional"), rows: [
+    sections.append(section("other", rows: [
       row("about", text("section.about"), subtitle: text("about.subtitle"), image: "info.circle"),
       row("diagnostics", String(localized: "diagnostics.title", bundle: .lody), image: "waveform.path.ecg"),
     ]))
@@ -47,19 +58,15 @@ enum SettingsSections {
     var rows = [
       general,
       row("workspace-members", String(localized: "workspace.members.title", bundle: .lody), image: "person.2"),
-      row("workspace-machines", MachinesProjection.text("title"), image: "desktopcomputer"),
-      row("remote-agent", text("remote.agent"), image: "sparkles"),
-      row("agent-roles", text("roles.title"), image: "person.crop.square"),
-      row("prompt-shortcuts", text("shortcuts.title"), image: "doc.text"),
-      row("project-visibility", text("projects.title"), image: "folder"),
-    ]
-    rows += [
-      row("git-integrations", text("git.title"), image: "arrow.triangle.branch"),
-      row("ai-usage", text("aiUsage.title"), image: "chart.bar.xaxis"),
     ]
     if workspace.resolvedMode == .e2ee {
       rows.append(row("e2ee-security-settings", String(localized: "e2ee.security.title", bundle: .lody), image: "checkmark.shield"))
     }
+    rows += [
+      row("workspace-machines", MachinesProjection.text("title"), image: "desktopcomputer"),
+      row("project-visibility", text("projects.title"), image: "folder"),
+      row("git-integrations", text("git.title"), image: "arrow.triangle.branch"),
+    ]
     // Only trouble needs a footer; a live workspace stays quiet.
     var footer = ""
     if connection.state == "offline" {

@@ -15,6 +15,8 @@ struct AgentProviderFields: Encodable, Sendable {
   var runtimeOverrides: ProviderJSON?
   var titleGeneration: ProviderJSON?
   var codexAuth: ProviderJSON?
+  var accountProfile: ProviderJSON?
+  var profileSharedAssets: Bool?
   var presetId: String?
   var presetModeId: String?
   var presetEndpoint: String?
@@ -70,11 +72,26 @@ final class AgentProviderEditorController: LodyFormController {
     title: AgentProviderSections.text("credentials"),
     symbol: "key"
   )
+  private let accountModeSegment = LodyFormSegmentedRow(
+    id: "provider-account-mode",
+    title: AgentProviderSections.agentText("accountMode.label"),
+    symbol: "person.crop.circle"
+  )
+  /// The account an existing provider was created with; it cannot change.
   private let codexLockedRow = LodyFormBadgeRow(
     id: "provider-codex-locked",
-    title: AgentProviderSections.text("credentials"),
+    title: AgentProviderSections.agentText("accountMode.label"),
     symbol: "key"
   )
+  private let accountNotice = LodyFormGroup.caption(size: 13.5)
+  private lazy var accountNoticeRow = LodyFormGroup.inset(accountNotice, top: 10, bottom: 10)
+  private lazy var sharedAssetsToggle = LodyFormToggle(
+    id: "provider-shared-assets",
+    title: AgentProviderSections.agentText("profileSharedAssets.label"),
+    symbol: "doc.on.doc",
+    isOn: draft.sharedAssets
+  )
+  private var sharedAssetsGroup: LodyFormGroup?
   private let apiKeyField = LodyFormInlineFieldRow(
     id: "provider-credential",
     title: AgentProviderSections.text("apiKey"),
@@ -141,6 +158,9 @@ final class AgentProviderEditorController: LodyFormController {
   private var draftObserverID: UUID?
   private var refreshObserver: NSObjectProtocol?
   private var detailRetryTask: Task<Void, Never>?
+  /// When the machine last read this provider's models and modes; a successful refresh moves it on.
+  private var capabilitiesReadAt: Double?
+  private var modelListReadAt: Double?
 
   private lazy var saveItem = Self.barButton(
     symbol: "checkmark",
@@ -156,7 +176,8 @@ final class AgentProviderEditorController: LodyFormController {
     scope: SettingsActor,
     service: @escaping AgentProviderService,
     details: ProviderDetailService = .cloud,
-    presets: [ProviderPreset] = []
+    presets: [ProviderPreset] = [],
+    sameTypeCount: Int = 0
   ) {
     self.scope = scope
     self.scopeKey = scope.key
@@ -176,7 +197,9 @@ final class AgentProviderEditorController: LodyFormController {
     } else {
       resolved = catalog.first
     }
-    self.draft = AgentProviderDraft(machine: machine, item: item, selected: resolved, presets: presets)
+    self.draft = AgentProviderDraft(machine: machine, item: item, selected: resolved, presets: presets, sameTypeCount: sameTypeCount)
+    self.capabilitiesReadAt = item?.capabilitiesReadAt
+    self.modelListReadAt = item?.modelListReadAt
     super.init(nibName: nil, bundle: nil)
     title = item?.name.isEmpty == false ? item?.name : (resolved?.name ?? AgentProviderSections.text("provider"))
   }
@@ -258,7 +281,12 @@ final class AgentProviderEditorController: LodyFormController {
     }
     codexModeSegment.onSelect = { [weak self] id in
       guard let self else { return }
-      self.draft.codexMode = id
+      self.draft.accountSelection = id
+      self.render()
+    }
+    accountModeSegment.onSelect = { [weak self] id in
+      guard let self else { return }
+      self.draft.accountSelection = id
       self.render()
     }
     apiKeyField.onChanged = { [weak self] value in
@@ -282,7 +310,9 @@ final class AgentProviderEditorController: LodyFormController {
       presetModeSegment,
       deepSeekModeSegment,
       codexModeSegment,
+      accountModeSegment,
       codexLockedRow,
+      accountNoticeRow,
       apiKeyField,
       endpointChoiceRow,
       endpointField,
@@ -290,6 +320,17 @@ final class AgentProviderEditorController: LodyFormController {
     ])
     accountGroup = accGroup
     stack.addArrangedSubview(accGroup)
+
+    // Group 2B: what an isolated account shares with the host
+    sharedAssetsToggle.toggle.onTintColor = .lodyAccent
+    sharedAssetsToggle.toggle.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      self.draft.sharedAssets = self.sharedAssetsToggle.toggle.isOn
+      self.render()
+    }, for: .valueChanged)
+    let assetsGroup = LodyFormGroup(footer: AgentProviderSections.agentText("accountMode.complianceHint"), sharedAssetsToggle)
+    sharedAssetsGroup = assetsGroup
+    stack.addArrangedSubview(assetsGroup)
 
     // Group 3: Configuration (Level 3 subpages)
     titleGenRow.addAction(UIAction { [weak self] _ in self?.openTitleGen() }, for: .touchUpInside)
@@ -392,6 +433,7 @@ final class AgentProviderEditorController: LodyFormController {
       custom: draft.isCustom,
       draft: draft,
       canRefresh: canOperate && !draft.refreshingModels,
+      lastRead: AgentProviderSections.lastRead(capabilitiesReadAt),
       quotas: usageWindows()
     )
 
@@ -400,7 +442,11 @@ final class AgentProviderEditorController: LodyFormController {
       errorContainer?.isHidden = false
       if invalid { errorNotice.text = AgentProviderSections.text("scopeChanged") }
       else if uncertain { errorNotice.text = failureMessage }
-      else { errorNotice.text = AgentProviderSections.text("detailFailed") }
+      else {
+        // Desktop's "Could not open <name>", then what to do.
+        let opening = String.localizedStringWithFormat(AgentProviderSections.agentText("machineOwned.openFailed"), providerName)
+        errorNotice.text = opening + "\n" + AgentProviderSections.text("detailFailed")
+      }
     } else {
       errorContainer?.isHidden = true
     }
@@ -435,27 +481,67 @@ final class AgentProviderEditorController: LodyFormController {
       deepSeekModeSegment.isEnabled = canEdit
     }
 
+    // Account mode: chosen once on create, read-only afterwards (desktop `resolveBuiltinAccountModeState`).
+    let machineDefault = AgentProviderSections.agentText("accountMode.machineDefault")
     let showCodexCreate = draft.showsCodex && draft.isNew
-    let showCodexLocked = draft.showsCodex && !draft.isNew && draft.hasIsolatedCodex
     LodyFormGroup.setRow(codexModeSegment, hidden: !showCodexCreate)
     if showCodexCreate {
       codexModeSegment.update(
         options: [
+          ("default", machineDefault),
           ("chatgpt", "ChatGPT"),
-          ("api-key", AgentProviderSections.text("customAPI")),
+          ("api-key", AgentProviderSections.agentText("codex.customApi")),
         ],
-        selectedID: draft.codexMode
+        selectedID: draft.accountMode
       )
       codexModeSegment.isEnabled = canEdit
     }
-    LodyFormGroup.setRow(codexLockedRow, hidden: !showCodexLocked)
-    if showCodexLocked {
+    let showAccountCreate = draft.accountPolicy == .managed && draft.isNew
+    LodyFormGroup.setRow(accountModeSegment, hidden: !showAccountCreate)
+    if showAccountCreate {
+      accountModeSegment.update(
+        options: [
+          ("default", machineDefault),
+          ("oauth", AgentProviderSections.agentText("accountMode.newIsolated")),
+        ],
+        selectedID: draft.accountMode
+      )
+      accountModeSegment.isEnabled = canEdit
+    }
+    let selectable = draft.accountPolicy == .codex || draft.accountPolicy == .managed
+    let showAccountLocked = !draft.isNew && draft.detail != nil && (selectable || draft.hasIsolatedAccount)
+    LodyFormGroup.setRow(codexLockedRow, hidden: !showAccountLocked)
+    if showAccountLocked {
+      let lockedLabels = [
+        "default": machineDefault,
+        "api-key": AgentProviderSections.agentText("codex.customApi"),
+      ]
       codexLockedRow.update(
-        badge: draft.codexMode == "api-key" ? AgentProviderSections.text("customAPI") : "ChatGPT",
+        badge: lockedLabels[draft.accountMode] ?? AgentProviderSections.agentText("accountMode.isolated"),
         badgeSymbol: "lock.fill",
         tone: .neutral
       )
     }
+    var notice: String?
+    var noticeColor = UIColor.lodySecondary
+    if draft.showsSharedDefaultWarning {
+      notice = AgentProviderSections.agentText("accountMode.sharedDefaultWarning")
+      noticeColor = .systemOrange
+    } else if let restricted = draft.restrictedAccountNotice {
+      notice = restricted
+    } else if showAccountLocked, draft.hasIsolatedAccount, draft.accountMode != "api-key" {
+      notice = AgentProviderSections.agentText("accountMode.isolatedEditNote")
+    }
+    LodyFormGroup.setRow(accountNoticeRow, hidden: notice == nil)
+    accountNotice.text = notice
+    accountNotice.textColor = noticeColor
+
+    sharedAssetsGroup?.isHidden = !draft.hasIsolatedAccount
+    if sharedAssetsToggle.toggle.isOn != draft.sharedAssets {
+      sharedAssetsToggle.toggle.setOn(draft.sharedAssets, animated: false)
+    }
+    sharedAssetsToggle.toggle.isEnabled = canEdit
+    sharedAssetsToggle.iconView?.tintColor = draft.sharedAssets ? .lodyAccent : .lodySecondary
 
     LodyFormGroup.setRow(apiKeyField, hidden: !draft.hasCredentials)
     if draft.hasCredentials {
@@ -493,7 +579,7 @@ final class AgentProviderEditorController: LodyFormController {
 
     let showEndpointInput = (draft.isDeepSeek && draft.deepSeekCustomEndpoint)
       || (draft.activePresetMode?.customEndpoint == true)
-      || (draft.showsCodex && draft.isNew && draft.codexMode == "api-key")
+      || (draft.showsCodex && draft.isNew && draft.accountMode == "api-key")
     LodyFormGroup.setRow(endpointField, hidden: !showEndpointInput)
     if showEndpointInput {
       let expected = draft.showsCodex ? draft.codexURL : draft.currentEndpointText
@@ -520,8 +606,8 @@ final class AgentProviderEditorController: LodyFormController {
       }
     }
 
-    let hasAnyAccountRow = showPresetModes || draft.isDeepSeek || showCodexCreate || showCodexLocked
-      || draft.hasCredentials || showSignIn
+    let hasAnyAccountRow = showPresetModes || draft.isDeepSeek || showCodexCreate || showAccountCreate || showAccountLocked
+      || notice != nil || draft.hasCredentials || showSignIn
     accountGroup?.isHidden = !hasAnyAccountRow
 
     // Configuration rows (unset values stay blank — no default labels)
@@ -651,8 +737,16 @@ final class AgentProviderEditorController: LodyFormController {
     }
   }
 
+  private var providerName: String {
+    draft.item.map(AgentProviderSections.displayName) ?? (title ?? "")
+  }
+
+  /// The list row's refresh with its toasts (`AgentProvidersController.refreshOutcome`); the status
+  /// bar keeps the failure until the next refresh.
   private func refreshModels() {
-    guard canOperate, !draft.refreshingModels, scope.key == scopeKey else { return }
+    let refreshKey = AgentProviderSections.refreshKey(machineId: target.machineId, id: target.id)
+    guard canOperate, !draft.refreshingModels, scope.key == scopeKey,
+          ProviderRefreshRegistry.begin(refreshKey) else { return }
     draft.refreshingModels = true
     draft.refreshModelName = ""
     draft.refreshIndex = 0
@@ -661,27 +755,29 @@ final class AgentProviderEditorController: LodyFormController {
     draft.notifyChanged()
     var request = target
     request.readModelOptions = true
+    let name = providerName, readAt = modelListReadAt
     Task { [weak self, details] in
-      do {
-        let result = try await details.probe(request)
-        guard let self, self.scope.key == self.scopeKey else { return }
-        self.draft.refreshingModels = false
-        self.draft.updateCapabilities(result.capabilities, authRequired: result.authRequired)
-        if result.authRequired {
-          LodyToastOverlay.shared.show(message: AgentProviderSections.text("authRequired"), kind: .warning)
-        } else if result.success {
-          LodyToastOverlay.shared.show(message: AgentProviderSections.text("refreshDone"), kind: .success)
-        } else {
-          self.draft.refreshError = AgentProviderSections.text("operationFailed")
+      let result: Result<ProviderProbe, Error>
+      do { result = .success(try await details.probe(request)) } catch { result = .failure(error) }
+      ProviderRefreshRegistry.end(refreshKey)
+      guard let self, self.scope.key == self.scopeKey else { return }
+      let outcome = AgentProvidersController.refreshOutcome(result, name: name, previousReadAt: readAt)
+      LodyToastOverlay.shared.show(message: outcome.message, kind: outcome.kind)
+      self.draft.refreshingModels = false
+      if case .success(let probe) = result {
+        self.draft.updateCapabilities(probe.capabilities, authRequired: probe.authRequired)
+        if outcome.kind == .success {
+          self.capabilitiesReadAt = LodyRelativeTime.now()
+          self.modelListReadAt = self.capabilitiesReadAt
         }
-        self.draft.notifyChanged()
-        self.loadDetail(attempt: 0)
-      } catch {
-        guard let self, self.scope.key == self.scopeKey else { return }
-        self.draft.refreshingModels = false
-        self.draft.refreshError = AgentProviderSections.text("operationUnknown")
-        self.draft.notifyChanged()
       }
+      if outcome.kind == .error {
+        self.draft.refreshError = String.localizedStringWithFormat(AgentProviderSections.agentText("provider.refreshFailed"), name)
+      }
+      self.draft.notifyChanged()
+      // Refreshing writes no configuration. Re-reading the Agent would replace unsaved edits
+      // (name, shared assets, …) with the machine's values, so it is skipped while there are any.
+      if case .success = result, !self.draft.hasChanges { self.loadDetail(attempt: 0) }
     }
   }
 
@@ -707,7 +803,9 @@ final class AgentProviderEditorController: LodyFormController {
       prompt: fields.prompt,
       readOnly: false,
       command: fields.command,
-      args: fields.args
+      args: fields.args,
+      brandId: draft.item?.brandId,
+      account: draft.listAccount
     ))
     Task { [weak self, service] in
       do {
@@ -787,6 +885,7 @@ final class AgentProviderHeaderCard: UIView {
   private let statusSpinner = UIActivityIndicatorView(style: .medium)
   private let statusText = UILabel()
   private let refreshButton = UIButton(type: .system)
+  private let lastReadLabel = UILabel()
   private let progressBar = UIProgressView(progressViewStyle: .default)
   private let quotaLine = AgentProviderQuotaLine()
 
@@ -878,13 +977,19 @@ final class AgentProviderHeaderCard: UIView {
     statusRow.addArrangedSubview(UIView())
     statusRow.addArrangedSubview(refreshButton)
 
+    lastReadLabel.font = .dynamic(of: 12)
+    lastReadLabel.textColor = .lodyTertiary
+    lastReadLabel.numberOfLines = 1
+    lastReadLabel.lineBreakMode = .byTruncatingTail
+    lastReadLabel.isHidden = true
+
     progressBar.progressTintColor = .lodyAccent
     progressBar.trackTintColor = .tertiarySystemFill
     progressBar.isHidden = true
 
     quotaLine.addAction(UIAction { [weak self] _ in self?.onQuotaTap?() }, for: .touchUpInside)
 
-    let mainStack = UIStackView(arrangedSubviews: [topRow, quotaLine, statusDivider, statusRow, progressBar])
+    let mainStack = UIStackView(arrangedSubviews: [topRow, quotaLine, statusDivider, statusRow, lastReadLabel, progressBar])
     mainStack.axis = .vertical
     mainStack.spacing = 10
     mainStack.translatesAutoresizingMaskIntoConstraints = false
@@ -931,6 +1036,7 @@ final class AgentProviderHeaderCard: UIView {
     custom: Bool,
     draft: AgentProviderDraft,
     canRefresh: Bool,
+    lastRead: String? = nil,
     quotas: [LodyListVisualItem]
   ) {
     titleLabel.text = name
@@ -950,6 +1056,10 @@ final class AgentProviderHeaderCard: UIView {
     statusRow.isHidden = !showStatus
     refreshButton.isHidden = draft.isReadOnly || !machine.online
     refreshButton.isEnabled = canRefresh
+    // Desktop's "Last read" tooltip: a quiet line under the refresh bar, and the button's hint.
+    refreshButton.accessibilityHint = lastRead
+    lastReadLabel.text = lastRead
+    lastReadLabel.isHidden = !showStatus || draft.refreshingModels || (lastRead ?? "").isEmpty
 
     if !showStatus {
       progressBar.isHidden = true
@@ -965,7 +1075,7 @@ final class AgentProviderHeaderCard: UIView {
         progressBar.isHidden = false
         progressBar.setProgress(Float(draft.refreshIndex) / Float(max(1, draft.refreshTotal)), animated: true)
       } else {
-        statusText.text = AgentProviderSections.text("refreshing")
+        statusText.text = AgentProviderSections.agentText("provider.refreshing")
         progressBar.isHidden = true
       }
     } else if draft.authRequired {

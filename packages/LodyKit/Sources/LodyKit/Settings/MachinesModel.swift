@@ -192,13 +192,15 @@ enum MachineSettingsError: Error, Equatable {
   case conflict
   case onlineBlocked
   case unavailable
+  /// The machine did not answer in time (a ping reads "Ping timed out").
+  case timeout
 
   var localizedMessage: String {
     switch self {
     case .readOnly: return MachinesProjection.text("errorReadOnly")
     case .conflict: return MachinesProjection.text("errorConflict")
     case .onlineBlocked: return MachinesProjection.text("errorOnline")
-    case .unavailable: return MachinesProjection.text("errorFailed")
+    case .unavailable, .timeout: return MachinesProjection.text("errorFailed")
     }
   }
 
@@ -218,4 +220,73 @@ struct MachinesService {
   var credentialCount: @MainActor (String, String) async throws -> Int
   var revokeCredentials: @MainActor (String, String) async throws -> Int
   var encryptedSharing: MachineSharingService = .live
+}
+
+extension Notification.Name {
+  /// A machine's ping started or finished; `object` is the machine id.
+  static let lodyMachinePingChanged = Notification.Name("lody.machine-ping-changed")
+}
+
+/// Desktop's machine ping, shared by Settings › Machines and AI Providers: one ping per machine at a
+/// time, and the last result per machine id kept in memory for the app session, so the Machines list
+/// can show the latency on that machine's row.
+@MainActor
+enum MachinePingStore {
+  enum State: Equatable {
+    case running
+    case latency(Int)
+    case failed(String)
+  }
+
+  private static var states: [String: State] = [:]
+  /// The last successful latency, kept through a later ping that runs or fails.
+  private static var latencies: [String: Int] = [:]
+
+  static func state(_ machineId: String) -> State? { states[machineId] }
+
+  /// "42 ms" after the machine's last successful ping in this session.
+  static func latencyText(_ machineId: String) -> String? {
+    guard let ms = latencies[machineId] else { return nil }
+    return String.localizedStringWithFormat(String(localized: "settings.agent.machinePing.latency", bundle: .lody), ms)
+  }
+
+  static func ping(_ machineId: String, run: @escaping @MainActor () async throws -> Int) {
+    guard states[machineId] != .running else { return }
+    states[machineId] = .running
+    changed(machineId)
+    Task { @MainActor in
+      let next: State
+      do {
+        next = .latency(try await run())
+      } catch MachineSettingsError.timeout {
+        next = .failed(String(localized: "settings.agent.machinePing.timeout", bundle: .lody))
+      } catch {
+        next = .failed(String(localized: "settings.agent.machinePing.failed", bundle: .lody))
+      }
+      states[machineId] = next
+      if case .latency(let ms) = next { latencies[machineId] = ms }
+      changed(machineId)
+    }
+  }
+
+  /// The Ping row: "…" while it runs, then the latency in green or why it failed in red.
+  static func row(id: String, machineId: String, enabled: Bool) -> LodyListRow {
+    var row = LodyListRow()
+    row.id = id
+    row.image = "waveform.path.ecg"
+    row.title = String(localized: "settings.agent.machinePing.button", bundle: .lody)
+    let state = states[machineId]
+    row.action = enabled && state != .running
+    switch state {
+    case .running?: row.valueSegments = [LodyListValueSegment(text: "…")]
+    case .latency?: row.valueSegments = [LodyListValueSegment(text: latencyText(machineId) ?? "", tint: "green")]
+    case .failed(let message)?: row.valueSegments = [LodyListValueSegment(text: message, tint: "danger")]
+    case nil: break
+    }
+    return row
+  }
+
+  private static func changed(_ machineId: String) {
+    NotificationCenter.default.post(name: .lodyMachinePingChanged, object: machineId)
+  }
 }

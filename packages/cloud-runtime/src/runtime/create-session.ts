@@ -641,12 +641,13 @@ export function withManageableAgents(
   options: CreationOptions,
   meta: Flock,
   userId: string | undefined,
+  workspaceId: string,
 ): CreationOptions {
   return {
     ...options,
     agents: options.agents.map((agent) => ({
       ...agent,
-      manageable: managesMachine(meta, agent.machineId, userId),
+      manageable: managesMachine(meta, agent.machineId, userId, workspaceId),
     })),
   };
 }

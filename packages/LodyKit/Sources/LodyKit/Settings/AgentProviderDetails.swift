@@ -13,6 +13,8 @@ struct ProviderCapabilities: Codable, Equatable, Sendable {
     var id: String
     var name: String
     var type: String
+    /// The agent's option category; `model` marks its model selector.
+    var category: String?
     var value: ProviderJSON?
     var choices: [ProviderChoice]
   }
@@ -35,11 +37,15 @@ struct ProviderDetail: Codable, Equatable, Sendable {
   var runtimeOverrides: [String: ProviderJSON]
   var titleGeneration: ProviderJSON?
   var codexAuth: ProviderJSON?
+  /// An isolated Claude, Grok or MiniMax account (`{mode: "oauth", profileId}`).
+  var accountProfile: ProviderJSON?
+  var profileSharedAssets: Bool?
   var presetId: String?
   var capabilities: ProviderCapabilities
   var supportsAuthentication: Bool
   var supportsMethodSelection: Bool
   var supportsCodexProfiles: Bool
+  var supportsAgentProfiles: Bool?
   var supportsPiExtensions: Bool
   var supportsRateLimitsRefresh: Bool?
   struct Unavailable: Codable, Equatable, Sendable { var action: String; var reason: String }

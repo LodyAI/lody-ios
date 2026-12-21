@@ -104,6 +104,7 @@ export function registerProjects(ctx: RuntimeContext) {
       ),
       state.metaReplica.flock,
       state.userId,
+      args.workspaceId,
     );
     if (args.includeOffline) return options;
     const available = availableCreationOptions(options, state.presence);

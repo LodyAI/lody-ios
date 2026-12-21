@@ -8,10 +8,20 @@ final class AgentProviderDraft {
   static let deepSeekOfficialURL = "https://api.deepseek.com/anthropic"
   static let codexDefaultURL = "https://api.openai.com/v1"
 
+  /// Desktop's account-mode policy for the selected type (`resolveBuiltinAccountModeState`).
+  enum AccountPolicy: Equatable {
+    case unmanaged
+    case restricted(String)
+    case codex
+    case managed
+  }
+
   let machine: AgentProviderMachine
   var item: AgentProviderItem?
   let presets: [ProviderPreset]
   let newID: String
+  /// Native built-ins of the same agent type already on this machine, providers and setups alike.
+  let sameTypeCount: Int
 
   var selected: AgentProviderCatalogItem?
   var detail: ProviderDetail?
@@ -31,9 +41,13 @@ final class AgentProviderDraft {
   var deepSeekEndpointChanged = false
   var credentialDraft = ""
   var codexSupported = false
-  var codexMode = "chatgpt"
+  var agentProfilesSupported = false
+  /// The account mode chosen on create (`default`, `chatgpt`, `api-key`, `oauth`); nil follows the default rule.
+  var accountSelection: String?
   var codexURL = AgentProviderDraft.codexDefaultURL
-  private let codexProfileID = UUID().uuidString.lowercased()
+  /// Whether an isolated account also reads the host's skills and instruction files.
+  var sharedAssets = false
+  private let profileID = UUID().uuidString.lowercased()
 
   // Title generation (explicit user choices only; unset stays empty)
   var titleValues: [String: ProviderJSON] = [:]
@@ -55,8 +69,10 @@ final class AgentProviderDraft {
 
   private var observers: [(id: UUID, handler: @MainActor () -> Void)] = []
 
-  init(machine: AgentProviderMachine, item: AgentProviderItem?, selected: AgentProviderCatalogItem?, presets: [ProviderPreset]) {
+  init(machine: AgentProviderMachine, item: AgentProviderItem?, selected: AgentProviderCatalogItem?, presets: [ProviderPreset],
+       sameTypeCount: Int = 0) {
     self.machine = machine
+    self.sameTypeCount = sameTypeCount
     self.item = item
     self.selected = selected
     self.presets = presets
@@ -65,6 +81,7 @@ final class AgentProviderDraft {
     self.prompt = item?.prompt ?? ""
     self.commandLine = Self.formatCommandLine(command: item?.command ?? "", args: item?.args ?? [])
     self.codexSupported = machine.supportsCodexProfiles == true
+    self.agentProfilesSupported = machine.supportsAgentProfiles == true
     if let preset = self.preset {
       self.presetModeID = preset.modes.first?.id
     }
@@ -101,8 +118,64 @@ final class AgentProviderDraft {
 
   var isDeepSeek: Bool { selected?.cliType == "builtin" && selected?.agentType == "deepseek" }
   var isCustom: Bool { selected?.cliType == "custom" }
-  var hasIsolatedCodex: Bool { detail?.codexAuth != nil }
-  var showsCodex: Bool { selected?.cliType == "builtin" && selected?.agentType == "codex" && codexSupported }
+  var showsCodex: Bool { accountPolicy == .codex }
+
+  /// A built-in Lody ships as is: not a preset, nor a branded copy.
+  var isNativeBuiltin: Bool {
+    selected?.cliType == "builtin" && selected?.presetId == nil && preset == nil && item?.brandId == nil
+      && item?.account != "gateway"
+  }
+
+  var accountPolicy: AccountPolicy {
+    guard isNativeBuiltin, let type = selected?.agentType else { return .unmanaged }
+    if AgentProviderSections.restrictedAccountAgents.contains(type) { return .restricted(type) }
+    if type == "codex", codexSupported { return .codex }
+    if AgentProviderSections.managedAccountAgents.contains(type), agentProfilesSupported { return .managed }
+    return .unmanaged
+  }
+
+  /// `default`, `chatgpt`, `api-key` or `oauth`. An existing provider keeps the mode it was created with.
+  var accountMode: String {
+    if !isNew {
+      if case .object(let profile) = detail?.codexAuth {
+        if case .string(let mode) = profile["mode"] { return mode }
+        return "chatgpt"
+      }
+      return detail?.accountProfile != nil ? "oauth" : "default"
+    }
+    switch accountPolicy {
+    case .codex: return accountSelection ?? (sameTypeCount > 0 ? "chatgpt" : "default")
+    case .managed: return accountSelection ?? (sameTypeCount > 0 ? "oauth" : "default")
+    default: return "default"
+    }
+  }
+
+  var hasIsolatedAccount: Bool { accountMode != "default" }
+
+  /// Creating a second provider of a type on its machine default shares that machine's CLI login.
+  var showsSharedDefaultWarning: Bool {
+    guard isNew, sameTypeCount > 0, accountMode == "default" else { return false }
+    return accountPolicy == .codex || accountPolicy == .managed
+  }
+
+  /// The terms notice for Antigravity and Kimi, which never get an isolated account.
+  var restrictedAccountNotice: String? {
+    guard case .restricted(let type) = accountPolicy else { return nil }
+    let group = isNew && sameTypeCount > 0 ? "restrictedMultiAdd" : "restricted"
+    return AgentProviderSections.agentText("accountMode.\(group).\(type)")
+  }
+
+  /// The list row's account fact after a save, before the machine republishes it.
+  var listAccount: String? {
+    guard hasIsolatedAccount else { return item?.account }
+    if accountMode == "api-key" { return "custom-api" }
+    return sharedAssets ? "isolated-shared" : "isolated"
+  }
+
+  private var sharedAssetsChanged: Bool {
+    hasIsolatedAccount && sharedAssets != (detail?.profileSharedAssets == true)
+  }
+
   var hasCredentials: Bool { preset != nil || isDeepSeek }
 
   var supportsAuthentication: Bool {
@@ -181,7 +254,7 @@ final class AgentProviderDraft {
       if (parsed?.command ?? "") != item.command || (parsed?.args ?? []) != item.args { return true }
     }
     if !credentialDraft.isEmpty || presetChanged || deepSeekEndpointChanged { return true }
-    if titleChanged || envHasPendingChanges { return true }
+    if titleChanged || envHasPendingChanges || sharedAssetsChanged { return true }
     return false
   }
 
@@ -201,6 +274,8 @@ final class AgentProviderDraft {
     self.detail = detail
     capabilities = detail.capabilities
     codexSupported = detail.supportsCodexProfiles
+    if let supported = detail.supportsAgentProfiles { agentProfilesSupported = supported }
+    sharedAssets = detail.profileSharedAssets == true
     envKeys = detail.env.map(\.key)
     titleValues.removeAll()
     titleChanged = false
@@ -211,9 +286,8 @@ final class AgentProviderDraft {
     if let presetID = detail.presetId, let preset = presets.first(where: { $0.id == presetID }) {
       selected = AgentProviderCatalogItem(id: preset.id, name: preset.name, cliType: preset.cliType, agentType: preset.agentType, presetId: preset.id)
     }
-    if case .object(let profile) = detail.codexAuth {
-      if case .string(let mode) = profile["mode"] { codexMode = mode }
-      if case .string(let url) = profile["baseUrl"] { codexURL = url }
+    if case .object(let profile) = detail.codexAuth, case .string(let url) = profile["baseUrl"] {
+      codexURL = url
     }
     if let current = detail.endpoints.first?.value {
       endpointValue = current
@@ -282,12 +356,18 @@ final class AgentProviderDraft {
       args: parsedCustom?.args ?? []
     )
     fields.detailRevision = detail?.revision
-    if isNew, showsCodex {
-      var profile: [String: ProviderJSON] = ["mode": .string(codexMode), "profileId": .string(codexProfileID)]
-      if codexMode == "api-key" {
+    // The account is fixed at creation; Machine default sends neither profile.
+    if isNew, accountPolicy == .codex, accountMode != "default" {
+      var profile: [String: ProviderJSON] = ["mode": .string(accountMode), "profileId": .string(profileID)]
+      if accountMode == "api-key" {
         profile["baseUrl"] = .string(codexURL.trimmingCharacters(in: .whitespacesAndNewlines))
       }
       fields.codexAuth = .object(profile)
+    } else if isNew, accountPolicy == .managed, accountMode == "oauth" {
+      fields.accountProfile = .object(["mode": .string("oauth"), "profileId": .string(profileID)])
+    }
+    if isNew ? hasIsolatedAccount : sharedAssetsChanged {
+      fields.profileSharedAssets = sharedAssets
     }
     var patch = envPatch.filter { !protectedEnvKeys.contains($0.key) }
     let endpoint = currentEndpointText.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -361,7 +361,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     let result: Result<ProviderProbe, Error>
     do { result = .success(try await service.probeProvider(target)) } catch { result = .failure(error) }
     NotificationCenter.default.removeObserver(observer)
-    let outcome = AgentProvidersController.refreshOutcome(result)
+    let outcome = AgentProvidersController.refreshOutcome(result, name: agent.name)
     LodyToastOverlay.shared.show(message: outcome.message, kind: outcome.kind)
   }
 

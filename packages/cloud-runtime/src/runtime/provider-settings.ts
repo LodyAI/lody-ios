@@ -12,7 +12,8 @@ import { machineRpc } from './machine-rpc';
 import { machineOwnsAgentConfig, type AgentConfigSender } from './agent-config';
 import { changeThroughMachine } from './provider-machine-change';
 import { registryProviderCatalog } from '../protocol/provider-catalog';
-import { presetCatalog } from './provider-detail';
+import { ownsOrSharesMachine, presetCatalog } from './provider-detail';
+import { isSubscriptionQuotaEligible } from '../protocol/subscription-quota';
 
 type Request = z.infer<typeof AgentProvidersParams>;
 type Result = z.infer<typeof AgentProvidersResult>;
@@ -33,34 +34,34 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string')
     : [];
-/**
- * Whether this account may refresh, sign in to or change a machine's Agents: the machine's
- * owner, or any signed-in member for a cloud machine of the workspace. Display only; the
- * machine checks again.
- */
+/** {@link ownsOrSharesMachine} for a machine of the workspace metadata. */
 export function managesMachine(
   meta: Flock,
   machineId: string,
   userId: string | undefined,
+  workspaceId: string,
 ) {
   const room = `machine-${machineId}`;
-  const owner = text(
+  return ownsOrSharesMachine(
     meta.get(['m', room, 'ownerUserId']) ??
       object(meta.get(['m', room])).ownerUserId,
+    userId,
+    workspaceId,
   );
-  return !!userId && (owner === userId || owner.startsWith('svc_ws_'));
 }
 const builtinNames: Record<string, string> = {
   deepseek: 'DeepSeek Harness',
   sorbet: 'Lody Agent',
   claude: 'Claude Code',
   codex: 'Codex',
+  antigravity: 'Antigravity',
   kimi: 'Kimi Code',
   grok: 'Grok',
   devin: 'Devin',
   pi: 'Pi',
   bub: 'Bub',
   dimcode: 'Dimcode',
+  minimax: 'MiniMax Code',
 };
 const catalog = [
   ...Object.entries(builtinNames).map(([agentType, name]) => ({
@@ -97,6 +98,64 @@ const failures = new Set([
   'verification-failed',
 ]);
 
+/** Which login a provider runs with, as desktop shows it; absent is the machine's own. */
+function accountOf(value: Record<string, unknown>): Pick<Item, 'account'> {
+  const codex = object(value.codexAuth);
+  if (text(value.magpieGatewayUrl)) return { account: 'gateway' };
+  if (codex.mode === 'api-key') return { account: 'custom-api' };
+  if (value.codexAuth || value.accountProfile)
+    return {
+      account:
+        value.profileSharedAssets === true ? 'isolated-shared' : 'isolated',
+    };
+  const kind = text(value.accountKind);
+  return ['custom-api', 'isolated', 'isolated-shared', 'gateway'].includes(kind)
+    ? { account: kind as NonNullable<Item['account']> }
+    : {};
+}
+
+/** Desktop's "Last read" time and quota refresh, from the capability the machine read for this provider. */
+function capabilityFacts(
+  flock: Flock,
+  id: string,
+  config: Record<string, unknown>,
+  quotaRequest: boolean,
+): Pick<Item, 'capabilitiesReadAt' | 'modelListReadAt' | 'quotaRefreshable'> {
+  const capability = object(flock.get(['acpCapability', id]));
+  if (
+    capability.cliType !== config.cliType ||
+    capability.agentType !== config.agentType
+  )
+    return {};
+  const readAt = capability.fetchedAt;
+  const read =
+    typeof readAt === 'number' && Number.isFinite(readAt) && readAt > 0;
+  // Desktop's previousModelListTime: a list with models, or a model selector with choices,
+  // and no model selector left empty.
+  const modelSelects = (
+    Array.isArray(capability.configOptions) ? capability.configOptions : []
+  )
+    .map(object)
+    .filter(
+      (option) => option.type === 'select' && option.category === 'model',
+    );
+  const usable =
+    !modelSelects.some(
+      (option) => !Array.isArray(option.options) || !option.options.length,
+    ) &&
+    ((Array.isArray(capability.models) && capability.models.length > 0) ||
+      modelSelects.length > 0);
+  return {
+    ...(read ? { capabilitiesReadAt: readAt } : {}),
+    ...(read && usable ? { modelListReadAt: readAt } : {}),
+    ...(quotaRequest &&
+    object(capability.rateLimits).query === true &&
+    isSubscriptionQuotaEligible(config)
+      ? { quotaRefreshable: true }
+      : {}),
+  };
+}
+
 export function providerRows(
   flock: Flock,
   machineId: string,
@@ -105,6 +164,8 @@ export function providerRows(
     ...flock.scan({ prefix: ['agentConfig'], includeRaw: false }),
     ...flock.scan({ prefix: ['providerSetup'], includeRaw: false }),
   ],
+  /** The machine runs `machine/provider-rate-limits-refresh`. */
+  quotaRequest = false,
 ): { providers: Item[]; setups: Setup[] } {
   const providers: Item[] = [],
     setups: Setup[] = [];
@@ -126,6 +187,9 @@ export function providerRows(
         args: strings(launch.args),
         readOnly,
         ...(value.needsReview === true ? { needsReview: true } : {}),
+        ...(text(value.brandId) ? { brandId: text(value.brandId) } : {}),
+        ...accountOf(value),
+        ...capabilityFacts(flock, id, value, quotaRequest),
       });
     } else if (
       row.key[0] === 'providerSetup' &&
@@ -193,13 +257,21 @@ export async function agentProviders(
         cached: true,
       });
   check();
+  const quotaRequests = new Set<string>();
   const machines = settingsRows('machine', meta.flock).map((item) => {
     const room = `machine-${item.id}`,
       root = object(meta.flock.get(['m', room]));
     const field = (name: string) =>
       meta.flock.get(['m', room, name]) ?? root[name];
-    const manages = managesMachine(meta.flock, item.id, request.userId);
+    const manages = managesMachine(
+      meta.flock,
+      item.id,
+      request.userId,
+      request.workspaceId,
+    );
     const protocol = object(field('protocolCapabilities'));
+    if (Number(protocol.providerRateLimitsRefresh) >= 1)
+      quotaRequests.add(item.id);
     // Why this device cannot add, change or sign in to the machine's Agents; display only,
     // the machine checks again. Same order as the other apps.
     let agentBlock: 'not-owner' | 'outdated' | undefined;
@@ -216,16 +288,15 @@ export async function agentProviders(
         presence.onlineMachineIds.includes(item.id),
       supportsSetup: Number(protocol.providerSetup) >= 1,
       supportsCodexProfiles: Number(protocol.codexAuthProfiles) >= 1,
+      supportsAgentProfiles: Number(protocol.agentAccountProfiles) >= 1,
       supportsAuthentication: Number(protocol.acpProtocolAuthentication) >= 2,
       supportsPiExtensions: Number(protocol.piExtensions) >= 1,
     };
   });
-  // Online computers lead, and among them the user's own.
+  // Online computers lead, then by name, as desktop orders its machine tabs.
   machines.sort(
     (a, b) =>
-      Number(b.online) - Number(a.online) ||
-      Number(a.readOnly) - Number(b.readOnly) ||
-      a.name.localeCompare(b.name),
+      Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
   );
   const result: Result = {
     machines,
@@ -251,7 +322,13 @@ export async function agentProviders(
     )) {
       const flock = live!.machines.get(machine.id);
       if (flock) {
-        const rows = providerRows(flock, machine.id, machine.readOnly);
+        const rows = providerRows(
+          flock,
+          machine.id,
+          machine.readOnly,
+          undefined,
+          quotaRequests.has(machine.id),
+        );
         result.providers.push(...rows.providers);
         result.setups.push(...rows.setups);
       } else pending.push(machine);
@@ -263,7 +340,13 @@ export async function agentProviders(
           cached: true,
         })
           .then(({ flock }) =>
-            providerRows(flock, machine.id, machine.readOnly),
+            providerRows(
+              flock,
+              machine.id,
+              machine.readOnly,
+              undefined,
+              quotaRequests.has(machine.id),
+            ),
           )
           .catch((error) => {
             if (error instanceof Error && error.message === 'not_found')
@@ -388,7 +471,13 @@ export async function agentProviders(
       );
       continue;
     }
-    const rows = providerRows(flock, machine.id, machine.readOnly);
+    const rows = providerRows(
+      flock,
+      machine.id,
+      machine.readOnly,
+      undefined,
+      quotaRequests.has(machine.id),
+    );
     result.providers.push(...rows.providers);
     result.setups.push(...rows.setups);
   }

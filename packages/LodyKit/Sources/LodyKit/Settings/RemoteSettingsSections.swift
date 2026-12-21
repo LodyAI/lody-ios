@@ -93,7 +93,7 @@ enum RemoteSettingsFailure {
 enum RemoteSettingsSections {
   private static let paceTolerance = 0.02
   private static let agentNames = ["claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code", "kimi-code": "Kimi Code",
-                                   "opencode": "OpenCode"]
+                                   "opencode": "OpenCode", "antigravity": "Antigravity", "minimax": "MiniMax Code"]
 
   static func agentName(_ type: String) -> String { agentNames[type] ?? type }
 

@@ -709,12 +709,15 @@ test('chat and fresh GitHub repositories can use workspace machines while local 
   const manageable = (userId) =>
     Object.fromEntries(
       runtime
-        .withManageableAgents(github, meta, userId)
+        .withManageableAgents(github, meta, userId, 'w1')
         .agents.map((agent) => [agent.machineId, agent.manageable]),
     );
   assert.deepEqual(manageable('me'), { m1: true, m2: false });
   assert.deepEqual(manageable(undefined), { m1: false, m2: false });
-  meta.set(['m', 'machine-m2', 'ownerUserId'], 'svc_ws_team');
+  // Only this workspace's cloud machine, never another workspace's.
+  meta.set(['m', 'machine-m2', 'ownerUserId'], 'svc_ws_w2');
+  assert.deepEqual(manageable('me'), { m1: true, m2: false });
+  meta.set(['m', 'machine-m2', 'ownerUserId'], 'svc_ws_w1');
   assert.deepEqual(manageable('me'), { m1: true, m2: true });
   for (const repo of [
     'owner/..',

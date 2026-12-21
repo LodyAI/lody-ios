@@ -47,8 +47,14 @@ final class AgentProvidersController: UIViewController {
   private var observer: NSObjectProtocol?
   private var providersObserver: NSObjectProtocol?
   private var refreshObserver: NSObjectProtocol?
+  private var foregroundObserver: NSObjectProtocol?
   private var retryTask: Task<Void, Never>?
-  private var refreshing: (machineId: String, id: String, text: String)?
+  /// Providers whose models and modes are being read (`AgentProviderSections.refreshKey`) and their
+  /// progress line; each refreshes on its own, and a repeated tap on one is ignored.
+  private var refreshing: [String: String] = [:]
+  /// The machine whose subscription quotas were last re-read on appearing, selection or foreground.
+  private var quotaMachine: String?
+  private var quotaInFlight: Set<String> = []
   private var trailingButtons: [String: LodyListAccessoryButton] = [:]
   private var pendingMachines: Set<String> = []
   private var live = false
@@ -97,6 +103,7 @@ final class AgentProvidersController: UIViewController {
     if let observer { NotificationCenter.default.removeObserver(observer) }
     if let providersObserver { NotificationCenter.default.removeObserver(providersObserver) }
     if let refreshObserver { NotificationCenter.default.removeObserver(refreshObserver) }
+    if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
   }
 
   override func viewDidLoad() {
@@ -113,7 +120,9 @@ final class AgentProvidersController: UIViewController {
       self.snapshot = nil
       self.selectedID = nil
       self.busy = false
-      self.refreshing = nil
+      self.refreshing = [:]
+      self.quotaMachine = nil
+      self.quotaInFlight.removeAll()
       self.loading = false
       self.loadedAt = nil
       self.live = false
@@ -132,11 +141,21 @@ final class AgentProvidersController: UIViewController {
       guard let progress = notification.object as? RuntimeContract.AgentProviderRefreshProgress else { return }
       let eventScope = notification.userInfo?["scopeKey"] as? String
       MainActor.assumeIsolated {
-        guard let self, self.scope.valid, eventScope == self.scope.key,
-              self.refreshing?.machineId == progress.machineId, self.refreshing?.id == progress.id else { return }
-        self.refreshing?.text = AgentProviderSections.refreshProgress(
+        let key = AgentProviderSections.refreshKey(machineId: progress.machineId, id: progress.id)
+        guard let self, self.scope.valid, eventScope == self.scope.key, self.refreshing[key] != nil else { return }
+        self.refreshing[key] = AgentProviderSections.refreshProgress(
           modelName: progress.modelName, index: progress.index, total: progress.total)
         self.render()
+      }
+    }
+    // Desktop re-reads subscription quotas whenever the page becomes visible again.
+    foregroundObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.quotaMachine = nil
+        self.refreshQuotas()
       }
     }
     lastContext = RemoteSettingsContext.current()
@@ -161,6 +180,13 @@ final class AgentProvidersController: UIViewController {
   override func didMove(toParent parent: UIViewController?) {
     super.didMove(toParent: parent)
     renderHeader()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    // Coming back to the page (from the editor or Usage) reads the quotas again, as desktop's rows do.
+    quotaMachine = nil
+    refreshQuotas()
   }
 
   private func restoreThenRefresh() {
@@ -229,9 +255,7 @@ final class AgentProvidersController: UIViewController {
     loadedAt = LodyRelativeTime.now()
     failed = false
     live = true
-    var saved = next
-    saved.authRequired = nil
-    store.write(saved)
+    store.write(next.cacheable)
   }
 
   private func render() {
@@ -252,10 +276,36 @@ final class AgentProvidersController: UIViewController {
       let sections = AgentProviderSections.make(snapshot, selectedID: selectedID, busy: busy || !live, usage: usage, refreshing: refreshing)
       guard let machine else { return sections }
       let withStrip = withMachineStrip(sections, snapshot: snapshot, selectedMachine: machine)
+      // A blocked machine lists names only, without quota lines.
+      guard machine.block == nil else { return withStrip }
       return withQuotaLines(withStrip, snapshot: snapshot, machine: machine,
                             windows: AgentProviderSections.usageWindows(snapshot, machine: machine, usage: usage, now: LodyRelativeTime.now()))
     } ?? [], animated: false)
     renderHeader()
+    refreshQuotas()
+  }
+
+  /// Desktop's `useProviderQuotaRefresh`: once the selected machine's list is live, online and
+  /// manageable, ask the machine to re-read each quota-refreshable provider's subscription usage —
+  /// when the page appears, when another machine is chosen and when the app returns to the
+  /// foreground. One request per provider at a time; failures stay silent (Usage keeps a manual Refresh).
+  private func refreshQuotas() {
+    guard live, viewIfLoaded?.window != nil, let snapshot, let machine,
+          machine.online, machine.canManage, quotaMachine != machine.id else { return }
+    quotaMachine = machine.id
+    let key = scope.key, workspaceId = scope.workspaceId
+    for provider in snapshot.providers where provider.machineId == machine.id
+      && provider.quotaRefreshable == true && provider.needsReview != true {
+      let target = AgentProviderSections.refreshKey(machineId: machine.id, id: provider.id)
+      guard quotaInFlight.insert(target).inserted else { continue }
+      let request = ProviderOperationRequest(workspaceId: workspaceId, machineId: machine.id, id: provider.id,
+                                             action: "rate-limits-refresh", cliType: nil, agentType: nil)
+      Task { [weak self, details] in
+        _ = try? await details.operation(request)
+        guard let self, self.scope.key == key else { return }
+        self.quotaInFlight.remove(target)
+      }
+    }
   }
 
   /// Replaces the computer selector row with an interactive horizontal pill strip showing online
@@ -360,7 +410,7 @@ final class AgentProvidersController: UIViewController {
       item: provider,
       scope: scope,
       details: details,
-      canRefresh: live && !busy
+      canRefresh: live && !busy && machine.block == nil
     )
     LodyShell.shared.pushNative(controller, title: AgentProviderUsageController.sheetTitle(provider), from: self)
   }
@@ -375,7 +425,14 @@ final class AgentProvidersController: UIViewController {
   private func event(_ name: String, _ body: [String: Any]) {
     if ["refresh", "noticeAction", "unavailableAction"].contains(name) { refresh(); return }
     guard let id = body["id"] as? String else { return }
-    guard !busy, let machine else { return }
+    // A blocked machine's providers are listed, not opened.
+    guard let machine, machine.block == nil else { return }
+    if name == "rowAction", body["actionId"] as? String == "refresh",
+       let item = snapshot?.providers.first(where: { "provider:\($0.id)" == id && $0.machineId == machine.id }) {
+      if live, !item.readOnly, item.needsReview != true { refreshModels(item, machine: machine) }
+      return
+    }
+    guard !busy else { return }
     if id == "providers-empty", live, machine.canManage, machine.online {
       startAddFlow()
       return
@@ -388,8 +445,6 @@ final class AgentProvidersController: UIViewController {
       case "edit": pushEditor(for: item, selectedOption: nil, from: self)
       case "delete" where live && !item.readOnly && machine.canManage:
         confirmDelete(name: item.name) { [weak self] in self?.mutate("delete", item: item) }
-      case "refresh" where live && machine.online && !item.readOnly && !machine.readOnly:
-        refreshModels(item, machine: machine)
       default: break
       }
     } else if let setup = snapshot?.setups.first(where: { "provider-setup:\($0.id)" == id && $0.machineId == machine.id }) {
@@ -442,6 +497,9 @@ final class AgentProvidersController: UIViewController {
     guard let machine, !busy else { return }
     if item == nil && (!live || !machine.canManage || !machine.online) { return }
     let key = scope.key
+    let sameTypeCount = AgentProviderSections.sameTypeCount(
+      snapshot, machineID: machine.id, agentType: item?.agentType ?? selectedOption?.agentType ?? "", excluding: item?.id
+    )
     let editor = AgentProviderEditorController(
       machine: machine,
       item: item,
@@ -450,7 +508,8 @@ final class AgentProvidersController: UIViewController {
       scope: scope,
       service: service,
       details: details,
-      presets: snapshot?.presets ?? []
+      presets: snapshot?.presets ?? [],
+      sameTypeCount: sameTypeCount
     )
     editor.returnTarget = self
     editor.willSave = { [weak self] provisional in
@@ -528,35 +587,60 @@ final class AgentProvidersController: UIViewController {
     }
   }
 
+  /// Desktop's `useProviderRefresh`: one refresh per provider at a time, others may run alongside;
+  /// "Refreshing models and modes…" until the machine reports the model it is reading.
   private func refreshModels(_ item: AgentProviderItem, machine: AgentProviderMachine) {
-    guard !busy, live else { return }
-    generation += 1
-    let version = generation, key = scope.key
-    busy = true
-    refreshing = (machine.id, item.id, AgentProviderSections.text("refreshing"))
+    let target = AgentProviderSections.refreshKey(machineId: machine.id, id: item.id)
+    guard live, refreshing[target] == nil, ProviderRefreshRegistry.begin(target) else { return }
+    let key = scope.key
+    refreshing[target] = AgentProviderSections.agentText("provider.refreshing")
     render()
-    let target = ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: item.id, readModelOptions: true)
+    let request = ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: item.id, readModelOptions: true)
+    let name = AgentProviderSections.displayName(item), readAt = item.modelListReadAt
     Task { [weak self, details] in
       let result: Result<ProviderProbe, Error>
-      do { result = .success(try await details.probe(target)) } catch { result = .failure(error) }
-      let outcome = Self.refreshOutcome(result)
-      guard let self, self.generation == version, self.scope.key == key else { return }
-      self.busy = false
-      self.refreshing = nil
+      do { result = .success(try await details.probe(request)) } catch { result = .failure(error) }
+      ProviderRefreshRegistry.end(target)
+      guard let self, self.scope.key == key, self.refreshing.removeValue(forKey: target) != nil else { return }
+      let outcome = Self.refreshOutcome(result, name: name, previousReadAt: readAt)
       LodyToastOverlay.shared.show(message: outcome.message, kind: outcome.kind)
+      // Re-read this machine's list (and its "Last read" time) once nothing else is running.
+      self.pendingMachines.insert(machine.id)
       self.render()
-      self.refresh()
     }
   }
 
-  /// How a capability refresh ends, for Settings › Agents and the new-chat Agent picker alike:
-  /// refreshed, sign in on that computer first, the agent failed, or an unconfirmed result.
-  static func refreshOutcome(_ result: Result<ProviderProbe, Error>) -> (message: String, kind: LodyToastKind) {
-    guard case .success(let probe) = result else { return (AgentProviderSections.text("operationUnknown"), .error) }
-    if probe.authRequired { return (AgentProviderSections.text("authRequired"), .warning) }
-    return probe.success
-      ? (AgentProviderSections.text("refreshDone"), .success)
-      : (AgentProviderSections.text("operationFailed"), .warning)
+  /// How a capability refresh ends, for Settings › Agents and the new-chat Agent picker alike, in
+  /// desktop's words: "Refreshed <name>"; sign in on that computer first; or "Failed to refresh
+  /// <name>" with the reason (no usable models, the agent failed, or an unconfirmed result) and,
+  /// when the machine last read a usable model list, how old that list is.
+  static func refreshOutcome(_ result: Result<ProviderProbe, Error>, name: String,
+                             previousReadAt: Double? = nil) -> (message: String, kind: LodyToastKind) {
+    let reason: String
+    switch result {
+    case .success(let probe) where probe.authRequired:
+      reason = AgentProviderSections.agentText("provider.refreshSignIn")
+    case .success(let probe) where probe.success && emptyCatalog(probe.capabilities):
+      reason = AgentProviderSections.agentText("provider.refreshEmptyCatalog")
+    case .success(let probe) where probe.success:
+      return (String.localizedStringWithFormat(AgentProviderSections.agentText("provider.refreshSuccess"), name), .success)
+    case .success:
+      reason = AgentProviderSections.text("operationFailed")
+    case .failure:
+      reason = AgentProviderSections.text("operationUnknown")
+    }
+    var lines = [String.localizedStringWithFormat(AgentProviderSections.agentText("provider.refreshFailed"), name), reason]
+    if let previousReadAt, previousReadAt.isFinite, previousReadAt > 0 {
+      lines.append(String.localizedStringWithFormat(
+        AgentProviderSections.agentText("provider.previousModelList"), LodyRelativeTime.text(previousReadAt)))
+    }
+    return (lines.joined(separator: "\n"), .error)
+  }
+
+  /// Desktop's `hasEmptyModelSelectOption`: the agent offers a model selector but listed no models.
+  /// An agent without any model selector is not empty.
+  static func emptyCatalog(_ capabilities: ProviderCapabilities) -> Bool {
+    capabilities.options.contains { $0.type == "select" && $0.category == "model" && $0.choices.isEmpty }
   }
 
   static func cloud(_ request: AgentProviderRequest) async throws -> AgentProviderSnapshot {
@@ -722,4 +806,16 @@ private final class AgentMachineChip: UIControl {
   override var isHighlighted: Bool {
     didSet { alpha = isHighlighted ? 0.65 : 1 }
   }
+}
+
+/// Providers whose models are being re-read anywhere in Settings (list row or editor), so the same
+/// provider is never probed twice at once, as desktop's in-flight set keys by machine and config.
+@MainActor
+enum ProviderRefreshRegistry {
+  private static var inFlight: Set<String> = []
+
+  /// Whether this refresh may start; false while another one for the provider is running.
+  static func begin(_ key: String) -> Bool { inFlight.insert(key).inserted }
+
+  static func end(_ key: String) { inFlight.remove(key) }
 }
