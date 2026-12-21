@@ -214,4 +214,25 @@ final class ComposerCursorTests: XCTestCase {
     XCTAssertEqual(input.text, baseline.text)
     XCTAssertEqual(input.selectedRange, baseline.selectedRange)
   }
+
+  func testCoordinatedAttributedRewriteInComposerWithMentionsDoesNotCrashTextKit2Layout() {
+    let (composer, input) = makeComposer()
+    composer.setMentionItems(#"[{"path":"README.md","name":"README.md","kind":"file","insertText":"@README.md"}]"#)
+
+    input.insertText("这是一段在真实对话输入框中输入的较长草稿内容，接下来会被 Apple Intelligence Writing Tools 改写变短。\n第二行也会一起被替换。")
+    composer.layoutIfNeeded()
+
+    let shortened = NSAttributedString(string: "改写后的简短内容")
+    input.textStorage.beginEditing()
+    input.textStorage.replaceCharacters(in: NSRange(location: 0, length: input.textStorage.length), with: shortened)
+    input.textStorage.endEditing()
+    composer.layoutIfNeeded()
+
+    XCTAssertEqual(input.text, "改写后的简短内容")
+    XCTAssertEqual(input.selectedRange, NSRange(location: (shortened.string as NSString).length, length: 0))
+
+    // Continuing to type after the rewrite works normally without stale selection interception.
+    input.insertText("！")
+    XCTAssertEqual(input.text, "改写后的简短内容！")
+  }
 }

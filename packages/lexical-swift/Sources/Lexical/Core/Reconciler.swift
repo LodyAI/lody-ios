@@ -268,7 +268,21 @@ internal enum Reconciler {
     }
 
     if shouldReconcileSelection && (needsUpdate || nextSelection == nil || selectionsAreDifferent) {
-      try reconcileSelection(prevSelection: currentSelection, nextSelection: nextSelection, editor: editor)
+      if textStorage.hasActiveEditingTransaction {
+        let hadDirtyPrevSelection = currentSelection?.dirty == true
+        textStorage.scheduleAfterEditingTransaction { [weak editor] in
+          guard let editor else { return }
+          try? editor.read {
+            if let latestSelection = try getSelection() {
+              try editor.frontend?.updateNativeSelection(from: latestSelection)
+            } else if hadDirtyPrevSelection {
+              editor.frontend?.resetSelectedRange()
+            }
+          }
+        }
+      } else {
+        try reconcileSelection(prevSelection: currentSelection, nextSelection: nextSelection, editor: editor)
+      }
     }
   }
 

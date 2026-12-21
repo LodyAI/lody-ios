@@ -16,10 +16,67 @@ public class TextStorage: NSTextStorage {
   var mode: TextStorageEditingMode
   weak var editor: Editor?
 
+  private var editingDepth = 0
+  private var deferredPostEditWork: [() -> Void] = []
+  private var isFlushingDeferredPostEditWork = false
+
+  /// True while an outer `NSTextStorage` editing transaction (such as UIKit's
+  /// `coordinateEditing:` during Apple Intelligence Writing Tools or keyboard
+  /// replacements) still has unprocessed changes that TextKit 2's
+  /// `NSTextContentStorage` has not yet synchronized.
+  internal var hasActiveEditingTransaction: Bool {
+    editingDepth > 0 || !editedMask.isEmpty
+  }
+
   override public init() {
     backingAttributedString = NSMutableAttributedString()
     mode = TextStorageEditingMode.none
     super.init()
+  }
+
+  override open func beginEditing() {
+    editingDepth += 1
+    super.beginEditing()
+  }
+
+  override open func endEditing() {
+    super.endEditing()
+    if editingDepth > 0 {
+      editingDepth -= 1
+    }
+    flushDeferredPostEditWorkIfIdle()
+  }
+
+  override open func processEditing() {
+    super.processEditing()
+    if editingDepth == 0 && !deferredPostEditWork.isEmpty {
+      DispatchQueue.main.async { [weak self] in
+        self?.flushDeferredPostEditWorkIfIdle()
+      }
+    }
+  }
+
+  internal func scheduleAfterEditingTransaction(_ work: @escaping () -> Void) {
+    if !hasActiveEditingTransaction {
+      work()
+      return
+    }
+    deferredPostEditWork.append(work)
+  }
+
+  private func flushDeferredPostEditWorkIfIdle() {
+    guard !hasActiveEditingTransaction, !isFlushingDeferredPostEditWork, !deferredPostEditWork.isEmpty else {
+      return
+    }
+    isFlushingDeferredPostEditWork = true
+    defer { isFlushingDeferredPostEditWork = false }
+    while !deferredPostEditWork.isEmpty && !hasActiveEditingTransaction {
+      let pending = deferredPostEditWork
+      deferredPostEditWork.removeAll()
+      for work in pending {
+        work()
+      }
+    }
   }
 
   convenience init(editor: Editor) {
@@ -109,10 +166,23 @@ public class TextStorage: NSTextStorage {
           return
         }
         let updatedNativeSelection = try createNativeSelection(from: updatedSelection, editor: editor)
-        frontend.interceptNextSelectionChangeAndReplaceWithRange = updatedNativeSelection.range
+        if hasActiveEditingTransaction {
+          let rangeToIntercept = updatedNativeSelection.range
+          scheduleAfterEditingTransaction { [weak frontend] in
+            frontend?.interceptNextSelectionChangeAndReplaceWithRange = rangeToIntercept
+          }
+        } else {
+          frontend.interceptNextSelectionChangeAndReplaceWithRange = updatedNativeSelection.range
+        }
       }
 
-      frontend.showPlaceholderText()
+      if hasActiveEditingTransaction {
+        scheduleAfterEditingTransaction { [weak frontend] in
+          frontend?.showPlaceholderText()
+        }
+      } else {
+        frontend.showPlaceholderText()
+      }
     } catch {
       print("\(error)")
     }
