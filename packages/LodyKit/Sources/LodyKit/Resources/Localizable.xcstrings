@@ -2080,13 +2080,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "它绑定的助手已从这台电脑移除"
+            "value": "它绑定的 Agent 已从这台电脑移除"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "其代理程式已從這部電腦移除"
+            "value": "其 Agent 已從這部電腦移除"
           }
         },
         "ja": {
@@ -2133,13 +2133,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "它绑定的助手当前离线"
+            "value": "它绑定的 Agent 当前离线"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "其代理程式目前離線"
+            "value": "其 Agent 目前離線"
           }
         },
         "ja": {
@@ -3347,7 +3347,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这是离线布局预览，尚未接入 GitHub 操作或助手请求。"
+            "value": "这是离线布局预览，尚未接入 GitHub 操作或 Agent 请求。"
           }
         },
         "en": {
@@ -3359,7 +3359,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此離線預覽僅供展示版面配置，尚未連接 GitHub 操作與助理請求。"
+            "value": "此離線預覽僅供展示版面配置，尚未連接 GitHub 操作與 Agent 請求。"
           }
         },
         "ja": {
@@ -4144,7 +4144,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "让助手排查"
+            "value": "让 Agent 排查"
           }
         },
         "en": {
@@ -4156,7 +4156,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請助理排查"
+            "value": "請 Agent 排查"
           }
         },
         "ja": {
@@ -8867,7 +8867,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在任何地方了解电脑上的助手正在做什么。"
+            "value": "在任何地方了解电脑上的 Agent 正在做什么。"
           }
         },
         "en": {
@@ -8879,7 +8879,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無論身在何處，都能掌握 Mac 上助理的執行進度。"
+            "value": "無論身在何處，都能掌握 Mac 上 Agent 的執行進度。"
           }
         },
         "ja": {
@@ -12423,7 +12423,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "如果此会话使用独立工作树，对应目录也会从运行机器上移除。请先保存需要保留的改动。"
+            "value": "如果此会话使用独立 worktree，对应目录也会从运行机器上移除。请先保存需要保留的改动。"
           }
         },
         "en": {
@@ -18997,7 +18997,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在准备助手，你可以先写下任务。"
+            "value": "正在准备 Agent，你可以先写下任务。"
           }
         },
         "en": {
@@ -19009,7 +19009,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在準備助理，你可以先輸入任務內容。"
+            "value": "正在準備 Agent，你可以先輸入任務內容。"
           }
         },
         "ja": {
@@ -19050,7 +19050,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择可用的助手后即可发送。"
+            "value": "选择可用的 Agent 后即可发送。"
           }
         },
         "en": {
@@ -19062,7 +19062,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請先選擇可用的助理再傳送。"
+            "value": "請先選擇可用的 Agent 再傳送。"
           }
         },
         "ja": {
@@ -19634,7 +19634,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择助手"
+            "value": "选择 Agent"
           }
         },
         "en": {
@@ -19646,7 +19646,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "選擇助理"
+            "value": "選擇 Agent"
           }
         },
         "ja": {
@@ -19846,7 +19846,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "助手"
+            "value": "Agent"
           }
         },
         "en": {
@@ -19858,7 +19858,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "助理"
+            "value": "Agent"
           }
         },
         "ja": {
@@ -20005,7 +20005,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有可用的助手配置，请先在电脑上添加。"
+            "value": "没有可用的 Agent 配置，请先在电脑上添加。"
           }
         },
         "en": {
@@ -20017,7 +20017,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "尚未設定助理，請先在電腦上新增。"
+            "value": "尚未設定 Agent，請先在電腦上新增。"
           }
         },
         "ja": {
@@ -21542,7 +21542,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "助手预设"
+            "value": "Agent 预设"
           }
         },
         "en": {
@@ -21554,7 +21554,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "助理預設"
+            "value": "Agent 預設"
           }
         },
         "ja": {
@@ -21860,7 +21860,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用助手默认"
+            "value": "使用 Agent 默认"
           }
         },
         "en": {
@@ -21872,7 +21872,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用助理預設值"
+            "value": "使用 Agent 預設值"
           }
         },
         "ja": {
@@ -21966,7 +21966,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "模式决定助手能不能直接改文件和执行命令。"
+            "value": "模式决定 Agent 能不能直接改文件和执行命令。"
           }
         },
         "en": {
@@ -21978,7 +21978,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "模式會決定助理是否可以直接編輯檔案與執行指令。"
+            "value": "模式會決定 Agent 是否可以直接編輯檔案與執行指令。"
           }
         },
         "ja": {
@@ -23556,7 +23556,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "二进制文件无法显示 diff"
+            "value": "二进制文件无法显示差异"
           }
         },
         "en": {
@@ -34816,7 +34816,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "AI Providers"
+            "value": "AI 提供方"
           }
         },
         "en": {
@@ -34828,7 +34828,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "AI Providers"
+            "value": "AI 提供方"
           }
         },
         "ja": {
@@ -38170,7 +38170,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "反馈给代码 agent"
+            "value": "反馈给 Agent"
           }
         },
         "en": {
@@ -39830,7 +39830,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "電腦上的對話工作區無法使用"
+            "value": "電腦上的工作階段工作區無法使用"
           }
         },
         "ja": {
@@ -39883,7 +39883,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "電腦上找不到此對話"
+            "value": "電腦上找不到此工作階段"
           }
         },
         "ja": {
@@ -40201,7 +40201,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在同步對話資料，請稍後重試"
+            "value": "正在同步工作階段資料，請稍後重試"
           }
         },
         "ja": {
@@ -40348,7 +40348,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Steer"
+            "value": "引导"
           }
         },
         "en": {
@@ -41197,7 +41197,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent Role"
+            "value": "Agent 角色"
           }
         },
         "en": {
@@ -41250,7 +41250,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Issue"
+            "value": "议题"
           }
         },
         "en": {
@@ -41262,7 +41262,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Issue"
+            "value": "議題"
           }
         },
         "ja": {
@@ -41303,7 +41303,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pull Request"
+            "value": "拉取请求"
           }
         },
         "en": {
@@ -41315,7 +41315,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pull Request"
+            "value": "拉取請求"
           }
         },
         "ja": {
@@ -42694,7 +42694,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "僅顯示前 100 則 Issue 留言，請前往 GitHub 查看完整討論。"
+            "value": "僅顯示前 100 則議題留言，請前往 GitHub 查看完整討論。"
           }
         },
         "ja": {
@@ -42747,7 +42747,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "僅顯示 Issue 留言；審查與行內討論請前往 GitHub 查看。"
+            "value": "僅顯示議題留言；審查與行內討論請前往 GitHub 查看。"
           }
         },
         "ja": {
@@ -43171,7 +43171,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已關聯的 Pull Request"
+            "value": "已關聯的拉取請求"
           }
         },
         "ja": {
@@ -43277,7 +43277,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已將調查請求加入對話草稿。返回對話即可編輯並傳送，原有的文字與附件皆會保留。"
+            "value": "已將調查請求加入工作階段草稿。返回對話即可編輯並傳送，原有的文字與附件皆會保留。"
           }
         },
         "ja": {
@@ -43489,7 +43489,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "選擇對話"
+            "value": "選擇工作階段"
           }
         },
         "ja": {
@@ -43542,7 +43542,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "從面板中選擇一個對話以在此開啟。"
+            "value": "從面板中選擇一個工作階段以在此開啟。"
           }
         },
         "ja": {
@@ -43595,7 +43595,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "收合對話面板"
+            "value": "收合工作階段面板"
           }
         },
         "ja": {
@@ -43648,7 +43648,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "展開對話面板"
+            "value": "展開工作階段面板"
           }
         },
         "ja": {
@@ -43913,7 +43913,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "對話已封存"
+            "value": "工作階段已封存"
           }
         },
         "ja": {
@@ -44019,7 +44019,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "對話初始化失敗"
+            "value": "工作階段初始化失敗"
           }
         },
         "ja": {
@@ -44072,7 +44072,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "對話還原失敗"
+            "value": "工作階段還原失敗"
           }
         },
         "ja": {
@@ -44125,7 +44125,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "找不到對話"
+            "value": "找不到工作階段"
           }
         },
         "ja": {
@@ -44761,7 +44761,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "對話儲存空間不相容"
+            "value": "工作階段儲存空間不相容"
           }
         },
         "ja": {
@@ -45662,7 +45662,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "尚未確認是否送達，請等待對話同步後再重新傳送。"
+            "value": "尚未確認是否送達，請等待工作階段同步後再重新傳送。"
           }
         },
         "ja": {
@@ -56150,7 +56150,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请选择可用的助手"
+            "value": "请选择可用的 Agent"
           }
         },
         "en": {
@@ -56162,7 +56162,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請選擇可用的助理"
+            "value": "請選擇可用的 Agent"
           }
         },
         "ja": {
@@ -60767,7 +60767,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Prompt"
+            "value": "提示词"
           }
         },
         "en": {
@@ -60779,7 +60779,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Prompt"
+            "value": "提示詞"
           }
         },
         "ja": {
@@ -64003,7 +64003,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂时无法验证此模板。请刷新 Prompt Shortcuts，或移除命令后重试。"
+            "value": "暂时无法验证此模板。请刷新「提示词快捷方式」，或移除命令后重试。"
           }
         },
         "en": {
@@ -72155,7 +72155,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "助手"
+            "value": "Agent"
           }
         },
         "zh-Hant": {
@@ -74308,7 +74308,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Squash 并合并"
+            "value": "压缩合并"
           }
         },
         "en": {
@@ -74320,7 +74320,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Squash 並合併"
+            "value": "壓縮合併"
           }
         },
         "ja": {
@@ -74361,7 +74361,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rebase 并合并"
+            "value": "变基并合并"
           }
         },
         "en": {
@@ -74373,7 +74373,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rebase 並合併"
+            "value": "變基並合併"
           }
         },
         "ja": {
@@ -74520,7 +74520,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这些提交会被 rebase 到基础分支上。"
+            "value": "这些提交会被变基到基础分支上。"
           }
         },
         "en": {
@@ -74532,7 +74532,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "這些提交將會進行 rebase 並加入至基礎分支。"
+            "value": "這些提交將會進行變基並加入至基礎分支。"
           }
         },
         "ja": {
@@ -74626,7 +74626,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pull Request 已合并"
+            "value": "拉取请求已合并"
           }
         },
         "en": {
@@ -74638,7 +74638,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pull Request 已合併"
+            "value": "拉取請求已合併"
           }
         },
         "ja": {
@@ -75062,7 +75062,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "合併結果不明，請先到 GitHub 確認 Pull Request 後再重試。"
+            "value": "合併結果不明，請先到 GitHub 確認拉取請求後再重試。"
           }
         },
         "ja": {
@@ -75115,7 +75115,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "結果不明，請先到 GitHub 確認 Pull Request 後再重試。"
+            "value": "結果不明，請先到 GitHub 確認拉取請求後再重試。"
           }
         },
         "ja": {
@@ -75168,7 +75168,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Pull Request 已非開啟狀態。"
+            "value": "此拉取請求已非開啟狀態。"
           }
         },
         "ja": {
@@ -75221,7 +75221,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "你沒有權限變更此 Pull Request。"
+            "value": "你沒有權限變更此拉取請求。"
           }
         },
         "ja": {
@@ -75906,7 +75906,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "子代理"
+            "value": "子 Agent"
           }
         },
         "en": {
@@ -75918,7 +75918,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "子代理"
+            "value": "子 Agent"
           }
         },
         "ja": {
@@ -76130,7 +76130,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增對話"
+            "value": "新增工作階段"
           }
         },
         "ja": {
@@ -76177,13 +76177,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法创建 Tab，请重试。"
+            "value": "无法创建标签页，请重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法建立 Tab，請再試一次。"
+            "value": "無法建立分頁，請再試一次。"
           }
         },
         "ja": {
@@ -76230,13 +76230,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此免费工作区已达到 200 个会话上限，未创建新 Tab。"
+            "value": "此免费工作区已达到 200 个会话上限，未创建新标签页。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此免費工作區已達 200 個對話上限，無法建立新 Tab。"
+            "value": "此免費工作區已達 200 個工作階段上限，無法建立新分頁。"
           }
         },
         "ja": {
@@ -76283,13 +76283,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先完成工作区设置，再创建 Tab。"
+            "value": "请先完成工作区设置，再创建标签页。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請先完成此工作區的設定，再建立 Tab。"
+            "value": "請先完成此工作區的設定，再建立分頁。"
           }
         },
         "ja": {
@@ -76972,13 +76972,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂无打开的 Tab，点击右上角对话按钮新建或恢复对话。"
+            "value": "暂无打开的标签页，点击右上角对话按钮新建或恢复对话。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "沒有開啟的 Tab。點選對話按鈕即可新增或還原對話。"
+            "value": "沒有開啟的分頁。點選對話按鈕即可新增或還原對話。"
           }
         },
         "ja": {
@@ -77025,13 +77025,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "未能确认操作结果，请检查 Tab 列表后重试。"
+            "value": "未能确认操作结果，请检查标签页列表后重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法確認變更結果，請先查看 Tab 清單再重試。"
+            "value": "無法確認變更結果，請先查看分頁清單再重試。"
           }
         },
         "ja": {
@@ -79083,7 +79083,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Queue 验收"
+            "value": "队列验收"
           }
         },
         "zh-Hant": {
@@ -79348,7 +79348,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Queue 中断验收"
+            "value": "队列中断验收"
           }
         },
         "zh-Hant": {
@@ -82640,13 +82640,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "提供商未报告此套餐的用量"
+            "value": "提供方未报告此套餐的用量"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "供應商未回報此方案的用量"
+            "value": "提供方未回報此方案的用量"
           }
         },
         "ja": {
@@ -83966,13 +83966,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "复制 Deeplink"
+            "value": "复制深层链接"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "複製 Deeplink"
+            "value": "複製深層連結"
           }
         },
         "ja": {
@@ -92748,7 +92748,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 提供者"
+            "value": "Agent 提供方"
           }
         },
         "ja": {
@@ -92800,7 +92800,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "提供者"
+            "value": "提供方"
           }
         },
         "ja": {
@@ -92852,7 +92852,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增提供者"
+            "value": "新增提供方"
           }
         },
         "ja": {
@@ -92904,7 +92904,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "提供者設定"
+            "value": "提供方設定"
           }
         },
         "ja": {
@@ -92956,7 +92956,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "刪除提供者"
+            "value": "刪除提供方"
           }
         },
         "ja": {
@@ -93373,7 +93373,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此主機尚未設定任何提供者。"
+            "value": "此主機尚未設定任何提供方。"
           }
         },
         "ja": {
@@ -93477,7 +93477,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此主機目前離線。請先連線，再新增或重新整理提供者。"
+            "value": "此主機目前離線。請先連線，再新增或重新整理提供方。"
           }
         },
         "ja": {
@@ -93789,7 +93789,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "所選主機將會準備此提供者。你可以在提供者列表中查看設定進度。"
+            "value": "所選主機將會準備此提供方。你可以在提供方列表中查看設定進度。"
           }
         },
         "ja": {
@@ -93841,7 +93841,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法確認變更是否成功。請先重新整理提供者列表再試。"
+            "value": "無法確認變更是否成功。請先重新整理提供方列表再試。"
           }
         },
         "ja": {
@@ -93893,7 +93893,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "帳號或工作區已變更。請關閉此頁面後重新開啟提供者。"
+            "value": "帳號或工作區已變更。請關閉此頁面後重新開啟提供方。"
           }
         },
         "ja": {
@@ -93945,7 +93945,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請先在該主機上登入此提供者，再重新整理功能。"
+            "value": "請先在該主機上登入此提供方，再重新整理功能。"
           }
         },
         "ja": {
@@ -94049,7 +94049,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在準備提供者"
+            "value": "正在準備提供方"
           }
         },
         "ja": {
@@ -94101,7 +94101,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在安裝提供者"
+            "value": "正在安裝提供方"
           }
         },
         "ja": {
@@ -94153,7 +94153,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在設定提供者"
+            "value": "正在設定提供方"
           }
         },
         "ja": {
@@ -94257,7 +94257,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "提供者已就緒"
+            "value": "提供方已就緒"
           }
         },
         "ja": {
@@ -94621,7 +94621,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在驗證提供者"
+            "value": "正在驗證提供方"
           }
         },
         "ja": {
@@ -95343,13 +95343,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "凭证保留在所选电脑。自定义 API 的密钥在登录时输入。要更改认证方式或目标地址，请新建提供商。"
+            "value": "凭证保留在所选电脑。自定义 API 的密钥在登录时输入。要更改认证方式或目标地址，请新建提供方。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "憑證會保留在所選主機上。若使用「自訂 API」，請在登入時輸入金鑰。若要更改驗證模式或目標位址，請建立新的提供者。"
+            "value": "憑證會保留在所選主機上。若使用「自訂 API」，請在登入時輸入金鑰。若要更改驗證模式或目標位址，請建立新的提供方。"
           }
         },
         "ja": {
@@ -97111,13 +97111,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此提供商不支持刷新额度"
+            "value": "此提供方不支持刷新额度"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此提供者不支援重新整理用量"
+            "value": "此提供方不支援重新整理用量"
           }
         },
         "ja": {
@@ -97163,13 +97163,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此提供商不使用托管运行程序"
+            "value": "此提供方不使用托管运行程序"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此提供者未使用受管理的執行環境"
+            "value": "此提供方未使用受管理的執行環境"
           }
         },
         "ja": {
@@ -97274,7 +97274,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "只有這台電腦的擁有者可以新增或變更 Provider。"
+            "value": "只有這台電腦的擁有者可以新增或變更提供方。"
           }
         },
         "ja": {
@@ -97380,7 +97380,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "尚無 Provider。點一下 + 即可新增。"
+            "value": "尚無提供方。點一下 + 即可新增。"
           }
         },
         "ja": {
@@ -98269,7 +98269,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "要删除 GitHub 上的分支 %@ 吗？之后仍可在 GitHub 的 Pull Request 页面恢复。"
+            "value": "要删除 GitHub 上的分支 %@ 吗？之后仍可在 GitHub 的拉取请求页面恢复。"
           }
         },
         "en": {
@@ -98281,7 +98281,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "要刪除 GitHub 上的分支 %@ 嗎？之後仍可在 GitHub 的 Pull Request 頁面還原。"
+            "value": "要刪除 GitHub 上的分支 %@ 嗎？之後仍可在 GitHub 的拉取請求頁面還原。"
           }
         },
         "ja": {
@@ -98481,7 +98481,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "该 Pull Request 尚未合并。"
+            "value": "该拉取请求尚未合并。"
           }
         },
         "en": {
@@ -98493,7 +98493,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Pull Request 尚未合併。"
+            "value": "此拉取請求尚未合併。"
           }
         },
         "ja": {
@@ -99996,13 +99996,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "创建 Agent Role？"
+            "value": "创建 Agent 角色？"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "建立 Agent Role？"
+            "value": "建立 Agent 角色？"
           }
         },
         "ja": {
@@ -100049,13 +100049,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新 Agent Role？"
+            "value": "更新 Agent 角色？"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新 Agent Role？"
+            "value": "更新 Agent 角色？"
           }
         },
         "ja": {
@@ -100102,13 +100102,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent Role 已保存"
+            "value": "Agent 角色已保存"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已儲存 Agent Role"
+            "value": "已儲存 Agent 角色"
           }
         },
         "ja": {
@@ -100420,13 +100420,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "私有 Role，使用该 Agent 的默认配置。"
+            "value": "私有角色，使用该 Agent 的默认配置。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "私人 Role，套用此 Agent 的預設設定。"
+            "value": "私人角色，套用此 Agent 的預設設定。"
           }
         },
         "ja": {
@@ -100473,13 +100473,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅影响之后使用此 Role 的对话，已有对话保持原配置。"
+            "value": "仅影响之后使用此角色的对话，已有对话保持原配置。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "僅套用於之後使用此 Role 的工作階段，現有工作階段將維持原有設定。"
+            "value": "僅套用於之後使用此角色的工作階段，現有工作階段將維持原有設定。"
           }
         },
         "ja": {
@@ -101480,13 +101480,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已存在同名 Agent Role。"
+            "value": "已存在同名 Agent 角色。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已存在同名 Agent Role。"
+            "value": "已存在同名 Agent 角色。"
           }
         },
         "ja": {
@@ -101533,13 +101533,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你无法编辑这个 Agent Role。"
+            "value": "你无法编辑这个 Agent 角色。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "你無法編輯此 Agent Role。"
+            "value": "你無法編輯此 Agent 角色。"
           }
         },
         "ja": {
@@ -101586,13 +101586,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你没有此工作区 Agent Role 的访问权限。"
+            "value": "你没有此工作区 Agent 角色的访问权限。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "你沒有權限存取此工作區的 Agent Role。"
+            "value": "你沒有權限存取此工作區的 Agent 角色。"
           }
         },
         "ja": {
@@ -101692,13 +101692,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此任务需要的 Agent 或 Role 不可用。"
+            "value": "此任务需要的 Agent 或角色不可用。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此任務所需的 Agent 或 Role 無法使用。"
+            "value": "此任務所需的 Agent 或角色無法使用。"
           }
         },
         "ja": {
@@ -103438,7 +103438,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "它会自动出现在当前 workspace。"
+            "value": "它会自动出现在当前工作区。"
           }
         },
         "zh-Hant": {
@@ -105299,13 +105299,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Provider 还没有上报用量。"
+            "value": "此提供方还没有上报用量。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Provider 尚未回報用量。"
+            "value": "此提供方尚未回報用量。"
           }
         },
         "ja": {
@@ -110647,7 +110647,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "worktree setup"
+            "value": "worktree 设置"
           }
         },
         "zh-Hant": {
@@ -110700,7 +110700,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "worktree cleanup"
+            "value": "worktree 清理"
           }
         },
         "zh-Hant": {
@@ -115395,13 +115395,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Plan"
+            "value": "规划模式"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Plan"
+            "value": "規劃模式"
           }
         },
         "ja": {
@@ -115448,13 +115448,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fast"
+            "value": "快速模式"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fast"
+            "value": "快速模式"
           }
         },
         "ja": {
@@ -120012,7 +120012,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已連結的 Pull Request"
+            "value": "已連結的拉取請求"
           }
         },
         "ja": {
@@ -120224,7 +120224,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "GitHub 未回傳此 Pull Request。它可能不存在，或是這台機器的 GitHub 帳號沒有讀取權限。"
+            "value": "GitHub 未回傳此拉取請求。它可能不存在，或是這台機器的 GitHub 帳號沒有讀取權限。"
           }
         },
         "ja": {
@@ -121438,7 +121438,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "该 workspace 已达到成员数量上限。"
+            "value": "该工作区已达到成员数量上限。"
           }
         },
         "zh-Hant": {
@@ -122870,13 +122870,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在准备工作树…"
+            "value": "正在准备 worktree…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在準備工作樹…"
+            "value": "正在準備 worktree…"
           }
         },
         "ja": {
@@ -122923,13 +122923,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在运行工作树初始化脚本…"
+            "value": "正在运行 worktree 初始化脚本…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在執行工作樹初始化腳本…"
+            "value": "正在執行 worktree 初始化腳本…"
           }
         },
         "ja": {
@@ -123247,7 +123247,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在恢復對話…"
+            "value": "正在恢復工作階段…"
           }
         },
         "ja": {
@@ -123406,7 +123406,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在建立 Agent 對話…"
+            "value": "正在建立 Agent 工作階段…"
           }
         },
         "ja": {
@@ -123512,7 +123512,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在初始化對話…"
+            "value": "正在初始化工作階段…"
           }
         },
         "ja": {
@@ -124354,13 +124354,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前 Agent Provider 暂不支持原生分叉。你可以复制上下文为 Markdown，在新对话中继续。"
+            "value": "当前 Agent 提供方暂不支持原生分叉。你可以复制上下文为 Markdown，在新对话中继续。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "目前的 Agent Provider 暫不支援原生分岔。你可以將上下文複製為 Markdown，在新對話中繼續。"
+            "value": "目前的 Agent 提供方暫不支援原生分岔。你可以將上下文複製為 Markdown，在新對話中繼續。"
           }
         },
         "ja": {
@@ -124678,7 +124678,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "從最新提交的 HEAD 在獨立的 Git worktree 中開始新對話，未提交的變更會留在目前目錄。"
+            "value": "從最新提交的 HEAD 在獨立的 Git worktree 中開始新工作階段，未提交的變更會留在目前目錄。"
           }
         },
         "ja": {
@@ -124943,7 +124943,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法建立新的 worktree 對話。你可以將上下文複製為 Markdown，在新對話中繼續。"
+            "value": "無法建立新的 worktree 工作階段。你可以將上下文複製為 Markdown，在新對話中繼續。"
           }
         },
         "ja": {
@@ -124996,7 +124996,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新建加密工作区"
+            "value": "新增加密工作區"
           }
         },
         "ja": {
@@ -125049,7 +125049,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "后量子端到端加密"
+            "value": "後量子端對端加密"
           }
         },
         "ja": {
@@ -125102,7 +125102,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作区密钥在本机生成，绝不以明文离开设备。"
+            "value": "工作區金鑰在此裝置上產生，絕不會以明文離開裝置。"
           }
         },
         "ja": {
@@ -125155,7 +125155,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作区"
+            "value": "工作區"
           }
         },
         "ja": {
@@ -125208,7 +125208,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作区名称"
+            "value": "工作區名稱"
           }
         },
         "ja": {
@@ -125314,7 +125314,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "恢复密码（可选）"
+            "value": "復原密碼（選填）"
           }
         },
         "ja": {
@@ -125367,7 +125367,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "用于加密导出的恢复包。完成前请妥善保存该文件。"
+            "value": "用於加密匯出的復原套件。完成前請妥善保存該檔案。"
           }
         },
         "ja": {
@@ -125420,7 +125420,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "恢复密码"
+            "value": "復原密碼"
           }
         },
         "ja": {
@@ -125473,7 +125473,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认恢复密码"
+            "value": "確認復原密碼"
           }
         },
         "ja": {
@@ -125526,7 +125526,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "两次输入的密码不一致。"
+            "value": "兩次輸入的密碼不一致。"
           }
         },
         "ja": {
@@ -125579,7 +125579,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "创建加密工作区"
+            "value": "建立加密工作區"
           }
         },
         "ja": {
@@ -125632,7 +125632,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "保存恢复包"
+            "value": "儲存復原套件"
           }
         },
         "ja": {
@@ -125685,7 +125685,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "请立即导出并保存加密恢复文件。若丢失所有已配对设备且无恢复包，该工作区将永久无法解锁。"
+            "value": "請立即匯出並儲存加密復原檔案。若遺失所有已配對裝置且沒有復原套件，此工作區將永久無法解鎖。"
           }
         },
         "ja": {
@@ -125738,7 +125738,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "设备身份"
+            "value": "裝置身分"
           }
         },
         "ja": {
@@ -125791,7 +125791,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "安全码"
+            "value": "安全碼"
           }
         },
         "ja": {
@@ -125844,7 +125844,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "创世指纹"
+            "value": "創世指紋"
           }
         },
         "ja": {
@@ -125897,7 +125897,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "导出加密恢复文件"
+            "value": "匯出加密復原檔案"
           }
         },
         "ja": {
@@ -125950,7 +125950,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "恢复文件已保存"
+            "value": "復原檔案已儲存"
           }
         },
         "ja": {
@@ -126056,7 +126056,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对加密设备"
+            "value": "配對加密裝置"
           }
         },
         "ja": {
@@ -126109,7 +126109,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对方向"
+            "value": "配對方向"
           }
         },
         "ja": {
@@ -126162,7 +126162,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入此设备"
+            "value": "加入此裝置"
           }
         },
         "ja": {
@@ -126215,7 +126215,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加其他设备"
+            "value": "新增其他裝置"
           }
         },
         "ja": {
@@ -126427,7 +126427,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "扫描二维码"
+            "value": "掃描 QR Code"
           }
         },
         "ja": {
@@ -126480,7 +126480,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "发起配对请求"
+            "value": "發出配對請求"
           }
         },
         "ja": {
@@ -126533,7 +126533,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在另一台设备上核对此安全码并批准："
+            "value": "請在另一台裝置上核對此安全碼並批准："
           }
         },
         "ja": {
@@ -126586,7 +126586,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "展示给新设备"
+            "value": "顯示給新裝置"
           }
         },
         "ja": {
@@ -126692,7 +126692,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "生成 28 位配对码与二维码"
+            "value": "產生 28 位配對碼與 QR Code"
           }
         },
         "ja": {
@@ -126745,7 +126745,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "复制配对码"
+            "value": "複製配對碼"
           }
         },
         "ja": {
@@ -126798,7 +126798,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已复制"
+            "value": "已複製"
           }
         },
         "ja": {
@@ -126851,7 +126851,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "收到配对请求"
+            "value": "收到配對請求"
           }
         },
         "ja": {
@@ -126957,7 +126957,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "拒绝"
+            "value": "拒絕"
           }
         },
         "ja": {
@@ -128070,7 +128070,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前设备相机不可用，请返回直接粘贴 28 位配对码。"
+            "value": "此裝置無法使用相機，請改為直接貼上 28 位配對碼。"
           }
         },
         "ja": {
@@ -128918,7 +128918,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对远端机器"
+            "value": "配對遠端機器"
           }
         },
         "ja": {
@@ -128971,7 +128971,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "经认证的 CLI 机器配对"
+            "value": "經驗證的 CLI 機器配對"
           }
         },
         "ja": {
@@ -129077,7 +129077,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "机器标签（可选）"
+            "value": "機器標籤（選填）"
           }
         },
         "ja": {
@@ -129183,7 +129183,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "生成 --offer 命令"
+            "value": "產生 --offer 指令"
           }
         },
         "ja": {
@@ -129236,7 +129236,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在目标机器上运行"
+            "value": "在目標機器上執行"
           }
         },
         "ja": {
@@ -129289,7 +129289,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "复制命令"
+            "value": "複製指令"
           }
         },
         "ja": {
@@ -129342,7 +129342,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "命令已复制"
+            "value": "指令已複製"
           }
         },
         "ja": {
@@ -129395,7 +129395,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "分享命令"
+            "value": "分享指令"
           }
         },
         "ja": {
@@ -129448,7 +129448,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "核验状态"
+            "value": "核驗狀態"
           }
         },
         "ja": {
@@ -129607,7 +129607,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac 核验失败 · 已拒绝批准"
+            "value": "claimMac 核驗失敗 · 已拒絕批准"
           }
         },
         "ja": {
@@ -129713,7 +129713,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "内存中的 claimSecret 已清除，请重新生成命令。"
+            "value": "記憶體中的 claimSecret 已清除，請重新產生指令。"
           }
         },
         "ja": {
@@ -129819,7 +129819,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新生成命令"
+            "value": "重新產生指令"
           }
         },
         "ja": {
@@ -129978,7 +129978,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已批准成员加入。"
+            "value": "已批准成員加入。"
           }
         },
         "ja": {
@@ -130031,7 +130031,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "疑似篡改"
+            "value": "疑似遭竄改"
           }
         },
         "ja": {
@@ -130084,7 +130084,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "未验证"
+            "value": "未驗證"
           }
         },
         "ja": {
@@ -130137,7 +130137,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已验证"
+            "value": "已驗證"
           }
         },
         "ja": {
@@ -130190,7 +130190,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认并批准"
+            "value": "確認並批准"
           }
         },
         "ja": {
@@ -130243,7 +130243,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "生成邀请链接"
+            "value": "產生邀請連結"
           }
         },
         "ja": {
@@ -130296,7 +130296,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "留空邮箱将生成带 #s= 秘密的自发邀请链接（秘密仅存于本机）；填写邮箱则发送邮件邀请。"
+            "value": "電子郵件留空將產生帶有 #s= 秘密的自發邀請連結（秘密僅存於此裝置）；填寫電子郵件則會寄送郵件邀請。"
           }
         },
         "ja": {
@@ -130349,7 +130349,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "创建加密邀请"
+            "value": "建立加密邀請"
           }
         },
         "ja": {
@@ -130402,7 +130402,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法完成审批操作。"
+            "value": "無法完成審核操作。"
           }
         },
         "ja": {
@@ -130455,7 +130455,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已创建邮件邀请（无本机秘密），审批时需核对安全码。"
+            "value": "已建立郵件邀請（無本機秘密），審核時需核對安全碼。"
           }
         },
         "ja": {
@@ -130508,7 +130508,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "可选邮箱（留空以生成 #s= 链接）"
+            "value": "電子郵件（選填，留空以產生 #s= 連結）"
           }
         },
         "ja": {
@@ -130561,7 +130561,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂无待审批的加入申请。"
+            "value": "目前沒有待審核的加入申請。"
           }
         },
         "ja": {
@@ -130614,7 +130614,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "生成带外验证邀请链接并审批加入申请"
+            "value": "產生帶外驗證邀請連結並審核加入申請"
           }
         },
         "ja": {
@@ -130667,7 +130667,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已生成加密邀请。"
+            "value": "已產生加密邀請。"
           }
         },
         "ja": {
@@ -130720,7 +130720,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法创建加密邀请。"
+            "value": "無法建立加密邀請。"
           }
         },
         "ja": {
@@ -130773,7 +130773,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已复制邀请链接。"
+            "value": "已複製邀請連結。"
           }
         },
         "ja": {
@@ -130826,7 +130826,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法加载待审批的加入申请。"
+            "value": "無法載入待審核的加入申請。"
           }
         },
         "ja": {
@@ -130879,7 +130879,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "待审批加入申请"
+            "value": "待審核的加入申請"
           }
         },
         "ja": {
@@ -130932,7 +130932,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "拒绝"
+            "value": "拒絕"
           }
         },
         "ja": {
@@ -130985,7 +130985,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已拒绝加入申请。"
+            "value": "已拒絕加入申請。"
           }
         },
         "ja": {
@@ -131091,7 +131091,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入安全码"
+            "value": "輸入安全碼"
           }
         },
         "ja": {
@@ -131144,7 +131144,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "链接包含带外 #s= 验证秘密，请直接发送给受邀人。"
+            "value": "連結包含帶外 #s= 驗證秘密，請直接傳送給受邀者。"
           }
         },
         "ja": {
@@ -131197,7 +131197,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密访问"
+            "value": "加密存取"
           }
         },
         "ja": {
@@ -131250,7 +131250,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "疑似篡改的加入申请严禁批准。"
+            "value": "疑似遭竄改的加入申請無法批准。"
           }
         },
         "ja": {
@@ -131303,7 +131303,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "请求 MAC 校验失败，为保护工作区安全已禁止批准。"
+            "value": "請求的 MAC 驗證失敗，為保護工作區安全已禁止批准。"
           }
         },
         "ja": {
@@ -131356,7 +131356,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密邀请与审批"
+            "value": "加密邀請與審核"
           }
         },
         "ja": {
@@ -131409,7 +131409,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "请与申请人带外核对以下安全码，并在下方输入以确认批准。"
+            "value": "請透過帶外管道與申請人核對以下安全碼，並在下方輸入以確認批准。"
           }
         },
         "ja": {
@@ -131462,7 +131462,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认安全码"
+            "value": "確認安全碼"
           }
         },
         "ja": {
@@ -131515,7 +131515,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "本机无对应链接秘密，请带外核对申请人安全码后再批准。"
+            "value": "此裝置上沒有對應的連結秘密，請先透過帶外管道核對申請人的安全碼再批准。"
           }
         },
         "ja": {
@@ -131568,7 +131568,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "核对安全码并批准"
+            "value": "核對安全碼並批准"
           }
         },
         "ja": {
@@ -131621,7 +131621,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "从此设备提交加入申请，管理员批准后将下发工作区密钥。"
+            "value": "從此裝置提交加入申請，管理員批准後將傳送工作區金鑰。"
           }
         },
         "ja": {
@@ -131674,7 +131674,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先粘贴有效的邀请链接。"
+            "value": "請先貼上有效的邀請連結。"
           }
         },
         "ja": {
@@ -131727,7 +131727,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法提交加入申请，请检查链接后重试。"
+            "value": "無法提交加入申請，請檢查連結後重試。"
           }
         },
         "ja": {
@@ -131780,7 +131780,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "端到端加密邀请"
+            "value": "端對端加密邀請"
           }
         },
         "ja": {
@@ -131833,7 +131833,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "未附带链接秘密，管理员将核对你的安全码。"
+            "value": "未附帶連結秘密，管理員將核對你的安全碼。"
           }
         },
         "ja": {
@@ -131886,7 +131886,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "邀请链接"
+            "value": "邀請連結"
           }
         },
         "ja": {
@@ -131939,7 +131939,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "粘贴邀请链接（https://lody.ai/join/...）"
+            "value": "貼上邀請連結（https://lody.ai/join/...）"
           }
         },
         "ja": {
@@ -131992,7 +131992,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "邀请链接已就绪"
+            "value": "邀請連結已就緒"
           }
         },
         "ja": {
@@ -132045,7 +132045,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已提取并剥离链接中的带外验证秘密。"
+            "value": "已偵測到連結中的帶外驗證秘密，並已將其從連結中移除。"
           }
         },
         "ja": {
@@ -132098,7 +132098,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "提交加入申请"
+            "value": "提交加入申請"
           }
         },
         "ja": {
@@ -132151,7 +132151,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入加密工作区"
+            "value": "加入加密工作區"
           }
         },
         "ja": {
@@ -132204,7 +132204,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "如管理员需要人工核验，请向其出示以下安全码。"
+            "value": "如果工作區管理員要求驗證你的裝置，請向其出示以下安全碼。"
           }
         },
         "ja": {
@@ -132257,7 +132257,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待管理员审批"
+            "value": "等待管理員審核"
           }
         },
         "ja": {
@@ -132310,7 +132310,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "安全码"
+            "value": "安全碼"
           }
         },
         "ja": {
@@ -132363,7 +132363,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密工作区状态门禁"
+            "value": "加密工作區狀態閘門"
           }
         },
         "ja": {
@@ -132416,7 +132416,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密工作区已锁定"
+            "value": "加密工作區已鎖定"
           }
         },
         "ja": {
@@ -132575,7 +132575,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "导入恢复文件"
+            "value": "匯入復原檔案"
           }
         },
         "ja": {
@@ -132628,7 +132628,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待管理员批准"
+            "value": "等待管理員批准"
           }
         },
         "ja": {
@@ -132681,7 +132681,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要管理员核验并批准此设备后，才会分发加密工作区密钥。"
+            "value": "需要管理員核驗並批准此裝置後，才會分發加密工作區金鑰。"
           }
         },
         "ja": {
@@ -132734,7 +132734,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "请将此安全码提供给工作区管理员以核验批准：\n%@"
+            "value": "請將此安全碼提供給工作區管理員以核驗並批准存取：\n%@"
           }
         },
         "ja": {
@@ -132787,7 +132787,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待分发加密密钥"
+            "value": "等待加密金鑰"
           }
         },
         "ja": {
@@ -132840,7 +132840,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备已获批准。请打开任一已配对设备以自动分发当前 epoch 密钥。"
+            "value": "此裝置已獲批准。請開啟任一已配對的裝置以傳送目前的 epoch 金鑰。"
           }
         },
         "ja": {
@@ -132893,7 +132893,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备访问权限已被撤销"
+            "value": "此裝置的存取權限已被撤銷"
           }
         },
         "ja": {
@@ -132946,7 +132946,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备已不再具有该工作区的访问权限。请通过受信任设备或恢复文件重新核验加入。"
+            "value": "此裝置已不再具有此工作區的存取權限。請透過受信任的裝置或復原檔案重新驗證後加入。"
           }
         },
         "ja": {
@@ -132999,7 +132999,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新加入加密工作区"
+            "value": "重新加入加密工作區"
           }
         },
         "ja": {
@@ -133052,7 +133052,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要升级应用"
+            "value": "需要更新 App"
           }
         },
         "ja": {
@@ -133158,7 +133158,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此工作区使用了更新的 E2EE 协议版本。请升级 Lody 后继续，或切换至其他健康工作区。"
+            "value": "此工作區使用了較新版本的 E2EE 協定。請更新 Lody 後繼續，或切換至其他工作區。"
           }
         },
         "ja": {
@@ -133211,7 +133211,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法解锁加密工作区"
+            "value": "無法解鎖加密工作區"
           }
         },
         "ja": {
@@ -133264,7 +133264,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "请检查网络连接并重试刷新，随时可切换至其他工作区。"
+            "value": "請檢查網路連線並重新整理，你隨時可以切換至其他工作區。"
           }
         },
         "ja": {
@@ -133476,7 +133476,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "刷新状态"
+            "value": "重新整理狀態"
           }
         },
         "ja": {
@@ -134748,7 +134748,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "成员"
+            "value": "成員"
           }
         },
         "ja": {
@@ -134854,7 +134854,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已撤销"
+            "value": "已撤銷"
           }
         },
         "ja": {
@@ -137360,12 +137360,6 @@
             "value": "또는 이 기기의 코드 표시"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oder Code auf diesem Gerät anzeigen"
-          }
-        },
         "es": {
           "stringUnit": {
             "state": "translated",
@@ -137417,12 +137411,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "스캔할 수 없는 경우: 이 기기에 코드를 표시하고, 이미 워크스페이스를 열 수 있는 기기에서 스캔하거나 입력하세요."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Erzeuge hier einen Einmalcode und gib ihn auf einem bereits entsperrten Gerät ein oder scanne ihn."
           }
         },
         "es": {
@@ -137478,12 +137466,6 @@
             "value": "이 기기에 페어링 코드 표시"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kopplungscode auf diesem Gerät anzeigen"
-          }
-        },
         "es": {
           "stringUnit": {
             "state": "translated",
@@ -137535,12 +137517,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "또는 새 기기 코드 입력"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oder Code des neuen Geräts eingeben"
           }
         },
         "es": {
@@ -137596,12 +137572,6 @@
             "value": "잠긴 기기에 표시된 28자리 코드를 입력하거나 스캔해 확인하고 승인하세요."
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gib den 28-stelligen Code eines gesperrten Geräts ein oder scanne ihn, um den Zugriff zu prüfen."
-          }
-        },
         "es": {
           "stringUnit": {
             "state": "translated",
@@ -137653,12 +137623,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "기기 코드 확인"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gerätecode prüfen"
           }
         },
         "es": {
@@ -138594,13 +138558,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "所选助手在这台电脑上已不可用。"
+            "value": "所选 Agent 在这台电脑上已不可用。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "所選助手在這台電腦上已無法使用。"
+            "value": "所選 Agent 在這台電腦上已無法使用。"
           }
         },
         "ja": {
@@ -142628,7 +142592,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增提供者"
+            "value": "新增提供方"
           }
         },
         "ja": {
@@ -143370,7 +143334,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "ACP 提供者"
+            "value": "ACP 提供方"
           }
         },
         "ja": {
@@ -143741,7 +143705,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "提供者名稱"
+            "value": "提供方名稱"
           }
         },
         "ja": {
@@ -144377,7 +144341,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜尋提供者"
+            "value": "搜尋提供方"
           }
         },
         "ja": {
@@ -145378,13 +145342,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping"
+            "value": "测试连接"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping"
+            "value": "測試連線"
           }
         },
         "ja": {
@@ -152912,7 +152876,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "由 agent 自动推进当前 PR，合入后关闭。"
+            "value": "由 Agent 自动推进当前 PR，合入后关闭。"
           }
         },
         "zh-Hant": {
@@ -153068,13 +153032,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Merge"
+            "value": "合并"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Merge"
+            "value": "合併"
           }
         },
         "ja": {
@@ -153120,13 +153084,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rebase"
+            "value": "变基"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rebase"
+            "value": "變基"
           }
         },
         "ja": {
@@ -153172,13 +153136,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Squash"
+            "value": "压缩合并"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Squash"
+            "value": "壓縮合併"
           }
         },
         "ja": {
@@ -153802,7 +153766,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次請求未推送任何新的 commit"
+            "value": "上次請求未推送任何新的提交"
           }
         },
         "ja": {
@@ -154688,7 +154652,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pull Request"
+            "value": "拉取請求"
           }
         },
         "ja": {
@@ -155883,13 +155847,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂时无法确认当前 Provider 是否支持额度恢复。"
+            "value": "暂时无法确认当前提供方是否支持额度恢复。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法確認此供應商是否支援額度恢復。"
+            "value": "無法確認此提供方是否支援額度恢復。"
           }
         },
         "ja": {
@@ -159384,7 +159348,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已標記 %lld 個對話為已完成"
+            "value": "已標記 %lld 個工作階段為已完成"
           }
         },
         "ja": {
@@ -165233,13 +165197,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "该机器上已配置同类型 Provider；选择机器默认将与现有默认账号共用本机全局登录态，建议改为隔离账号。"
+            "value": "该机器上已配置同类型提供方；选择机器默认将与现有默认账号共用本机全局登录态，建议改为隔离账号。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此機器上已設定同類型 Provider；使用機器預設將共用本機全域登入狀態，建議改用隔離帳號。"
+            "value": "此機器上已設定同類型提供方；使用機器預設將共用本機全域登入狀態，建議改用隔離帳號。"
           }
         }
       }
@@ -165551,13 +165515,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Provider 已绑定独立隔离账号。你可以在下方重新登录刷新凭据；若要切换账号模式，请添加新的 Provider。"
+            "value": "此提供方已绑定独立隔离账号。你可以在下方重新登录刷新凭据；若要切换账号模式，请添加新的提供方。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Provider 已綁定獨立隔離帳號。你可以在下方重新登入更新憑證；若要切換帳號模式，請新增 Provider。"
+            "value": "此提供方已綁定獨立隔離帳號。你可以在下方重新登入更新憑證；若要切換帳號模式，請新增提供方。"
           }
         }
       }
@@ -165604,13 +165568,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "共享本机 Skills 与全局规则文件"
+            "value": "共享本机技能与全局规则文件"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "共用本機 Skills 與全域規則檔案"
+            "value": "共用本機技能與全域規則檔案"
           }
         }
       }
@@ -165922,13 +165886,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "ACP Provider"
+            "value": "ACP 提供方"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "ACP Provider"
+            "value": "ACP 提供方"
           }
         }
       }
@@ -166505,13 +166469,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping 失败"
+            "value": "测试连接失败"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping 失敗"
+            "value": "測試連線失敗"
           }
         }
       }
@@ -166558,13 +166522,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping 超时"
+            "value": "测试连接超时"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping 逾時"
+            "value": "測試連線逾時"
           }
         }
       }
@@ -166611,13 +166575,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping"
+            "value": "测试连接"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ping"
+            "value": "測試連線"
           }
         }
       }
