@@ -1,3 +1,4 @@
+#if canImport(WebKit)
 import Foundation
 import WebKit
 import os
@@ -88,3 +89,4 @@ public enum HTMLPreviewDocumentPolicy {
     return destination?.url == documentURL && navigationType != .formSubmitted && navigationType != .formResubmitted
   }
 }
+#endif

@@ -416,10 +416,12 @@ pnpm licenses:build   # Regenerate the in-app notices after dependency changes
 
 ### Verification
 
-Tier 1 covers pure behavior in the Swift packages and protocol tests. After
-`pnpm prebuild`, run the LodyKit scheme from the package directory. The
-Verify workflow runs the eight migrated suites on PRs and pushes to main.
-A manual run exercises the full LodyKit scheme.
+Tier 1 covers pure behavior in the Swift packages and protocol tests. On PRs and
+pushes to `main`, [Verify](.github/workflows/verify.yml) runs on Linux (`Checks`
+and `Core Swift tests`). Xcode and iOS Simulator checks (`LodyKit` tests,
+signed Simulator builds, and offline UI suites) remain available on demand via
+[Verify iOS (Manual)](.github/workflows/verify-ios.yml) or locally after
+`pnpm prebuild`.
 
 Tier 2
 runs [real self-host scenarios](apps/ios/verification/e2e/README.md) and a
