@@ -169,12 +169,7 @@ export class StreamsRoutes {
   private network?: NetworkHint;
   private settleTimer?: ReturnType<typeof setTimeout>;
   private reportedHttp = false;
-  // A kept socket adopts the new selection on a soft reset, so its failures
-  // and new writes are judged by the offer it now serves.
-  private readonly proxiedSockets = new Map<
-    WebSocket,
-    { route: Route; adopt(previous: Selection, next: Selection): void }
-  >();
+  private readonly proxiedSockets = new Set<WebSocket>();
   private measure: typeof probe;
   report: (route: string) => void;
   diagnostic: (
@@ -190,9 +185,7 @@ export class StreamsRoutes {
 
   flushDiagnostics = () => {};
 
-  // `keep` names routes the offer still allows: their healthy sockets survive
-  // the selector reset; every other proxied socket closes.
-  reset(keep: (route: Route) => boolean = () => false) {
+  reset() {
     this.flushDiagnostics();
     this.state?.cancel?.abort();
     this.state = undefined;
@@ -200,11 +193,8 @@ export class StreamsRoutes {
     this.settleTimer = undefined;
     this.reportedHttp = false;
     // Never renew credentials on a socket after the offer is withdrawn.
-    for (const [socket, { route }] of this.proxiedSockets) {
-      if (keep(route)) continue;
-      socket.close(1000);
-      this.proxiedSockets.delete(socket);
-    }
+    for (const socket of this.proxiedSockets) socket.close(1000);
+    this.proxiedSockets.clear();
   }
 
   configure(
@@ -245,30 +235,21 @@ export class StreamsRoutes {
       this.reset();
       return;
     }
-    let previous: Selection | undefined;
     if (
       this.state &&
       (this.state.direct !== direct ||
+        this.state.tokyo !== offersTokyo ||
+        this.state.three !== three ||
         this.state.expires <= Date.now() ||
         expires <= Date.now())
     )
       this.reset();
-    else if (
-      this.state &&
-      (this.state.tokyo !== offersTokyo || this.state.three !== three)
-    ) {
-      // A changed offer restarts the race but keeps sockets on routes it still
-      // allows. They keep their scope, so writes sent from now on are still
-      // observed; receipts of earlier writes stay with the old quality.
-      previous = this.state;
-      this.reset((route) => (route === 'gcp' ? three : offersTokyo));
-    }
     if (expires <= Date.now()) return;
     if (!this.state) {
       this.state = {
         direct,
         expires,
-        scope: previous?.scope ?? Symbol(),
+        scope: Symbol(),
         origins: new Set(),
         samples: [],
         quality: new StreamsQuality(),
@@ -278,9 +259,6 @@ export class StreamsRoutes {
         next: 0,
       };
     }
-    if (previous)
-      for (const { adopt } of this.proxiedSockets.values())
-        adopt(previous, this.state);
     this.state.origins = new Set(
       [direct, ...shardOrigins].filter((origin) =>
         /^https:\/\/[a-z0-9.-]+\.loro\.dev$/u.test(origin),
@@ -713,48 +691,28 @@ export class StreamsRoutes {
         ...init.protocols,
       ]);
       if (state) {
+        if (proxied) this.proxiedSockets.add(socket);
         // The SDK can signal a timeout, then the browser sends error + close.
         // Count one transport failure for the entire socket.
         let ended = false;
         const transport = this.network?.transport;
         let owner = state;
-        if (proxied)
-          this.proxiedSockets.set(socket, {
-            route,
-            // Only a socket of the replaced selection's network moves on; one
-            // left from an earlier network stays isolated.
-            adopt: (previous, next) => {
-              if (
-                owner.scope === previous.scope &&
-                owner.quality === previous.quality
-              )
-                owner = next;
-            },
-          });
         const end = (signal: SyncSignal) => {
           if (ended) return;
           ended = true;
-          // A race or failure replaces the selection but keeps its scope and
-          // quality; a new network or account does not. Judge by the live one.
-          const current = this.state;
-          const live =
-            current?.scope === owner.scope && current.quality === owner.quality
-              ? current
-              : owner;
-          if (live.three) this.observe(live, route, signal);
-          else if (live.selected === route) this.fail(live);
+          if (state.three) this.observe(owner, route, signal);
+          else if (state.selected === route) this.fail(state);
         };
-        {
+        if (state.three) {
           const measured = socket as SyncSocket;
           measured.lodySyncSample = end;
           // A retained socket may outlive a foreground transition. Capture
           // each write's generation at send, not at open or ACK delivery.
-          // Only the three-route mode observes writes.
           measured.lodyWriteObserver = () => {
             const sent = this.state;
             if (
               ended ||
-              !sent?.three ||
+              !sent ||
               sent.scope !== state.scope ||
               !this.canProbe() ||
               transport !== this.network?.transport ||
