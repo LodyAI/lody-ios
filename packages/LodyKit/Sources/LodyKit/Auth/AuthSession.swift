@@ -146,6 +146,67 @@ final class AuthSession {
     publish()
   }
 
+  private func suspendMissingWorkspaces(previous: AuthAccount?, fresh: AuthAccount) {
+    // Even successful membership lists can be incomplete. Suspend access,
+    // but keep device identity and local data until removal is confirmed.
+    let missing = previous?.user.id == fresh.user.id
+      ? Set(previous?.workspaces.map(\.id) ?? []).subtracting(fresh.workspaces.map(\.id)) : []
+    if !missing.isEmpty { StreamsGrantKeychain.clear() }
+    for workspace in missing { suspendWorkspaceAccess(accountId: fresh.user.id, id: workspace) }
+  }
+
+  private var membershipForeground = false
+  private var membershipFence: SessionFence?
+  private var membershipWatch: Task<Void, Never>?
+
+  func setMembershipForeground(_ visible: Bool) {
+    membershipForeground = visible
+    reconcileMembershipWatch()
+  }
+
+  private func reconcileMembershipWatch() {
+    let next = membershipForeground && !busy ? fence : nil
+    guard membershipFence != next else { return }
+    membershipWatch?.cancel()
+    membershipFence = next
+    guard let next else { membershipWatch = nil; return }
+    membershipWatch = Task { [self, api] in
+      for attempt in 0...3 {
+        guard !Task.isCancelled, fence == next else { return }
+        let watch = WorkspaceMembershipWatch { [weak self] in
+          guard await self?.membershipFence == next else { throw CancellationError() }
+          return try await api.membershipToken(token: next.credential)
+        }
+        do {
+          try await watch.run { [weak self] in await self?.refreshMemberships(next) }
+          return
+        } catch {
+          guard !Task.isCancelled else { return }
+          if attempt == 3 { await refreshMemberships(next); return }
+          try? await Task.sleep(for: .seconds(1 << attempt))
+        }
+      }
+    }
+  }
+
+  private func refreshMemberships(_ expected: SessionFence) async {
+    // No steady-state timer. Retry a failed read only after a subscription event.
+    for attempt in 0...3 {
+      if attempt > 0 { try? await Task.sleep(for: .seconds(1 << (attempt - 1))) }
+      await modeRefresh?.value
+      guard !Task.isCancelled, fence == expected, let previous = account else { return }
+      guard let rows = try? await api.joinedWorkspaces(token: expected.credential, previous: previous.workspaces)
+      else { continue }
+      guard !Task.isCancelled, fence == expected else { return }
+      if account != previous { continue }
+      guard rows != previous.workspaces else { return }
+      let fresh = AuthAccount(user: previous.user, workspaces: rows)
+      suspendMissingWorkspaces(previous: previous, fresh: fresh)
+      await commitWorkspaceChange(expected) { $0 = rows }
+      return
+    }
+  }
+
   func refreshWorkspaceModes() async {
     if let modeRefresh { await modeRefresh.value; return }
     guard let account, let fence else { return }
@@ -153,7 +214,7 @@ final class AuthSession {
     let beforeIDs = account.workspaces.map(\.id)
     let task = Task { [self] in
       guard let rows = try? await api.workspaceModes(token: fence.credential, workspaces: account.workspaces),
-        !Task.isCancelled, self.fence == fence, var current = self.account else { return }
+        !Task.isCancelled, self.fence == fence, self.account == account, var current = self.account else { return }
       let modes = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
       current.workspaces = current.workspaces.map { row in
         guard let mode = modes[row.id] else { return row }
@@ -397,12 +458,7 @@ final class AuthSession {
       update(id) { setCatalog(nil); initialWorkspace = "" }
     }
     guard active(id) else { return }
-    // Even successful membership lists can be incomplete. Suspend access,
-    // but keep device identity and local data until removal is confirmed.
-    let missing = previous?.user.id == fresh.user.id
-      ? Set(previous?.workspaces.map(\.id) ?? []).subtracting(fresh.workspaces.map(\.id)) : []
-    if !missing.isEmpty { StreamsGrantKeychain.clear() }
-    for workspace in missing { suspendWorkspaceAccess(accountId: fresh.user.id, id: workspace) }
+    suspendMissingWorkspaces(previous: previous, fresh: fresh)
     update(id) { state.replace(Session(account: fresh, credential: token)) }
     await save(fresh)
   }
@@ -493,6 +549,7 @@ final class AuthSession {
   }
 
   private func publish(force: Bool = false) {
+    reconcileMembershipWatch()
     if let account {
       for ws in account.workspaces where ws.resolvedMode == .e2ee || WorkspaceModePins.shared.mode(ws.id) == .e2ee {
         SealedNotificationWorkspaces.markEncrypted(workspaceId: ws.id, slug: ws.slug)

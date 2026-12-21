@@ -91,6 +91,14 @@ final class WorkspaceModePins: @unchecked Sendable {
     guard allowsRuntime(id) else { throw WorkspaceContentError.blocked }
   }
 
+  /// Only a durable pin can skip a repeated observation. An earlier write may have failed.
+  func hasEncryptedPin(_ id: String, genesis: String?) -> Bool {
+    Self.lock.withLock {
+      guard let pins = try? pinsLocked(), let raw = pins[id], raw.hasPrefix("e2ee:") else { return false }
+      return genesis == nil || raw == "e2ee:" + (genesis ?? "")
+    }
+  }
+
   func genesisHash(_ id: String) -> String? {
     Self.lock.withLock {
       guard let retained = try? pinsLocked(),
