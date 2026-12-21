@@ -7,9 +7,13 @@ private final class SpyDelegate: NSObject, UITextViewDelegate {
   var selectionChanges = 0
   var allowChange = true
   var scrolls = 0
+  var onSelectionChange: ((UITextView) -> Void)?
 
   func textViewDidChange(_ textView: UITextView) { changes += 1 }
-  func textViewDidChangeSelection(_ textView: UITextView) { selectionChanges += 1 }
+  func textViewDidChangeSelection(_ textView: UITextView) {
+    selectionChanges += 1
+    onSelectionChange?(textView)
+  }
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool { allowChange }
   func scrollViewDidScroll(_ scrollView: UIScrollView) { scrolls += 1 }
 }
@@ -234,6 +238,68 @@ final class TextKit2Tests: XCTestCase {
       let text = try String(contentsOf: file, encoding: .utf8)
       XCTAssertFalse(text.contains(".layoutManager"), "\(file.lastPathComponent) touches UITextView.layoutManager, which switches it to TextKit 1")
     }
+  }
+
+  func testCoordinatedAttributedReplaceShorteningTextDoesNotCrashTextKit2Layout() throws {
+    let (view, _) = try makeView()
+    let textView = view.textView
+    textView.isScrollEnabled = false
+    let spy = SpyDelegate()
+    textView.delegate = spy
+
+    textView.insertText("这是一段比较长的原始输入框文本，用来模拟用户在使用 Apple Intelligence Writing Tools 改写内容前的多行草稿。\n第二行内容会被改写得更短。")
+    view.layoutIfNeeded()
+    _ = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude))
+
+    var delegateFired = 0
+    spy.onSelectionChange = { tv in
+      delegateFired += 1
+      _ = tv.sizeThatFits(CGSize(width: tv.bounds.width, height: .greatestFiniteMagnitude))
+    }
+
+    // 1. Shortening rewrite inside an outer NSTextStorage editing transaction (Writing Tools / keyboard replacement).
+    let replacement = NSAttributedString(string: "简短改写")
+    textView.textStorage.beginEditing()
+    textView.textStorage.replaceCharacters(in: NSRange(location: 0, length: textView.textStorage.length), with: replacement)
+    textView.textStorage.endEditing()
+
+    XCTAssertGreaterThan(delegateFired, 0)
+    XCTAssertEqual(textView.text, "简短改写")
+    XCTAssertEqual(textView.selectedRange, NSRange(location: (replacement.string as NSString).length, length: 0))
+    _ = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude))
+
+    // 2. Subsequent UIKit selection sync immediately after the transaction still honors Lexical's range.
+    textView.selectedRange = NSRange(location: 0, length: 0)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: (replacement.string as NSString).length, length: 0))
+
+    // 3. Multiline expansion and full clear (triggering placeholder layout) inside editing transactions.
+    let multiline = NSAttributedString(string: "第一行\n第二行\n第三行")
+    textView.textStorage.beginEditing()
+    textView.textStorage.replaceCharacters(in: NSRange(location: 0, length: textView.textStorage.length), with: multiline)
+    textView.textStorage.endEditing()
+    XCTAssertEqual(textView.text, "第一行\n第二行\n第三行")
+    _ = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude))
+
+    textView.textStorage.beginEditing()
+    textView.textStorage.replaceCharacters(in: NSRange(location: 0, length: textView.textStorage.length), with: NSAttributedString(string: ""))
+    textView.textStorage.endEditing()
+    XCTAssertEqual(textView.text, "")
+    XCTAssertEqual(textView.selectedRange, NSRange(location: 0, length: 0))
+    _ = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude))
+
+    // 4. NSTextContentStorage.performEditingTransaction without explicit beginEditing/endEditing.
+    textView.insertText("A longer initial draft before content-storage transaction shortening.")
+    view.layoutIfNeeded()
+    let contentStorage = textView.textLayoutManager?.textContentManager as? NSTextContentStorage
+    XCTAssertNotNil(contentStorage)
+    contentStorage?.performEditingTransaction {
+      textView.textStorage.replaceCharacters(
+        in: NSRange(location: 0, length: textView.textStorage.length),
+        with: NSAttributedString(string: "Tiny")
+      )
+    }
+    XCTAssertEqual(textView.text, "Tiny")
+    _ = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude))
   }
 
   private func decoratorViewForTest(_ view: LexicalView, _ key: NodeKey) throws -> UIView? {

@@ -625,6 +625,13 @@ private final class TextViewDelegate: NSObject, UITextViewDelegate {
     if textView.isApplyingMarkedText {
       return
     }
+    if let textStorage = textView.textStorage as? TextStorage, textStorage.hasActiveEditingTransaction {
+      textStorage.scheduleAfterEditingTransaction { [weak self, weak textView] in
+        guard let self, let textView else { return }
+        self.textViewDidChangeSelection(textView)
+      }
+      return
+    }
     defer { textView.externalDelegate?.textViewDidChangeSelection?(textView) }
 
     if textView.isUpdatingNativeSelection {
@@ -641,6 +648,18 @@ private final class TextViewDelegate: NSObject, UITextViewDelegate {
     }
 
     onSelectionChange(editor: textView.editor)
+  }
+
+  public func textViewDidChange(_ textView: UITextView) {
+    guard let textView = textView as? TextView else { return }
+    if let textStorage = textView.textStorage as? TextStorage, textStorage.hasActiveEditingTransaction {
+      textStorage.scheduleAfterEditingTransaction { [weak textView] in
+        guard let textView else { return }
+        textView.externalDelegate?.textViewDidChange?(textView)
+      }
+      return
+    }
+    textView.externalDelegate?.textViewDidChange?(textView)
   }
 
   public func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
