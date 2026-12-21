@@ -19,6 +19,14 @@ final class WorkspaceModeTests: XCTestCase {
     XCTAssertEqual(refreshed.workspaces.map(\.contentMode), [.e2ee, .plaintext, .plaintext])
   }
 
+  @MainActor
+  func testLongOutageDoesNotExhaustReconnectsAndSuccessResetsBackoff() {
+    let retry = MembershipReconnect()
+    XCTAssertEqual((0..<9).map { _ in retry.nextDelay() }, [1, 2, 4, 8, 16, 32, 60, 60, 60].map { .seconds($0) })
+    retry.connected()
+    XCTAssertEqual(retry.nextDelay(), .seconds(1))
+  }
+
   func testMembershipSignalKeepsEmptyAccountAndCoalescesUpdatesDuringARead() async throws {
     let watch = WorkspaceMembershipWatch { "synthetic" }
     var iterator = watch.changes.makeAsyncIterator()
@@ -49,7 +57,7 @@ final class WorkspaceModeTests: XCTestCase {
     api.transport = { request in
       switch request.url?.path {
       case "/api/auth/organization/list":
-        return (Data(#"[{"id":"known","name":"Renamed","slug":"new","logo":"https://example.org/icon"},{"id":"joined","name":"New"}]"#.utf8), 200)
+        return (Data(#"[{"id":"known","name":"Renamed","slug":"new","logo":"https://example.org/icon"},{"id":"known","name":"Duplicate"},{"id":"joined","name":"New"}]"#.utf8), 200)
       case "/api/auth/convex/token": return (Data(#"{"token":"test"}"#.utf8), 200)
       default:
         let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]

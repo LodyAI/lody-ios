@@ -244,9 +244,17 @@ struct AuthAPI: Sendable {
     guard let list = try await request("/organization/list", token: token) as? [Any] else {
       throw AuthFailure(message: String(localized: "auth.error.invalidWorkspaceList", bundle: .lody))
     }
-    let rows = try list.map(Self.workspace)
-    guard Set(rows.map(\.id)).count == rows.count else {
-      throw AuthFailure(message: String(localized: "auth.error.invalidWorkspaceList", bundle: .lody))
+    var rows: [AuthWorkspace] = []
+    var positions: [String: Int] = [:]
+    for item in list {
+      let row = try Self.workspace(item)
+      if let index = positions[row.id] {
+        // A duplicate membership must neither break login nor discard encrypted evidence.
+        if row.contentMode == .e2ee, rows[index].genesisHash == nil { rows[index] = row }
+      } else {
+        positions[row.id] = rows.count
+        rows.append(row)
+      }
     }
     return rows
   }

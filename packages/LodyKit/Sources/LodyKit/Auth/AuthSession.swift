@@ -171,19 +171,21 @@ final class AuthSession {
     membershipFence = next
     guard let next else { membershipWatch = nil; return }
     membershipWatch = Task { [self, api] in
-      for attempt in 0...3 {
-        guard !Task.isCancelled, fence == next else { return }
+      let retry = MembershipReconnect()
+      while !Task.isCancelled, fence == next {
         let watch = WorkspaceMembershipWatch { [weak self] in
           guard await self?.membershipFence == next else { throw CancellationError() }
           return try await api.membershipToken(token: next.credential)
         }
         do {
-          try await watch.run { [weak self] in await self?.refreshMemberships(next) }
+          try await watch.run { [weak self] in
+            retry.connected()
+            await self?.refreshMemberships(next)
+          }
           return
         } catch {
           guard !Task.isCancelled else { return }
-          if attempt == 3 { await refreshMemberships(next); return }
-          try? await Task.sleep(for: .seconds(1 << attempt))
+          try? await Task.sleep(for: retry.nextDelay())
         }
       }
     }
@@ -214,14 +216,15 @@ final class AuthSession {
     let beforeIDs = account.workspaces.map(\.id)
     let task = Task { [self] in
       guard let rows = try? await api.workspaceModes(token: fence.credential, workspaces: account.workspaces),
-        !Task.isCancelled, self.fence == fence, self.account == account, var current = self.account else { return }
+        !Task.isCancelled, self.fence == fence, var current = self.account else { return }
       let modes = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
       current.workspaces = current.workspaces.map { row in
         guard let mode = modes[row.id] else { return row }
         var next = row; next.contentMode = mode.contentMode; next.genesisHash = mode.genesisHash
         return next
       }
-      var seenIDs = Set(current.workspaces.map(\.id))
+      // A leave during mode lookup must not reinsert a workspace from the old list.
+      var seenIDs = Set(current.workspaces.map(\.id)).union(beforeIDs)
       for row in rows where !seenIDs.contains(row.id) {
         seenIDs.insert(row.id)
         current.workspaces.append(row)

@@ -53,3 +53,16 @@ final class WorkspaceMembershipWatch: QuerySubscriber, AuthTokenProvider, Sendab
     }
   }
 }
+
+/// Back off only after subscription failure. A healthy connection has no refresh timer.
+@MainActor
+final class MembershipReconnect {
+  private var seconds = 1
+
+  func connected() { seconds = 1 }
+
+  func nextDelay() -> Duration {
+    defer { seconds = min(60, seconds * 2) }
+    return .seconds(seconds)
+  }
+}
