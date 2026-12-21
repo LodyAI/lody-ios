@@ -19,6 +19,63 @@ final class WorkspaceModeTests: XCTestCase {
     XCTAssertEqual(refreshed.workspaces.map(\.contentMode), [.e2ee, .plaintext, .plaintext])
   }
 
+  @MainActor
+  func testLongOutageDoesNotExhaustReconnectsAndSuccessResetsBackoff() {
+    let retry = MembershipReconnect()
+    XCTAssertEqual((0..<9).map { _ in retry.nextDelay() }, [1, 2, 4, 8, 16, 32, 60, 60, 60].map { .seconds($0) })
+    retry.connected()
+    XCTAssertEqual(retry.nextDelay(), .seconds(1))
+  }
+
+  func testMembershipSignalKeepsEmptyAccountAndCoalescesUpdatesDuringARead() async throws {
+    let watch = WorkspaceMembershipWatch { "synthetic" }
+    var iterator = watch.changes.makeAsyncIterator()
+    watch.onUpdate(value: #""""#)
+    let initial: Void? = try await iterator.next()
+    XCTAssertNotNil(initial)
+    watch.onUpdate(value: #""renamed""#)
+    watch.onUpdate(value: #""new logo""#)
+    let latest: Void? = try await iterator.next()
+    XCTAssertNotNil(latest)
+    watch.onUpdate(value: "null")
+    watch.onError(message: "unavailable", value: nil)
+    do {
+      _ = try await iterator.next()
+      XCTFail("An unauthenticated response must not invalidate the workspace list")
+    } catch WorkspaceMembershipWatch.Failure.unavailable {}
+  }
+
+  func testJoinedWorkspacesRefreshesMetadataAndMembershipWithoutRecheckingKnownPlaintext() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var api = AuthAPI()
+    api.modePins = WorkspaceModePins(file: directory.appendingPathComponent("pins.json"))
+    try api.modePins.observe("known", mode: .plaintext)
+    let previous = ["known", "left"].map {
+      AuthWorkspace(id: $0, name: "Old", slug: nil, image: nil, contentMode: .plaintext)
+    }
+    api.transport = { request in
+      switch request.url?.path {
+      case "/api/auth/organization/list":
+        return (Data(#"[{"id":"known","name":"Renamed","slug":"new","logo":"https://example.org/icon"},{"id":"known","name":"Duplicate"},{"id":"joined","name":"New"}]"#.utf8), 200)
+      case "/api/auth/convex/token": return (Data(#"{"token":"test"}"#.utf8), 200)
+      default:
+        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+        if body["path"] as? String == "e2eeMembers:workspaces" {
+          return (Data(#"{"status":"success","value":[{"id":"encrypted","name":"Secret","logo":"https://example.org/secret"}]}"#.utf8), 200)
+        }
+        XCTAssertEqual((body["args"] as? [[String: String]])?.first?["workspaceId"], "joined")
+        return (Data(#"{"status":"success","value":{"workspaceId":"joined","admission":"legacy-unclassified"}}"#.utf8), 200)
+      }
+    }
+    let rows = try await api.joinedWorkspaces(token: "test", previous: previous)
+    XCTAssertEqual(rows.map(\.id), ["known", "joined", "encrypted"])
+    XCTAssertEqual(rows.first?.name, "Renamed")
+    XCTAssertEqual(rows.first?.slug, "new")
+    XCTAssertEqual(rows.map(\.image), ["https://example.org/icon", nil, "https://example.org/secret"])
+    XCTAssertEqual(rows.map(\.contentMode), [.plaintext, .plaintext, .e2ee])
+  }
+
   func testOnlyCompleteMembershipReadConfirmsEncryptedRemoval() async throws {
     let prior = AuthWorkspace(id: "previous", name: "workspace", slug: nil, image: nil, contentMode: .e2ee)
     for status in [503, 200] {

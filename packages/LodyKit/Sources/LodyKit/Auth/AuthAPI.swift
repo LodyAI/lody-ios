@@ -224,13 +224,11 @@ struct AuthAPI: Sendable {
     let session = try await request("/get-session", token: token)
     if session is NSNull { throw Self.expired }
     let user = try Self.record(Self.record(session)["user"])
-    guard let list = try await request("/organization/list", token: token) as? [Any] else {
-      throw AuthFailure(message: String(localized: "auth.error.invalidWorkspaceList", bundle: .lody))
-    }
+    let list = try await organizations(token: token)
     let email = try Self.requiredString(user["email"])
     let userId = try Self.requiredString(user["id"])
     let retained = previous?.user.id == userId ? previous?.workspaces ?? [] : []
-    let workspaces = try await workspaceModes(token: token, workspaces: list.map(Self.workspace), previous: retained)
+    let workspaces = try await workspaceModes(token: token, workspaces: list, previous: retained)
     return AuthAccount(
       user: AuthUser(
         id: userId,
@@ -242,13 +240,54 @@ struct AuthAPI: Sendable {
     )
   }
 
+  private func organizations(token: String) async throws -> [AuthWorkspace] {
+    guard let list = try await request("/organization/list", token: token) as? [Any] else {
+      throw AuthFailure(message: String(localized: "auth.error.invalidWorkspaceList", bundle: .lody))
+    }
+    var rows: [AuthWorkspace] = []
+    var positions: [String: Int] = [:]
+    for item in list {
+      let row = try Self.workspace(item)
+      if let index = positions[row.id] {
+        // A duplicate membership must neither break login nor discard encrypted evidence.
+        if row.contentMode == .e2ee, rows[index].genesisHash == nil { rows[index] = row }
+      } else {
+        positions[row.id] = rows.count
+        rows.append(row)
+      }
+    }
+    return rows
+  }
+
+  func membershipToken(token: String) async throws -> String {
+    let response = try Self.record(await request("/convex/token", token: token, timeout: modeTimeout))
+    return try Self.requiredString(response["token"])
+  }
+
+  func joinedWorkspaces(token: String, previous: [AuthWorkspace]) async throws -> [AuthWorkspace] {
+    let rows = try await organizations(token: token)
+    try Task.checkCancellation()
+    // Reuse verified modes only within this session. New and unknown rows still need admission.
+    return try await workspaceModes(token: token, workspaces: rows, previous: previous, refreshingList: true)
+  }
+
   /// Refresh mode evidence without replacing credentials or account/catalog ownership.
   var modeTimeout: TimeInterval { 6 }
 
-  func workspaceModes(token: String, workspaces: [AuthWorkspace], previous: [AuthWorkspace] = []) async throws -> [AuthWorkspace] {
+  func workspaceModes(token: String, workspaces: [AuthWorkspace], previous: [AuthWorkspace] = [], refreshingList: Bool = false) async throws -> [AuthWorkspace] {
+    let known = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    func observeMode(_ row: AuthWorkspace) -> WorkspaceContentMode {
+      let encrypted = row.contentMode == .e2ee || row.genesisHash != nil
+      if refreshingList, encrypted, modePins.hasEncryptedPin(row.id, genesis: row.genesisHash) {
+        return .e2ee
+      }
+      return (try? modePins.observe(row.id, mode: encrypted ? .e2ee : .unknown, genesis: row.genesisHash))
+        ?? (encrypted ? .e2ee : modePins.mode(row.id))
+    }
     var rows = workspaces.map { row in
       var next = row
-      next.contentMode = (try? modePins.observe(row.id, mode: row.contentMode == .e2ee || row.genesisHash != nil ? .e2ee : .unknown, genesis: row.genesisHash)) ?? modePins.mode(row.id)
+      next.contentMode = observeMode(row)
+      if next.contentMode == .e2ee, next.genesisHash == nil { next.genesisHash = known[row.id]?.genesisHash }
       if next.contentMode == .e2ee {
         SealedNotificationWorkspaces.markEncrypted(workspaceId: row.id, slug: row.slug)
       }
@@ -275,24 +314,30 @@ struct AuthAPI: Sendable {
     try Task.checkCancellation()
     if e2eeMemberWorkspaces == nil { rows += unconfirmed }
     for item in e2eeMemberWorkspaces ?? [] {
-      let mode = (try? modePins.observe(item.id, mode: .e2ee, genesis: item.genesisHash)) ?? .e2ee
+      let mode = observeMode(item)
       SealedNotificationWorkspaces.markEncrypted(workspaceId: item.id, slug: item.slug)
       if let existingIndex = rows.firstIndex(where: { $0.id == item.id }) {
-        rows[existingIndex].contentMode = mode
-        rows[existingIndex].genesisHash = item.genesisHash ?? rows[existingIndex].genesisHash
+        let existing = rows[existingIndex]
+        rows[existingIndex] = AuthWorkspace(
+          id: item.id, name: item.name, slug: item.slug ?? existing.slug, image: item.image ?? existing.image,
+          contentMode: mode, genesisHash: item.genesisHash ?? existing.genesisHash
+        )
       } else {
         rows.append(AuthWorkspace(
           id: item.id,
           name: item.name,
           slug: item.slug,
-          image: nil,
+          image: item.image,
           contentMode: mode,
           genesisHash: item.genesisHash
         ))
       }
     }
 
-    let indices = rows.indices.filter { rows[$0].contentMode != .e2ee }
+    let indices = rows.indices.filter {
+      let row = rows[$0]
+      return row.contentMode != .e2ee && !(refreshingList && row.contentMode == .plaintext && known[row.id]?.contentMode == .plaintext)
+    }
     guard !indices.isEmpty else { return rows }
     let inputs = rows
     await withTaskGroup(of: (Int, AuthWorkspace).self) { group in
@@ -339,7 +384,7 @@ struct AuthAPI: Sendable {
           id: id,
           name: name,
           slug: slug,
-          image: nil,
+          image: Self.optionalHTTPS(item["logo"]),
           contentMode: .e2ee,
           genesisHash: genesisHash
         )

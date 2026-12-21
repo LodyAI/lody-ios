@@ -36,6 +36,7 @@ let package = Package(
   platforms: [.iOS("16.4")],
   products: [.library(name: "LodyKit", targets: ["LodyKit"])],
   dependencies: [
+    .package(url: "https://github.com/convex/convex-swift.git", exact: "0.9.0"),
     .package(url: "https://github.com/google/GoogleSignIn-iOS.git", exact: "9.0.0"),
     .package(path: "../lody-core"),
     .package(path: "../chat-kit"),
@@ -56,6 +57,7 @@ let package = Package(
     .target(
       name: "LodyKit",
       dependencies: [
+        .product(name: "ConvexMobile", package: "convex-swift"),
         .product(name: "GoogleSignIn", package: "GoogleSignIn-iOS"),
         .product(name: "LodyCore", package: "lody-core"),
         .product(name: "LodyRuntime", package: "lody-core"),
