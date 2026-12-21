@@ -463,7 +463,7 @@ final class AgentProviderEditorController: LodyFormController {
     LodyFormGroup.setRow(presetModeSegment, hidden: !showPresetModes)
     if showPresetModes, let preset = draft.preset {
       presetModeSegment.update(
-        options: preset.modes.map { ($0.id, $0.name) },
+        options: preset.modes.map { ($0.id, $0.displayName) },
         selectedID: draft.activePresetMode?.id
       )
       presetModeSegment.isEnabled = canEdit
@@ -565,10 +565,10 @@ final class AgentProviderEditorController: LodyFormController {
     if !clusterEndpoints.isEmpty {
       let currentURL = draft.currentEndpointText
       endpointChoiceButton.isEnabled = canEdit
-      endpointChoiceButton.configuration?.title = clusterEndpoints.first { $0.url == currentURL }?.name
+      endpointChoiceButton.configuration?.title = clusterEndpoints.first { $0.url == currentURL }?.displayName
         ?? AgentProviderSections.text("chooseEndpoint")
       endpointChoiceButton.menu = UIMenu(children: clusterEndpoints.map { endpoint in
-        UIAction(title: endpoint.name, state: endpoint.url == currentURL ? .on : .off) { [weak self] _ in
+        UIAction(title: endpoint.displayName, state: endpoint.url == currentURL ? .on : .off) { [weak self] _ in
           guard let self else { return }
           self.draft.presetChanged = true
           self.draft.endpointValue = endpoint.url

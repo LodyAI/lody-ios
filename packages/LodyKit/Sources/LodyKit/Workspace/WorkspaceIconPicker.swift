@@ -20,7 +20,7 @@ final class WorkspaceIconPicker: NSObject, PHPickerViewControllerDelegate {
 
   func present(from controller: UIViewController, completion: @escaping (Result<WorkspaceIconFile?, Error>) -> Void) {
     guard self.completion == nil else {
-      completion(.failure(WorkspaceIconPickerError(code: "PICKER_BUSY", message: "The workspace icon picker is already open")))
+      completion(.failure(WorkspaceIconPickerError(code: "PICKER_BUSY", message: String(localized: "workspace.edit.iconPickerBusy", bundle: .lody))))
       return
     }
     self.completion = completion
@@ -43,7 +43,7 @@ final class WorkspaceIconPicker: NSObject, PHPickerViewControllerDelegate {
         guard let source = data, let image = UIImage(data: source),
               let data = self.jpeg(image),
               let url = ChatAttachment.store(data, name: "workspace-icon.jpg") else {
-          picker.dismiss(animated: true) { self.fail("The selected image could not be read") }
+          picker.dismiss(animated: true) { self.fail(String(localized: "workspace.edit.iconUnreadable", bundle: .lody)) }
           return
         }
         picker.dismiss(animated: true) {

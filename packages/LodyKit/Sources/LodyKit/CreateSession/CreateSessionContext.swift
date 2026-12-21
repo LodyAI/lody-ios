@@ -319,6 +319,7 @@ enum CreateSessionContext {
     unresolved: Bool = false
   ) -> [CreatePicker] {
     let resolved = CreateLogic.resolveRunConfig(capability, choice)
+    let labels = RunConfigLabels(capability)
     let selectedModelId = unresolved ? nil : resolved.selectedModelOptionId
     let selectedEffortId = unresolved ? nil : resolved.resolvedEffort
     var rows: [CreatePicker] = []
@@ -327,7 +328,9 @@ enum CreateSessionContext {
       let title = unresolved ? text("common.reading") : CreateModelOptions.modelTitle(capability, resolved)
       rows.append(CreatePicker(
         id: "model", glyph: .symbol("cpu"), title: title, placeholder: unresolved || selectedModelId == nil,
-        options: capability.models.map { CreateOption(id: $0.id, title: $0.name, selected: $0.id == selectedModelId) },
+        options: capability.models.map {
+          CreateOption(id: $0.id, title: labels.modelTitle($0), selected: $0.id == selectedModelId)
+        },
         searchPlaceholder: text("create.context.searchModels")))
     }
 
@@ -336,17 +339,18 @@ enum CreateSessionContext {
       rows.append(CreatePicker(
         id: "effort", glyph: .symbol("brain"), title: title, placeholder: unresolved || selectedEffortId == nil,
         options: resolved.efforts.map { effort in
-          CreateOption(id: effort.id, title: effort.name, selected: effort.id == selectedEffortId)
+          CreateOption(id: effort.id, title: labels.effortTitle(effort), selected: effort.id == selectedEffortId)
         }))
     }
 
     if let permission = resolved.permission, !permission.options.isEmpty {
       let currentId = unresolved ? nil : permission.value
-      let current = currentId.flatMap { id in permission.options.first { $0.id == id } }
+      let choices = labels.permissionChoices(permission)
+      let current = currentId.flatMap { id in choices.first { $0.id == id } }
       let title = unresolved ? text("common.reading") : (current?.name ?? text("create.runConfig.notSet"))
       rows.append(CreatePicker(
         id: "permission", glyph: .symbol("checkmark.shield"), title: title, placeholder: current == nil,
-        options: permission.options.map { CreateOption(id: $0.id, title: $0.name, subtitle: $0.description ?? "", selected: $0.id == currentId) }))
+        options: choices.map { CreateOption(id: $0.id, title: $0.name, subtitle: $0.description ?? "", selected: $0.id == currentId) }))
     }
 
     if !unresolved {
@@ -361,7 +365,7 @@ enum CreateSessionContext {
     for dynamic in resolved.extraDynamicOptions {
       let option = dynamic.option
       let rowId = "config:" + option.id
-      let label = CreateModelOptions.configTitle(option)
+      let label = labels.optionTitle(option)
       if option.type == "boolean" {
         if !unresolved {
           rows.append(CreatePicker(id: rowId, glyph: .symbol("slider.horizontal.3"), title: "", label: label, toggle: dynamic.value == .bool(true)))
@@ -374,7 +378,7 @@ enum CreateSessionContext {
         if unresolved {
           title = text("common.reading")
         } else if let matched {
-          title = CreateModelOptions.configValueTitle(option, matched.id)
+          title = labels.valueTitle(option, matched.id)
         } else if let currentId {
           title = currentId
         } else {
@@ -385,8 +389,8 @@ enum CreateSessionContext {
           placeholder: unresolved || currentId == nil,
           options: option.options.map { item in
             CreateOption(
-              id: item.id, title: CreateModelOptions.configValueTitle(option, item.id),
-              subtitle: item.description ?? "", selected: item.id == currentId)
+              id: item.id, title: labels.valueTitle(option, item.id),
+              subtitle: labels.valueDescription(option, item.id) ?? "", selected: item.id == currentId)
           }))
       }
     }
@@ -429,6 +433,7 @@ enum CreateSessionContext {
     role: CreateRoleItem?
   ) -> String {
     let resolved = CreateLogic.resolveRunConfig(capability, choice)
+    let labels = RunConfigLabels(capability)
     let permission = unresolved ? nil : resolved.permission
     let options = ChatComposerOptions(
       modelId: unresolved ? "" : (resolved.chosenModelId ?? ""),
@@ -437,11 +442,11 @@ enum CreateSessionContext {
       displayEffort: unresolved ? "" : (resolved.resolvedEffort ?? ""),
       permissionId: permission?.value ?? "",
       permissions: permission.map { state in
-        state.options.map { ChatComposerOption(id: $0.id, title: $0.name, description: $0.description ?? "") }
+        labels.permissionChoices(state).map { ChatComposerOption(id: $0.id, title: $0.name, description: $0.description ?? "") }
       },
       fast: unresolved ? nil : resolved.fast?.enabled,
-      models: (capability?.models ?? []).map { ChatComposerOption(id: $0.id, title: $0.name) },
-      efforts: resolved.efforts.map { ChatComposerOption(id: $0.id, title: $0.name) },
+      models: (capability?.models ?? []).map { ChatComposerOption(id: $0.id, title: labels.modelTitle($0)) },
+      efforts: resolved.efforts.map { ChatComposerOption(id: $0.id, title: labels.effortTitle($0)) },
       agentAsset: agentAsset,
       agentName: agentName,
       roleEmoji: unresolved ? nil : role?.glyph,
@@ -462,14 +467,16 @@ enum CreateSessionContext {
       guard let agent = page.agents.first(where: { $0.key == record.agentKey }) else { return nil }
       let capability = CreateLogic.capabilityFor(page.options, agent)
       let choice = record.choice
-      let model = choice.modelId.map { id in capability?.models.first { $0.id == id }?.name ?? id }
+      let labels = RunConfigLabels(capability)
+      let model = choice.modelId.map { id in capability?.models.first { $0.id == id }.map { labels.modelTitle($0) } ?? id }
+      let effort = choice.effort.map { labels.effortTitle(id: $0) }
       let mode = CreateLogic.permissionMode(capability, choice).flatMap { permission in
-        permission.options.first { $0.id == permission.value }?.name
+        labels.permissionChoices(permission.options, configId: permission.configId).first { $0.id == permission.value }?.name
       }
       let role = record.agentRoleId.flatMap { roles[$0] }
       return CreateOption(
         id: item.key, title: role?.role.name ?? agent.name,
-        subtitle: [model, choice.effort, mode].compactMap { $0 }.joined(separator: " · "),
+        subtitle: [model, effort, mode].compactMap { $0 }.joined(separator: " · "),
         glyph: role.map { CreateGlyph.emoji($0.glyph) } ?? agentGlyph(agent.cliType, agent.agentType))
     }
   }

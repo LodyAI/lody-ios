@@ -122,7 +122,7 @@ enum SubagentTaskFormatting {
     if let effort = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines), !effort.isEmpty {
       parts.append(String.localizedStringWithFormat(
         String(localized: "native.chat.subagent.reasoningEffort", bundle: .lody),
-        effort
+        RunConfigLabels.effortLabel(id: effort)
       ))
     }
     return parts.joined(separator: " · ")

@@ -2711,7 +2711,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         case "auto", "agent-auto-review":
           icon = nil
           title.append(dot)
-          title.append(NSAttributedString(string: "Auto", attributes: [.foregroundColor: tint]))
+          title.append(NSAttributedString(
+            string: String(localized: "runConfig.permissionMode.auto.label", bundle: .lody),
+            attributes: [.foregroundColor: tint]))
         default: icon = nil
         }
         if let icon {

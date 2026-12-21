@@ -245,6 +245,7 @@ targets:
           - CreateSession/CreateSessionForm.swift
           - CreateSession/CreateSessionSections.swift
           - CreateSession/CreateModelOptions.swift
+          - CreateSession/RunConfigLabels.swift
           - CreateSession/CreateSessionController.swift
           - CreateSession/CreateSessionContext.swift
           - CreateSession/CreateMachineOverview.swift

@@ -54,12 +54,12 @@ final class SubagentTaskFormattingTests: XCTestCase {
       reasoningEffort: task.reasoningEffort
     )
     XCTAssertTrue(config.contains("claude-sonnet-4-6"))
-    XCTAssertTrue(config.contains("high"))
+    XCTAssertTrue(config.contains(RunConfigLabels.effortLabel(id: "high")))
 
     let subtitle = SubagentTaskFormatting.detailSubtitle(task: task, nowEpochSeconds: 1_700_000_075.0)
     XCTAssertTrue(subtitle.contains(ChatWorkDuration.label(75_000)))
     XCTAssertTrue(subtitle.contains("claude-sonnet-4-6"))
-    XCTAssertTrue(subtitle.contains("high"))
+    XCTAssertTrue(subtitle.contains(RunConfigLabels.effortLabel(id: "high")))
     XCTAssertTrue(subtitle.contains("4.2K"))
   }
 

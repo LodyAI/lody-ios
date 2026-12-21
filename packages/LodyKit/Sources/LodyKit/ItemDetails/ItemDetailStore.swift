@@ -176,7 +176,7 @@ final class ItemDetailStore {
     guard let json else { return }
     do {
       let envelope = try JSONDecoder().decode(Projection.self, from: Data(json.utf8))
-      guard envelope.v == 1 else { throw DetailError("Unsupported session projection version") }
+      guard envelope.v == 1 else { throw DetailError("Unsupported session projection version", unsupported: true) }
       guard envelope.revision > revision else { return }
       revision = envelope.revision
       guard envelope.status == "live" else { changed?(); return }
@@ -212,10 +212,21 @@ final class ItemDetailStore {
     }
   }
 
-  private struct DetailError: LocalizedError, AutoRefreshClassifiableError {
+  /// Protocol faults keep their diagnostic `message`; people read a localized summary under
+  /// `detail.error.load` instead of the internal wording.
+  private struct DetailError: LocalizedError, AutoRefreshClassifiableError, CustomDebugStringConvertible {
     var message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
+    var unsupported = false
+    init(_ message: String, unsupported: Bool = false) {
+      self.message = message
+      self.unsupported = unsupported
+    }
+    var errorDescription: String? {
+      unsupported
+        ? String(localized: "detail.error.unsupported", bundle: .lody)
+        : String(localized: "detail.error.outOfSync", bundle: .lody)
+    }
+    var debugDescription: String { message }
     var isAutoRefreshRetryable: Bool { false }
   }
 }

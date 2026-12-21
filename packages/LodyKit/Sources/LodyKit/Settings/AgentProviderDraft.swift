@@ -318,6 +318,21 @@ final class AgentProviderDraft {
     notifyChanged()
   }
 
+  /// Run-config labels for the selected agent: Lody's own option ids read localized, others verbatim.
+  private var runConfigLabels: RunConfigLabels {
+    RunConfigLabels(cliType: selected?.cliType, agentType: selected?.agentType)
+  }
+
+  private static func configOption(_ option: ProviderCapabilities.Option) -> ConfigOption {
+    ConfigOption(
+      id: option.id, name: option.name, category: option.category, type: option.type,
+      options: option.choices.map { CapabilityChoice(id: $0.id, name: $0.name) })
+  }
+
+  func titleOptionName(_ option: ProviderCapabilities.Option) -> String {
+    runConfigLabels.optionTitle(Self.configOption(option))
+  }
+
   func titleChoices(for option: ProviderCapabilities.Option) -> [(id: String, name: String, value: ProviderJSON)] {
     if option.type == "boolean" {
       return [
@@ -325,7 +340,16 @@ final class AgentProviderDraft {
         ("false", AgentProviderSections.text("disabled"), .bool(false)),
       ]
     }
-    return option.choices.map { ($0.id, $0.name, ProviderJSON.string($0.id)) }
+    let labels = runConfigLabels
+    let config = Self.configOption(option)
+    return option.choices.map { choice in
+      var name = labels.valueTitle(config, choice.id)
+      // The synthesized Mode row lists the agent's dedicated modes.
+      if option.id == "mode", name == choice.name {
+        name = labels.modeTitle(CapabilityChoice(id: choice.id, name: choice.name))
+      }
+      return (choice.id, name, ProviderJSON.string(choice.id))
+    }
   }
 
   func titleSummary() -> String? {
@@ -335,7 +359,7 @@ final class AgentProviderDraft {
       guard let override = titleValues[option.id] else { continue }
       let choices = titleChoices(for: option)
       if let match = choices.first(where: { $0.value == override }) {
-        if option.type == "boolean" { parts.append("\(option.name): \(match.name)") }
+        if option.type == "boolean" { parts.append("\(titleOptionName(option)): \(match.name)") }
         else { parts.append(match.name) }
       } else if case .string(let raw) = override, !raw.isEmpty {
         parts.append(raw)

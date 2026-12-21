@@ -530,16 +530,18 @@ final class ScheduleEditorController: LodyFormController {
     machineButton.menu = menu(machines.map { ($0.name, $0.id == machineId, $0.id) }) { [weak self] id in self?.pickMachine(id) }
     agentButton.configuration?.title = agentName
     agentButton.menu = menu(agents.map { ($0.name, $0.id == agentId, $0.id) }) { [weak self] id in self?.pickAgent(id) }
+    let labels = RunConfigLabels(capability)
     let models = capability?.models ?? []
-    modelButton.configuration?.title = models.first { $0.id == modelId }?.name ?? modelId ?? text("defaultOption")
-    modelButton.menu = menu([(text("defaultOption"), modelId == nil, "")] + models.map { ($0.name, $0.id == modelId, $0.id) }) {
+    modelButton.configuration?.title = models.first { $0.id == modelId }.map { labels.modelTitle($0) } ?? modelId ?? text("defaultOption")
+    modelButton.menu = menu([(text("defaultOption"), modelId == nil, "")] + models.map { (labels.modelTitle($0), $0.id == modelId, $0.id) }) {
       [weak self] id in
       self?.modelId = id.isEmpty ? nil : id
       self?.edited()
     }
     let modes = capability?.modes ?? []
-    modeButton.configuration?.title = modes.first { $0.id == modeId }?.name ?? modeId ?? text("defaultOption")
-    modeButton.menu = menu([(text("defaultOption"), modeId == nil, "")] + modes.map { ($0.name, $0.id == modeId, $0.id) }) {
+    modeButton.configuration?.title = modes.first { $0.id == modeId }.map { labels.modeTitle($0) }
+      ?? modeId.flatMap { labels.modeTitle(id: $0) } ?? modeId ?? text("defaultOption")
+    modeButton.menu = menu([(text("defaultOption"), modeId == nil, "")] + modes.map { (labels.modeTitle($0), $0.id == modeId, $0.id) }) {
       [weak self] id in
       self?.modeId = id.isEmpty ? nil : id
       self?.edited()

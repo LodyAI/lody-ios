@@ -644,12 +644,11 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     ])
 
     let modelId = resolved.chosenModelId ?? resolved.resolvedModelId
+    let labels = RunConfigLabels(state.capability)
     let modelName: String? = modelId.flatMap { id in
-      state.capability?.models.first(where: { $0.id == id })?.name ?? (id.isEmpty ? nil : id)
+      state.capability?.models.first(where: { $0.id == id }).map { labels.modelTitle($0) } ?? (id.isEmpty ? nil : id)
     }
-    let effortName: String? = resolved.resolvedEffort.map { id in
-      resolved.efforts.first(where: { $0.id == id })?.name ?? AgentRoleSections.formatEffort(id)
-    }
+    let effortName: String? = labels.resolvedEffortTitle(resolved)
 
     let primaryLabel = UILabel()
     primaryLabel.lineBreakMode = .byTruncatingTail
