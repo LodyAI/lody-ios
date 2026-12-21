@@ -15,6 +15,8 @@ final class FileMarkdownView: MarkdownTextView {
   var onAttachmentSizeChanged: (() -> Void)?
   /// `lody.sendPrompt` from a ```genui surface submits through the conversation's send path.
   var onGenuiPrompt: ((String) -> Void)?
+  /// Fired when a user interacts with a ```genui surface so the transcript pauses bottom-follow.
+  var onGenuiInteraction: (() -> Void)?
   /// Cached structural metadata populated once in `setContentImmediately` so scrolling and layout
   /// never perform recursive subview walks (`NSStringFromClass`) or full-string attribute scans.
   private(set) var cachedTables: [UIView] = []
@@ -22,6 +24,7 @@ final class FileMarkdownView: MarkdownTextView {
   private(set) var cachedTableSelectionGroups: [TextSelectionGroup] = []
   private var hasMermaidAttachment = false
   private var hasInlineMediaAttachment = false
+  private(set) var hasGenuiAttachment = false
   private var tablesConfiguredWindow: ObjectIdentifier?
   private var contentGeneration = 0
   private var lastLaidOutGeneration = -1
@@ -44,6 +47,7 @@ final class FileMarkdownView: MarkdownTextView {
   private func rebuildViewMetadataCache(for features: MarkdownBlockFeatures) {
     hasMermaidAttachment = false
     hasInlineMediaAttachment = false
+    hasGenuiAttachment = false
     if features.contains(.specialMarker) {
       let text = textLabelView.attributedText
       if text.length > 0 {
@@ -53,8 +57,10 @@ final class FileMarkdownView: MarkdownTextView {
             hasMermaidAttachment = true
           } else if MarkdownInlineMedia.isMediaView(view) {
             hasInlineMediaAttachment = true
+          } else if MarkdownGenui.isSurfaceView(view) {
+            hasGenuiAttachment = true
           }
-          if hasMermaidAttachment && hasInlineMediaAttachment {
+          if hasMermaidAttachment && hasInlineMediaAttachment && hasGenuiAttachment {
             stop.pointee = true
           }
         }
@@ -488,7 +494,7 @@ final class FileMarkdownView: MarkdownTextView {
   }
 
   private func resizeResizableAttachments(width: CGFloat) {
-    guard hasMermaidAttachment || hasInlineMediaAttachment,
+    guard hasMermaidAttachment || hasInlineMediaAttachment || hasGenuiAttachment,
           width > 0,
           textLabelView.preferredMaxLayoutWidth != width else { return }
     textLabelView.preferredMaxLayoutWidth = width
@@ -504,8 +510,14 @@ final class FileMarkdownView: MarkdownTextView {
     lastLaidOutGeneration = contentGeneration
     lastLaidOutSize = bounds.size
     resizeResizableAttachments(width: bounds.width)
-    MarkdownGenui.resize(textLabelView, width: bounds.width)
     super.layoutSubviews()
+    if hasGenuiAttachment {
+      for subview in textLabelView.subviews {
+        if let host = subview as? GenuiSurfaceHost {
+          host.layoutSubtreeIfNeeded()
+        }
+      }
+    }
     configureTablesIfNeeded()
     if LodyUIVerify.enabled {
       ChatContextViewProbe.record(self)
@@ -515,7 +527,6 @@ final class FileMarkdownView: MarkdownTextView {
 
   override func boundingSize(for width: CGFloat) -> CGSize {
     resizeResizableAttachments(width: width)
-    MarkdownGenui.resize(textLabelView, width: width)
     return super.boundingSize(for: width)
   }
 
@@ -536,7 +547,8 @@ final class FileMarkdownView: MarkdownTextView {
     if let surface = MarkdownGenui.attachment(
       text.string,
       label: textLabelView,
-      onSendPrompt: { [weak self] prompt in self?.onGenuiPrompt?(prompt) }
+      onSendPrompt: { [weak self] prompt in self?.onGenuiPrompt?(prompt) },
+      onInteraction: { [weak self] in self?.onGenuiInteraction?() }
     ) {
       return surface.attributedString(attributes: [.font: theme.fonts.body])
     }

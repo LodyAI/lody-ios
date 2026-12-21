@@ -29,32 +29,67 @@ final class GenuiSVGView: GenuiBaseView {
   }
 
   private var viewBox = CGRect(x: 0, y: 0, width: 300, height: 150)
+  private var explicitWidth: CGFloat?
+  private var explicitHeight: CGFloat?
   private var rootNode: GenuiRenderedNode?
 
   override var genuiKind: String { "svg" }
 
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    contentMode = .redraw
+    clipsToBounds = true
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: GenuiSVGView, _) in
+      view.setNeedsDisplay()
+    }
+  }
+
   override func apply(_ node: GenuiRenderedNode, context: GenuiRenderContext) {
+    applyLayoutProps(node.props)
     rootNode = node
     let props = node.props
-    if let raw = GenuiSVGView.attribute(props, "viewBox"), let box = GenuiSVGView.parseViewBox(raw),
+    explicitWidth = GenuiSVGView.explicitPixelLength(props, "width")
+    explicitHeight = GenuiSVGView.explicitPixelLength(props, "height")
+    if let raw = GenuiSVGView.attribute(props, "viewBox") ?? GenuiSVGView.attribute(props, "view-box"),
+      let box = GenuiSVGView.parseViewBox(raw),
       box.width > 0, box.height > 0
     {
       viewBox = box
     } else {
-      let width = GenuiSVGView.length(props, "width", default: 300)
-      let height = GenuiSVGView.length(props, "height", default: 150)
+      let width = explicitWidth ?? 300
+      let height = explicitHeight ?? 150
       viewBox = CGRect(x: 0, y: 0, width: max(1, width), height: max(1, height))
     }
     setNeedsDisplay()
+    setNeedsLayout()
+  }
+
+  private static func explicitPixelLength(_ props: [String: GenuiValue], _ name: String) -> CGFloat? {
+    guard let raw = attribute(props, name)?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !raw.isEmpty, !raw.hasSuffix("%"),
+      let value = parseLeadingNumber(raw), value.isFinite, value > 0
+    else { return nil }
+    return CGFloat(min(value, 4096))
   }
 
   override func measure(_ width: CGFloat) -> CGFloat {
     guard viewBox.width > 0, viewBox.height > 0 else { return 0 }
-    return ceil(width * viewBox.height / viewBox.width)
+    let targetWidth = explicitWidth.map { min(width, $0) } ?? width
+    if let explicitWidth, let explicitHeight, explicitWidth > 0 {
+      return ceil(targetWidth * explicitHeight / explicitWidth)
+    }
+    return ceil(targetWidth * viewBox.height / viewBox.width)
+  }
+
+  override func naturalWidth() -> CGFloat {
+    explicitWidth ?? viewBox.width
   }
 
   override var canShrink: Bool { true }
-  override var minimumWidth: CGFloat { 80 }
+  override var minimumWidth: CGFloat {
+    if let explicitWidth { return min(explicitWidth, 80) }
+    return min(viewBox.width, 80)
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -167,12 +202,41 @@ final class GenuiSVGView: GenuiBaseView {
         .replacingOccurrences(of: "rgba(", with: "")
         .replacingOccurrences(of: "rgb(", with: "")
         .replacingOccurrences(of: ")", with: "")
+        .replacingOccurrences(of: "/", with: " ")
         .split(whereSeparator: { $0 == "," || $0 == " " })
-        .compactMap { Double($0) }
+        .compactMap { parseLeadingNumber(String($0)) }
       if numbers.count >= 3 {
         return .color(UIColor(
           red: CGFloat(numbers[0]) / 255, green: CGFloat(numbers[1]) / 255, blue: CGFloat(numbers[2]) / 255,
           alpha: numbers.count > 3 ? CGFloat(numbers[3]) : 1))
+      }
+    }
+    if value.hasPrefix("hsl") {
+      let numbers = value
+        .replacingOccurrences(of: "hsla(", with: "")
+        .replacingOccurrences(of: "hsl(", with: "")
+        .replacingOccurrences(of: ")", with: "")
+        .replacingOccurrences(of: "/", with: " ")
+        .split(whereSeparator: { $0 == "," || $0 == " " })
+        .compactMap { parseLeadingNumber(String($0)) }
+      if numbers.count >= 3 {
+        let h = ((numbers[0].truncatingRemainder(dividingBy: 360)) + 360).truncatingRemainder(dividingBy: 360) / 360
+        let s = max(0, min(1, numbers[1] / 100))
+        let l = max(0, min(1, numbers[2] / 100))
+        let a = numbers.count > 3 ? max(0, min(1, numbers[3])) : 1
+        let c = (1 - abs(2 * l - 1)) * s
+        let x = c * (1 - abs((h * 6).truncatingRemainder(dividingBy: 2) - 1))
+        let m = l - c / 2
+        let (r1, g1, b1): (Double, Double, Double)
+        switch h * 6 {
+        case 0..<1: (r1, g1, b1) = (c, x, 0)
+        case 1..<2: (r1, g1, b1) = (x, c, 0)
+        case 2..<3: (r1, g1, b1) = (0, c, x)
+        case 3..<4: (r1, g1, b1) = (0, x, c)
+        case 4..<5: (r1, g1, b1) = (x, 0, c)
+        default: (r1, g1, b1) = (c, 0, x)
+        }
+        return .color(UIColor(red: CGFloat(r1 + m), green: CGFloat(g1 + m), blue: CGFloat(b1 + m), alpha: CGFloat(a)))
       }
     }
     return .current
@@ -218,9 +282,16 @@ final class GenuiSVGView: GenuiBaseView {
     guard let context = UIGraphicsGetCurrentContext(), let root = rootNode, bounds.width > 0, bounds.height > 0,
       viewBox.width > 0, viewBox.height > 0
     else { return }
-    let scale = min(bounds.width / viewBox.width, bounds.height / viewBox.height)
+    let targetWidth = explicitWidth.map { min(bounds.width, $0) } ?? bounds.width
+    let scale = min(targetWidth / viewBox.width, bounds.height / viewBox.height)
+    let offsetX: CGFloat
+    if explicitWidth != nil {
+      offsetX = 0
+    } else {
+      offsetX = (bounds.width - viewBox.width * scale) / 2
+    }
     context.saveGState()
-    context.translateBy(x: (bounds.width - viewBox.width * scale) / 2, y: 0)
+    context.translateBy(x: offsetX, y: 0)
     context.scaleBy(x: scale, y: scale)
     context.translateBy(x: -viewBox.minX, y: -viewBox.minY)
     var paint = Paint()
@@ -360,8 +431,56 @@ final class GenuiSVGView: GenuiBaseView {
   private func drawText(
     _ children: [GenuiRenderedNode], props: [String: GenuiValue], paint: Paint, context: CGContext
   ) {
-    let text = children.map(\.plainText).joined()
-    guard !text.isEmpty else { return }
+    let baseX = GenuiSVGView.number(props, "x") + GenuiSVGView.number(props, "dx")
+    let baseY = GenuiSVGView.number(props, "y") + GenuiSVGView.number(props, "dy")
+    let baseAnchor = (GenuiSVGView.attribute(props, "text-anchor") ?? "start").lowercased()
+    let hasTspans = children.contains { child in
+      if case .element(let tag, _, _) = child, tag == "svg:tspan" { return true }
+      return false
+    }
+    guard hasTspans else {
+      let text = children.map(\.plainText).joined()
+      drawTextRun(text, x: baseX, y: baseY, anchor: baseAnchor, props: props, paint: paint, context: context)
+      return
+    }
+    var cursorX = baseX
+    var cursorY = baseY
+    for child in children {
+      switch child {
+      case .element(let tag, let spanProps, let spanChildren) where tag == "svg:tspan":
+        let text = spanChildren.map(\.plainText).joined()
+        var merged = props
+        for (k, v) in spanProps { merged[k] = v }
+        let spanPaint = GenuiSVGView.resolvePaint(spanProps, inherited: paint)
+        let x = spanProps["x"] != nil
+          ? GenuiSVGView.number(spanProps, "x") + GenuiSVGView.number(spanProps, "dx")
+          : cursorX + GenuiSVGView.number(spanProps, "dx")
+        let y = spanProps["y"] != nil
+          ? GenuiSVGView.number(spanProps, "y") + GenuiSVGView.number(spanProps, "dy")
+          : cursorY + GenuiSVGView.number(spanProps, "dy")
+        let anchor = (GenuiSVGView.attribute(spanProps, "text-anchor") ?? baseAnchor).lowercased()
+        let advance = drawTextRun(text, x: x, y: y, anchor: anchor, props: merged, paint: spanPaint, context: context)
+        cursorX = x + advance
+        cursorY = y
+      default:
+        let text = child.plainText
+        let advance = drawTextRun(text, x: cursorX, y: cursorY, anchor: baseAnchor, props: props, paint: paint, context: context)
+        cursorX += advance
+      }
+    }
+  }
+
+  @discardableResult
+  private func drawTextRun(
+    _ text: String,
+    x rawX: CGFloat,
+    y: CGFloat,
+    anchor: String,
+    props: [String: GenuiValue],
+    paint: Paint,
+    context: CGContext
+  ) -> CGFloat {
+    guard !text.isEmpty else { return 0 }
     let fontSize = max(1, GenuiSVGView.number(props, "font-size", default: 16))
     let weightValue = GenuiSVGView.attribute(props, "font-weight") ?? "400"
     let weight: UIFont.Weight
@@ -381,9 +500,8 @@ final class GenuiSVGView: GenuiBaseView {
     }
     let attributed = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
     let size = attributed.size()
-    var x = GenuiSVGView.number(props, "x") + GenuiSVGView.number(props, "dx")
-    let y = GenuiSVGView.number(props, "y") + GenuiSVGView.number(props, "dy")
-    switch (GenuiSVGView.attribute(props, "text-anchor") ?? "start").lowercased() {
+    var x = rawX
+    switch anchor {
     case "middle": x -= size.width / 2
     case "end": x -= size.width
     default: break
@@ -391,6 +509,7 @@ final class GenuiSVGView: GenuiBaseView {
     UIGraphicsPushContext(context)
     attributed.draw(at: CGPoint(x: x, y: y - font.ascender))
     UIGraphicsPopContext()
+    return size.width
   }
 
   // MARK: - Geometry parsing

@@ -381,6 +381,36 @@ function inlineElement(source: string): UiElement | undefined {
   return only;
 }
 
+function extractStaticLiteral(
+  value: UiValue,
+): { ok: true; value: unknown } | { ok: false } {
+  if (value.kind === 'literal') return { ok: true, value: value.value };
+  const ast = value.node as {
+    type?: string;
+    value?: unknown;
+    operator?: string;
+    argument?: { type?: string; value?: unknown };
+  };
+  if (
+    ast.type === 'Literal' &&
+    (typeof ast.value === 'string' ||
+      typeof ast.value === 'number' ||
+      typeof ast.value === 'boolean' ||
+      ast.value === null)
+  ) {
+    return { ok: true, value: ast.value };
+  }
+  if (
+    ast.type === 'UnaryExpression' &&
+    ast.operator === '-' &&
+    ast.argument?.type === 'Literal' &&
+    typeof ast.argument.value === 'number'
+  ) {
+    return { ok: true, value: -ast.argument.value };
+  }
+  return { ok: false };
+}
+
 function inlineTag(source: string): string | null {
   let selfClosing = true;
   let element = inlineElement(source);
@@ -391,8 +421,10 @@ function inlineTag(source: string): string | null {
   if (!element) return null;
   const props: Record<string, unknown> = {};
   for (const prop of element.props) {
-    if (prop.spread || prop.value.kind !== 'literal') return null;
-    const value = prop.value.value;
+    if (prop.spread) return null;
+    const extracted = extractStaticLiteral(prop.value);
+    if (!extracted.ok) return null;
+    const value = extracted.value;
     if (typeof value === 'number' && !Number.isFinite(value)) return null;
     props[prop.name] = value;
   }

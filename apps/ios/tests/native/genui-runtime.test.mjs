@@ -242,6 +242,11 @@ test('inline tags follow remark-genui-inline: literal props, text children only'
     props: { name: 'check', size: '12' },
     selfClosing: true,
   });
+  assert.deepEqual(genui.inlineTag('<Icon name="check" size={16} />'), {
+    tag: 'Icon',
+    props: { name: 'check', size: 16 },
+    selfClosing: true,
+  });
   assert.deepEqual(genui.inlineTag('<Badge tone="success">'), {
     tag: 'Badge',
     props: { tone: 'success' },

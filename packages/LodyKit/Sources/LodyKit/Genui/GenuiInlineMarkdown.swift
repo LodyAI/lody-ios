@@ -70,9 +70,9 @@ enum GenuiInlineMarkdown {
     guard let tag = decode(text) else { return nil }
     switch tag.tag {
     case "Badge":
-      return GenuiInlineBadgeAttachment(tag: tag, label: label)
+      return GenuiInlineBadgeAttachment(tag: tag, label: label, bodyFont: theme.fonts.body)
     case "Icon":
-      return GenuiInlineIconAttachment(tag: tag)
+      return GenuiInlineIconAttachment(tag: tag, bodyFont: theme.fonts.body)
     default:
       return nil
     }
@@ -85,21 +85,23 @@ private final class GenuiInlineBadgeAttachment: TextLabel.Attachment {
   private let tag: GenuiInlineMarkdown.InlineTag
   private let pill = LodyFormPill()
 
-  init(tag: GenuiInlineMarkdown.InlineTag, label: TextLabelView) {
+  init(tag: GenuiInlineMarkdown.InlineTag, label: TextLabelView, bodyFont: UIFont) {
     self.tag = tag
     self.label = label
     super.init()
-    descent = 3
     pill.update(
       text: tag.text,
       tone: LodyFormBadgeTone(GenuiCatalog.BadgeTone(raw: tag.props["tone"] ?? "neutral")))
+    let measuredHeight = pillSize().height
+    descent = max(0, round((measuredHeight - bodyFont.capHeight) / 2))
     view = pill
   }
 
   private func pillSize() -> CGSize {
     guard !pill.isHidden else { return .zero }
     let measured = pill.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-    return CGSize(width: ceil(measured.width), height: ceil(measured.height))
+    let available = availableWidth(in: label, fallback: 300)
+    return CGSize(width: min(ceil(available), ceil(measured.width)), height: ceil(measured.height))
   }
 
   override var size: CGSize {
@@ -116,27 +118,31 @@ private final class GenuiInlineBadgeAttachment: TextLabel.Attachment {
 private final class GenuiInlineIconAttachment: TextLabel.Attachment {
   private let tag: GenuiInlineMarkdown.InlineTag
   private let imageView = UIImageView()
-  private var side: CGFloat = 0
+  private var symbolSize: CGSize = .zero
 
-  init(tag: GenuiInlineMarkdown.InlineTag) {
+  init(tag: GenuiInlineMarkdown.InlineTag, bodyFont: UIFont) {
     self.tag = tag
     super.init()
-    descent = 2
     let requested = Double(tag.props["size"] ?? "") ?? 14
-    side = CGFloat(max(8, min(40, requested.isFinite ? requested : 14)))
-    if let symbol = GenuiCatalog.symbol(for: tag.props["name"] ?? "") {
-      imageView.image = UIImage(systemName: symbol)
-      imageView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: side, weight: .regular)
+    let side = CGFloat(max(8, min(40, requested.isFinite ? requested : 14)))
+    let configuration = UIImage.SymbolConfiguration(pointSize: side, weight: .regular)
+    if let symbol = GenuiCatalog.symbol(for: tag.props["name"] ?? ""),
+       let image = UIImage(systemName: symbol, withConfiguration: configuration) {
+      imageView.image = image
+      imageView.preferredSymbolConfiguration = configuration
       imageView.tintColor = GenuiIconView.color(for: GenuiCatalog.IconColor(tag.props["color"] ?? ""))
       imageView.contentMode = .scaleAspectFit
+      symbolSize = CGSize(width: max(side, ceil(image.size.width)), height: max(side, ceil(image.size.height)))
+      descent = max(0, round((symbolSize.height - bodyFont.capHeight) / 2))
     } else {
-      side = 0
+      symbolSize = .zero
+      descent = 0
     }
     view = imageView
   }
 
   override var size: CGSize {
-    get { CGSize(width: side, height: side) }
+    get { symbolSize }
     set {}
   }
 

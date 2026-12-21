@@ -33,17 +33,29 @@ final class GenuiMockView: GenuiBaseView {
     let size: CGFloat
     let weight: CGFloat
     let text: String
+    let clipIndex: Int
   }
 
   private var canvasWidth: CGFloat = 480
   private var canvasHeight: CGFloat = 132
+  private var hasExplicitWidth = false
+  private var hasExplicitHeight = false
   private var padding: CGFloat = 4
   private var rects: [Rect] = []
   private var labels: [Label] = []
 
   override var genuiKind: String { "Mock" }
 
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    contentMode = .redraw
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: GenuiMockView, _) in
+      view.setNeedsDisplay()
+    }
+  }
+
   override func apply(_ node: GenuiRenderedNode, context: GenuiRenderContext) {
+    applyLayoutProps(node.props)
     let props = node.props
     let pad = CGFloat(max(0, GenuiStyle.finite(props.genuiNumber("pad", default: 4), default: 4)))
     let gap = CGFloat(max(0, GenuiStyle.finite(props.genuiNumber("gap", default: 2), default: 2)))
@@ -56,11 +68,13 @@ final class GenuiMockView: GenuiBaseView {
       ]
     }
 
+    let explicitWidth = props.genuiNumber("w", default: 0)
     let explicitHeight = props.genuiNumber("h", default: 0)
-    let widthProp = props.genuiNumber("w", default: 480)
-    let W = widthProp > 0 ? CGFloat(widthProp) : 480
+    hasExplicitWidth = explicitWidth.isFinite && explicitWidth > 0
+    hasExplicitHeight = explicitHeight.isFinite && explicitHeight > 0
+    let W: CGFloat = hasExplicitWidth ? CGFloat(explicitWidth) : 480
     let H: CGFloat
-    if explicitHeight > 0 {
+    if hasExplicitHeight {
       H = CGFloat(explicitHeight)
     } else if let first = roots.first {
       H = ceil(pad * 2 + GenuiMockView.measureHeight(first))
@@ -71,9 +85,18 @@ final class GenuiMockView: GenuiBaseView {
     canvasHeight = min(max(H, 20), 2400)
     rects = []
     labels = []
+    let autoHeight = !hasExplicitHeight
     for root in roots {
-      GenuiMockView.layout(root, x: pad, y: pad, width: canvasWidth - pad * 2, height: canvasHeight - pad * 2,
-        rects: &rects, labels: &labels)
+      GenuiMockView.layout(
+        root,
+        x: pad,
+        y: pad,
+        width: canvasWidth - pad * 2,
+        height: canvasHeight - pad * 2,
+        autoHeight: autoHeight,
+        rects: &rects,
+        labels: &labels
+      )
     }
     setNeedsDisplay()
     setNeedsLayout()
@@ -161,6 +184,7 @@ final class GenuiMockView: GenuiBaseView {
     y: CGFloat,
     width: CGFloat,
     height: CGFloat,
+    autoHeight: Bool,
     rects: inout [Rect],
     labels: inout [Label]
   ) {
@@ -181,7 +205,6 @@ final class GenuiMockView: GenuiBaseView {
       let available = max(0, inner - childGap * CGFloat(max(0, kids.count - 1)))
       let mainKey = isColumn ? "h" : "w"
       let total = kids.reduce(CGFloat(0)) { $0 + max(0, CGFloat(number($1.props, mainKey, 0))) }
-      let autoHeight = number(p, "h", 0) <= 0
       let intrinsicWeights = autoHeight && isColumn
         && !kids.contains { number($0.props, "h", 0) <= 0 && $0.props["flex"] != nil }
       func weight(of child: Node) -> CGFloat {
@@ -204,10 +227,28 @@ final class GenuiMockView: GenuiBaseView {
           share = free * (weight(of: child) / max(1, flexSum))
         }
         if isColumn {
-          layout(child, x: innerX, y: cursor, width: innerW, height: share, rects: &rects, labels: &labels)
+          layout(
+            child,
+            x: innerX,
+            y: cursor,
+            width: innerW,
+            height: share,
+            autoHeight: autoHeight,
+            rects: &rects,
+            labels: &labels
+          )
           cursor += share + childGap
         } else {
-          layout(child, x: cursor, y: innerY, width: share, height: innerH, rects: &rects, labels: &labels)
+          layout(
+            child,
+            x: cursor,
+            y: innerY,
+            width: share,
+            height: innerH,
+            autoHeight: autoHeight,
+            rects: &rects,
+            labels: &labels
+          )
           cursor += share + childGap
         }
       }
@@ -225,14 +266,23 @@ final class GenuiMockView: GenuiBaseView {
         lineY += bar + gap
       }
     case .cell:
+      let clipIndex = rects.count
       rects.append(Rect(x: x, y: y, width: width, height: height, tone: string(p, "tone", "mid"),
         radius: min(4, min(width / 2, height / 2))))
       let text = string(p, "label")
       if !text.isEmpty {
         let size: CGFloat = height >= 26 ? 10 : 8
-        labels.append(Label(x: x + width / 2, y: y + height / 2 + size * 0.35, size: size, weight: 500, text: text))
+        labels.append(Label(
+          x: x + width / 2,
+          y: y + height / 2 + size * 0.35,
+          size: size,
+          weight: 500,
+          text: text,
+          clipIndex: clipIndex
+        ))
       }
     case .box:
+      let clipIndex = rects.count
       rects.append(Rect(x: x, y: y, width: width, height: height, tone: string(p, "tone", "mid"),
         radius: min(4, min(width / 2, height / 2))))
       let label = string(p, "label")
@@ -240,7 +290,14 @@ final class GenuiMockView: GenuiBaseView {
       let hint = string(p, "hint")
       guard !label.isEmpty || !sub.isEmpty || !hint.isEmpty else { return }
       let room = max(0, height - 6)
-      let size: CGFloat = room >= 30 ? 12 : room >= 18 ? 10 : 8
+      let size: CGFloat
+      if room >= 30 {
+        size = 12
+      } else if room >= 18 {
+        size = 10
+      } else {
+        size = 8
+      }
       var lines: [(text: String, size: CGFloat, weight: CGFloat, need: CGFloat)] = []
       if !label.isEmpty { lines.append((label, size, 600, size * 1.7)) }
       if !sub.isEmpty { lines.append((sub, 9, 400, 15)) }
@@ -258,7 +315,11 @@ final class GenuiMockView: GenuiBaseView {
         labels.append(Label(
           x: x + width / 2,
           y: round((textY + slots[index] / 2 + line.size * 0.35) * 10) / 10,
-          size: line.size, weight: line.weight, text: line.text))
+          size: line.size,
+          weight: line.weight,
+          text: line.text,
+          clipIndex: clipIndex
+        ))
         textY += slots[index]
       }
     }
@@ -268,11 +329,13 @@ final class GenuiMockView: GenuiBaseView {
 
   override func measure(_ width: CGFloat) -> CGFloat {
     guard canvasWidth > 0 else { return 0 }
-    return ceil(width * canvasHeight / canvasWidth)
+    let targetWidth = hasExplicitWidth ? min(width, canvasWidth) : width
+    return ceil(targetWidth * canvasHeight / canvasWidth)
   }
 
+  override func naturalWidth() -> CGFloat { canvasWidth }
   override var canShrink: Bool { true }
-  override var minimumWidth: CGFloat { 80 }
+  override var minimumWidth: CGFloat { hasExplicitWidth ? min(canvasWidth, 80) : 80 }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -287,10 +350,12 @@ final class GenuiMockView: GenuiBaseView {
 
   override func draw(_ rect: CGRect) {
     guard let context = UIGraphicsGetCurrentContext(), bounds.width > 0, bounds.height > 0, canvasWidth > 0 else { return }
-    let scale = min(bounds.width / canvasWidth, bounds.height / canvasHeight)
+    let targetWidth = hasExplicitWidth ? min(bounds.width, canvasWidth) : bounds.width
+    let scale = min(targetWidth / canvasWidth, bounds.height / canvasHeight)
     context.saveGState()
     context.scaleBy(x: scale, y: scale)
     let base = GenuiMockView.baseGray.resolvedColor(with: traitCollection)
+    let labelInk = UIColor.label.resolvedColor(with: traitCollection)
 
     // Outer frame.
     let frame = CGRect(x: padding, y: padding, width: canvasWidth - padding * 2, height: canvasHeight - padding * 2)
@@ -320,17 +385,31 @@ final class GenuiMockView: GenuiBaseView {
     }
 
     for item in labels {
-      let font: UIFont
-      let weight: UIFont.Weight = item.weight >= 600 ? .semibold : (item.weight >= 500 ? .medium : .regular)
-      font = .systemFont(ofSize: item.size, weight: weight)
-      let text = NSAttributedString(string: item.text, attributes: [.font: font, .foregroundColor: UIColor.label])
-      let size = text.size()
-      let origin = CGPoint(x: item.x - size.width / 2, y: item.y - size.height * 0.78)
-      // Keep labels inside the canvas; the web renderer clips each text to its box.
-      let clipped = CGRect(origin: origin, size: size).intersection(bounds)
-      if !clipped.isNull, clipped.width > 1, clipped.height > 1 {
-        text.draw(in: CGRect(origin: origin, size: size))
+      guard item.clipIndex >= 0, item.clipIndex < rects.count else { continue }
+      let box = rects[item.clipIndex]
+      guard box.width > 2, box.height > 2 else { continue }
+      let weight: UIFont.Weight
+      if item.weight >= 600 {
+        weight = .semibold
+      } else if item.weight >= 500 {
+        weight = .medium
+      } else {
+        weight = .regular
       }
+      let font = UIFont.systemFont(ofSize: item.size, weight: weight)
+      let text = NSAttributedString(string: item.text, attributes: [.font: font, .foregroundColor: labelInk])
+      let size = text.size()
+      let origin = CGPoint(x: item.x - size.width / 2, y: item.y - font.ascender)
+      let clipRect = CGRect(
+        x: box.x + min(2, box.width / 4),
+        y: box.y,
+        width: max(0, box.width - min(4, box.width / 2)),
+        height: max(0, box.height)
+      )
+      context.saveGState()
+      context.clip(to: clipRect)
+      text.draw(at: origin)
+      context.restoreGState()
     }
     context.restoreGState()
   }

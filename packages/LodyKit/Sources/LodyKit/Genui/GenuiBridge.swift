@@ -8,7 +8,21 @@ import JavaScriptCore
 /// every surface shares this context. No native callbacks or network capabilities are
 /// installed; `lody.sendPrompt` comes back as data from `invoke`.
 final class GenuiBridge: @unchecked Sendable {
-  static let shared = GenuiBridge()
+  private static let sharedLock = NSLock()
+  private static let defaultShared = GenuiBridge()
+  private nonisolated(unsafe) static var sharedOverride: GenuiBridge?
+
+  static var shared: GenuiBridge {
+    sharedLock.lock()
+    defer { sharedLock.unlock() }
+    return sharedOverride ?? defaultShared
+  }
+
+  static func setSharedOverrideForTesting(_ bridge: GenuiBridge?) {
+    sharedLock.lock()
+    sharedOverride = bridge
+    sharedLock.unlock()
+  }
 
   struct Mounted: Decodable {
     let generation: Int
