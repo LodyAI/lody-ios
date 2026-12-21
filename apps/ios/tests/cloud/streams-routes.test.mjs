@@ -634,6 +634,38 @@ test('a socket whose route was replaced and then reselected on the same network 
   assert.notEqual(await selected(routes), gcp + path);
 });
 
+test('a socket from before a network change stays isolated across a later offer change', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  t.after(() => (globalThis.WebSocket = original));
+  const times = { [gateway]: 800, [tokyo]: 300, [gcp]: 100 };
+  const routes = new StreamsRoutes(async (host) => times[host]);
+  t.after(() => routes.reset());
+  await routes.configure(gateway, ['gcp'], expiry(), new Set(), null);
+  const old = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  assert.equal(old.url, 'wss://streams-api.loro.dev/ds/ws');
+  // A new network where GCP is verified again.
+  await routes.pathChanged();
+  assert.equal(await selected(routes), gcp + path);
+  // The offer widens; the old network's socket is kept but must not adopt the new network.
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), gcp + path);
+  old.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+  assert.equal(await selected(routes), gcp + path);
+});
+
 test('a healthy GCP can rescue both failed primary handshakes, never replay an ambiguous POST', async (t) => {
   const routes = new StreamsRoutes(async (host, ws) =>
     host !== gcp && ws ? 3500 : 100,

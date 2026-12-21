@@ -173,7 +173,7 @@ export class StreamsRoutes {
   // and new writes are judged by the offer it now serves.
   private readonly proxiedSockets = new Map<
     WebSocket,
-    { route: Route; adopt(state: Selection): void }
+    { route: Route; adopt(previous: Selection, next: Selection): void }
   >();
   private measure: typeof probe;
   report: (route: string) => void;
@@ -245,7 +245,7 @@ export class StreamsRoutes {
       this.reset();
       return;
     }
-    let scope: symbol | undefined;
+    let previous: Selection | undefined;
     if (
       this.state &&
       (this.state.direct !== direct ||
@@ -260,7 +260,7 @@ export class StreamsRoutes {
       // A changed offer restarts the race but keeps sockets on routes it still
       // allows. They keep their scope, so writes sent from now on are still
       // observed; receipts of earlier writes stay with the old quality.
-      scope = this.state.scope;
+      previous = this.state;
       this.reset((route) => (route === 'gcp' ? three : offersTokyo));
     }
     if (expires <= Date.now()) return;
@@ -268,7 +268,7 @@ export class StreamsRoutes {
       this.state = {
         direct,
         expires,
-        scope: scope ?? Symbol(),
+        scope: previous?.scope ?? Symbol(),
         origins: new Set(),
         samples: [],
         quality: new StreamsQuality(),
@@ -278,8 +278,9 @@ export class StreamsRoutes {
         next: 0,
       };
     }
-    if (scope)
-      for (const { adopt } of this.proxiedSockets.values()) adopt(this.state);
+    if (previous)
+      for (const { adopt } of this.proxiedSockets.values())
+        adopt(previous, this.state);
     this.state.origins = new Set(
       [direct, ...shardOrigins].filter((origin) =>
         /^https:\/\/[a-z0-9.-]+\.loro\.dev$/u.test(origin),
@@ -720,7 +721,15 @@ export class StreamsRoutes {
         if (proxied)
           this.proxiedSockets.set(socket, {
             route,
-            adopt: (next) => (owner = next),
+            // Only a socket of the replaced selection's network moves on; one
+            // left from an earlier network stays isolated.
+            adopt: (previous, next) => {
+              if (
+                owner.scope === previous.scope &&
+                owner.quality === previous.quality
+              )
+                owner = next;
+            },
           });
         const end = (signal: SyncSignal) => {
           if (ended) return;
