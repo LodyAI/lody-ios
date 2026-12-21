@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -71,4 +72,52 @@ test('UniFFI installs a verified static archive and preserves the last good pair
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /missing archive entries/);
   checkInstalled();
+});
+
+test('UniFFI headers install in a module-named directory so the Rust client links beside other static XCFrameworks such as convex-swift', (t) => {
+  // Xcode copies every static XCFramework's Headers/ into one include/ dir,
+  // so two top-level module.modulemap files fail the build with "Multiple
+  // commands produce include/module.modulemap". Clang still finds
+  // Headers/<module>/module.modulemap by module name.
+  const root = mkdtempSync(join(tmpdir(), 'uniffi-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const src = join(root, 'src');
+  const out = join(root, 'Vendor');
+  const archive = join(root, 'ios.tar.gz');
+  const ffi = 'lody_mobile_uniffiFFI.xcframework';
+  const slices = ['ios-arm64', 'ios-arm64_x86_64-simulator'];
+  for (const slice of slices) {
+    const dir = join(src, ffi, slice);
+    mkdirSync(join(dir, 'Headers'), { recursive: true });
+    writeFileSync(join(dir, 'liblody_mobile_uniffi.a'), 'library');
+    writeFileSync(join(dir, 'Headers/module.modulemap'), 'module map');
+    writeFileSync(join(dir, 'Headers/lody_mobile_uniffiFFI.h'), 'header');
+  }
+  writeFileSync(join(src, ffi, 'Info.plist'), 'plist');
+  writeFileSync(join(src, 'lody_mobile_uniffi.swift'), 'bindings');
+  execFileSync(
+    'tar',
+    ['-czf', archive, '-C', src, ffi, 'lody_mobile_uniffi.swift'],
+    { env: { ...process.env, COPYFILE_DISABLE: '1' } },
+  );
+  const sha = createHash('sha256').update(readFileSync(archive)).digest('hex');
+  const result = spawnSync(
+    fetch,
+    ['--from-tarball', archive, '--sha256', sha, '--out-dir', out],
+    { encoding: 'utf8' },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  for (const slice of slices) {
+    const headers = join(out, ffi, slice, 'Headers');
+    assert.deepEqual(readdirSync(headers), ['lody_mobile_uniffiFFI']);
+    const nested = join(headers, 'lody_mobile_uniffiFFI');
+    assert.equal(
+      readFileSync(join(nested, 'module.modulemap'), 'utf8'),
+      'module map',
+    );
+    assert.equal(
+      readFileSync(join(nested, 'lody_mobile_uniffiFFI.h'), 'utf8'),
+      'header',
+    );
+  }
 });

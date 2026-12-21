@@ -11,7 +11,8 @@ import tarfile
 import tempfile
 
 PACKAGE = Path(__file__).resolve().parents[3] / 'packages/LodyKit'
-FRAMEWORK = 'lody_mobile_uniffiFFI.xcframework'
+MODULE = 'lody_mobile_uniffiFFI'
+FRAMEWORK = f'{MODULE}.xcframework'
 SWIFT = 'lody_mobile_uniffi.swift'
 TARGET = 'LodyMobileUniffi'
 REPO = 'LodyAI/Lody'
@@ -77,6 +78,11 @@ def unpack(archive, digest, stage, sim_only):
                 require(entry.isfile() and entry.size > 0 and name in expected, f'unexpected archive entry: {name}')
                 expected.remove(name)
                 path = stage / TARGET / SWIFT if name == SWIFT else stage / name
+                if path.parent.name == 'Headers':
+                    # Xcode merges every static XCFramework's Headers/ into one
+                    # include/ dir, so a top-level module.modulemap collides with
+                    # other packages (convex-swift). Clang finds Headers/<module>/.
+                    path = path.parent / MODULE / path.name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open('xb') as output:
                     shutil.copyfileobj(tar.extractfile(entry), output)
