@@ -10,7 +10,6 @@ enum LodyPreferences {
   private static let developerKey = "developerModeEnabled"
   private static let roostKey = "roostHistoryExperimentEnabled"
   private static let rustRuntimeKey = "rustRuntimeBackendExperimentEnabled"
-  private static let legacyWebViewFallbackKey = "legacyWebViewRuntimeFallbackEnabled"
   private static let liveActivitiesKey = "liveActivitiesEnabled"
   private static let readAloudLanguageKey = "readAloudLanguage"
   private static let readAloudVoiceKey = "readAloudVoice"
@@ -21,12 +20,6 @@ enum LodyPreferences {
   static var roostHistoryExperimentEnabled: Bool { UserDefaults.standard.bool(forKey: roostKey) }
   static var rustRuntimeEnabled: Bool { developerModeEnabled && UserDefaults.standard.bool(forKey: rustRuntimeKey) }
   static var rustRuntimeExperimentEnabled: Bool { UserDefaults.standard.bool(forKey: rustRuntimeKey) }
-  static var legacyWebViewFallbackEnabled: Bool {
-    developerModeEnabled && UserDefaults.standard.bool(forKey: legacyWebViewFallbackKey)
-  }
-  static var legacyWebViewFallbackExperimentEnabled: Bool {
-    UserDefaults.standard.bool(forKey: legacyWebViewFallbackKey)
-  }
 
   /// Lody's own Live Activity switch; on until the user turns it off. iOS Settings still has the final say.
   static var liveActivitiesEnabled: Bool { UserDefaults.standard.object(forKey: liveActivitiesKey) as? Bool ?? true }
@@ -65,9 +58,6 @@ enum LodyPreferences {
   }
   static func saveRustRuntimeExperiment(_ enabled: Bool) {
     UserDefaults.standard.set(enabled, forKey: rustRuntimeKey); changed()
-  }
-  static func saveLegacyWebViewFallbackExperiment(_ enabled: Bool) {
-    UserDefaults.standard.set(enabled, forKey: legacyWebViewFallbackKey); changed()
   }
 
   static var snapshot: PreferencesSnapshot {

@@ -544,14 +544,11 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
   func testDeveloperPreferenceRestartsTheSameSessionOnTheSelectedEngine() throws {
     let developer = LodyPreferences.developerModeEnabled
     let rust = LodyPreferences.rustRuntimeExperimentEnabled
-    let fallback = LodyPreferences.legacyWebViewFallbackExperimentEnabled
     defer {
-      LodyPreferences.saveLegacyWebViewFallbackExperiment(fallback)
       LodyPreferences.saveRustRuntimeExperiment(rust)
       LodyPreferences.saveDeveloperMode(developer)
     }
     LodyPreferences.saveDeveloperMode(true)
-    LodyPreferences.saveLegacyWebViewFallbackExperiment(false)
     LodyPreferences.saveRustRuntimeExperiment(true)
     let dir = makeTempDirectory()
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
@@ -596,6 +593,22 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let enabled: DataRuntimeBackendKind = MobileLodyClientFactory.isRustLinked ? .rust : .webview
     XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "1"]), enabled)
     XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "0"]), .webview)
+  }
+
+  func testRustSwitchAloneSelectsEngineEvenWithRetiredWebViewFallbackStored() {
+    let developer = LodyPreferences.developerModeEnabled
+    let rust = LodyPreferences.rustRuntimeExperimentEnabled
+    let retiredFallbackKey = "legacyWebViewRuntimeFallbackEnabled"
+    defer {
+      LodyPreferences.saveDeveloperMode(developer)
+      LodyPreferences.saveRustRuntimeExperiment(rust)
+      UserDefaults.standard.removeObject(forKey: retiredFallbackKey)
+    }
+    LodyPreferences.saveDeveloperMode(true)
+    LodyPreferences.saveRustRuntimeExperiment(true)
+    UserDefaults.standard.set(true, forKey: retiredFallbackKey)
+    let enabled: DataRuntimeBackendKind = MobileLodyClientFactory.isRustLinked ? .rust : .webview
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: [:]), enabled)
   }
 
   func testEncryptedStartUnlocksAndVerifiesLedgerBeforeActivation() async throws {
