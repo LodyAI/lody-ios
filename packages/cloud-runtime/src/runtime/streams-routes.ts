@@ -280,16 +280,22 @@ export class StreamsRoutes {
         state.startup ?? decision,
         new Promise<void>((resolve) => {
           timer = setTimeout(() => {
+            // Any alternative already verified on both protocols may win.
+            const scores = state.scores ?? {};
+            const alternative: Route =
+              (scores.gcp ?? Infinity) < (scores.tokyo ?? Infinity)
+                ? 'gcp'
+                : 'tokyo';
             if (
               state === this.state &&
               Date.now() < state.expires &&
               state.pending === decision &&
               faster(
-                state.scores?.tokyo ?? Infinity,
-                Math.min(budget, state.scores?.direct ?? Infinity),
+                scores[alternative] ?? Infinity,
+                Math.min(budget, scores.direct ?? Infinity),
               )
             )
-              state.selected = 'tokyo';
+              state.selected = alternative;
             resolve();
           }, budget);
         }),
@@ -471,8 +477,15 @@ export class StreamsRoutes {
     if (coldTrial) {
       state.startup = primary.then(([direct, via]) => {
         if (state !== this.state || Date.now() >= state.expires) return;
-        if (!Number.isFinite(Math.min(direct, via))) return pending;
-        state.selected = via < direct ? 'tokyo' : 'direct';
+        // GCP counts only if it has already finished; never wait for it here.
+        const hk = scores.gcp ?? Infinity;
+        if (!Number.isFinite(Math.min(direct, via, hk))) return pending;
+        state.selected =
+          hk < Math.min(direct, via)
+            ? 'gcp'
+            : via < direct
+              ? 'tokyo'
+              : 'direct';
       });
     }
     state.pending = pending;

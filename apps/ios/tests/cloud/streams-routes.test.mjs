@@ -533,6 +533,38 @@ test('cold trial uses the quicker primary without waiting for a slow third route
   assert.equal(await selected(routes), tokyo + path);
 });
 
+test('the cold start budget lets an already verified GCP win when a primary hangs', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [candidates, times, expected] of [
+    [['gcp'], { [gcp]: 40 }, gcp],
+    [['tokyo', 'gcp'], { [tokyo]: 200, [gcp]: 40 }, gcp],
+    [['tokyo', 'gcp'], { [gateway]: 300, [gcp]: 40 }, gcp],
+    [['tokyo', 'gcp'], { [gateway]: 300, [tokyo]: 60 }, tokyo],
+  ]) {
+    // A host without a time never answers within the budget.
+    const routes = new StreamsRoutes((host) =>
+      host in times ? Promise.resolve(times[host]) : new Promise(() => {}),
+    );
+    const decision = routes.configure(
+      gateway,
+      candidates,
+      expiry(),
+      new Set(),
+      null,
+    );
+    const startup = routes.waitForStartup(decision);
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(900);
+    await startup;
+    assert.equal(
+      await selected(routes),
+      expected + path,
+      JSON.stringify(candidates),
+    );
+    routes.reset();
+  }
+});
+
 const hint = (revision, changes = {}) => ({
   revision,
   foreground: true,
