@@ -367,10 +367,7 @@ test('a GCP-only grant never sends traffic to Tokyo', async (t) => {
   const routes = new StreamsRoutes(async (host) => times[host]);
   t.after(() => routes.reset());
   await routes.configure(gateway, ['gcp'], expiry(), new Set(), null);
-  // GCP needs two consecutive wins; Tokyo is never measured or used.
-  assert.equal(await selected(routes), gateway + path);
-  t.mock.timers.tick(600001);
-  await routes.refresh();
+  // Tokyo is never measured or used; the faster GCP wins the first race.
   assert.equal(await selected(routes), gcp + path);
   // A renewal that swaps the offer to Tokyo starts over without GCP.
   await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
@@ -379,7 +376,7 @@ test('a GCP-only grant never sends traffic to Tokyo', async (t) => {
   assert.equal(await selected(routes), gateway + path);
 });
 
-test('GCP needs consecutive significant wins and never replaces an existing socket on a soft switch', async (t) => {
+test('GCP competes equally, keeps hysteresis and never replaces an existing socket on a soft switch', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
   const original = globalThis.WebSocket;
   globalThis.WebSocket = class extends EventTarget {
@@ -401,22 +398,24 @@ test('GCP needs consecutive significant wins and never replaces an existing sock
     routes.webSocketFactory(gateway.replace('https:', 'wss:') + '/ds/ws', {
       protocols: ['loro-ds-v1'],
     });
+  // One race is enough: the fastest route wins without a streak.
   await pilot(routes);
-  assert.equal(await selected(routes), tokyo + path);
+  assert.equal(await selected(routes), gcp + path);
   const first = socket();
-  assert.equal(first.url, 'wss://tokyo-streams.lody.ai/ds/ws');
-  t.mock.timers.tick(600001);
-  await routes.refresh();
-  assert.equal(await selected(routes), gcp + path);
-  const second = socket();
-  assert.equal(second.url, 'wss://streams-api.loro.dev/ds/ws');
-  assert.ok(!first.closed);
-  first.dispatchEvent(new Event('error'));
-  assert.equal(await selected(routes), gcp + path);
+  assert.equal(first.url, 'wss://streams-api.loro.dev/ds/ws');
+  // Slightly slower than Tokyo now, but not clearly: stay.
   times[gcp] = 420;
   t.mock.timers.tick(600001);
   await routes.refresh();
   assert.equal(await selected(routes), gcp + path);
+  // Clearly slower: new requests and sockets move; the open socket stays.
+  times[gcp] = 2000;
+  t.mock.timers.tick(600001);
+  await routes.refresh();
+  assert.equal(await selected(routes), tokyo + path);
+  const second = socket();
+  assert.equal(second.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  assert.ok(!first.closed);
   // A renewed grant no longer inherits a separate build-time shutdown timer.
   await pilot(routes);
   t.mock.timers.tick(180000);
@@ -474,7 +473,7 @@ test('an old path cannot decide a new race, no backup probes run in background',
   assert.equal(signals.size, 3);
 });
 
-test('a path change, stale measurements or a failed upgrade breaks the GCP win streak', async (t) => {
+test('a GCP that fails its WebSocket probe loses the next race', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1 });
   let broken = false;
   const routes = new StreamsRoutes(async (host, ws) => {
@@ -484,16 +483,11 @@ test('a path change, stale measurements or a failed upgrade breaks the GCP win s
   t.after(() => routes.reset());
   await pilot(routes);
   await routes.pathChanged();
-  assert.equal(await selected(routes), gateway + path);
-  t.mock.timers.tick(181000);
+  assert.equal(await selected(routes), gcp + path);
+  broken = true;
+  t.mock.timers.tick(600001);
   await routes.refresh();
   assert.equal(await selected(routes), gateway + path);
-  for (const fail of [true, false]) {
-    broken = fail;
-    t.mock.timers.tick(60001);
-    await routes.refresh();
-    assert.equal(await selected(routes), gateway + path);
-  }
 });
 
 test('cold trial uses the quicker primary without waiting for a slow third route', async (t) => {

@@ -43,21 +43,17 @@ type Scores = Record<Route, number>;
 const faster = (candidate: number, current: number) =>
   candidate + 50 < current * 0.8;
 
-// A third race winner is often just noise. Require repeat evidence against
-// BOTH established routes, except when neither can carry a connection.
-function choose(
-  current: Route | undefined,
-  scores: Scores,
-  repeat: boolean,
-): Route {
-  const { direct, tokyo, gcp } = scores;
-  const best = Math.min(direct, tokyo);
-  if (!Number.isFinite(best)) return Number.isFinite(gcp) ? 'gcp' : 'direct';
-  if (current === 'gcp' && !faster(best, gcp)) return 'gcp';
-  if (repeat && faster(gcp, best)) return 'gcp';
-  if (current === 'tokyo' && !faster(direct, tokyo)) return 'tokyo';
-  if (!current || current === 'gcp') return tokyo < direct ? 'tokyo' : 'direct';
-  return faster(tokyo, direct) ? 'tokyo' : 'direct';
+// Every offered route competes equally. The fastest wins a cold race; after
+// that it must be clearly faster than the current route (hysteresis). Ties
+// prefer the gateway, then Tokyo.
+const routeOrder: readonly Route[] = ['direct', 'tokyo', 'gcp'];
+function choose(current: Route | undefined, scores: Scores): Route {
+  let best: Route = 'direct';
+  for (const route of routeOrder)
+    if (scores[route] < scores[best]) best = route;
+  if (!Number.isFinite(scores[best])) return 'direct';
+  if (!current || current === best) return best;
+  return faster(scores[best], scores[current]) ? best : current;
 }
 
 // No bearer, stream id or user data. /readyz must reach the upstream gateway.
@@ -159,7 +155,6 @@ type Selection = {
   // Grant offers. `three` also races GCP and scores write ACKs.
   tokyo: boolean;
   three: boolean;
-  gcpWinUntil: number;
   next: number;
   scores?: Partial<Scores>;
   cancel?: AbortController;
@@ -261,7 +256,6 @@ export class StreamsRoutes {
         selected: 'direct',
         tokyo: offersTokyo,
         three,
-        gcpWinUntil: 0,
         next: 0,
       };
     }
@@ -371,7 +365,6 @@ export class StreamsRoutes {
       selected: 'direct',
       samples: [],
       quality: new StreamsQuality(),
-      gcpWinUntil: 0,
     };
   }
 
@@ -455,15 +448,8 @@ export class StreamsRoutes {
               gcp: cost('gcp'),
             }
           : raw;
-        const gcpWon = faster(hk, Math.min(direct, via));
-        const selected = choose(
-          coldTrial ? undefined : state.selected,
-          ranked,
-          gcpWon && now < state.gcpWinUntil,
-        );
+        const selected = choose(coldTrial ? undefined : state.selected, ranked);
         const wait = this.network?.constrained ? 3 * interval : interval;
-        // The streak survives until shortly after the next routine race.
-        state.gcpWinUntil = gcpWon ? now + wait + 2 * retry : 0;
         state.next = now + wait;
         if (state.selected !== selected)
           this.state = {
@@ -557,7 +543,6 @@ export class StreamsRoutes {
       selected: fallback,
       cancel: undefined,
       scores,
-      gcpWinUntil: 0,
       next: fresh ? state.next : Date.now() + retry,
     };
     if (state.three) this.record(fallback, 'fallback');
