@@ -168,6 +168,12 @@ const syncLog = new StreamsSyncLog((stream, code) =>
 streamsRoutes.diagnostic = (route, network, signal, ms) =>
   syncLog.add(route, network, signal, ms);
 streamsRoutes.flushDiagnostics = () => syncLog.flush();
+try {
+  // The last route per network lets a cold start skip the startup race wait.
+  streamsRoutes.memory = globalThis.localStorage ?? undefined;
+} catch {
+  // Storage can be unavailable; the cold start then waits for the race.
+}
 streamsRoutes.report = (route) =>
   channel.emit('diagnostic', { stage: 'streams_route', stream: route });
 channel.handle('streamsPath', (path) => {

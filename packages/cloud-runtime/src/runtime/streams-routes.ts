@@ -29,7 +29,10 @@ export function managedGatewayFor(origin: string): string | undefined {
   url.hostname = url.hostname.replace(/^[^.]+/u, 'api');
   return url.origin;
 }
-const ttl = 60_000;
+// Routine re-race. Network, foreground and online changes still race at once.
+const interval = 10 * 60_000;
+// After a transport failure falls back, measure again sooner.
+const retry = 60_000;
 type SyncSocket = WebSocket & {
   // Optional observer called by the pinned streams-client patch. No payload or request identity crosses the hook.
   lodySyncSample?: (signal: 'heartbeat_timeout' | 'connect_timeout') => void;
@@ -40,21 +43,17 @@ type Scores = Record<Route, number>;
 const faster = (candidate: number, current: number) =>
   candidate + 50 < current * 0.8;
 
-// A third race winner is often just noise. Require repeat evidence against
-// BOTH established routes, except when neither can carry a connection.
-function choose(
-  current: Route | undefined,
-  scores: Scores,
-  repeat: boolean,
-): Route {
-  const { direct, tokyo, gcp } = scores;
-  const best = Math.min(direct, tokyo);
-  if (!Number.isFinite(best)) return Number.isFinite(gcp) ? 'gcp' : 'direct';
-  if (current === 'gcp' && !faster(best, gcp)) return 'gcp';
-  if (repeat && faster(gcp, best)) return 'gcp';
-  if (current === 'tokyo' && !faster(direct, tokyo)) return 'tokyo';
-  if (!current || current === 'gcp') return tokyo < direct ? 'tokyo' : 'direct';
-  return faster(tokyo, direct) ? 'tokyo' : 'direct';
+// Every offered route competes equally. The fastest wins a cold race; after
+// that it must be clearly faster than the current route (hysteresis). Ties
+// prefer the gateway, then Tokyo.
+const routeOrder: readonly Route[] = ['direct', 'tokyo', 'gcp'];
+function choose(current: Route | undefined, scores: Scores): Route {
+  let best: Route = 'direct';
+  for (const route of routeOrder)
+    if (scores[route] < scores[best]) best = route;
+  if (!Number.isFinite(scores[best])) return 'direct';
+  if (!current || current === best) return best;
+  return faster(scores[best], scores[current]) ? best : current;
 }
 
 // No bearer, stream id or user data. /readyz must reach the upstream gateway.
@@ -125,6 +124,11 @@ type NetworkHint = {
 
 type Sample = { at: number; scores: Scores };
 
+// The last race result per gateway, offer and transport, so a cold start can
+// use it at once and race in the background. Local only, never uploaded.
+type RouteMemory = Pick<Storage, 'getItem' | 'setItem'>;
+const rememberedFor = 24 * 60 * 60_000;
+
 // A timeout is evidence even when the next probe is fast. Compare the same
 // operation across paths, never an authenticated request against a handshake.
 function rank(samples: Sample[], route: Route) {
@@ -153,13 +157,18 @@ type Selection = {
   origins: Set<string>;
   expires: number;
   selected: Route;
+  // Grant offers. `three` also races GCP and scores write ACKs.
+  tokyo: boolean;
   three: boolean;
-  gcpWinUntil: number;
   next: number;
   scores?: Partial<Scores>;
   cancel?: AbortController;
   pending?: Promise<void>;
   startup?: Promise<void>;
+  // The route remembered for this network. The startup waits only for its own
+  // probe; it is used once that probe passes, never before.
+  warm?: Route;
+  verify?: Promise<number>;
 };
 
 // Keep the logical gateway unchanged for storage, socket pooling and grant renewal.
@@ -171,6 +180,9 @@ export class StreamsRoutes {
   private reportedHttp = false;
   private readonly proxiedSockets = new Set<WebSocket>();
   private measure: typeof probe;
+  memory?: RouteMemory;
+  // Local-trial timing of the first socket after a fresh selection.
+  private startupAt?: number;
   report: (route: string) => void;
   diagnostic: (
     route: Route,
@@ -197,6 +209,45 @@ export class StreamsRoutes {
     this.proxiedSockets.clear();
   }
 
+  private memoryKey(state: Pick<Selection, 'direct' | 'tokyo' | 'three'>) {
+    const offer = (state.tokyo ? 't' : '') + (state.three ? 'g' : '');
+    const transport = this.network?.transport ?? 'unknown';
+    return `lody.streamsRoute.v1:${state.direct}:${offer}:${transport}`;
+  }
+
+  private recall(
+    state: Pick<Selection, 'direct' | 'tokyo' | 'three'>,
+  ): Route | undefined {
+    try {
+      const raw = this.memory?.getItem(this.memoryKey(state));
+      if (!raw) return;
+      const { route, at } = JSON.parse(raw) as {
+        route?: unknown;
+        at?: unknown;
+      };
+      const age = Date.now() - Number(at);
+      if (!(age >= 0 && age < rememberedFor)) return;
+      if (route === 'direct') return route;
+      if (route === 'tokyo' && state.tokyo) return route;
+      if (route === 'gcp' && state.three) return route;
+    } catch {
+      // A broken or unavailable store only costs the startup wait.
+    }
+  }
+
+  private remember() {
+    const state = this.state;
+    if (!state || !this.memory) return;
+    try {
+      this.memory.setItem(
+        this.memoryKey(state),
+        JSON.stringify({ route: state.selected, at: Date.now() }),
+      );
+    } catch {
+      // Optional cache.
+    }
+  }
+
   configure(
     gateway: string,
     candidates: readonly string[] | undefined,
@@ -210,11 +261,11 @@ export class StreamsRoutes {
         this.reset();
         return;
       }
-      candidates = ['tokyo'];
+      candidates = ['tokyo', 'gcp'];
     }
     if (
       !Array.isArray(candidates) ||
-      !candidates.includes('tokyo') ||
+      !(candidates.includes('tokyo') || candidates.includes('gcp')) ||
       !/^https:\/\/[a-z0-9.-]+\.loro\.dev\/?$/u.test(gateway)
     ) {
       this.reset();
@@ -227,10 +278,18 @@ export class StreamsRoutes {
       this.reset();
       return;
     }
-    const three = !!trial && direct === managedGatewayFor(direct);
+    const offersTokyo = candidates.includes('tokyo');
+    // GCP serves only the managed gateway's deployment.
+    const three =
+      candidates.includes('gcp') && direct === managedGatewayFor(direct);
+    if (!offersTokyo && !three) {
+      this.reset();
+      return;
+    }
     if (
       this.state &&
       (this.state.direct !== direct ||
+        this.state.tokyo !== offersTokyo ||
         this.state.three !== three ||
         this.state.expires <= Date.now() ||
         expires <= Date.now())
@@ -238,6 +297,7 @@ export class StreamsRoutes {
       this.reset();
     if (expires <= Date.now()) return;
     if (!this.state) {
+      const warm = this.recall({ direct, tokyo: offersTokyo, three });
       this.state = {
         direct,
         expires,
@@ -246,10 +306,12 @@ export class StreamsRoutes {
         samples: [],
         quality: new StreamsQuality(),
         selected: 'direct',
+        tokyo: offersTokyo,
         three,
-        gcpWinUntil: 0,
         next: 0,
+        warm,
       };
+      this.startupAt = performance.now();
     }
     this.state.origins = new Set(
       [direct, ...shardOrigins].filter((origin) =>
@@ -266,28 +328,71 @@ export class StreamsRoutes {
     const state = this.state;
     if (!state || state.next || state.pending !== decision) return;
     const budget = 900;
+    const waitStart = performance.now();
+    // A remembered route only needs its own probe; the race goes on behind it.
+    if (state.warm) {
+      const { warm, verify } = state;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const ok =
+        warm !== 'direct' &&
+        verify !== undefined &&
+        (await Promise.race([
+          verify.then(Number.isFinite),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), budget);
+          }),
+        ]));
+      clearTimeout(timer);
+      if (
+        ok &&
+        state === this.state &&
+        Date.now() < state.expires &&
+        !state.next
+      )
+        state.selected = warm;
+      if (localTrial)
+        this.report(
+          `startup_wait_${Math.round(performance.now() - waitStart)}_memory`,
+        );
+      return;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
         state.startup ?? decision,
         new Promise<void>((resolve) => {
           timer = setTimeout(() => {
+            // Any alternative already verified on both protocols may win.
+            const scores = state.scores ?? {};
+            const verified = {
+              direct: scores.direct ?? Infinity,
+              tokyo: scores.tokyo ?? Infinity,
+              gcp: scores.gcp ?? Infinity,
+            };
+            const alternative: Route =
+              verified.gcp < verified.tokyo ? 'gcp' : 'tokyo';
             if (
               state === this.state &&
               Date.now() < state.expires &&
-              state.pending === decision &&
-              faster(
-                state.scores?.tokyo ?? Infinity,
-                Math.min(budget, state.scores?.direct ?? Infinity),
+              state.pending === decision
+            ) {
+              // Three-route cold race: the fastest verified route, as the full race would.
+              if (state.three) state.selected = choose(undefined, verified);
+              else if (
+                faster(verified[alternative], Math.min(budget, verified.direct))
               )
-            )
-              state.selected = 'tokyo';
+                state.selected = alternative;
+            }
             resolve();
           }, budget);
         }),
       ]);
     } finally {
       clearTimeout(timer);
+      if (localTrial)
+        this.report(
+          `startup_wait_${Math.round(performance.now() - waitStart)}_cold`,
+        );
     }
   }
 
@@ -316,7 +421,51 @@ export class StreamsRoutes {
     if (localTrial) this.report('path_' + path.transport + '_' + path.revision);
     // Initial snapshot is not a handoff. The grant already starts a cold probe.
     if (initial && path.foreground && path.available) return;
+    // Background and foreground on the same network keep the selection.
+    if (
+      previous &&
+      previous.transport === path.transport &&
+      previous.available === path.available &&
+      previous.constrained === path.constrained &&
+      previous.expensive === path.expensive
+    )
+      return path.foreground ? this.resume() : this.pause();
     this.scheduleChange();
+  }
+
+  // Drop an in-flight race, whose probes the OS may starve, and the receipts of
+  // sockets it suspends, but keep the selection and race history.
+  private pause() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = undefined;
+    this.flushDiagnostics();
+    const state = this.state;
+    if (!state) return;
+    state.cancel?.abort();
+    this.state = {
+      ...state,
+      scores: undefined,
+      pending: undefined,
+      startup: undefined,
+      cancel: undefined,
+      quality: new StreamsQuality(),
+      warm: undefined,
+      verify: undefined,
+    };
+  }
+
+  // Back in the foreground on the same network: keep using the selection and
+  // re-race in the background, with the usual margin for switching.
+  private resume() {
+    if (this.settleTimer) return;
+    const state = this.state;
+    if (!state || !this.canProbe()) return;
+    state.next = 1;
+    if (!this.network) return this.refresh();
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = undefined;
+      void this.refresh();
+    }, 400);
   }
 
   online() {
@@ -357,7 +506,8 @@ export class StreamsRoutes {
       selected: 'direct',
       samples: [],
       quality: new StreamsQuality(),
-      gcpWinUntil: 0,
+      warm: undefined,
+      verify: undefined,
     };
   }
 
@@ -369,8 +519,7 @@ export class StreamsRoutes {
   setForeground(active: boolean) {
     if (this.active === active) return;
     this.active = active;
-    if (this.network) return this.scheduleChange();
-    return this.pathChanged();
+    return active ? this.resume() : this.pause();
   }
 
   refresh() {
@@ -415,21 +564,23 @@ export class StreamsRoutes {
       return scores[route];
     };
     const coldTrial = state.three && !state.next;
-    const primary = Promise.all([
-      score('direct', state.direct),
-      score('tokyo', tokyo),
-    ]);
-    const pending = Promise.all([
-      primary,
-      state.three ? score('gcp', gcp) : Infinity,
-    ])
+    const before = state.selected;
+    const viaDirect = score('direct', state.direct);
+    const viaTokyo = state.tokyo ? score('tokyo', tokyo) : Infinity;
+    const viaGcp = state.three ? score('gcp', gcp) : Infinity;
+    if (!state.next && state.warm && state.warm !== 'direct')
+      state.verify = Promise.resolve(
+        state.warm === 'tokyo' ? viaTokyo : viaGcp,
+      );
+    const primary = Promise.all([viaDirect, viaTokyo]);
+    const pending = Promise.all([primary, viaGcp])
       .then(([[direct, via], hk]) => {
         if (state !== this.state || Date.now() >= state.expires) return;
         const now = Date.now();
         const raw = { direct, tokyo: via, gcp: hk };
         const at = performance.now();
         state.samples = state.samples
-          .filter((x) => at - x.at < 5 * ttl)
+          .filter((x) => at - x.at < 5 * interval)
           .slice(-4);
         state.samples.push({ at, scores: raw });
         const cost = (route: Route) =>
@@ -441,15 +592,9 @@ export class StreamsRoutes {
               gcp: cost('gcp'),
             }
           : raw;
-        const gcpWon = faster(hk, Math.min(direct, via));
-        const selected = choose(
-          coldTrial ? undefined : state.selected,
-          ranked,
-          gcpWon && now < state.gcpWinUntil,
-        );
-        const interval = this.network?.constrained ? 3 * ttl : ttl;
-        state.gcpWinUntil = gcpWon ? now + interval + 2 * ttl : 0;
-        state.next = now + interval;
+        const selected = choose(coldTrial ? undefined : state.selected, ranked);
+        const wait = this.network?.constrained ? 3 * interval : interval;
+        state.next = now + wait;
         if (state.selected !== selected)
           this.state = {
             ...state,
@@ -458,6 +603,12 @@ export class StreamsRoutes {
             startup: undefined,
             cancel: undefined,
           };
+        this.remember();
+        // A kept route found down (e.g. after resume) must not hold sockets
+        // still connecting to it until the SDK's own connect timeout.
+        if (before !== 'direct' && !Number.isFinite(raw[before]))
+          for (const socket of this.proxiedSockets)
+            if (socket.readyState === 0 /* CONNECTING */) socket.close();
         this.report(selected);
         if (state.three) this.record(selected, 'selected');
       })
@@ -470,8 +621,15 @@ export class StreamsRoutes {
     if (coldTrial) {
       state.startup = primary.then(([direct, via]) => {
         if (state !== this.state || Date.now() >= state.expires) return;
-        if (!Number.isFinite(Math.min(direct, via))) return pending;
-        state.selected = via < direct ? 'tokyo' : 'direct';
+        // GCP counts only if it has already finished; never wait for it here.
+        const hk = scores.gcp ?? Infinity;
+        if (!Number.isFinite(Math.min(direct, via, hk))) return pending;
+        state.selected =
+          hk < Math.min(direct, via)
+            ? 'gcp'
+            : via < direct
+              ? 'tokyo'
+              : 'direct';
       });
     }
     state.pending = pending;
@@ -542,9 +700,10 @@ export class StreamsRoutes {
       selected: fallback,
       cancel: undefined,
       scores,
-      gcpWinUntil: 0,
-      next: fresh ? state.next : Date.now() + ttl,
+      // Re-measure within a minute even when the last race is still recent.
+      next: Math.min(fresh ? state.next : Infinity, Date.now() + retry),
     };
+    this.remember();
     if (state.three) this.record(fallback, 'fallback');
     this.report('fallback');
     if (localTrial) this.report(fallback);
@@ -718,6 +877,12 @@ export class StreamsRoutes {
         if (localTrial)
           socket.addEventListener('open', () => {
             if (this.state === state) this.report(route + '_ws_open');
+            if (this.startupAt === undefined) return;
+            const ms = Math.round(performance.now() - this.startupAt);
+            this.startupAt = undefined;
+            this.report(
+              `startup_ws_open_${ms}_${route}_${state.warm ? 'memory' : 'cold'}`,
+            );
           });
         socket.addEventListener('error', () => end('disconnect'));
         socket.addEventListener('close', ({ code }) => {
