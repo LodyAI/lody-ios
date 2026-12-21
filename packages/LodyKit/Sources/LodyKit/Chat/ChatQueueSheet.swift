@@ -12,6 +12,7 @@ enum ChatQueueAction {
   case moveUp(ChatQueuedDraft)
   case moveDown(ChatQueuedDraft)
   case remove(ChatQueuedDraft)
+  case deleteEdit(ChatQueuedDraft)
   case focusEdit(ChatQueuedDraft)
 }
 
@@ -637,7 +638,8 @@ final class ChatQueueView: CKGlassSurface {
 final class ChatQueueEditBannerView: UIView {
   private let glyph = UIImageView()
   private let titleLabel = UILabel()
-  private let closeButton = UIButton(type: .system)
+  let deleteButton = UIButton(type: .system)
+  let closeButton = UIButton(type: .system)
   private let chipsScroll = UIScrollView()
   private let chipsStack = UIStackView()
   private let separator = UIView()
@@ -650,6 +652,7 @@ final class ChatQueueEditBannerView: UIView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     accessibilityIdentifier = "composer-queue-edit-banner"
+    accessibilityElementsHidden = true
     clipsToBounds = true
 
     glyph.image = UIImage(
@@ -675,7 +678,12 @@ final class ChatQueueEditBannerView: UIView {
     closeButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
     closeButton.setContentHuggingPriority(.required, for: .horizontal)
 
-    let topRow = UIStackView(arrangedSubviews: [glyph, titleLabel, closeButton])
+    deleteButton.setImage(UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14)), for: .normal)
+    deleteButton.tintColor = .systemRed
+    deleteButton.accessibilityIdentifier = "composer-queue-edit-delete"
+    deleteButton.accessibilityLabel = String(localized: "common.delete", bundle: .lody)
+
+    let topRow = UIStackView(arrangedSubviews: [glyph, titleLabel, deleteButton, closeButton])
     topRow.axis = .horizontal
     topRow.alignment = .center
     topRow.spacing = 6
@@ -700,9 +708,11 @@ final class ChatQueueEditBannerView: UIView {
       topRow.topAnchor.constraint(equalTo: topAnchor, constant: 4),
       topRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       topRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-      topRow.heightAnchor.constraint(equalToConstant: 28),
-      closeButton.widthAnchor.constraint(equalToConstant: 36),
-      closeButton.heightAnchor.constraint(equalToConstant: 28),
+      topRow.heightAnchor.constraint(equalToConstant: 44),
+      deleteButton.widthAnchor.constraint(equalToConstant: 44),
+      deleteButton.heightAnchor.constraint(equalTo: topRow.heightAnchor),
+      closeButton.widthAnchor.constraint(equalToConstant: 44),
+      closeButton.heightAnchor.constraint(equalTo: topRow.heightAnchor),
       chipsScroll.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 2),
       chipsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       chipsScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
@@ -724,12 +734,14 @@ final class ChatQueueEditBannerView: UIView {
   func render(_ edit: ChatComposerQueueEdit?) {
     guard let edit else {
       isHidden = true
+      accessibilityElementsHidden = true
       bannerHeight = 0
       chipsHeight.constant = 0
       chipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
       return
     }
     isHidden = false
+    accessibilityElementsHidden = false
     titleLabel.text = String.localizedStringWithFormat(
       String(localized: "native.chat.queue.editingBanner", bundle: .lody),
       edit.position
@@ -741,7 +753,7 @@ final class ChatQueueEditBannerView: UIView {
     let hasChips = !edit.keptAttachments.isEmpty
     chipsScroll.isHidden = !hasChips
     chipsHeight.constant = hasChips ? 30 : 0
-    bannerHeight = hasChips ? 70 : 36
+    bannerHeight = hasChips ? 86 : 52
   }
 
   private func makeChip(_ attachment: QueuedMessageAttachment) -> UIView {

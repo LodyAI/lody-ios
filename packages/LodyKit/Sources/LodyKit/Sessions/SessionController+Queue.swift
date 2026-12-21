@@ -15,8 +15,17 @@ final class SessionQueueEditState {
   var busy = false
   var lastLockedAt: Date = .distantPast
   var optimisticRemovals: [String: OptimisticRemoval] = [:]
-  var pendingRemovalQueue: [ChatQueuedDraft] = []
+  var pendingRemovalQueue: [(draft: ChatQueuedDraft, deletingEdit: Bool)] = []
   var removalWorker: Task<Void, Never>?
+
+  func beginEditDeletion(_ draft: ChatQueuedDraft) -> Bool {
+    guard !busy, editingItem?.cid == draft.cid, editingItem?.id == draft.id,
+          !isRemoved(cid: draft.cid, id: draft.id) else { return false }
+    busy = true
+    // Serialize behind list removals, but keep the editing row visible until acknowledged.
+    pendingRemovalQueue.append((draft, true))
+    return true
+  }
 
   var suppressedKeys: Set<String> {
     var keys = Set<String>()
@@ -67,6 +76,8 @@ extension SessionController {
       reorderQueuedItem(draft, to: .down)
     case .remove(let draft):
       removeQueuedItem(draft)
+    case .deleteEdit(let draft):
+      confirmQueueEditDeletion(draft)
     case .focusEdit:
       chat.composer.focusComposer()
     }
@@ -168,6 +179,23 @@ extension SessionController {
     }
   }
 
+  private func confirmQueueEditDeletion(_ draft: ChatQueuedDraft) {
+    guard presentedViewController == nil, chat.composer.canDeleteQueueEdit else { return }
+    let alert = UIAlertController(
+      title: String(localized: "native.chat.queue.deleteConfirm", bundle: .lody),
+      message: nil, preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "common.delete", bundle: .lody), style: .destructive) { [weak self] _ in
+      guard let self, self.chat.composer.canDeleteQueueEdit,
+            self.queueEditState.beginEditDeletion(draft) else { return }
+      self.chat.composer.setQueueEditSaving(true)
+      self.renderComposer()
+      self.startQueueRemovalWorkerIfNeeded()
+    })
+    present(alert, animated: UIView.areAnimationsEnabled)
+  }
+
   private func removeQueuedItem(_ draft: ChatQueuedDraft) {
     guard !queueEditState.busy else { return }
     if let editing = queueEditState.editingItem, editing.cid == draft.cid || editing.id == draft.id {
@@ -176,7 +204,7 @@ extension SessionController {
     guard !queueEditState.isRemoved(cid: draft.cid, id: draft.id) else { return }
     ChatSendHandoff.cancel(id: draft.id)
     queueEditState.optimisticRemovals[draft.cid] = .init(cid: draft.cid, id: draft.id, confirmed: false)
-    queueEditState.pendingRemovalQueue.append(draft)
+    queueEditState.pendingRemovalQueue.append((draft, false))
     chat.setSuppressedQueueKeys(queueEditState.suppressedKeys)
     startQueueRemovalWorkerIfNeeded()
   }
@@ -186,7 +214,14 @@ extension SessionController {
     queueEditState.removalWorker = Task { @MainActor [weak self] in
       defer { self?.queueEditState.removalWorker = nil }
       while let self, !self.queueEditState.pendingRemovalQueue.isEmpty {
-        let draft = self.queueEditState.pendingRemovalQueue.removeFirst()
+        let (draft, deletingEdit) = self.queueEditState.pendingRemovalQueue.removeFirst()
+        defer {
+          if deletingEdit {
+            self.queueEditState.busy = false
+            self.chat.composer.setQueueEditSaving(false)
+            self.renderComposer()
+          }
+        }
         let payload = Self.json([
           "action": "remove",
           "sessionId": self.sessionId,
@@ -196,10 +231,18 @@ extension SessionController {
           let raw = try await self.environment.manageQueue(payload)
           let state = Self.queueResultState(raw)
           if state == "ok" || state == "gone" {
+            if deletingEdit {
+              self.stopQueueEditLeaseRenewal()
+              self.queueEditState.editingItem = nil
+              self.composerModel.endQueueEdit()
+              self.chat.composer.finishQueueEdit(restore: true)
+              ChatSendHandoff.cancel(id: draft.id)
+            }
             self.sender?.discardMatching(draft.id)
             let stillInFeed = self.authoritativeQueuedItems().contains { $0.cid == draft.cid || $0.id == draft.id }
             if stillInFeed {
-              self.queueEditState.optimisticRemovals[draft.cid]?.confirmed = true
+              self.queueEditState.optimisticRemovals[draft.cid] = .init(cid: draft.cid, id: draft.id, confirmed: true)
+              self.chat.setSuppressedQueueKeys(self.queueEditState.suppressedKeys)
             } else {
               self.queueEditState.optimisticRemovals.removeValue(forKey: draft.cid)
               self.chat.setSuppressedQueueKeys(self.queueEditState.suppressedKeys)
