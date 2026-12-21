@@ -730,7 +730,13 @@ test('manageMessageQueue supports reorder, lock/unlock, in-place save, remove, a
     assert.equal(savedRow.runConfig?.modelId, 'model-x');
     assert.equal(savedRow.runConfig?.modeId, 'code');
 
-    // Failed append leaves live replica untouched.
+    // Delete from the editor without unlocking. A failed write must retain the lease and order.
+    const editLock = await fixture.runtime.manageMessageQueue({
+      action: 'lock',
+      sessionId: 's1',
+      itemId: cidsById[second.id],
+    });
+    assert.equal(editLock.state, 'ok');
     failAppend = true;
     const failedRemove = await fixture.runtime.manageMessageQueue({
       action: 'remove',
@@ -738,10 +744,14 @@ test('manageMessageQueue supports reorder, lock/unlock, in-place save, remove, a
       itemId: cidsById[second.id],
     });
     assert.equal(failedRemove.state, 'unknown');
-    assert.equal(
-      fixture.runtime.projectSession(fixture.server, 'live').queuedMessages
-        .length,
-      3,
+    const afterFailure = fixture.runtime.projectSession(
+      fixture.server,
+      'live',
+    ).queuedMessages;
+    assert.equal(afterFailure[2].isEditing, true);
+    assert.deepEqual(
+      afterFailure.map((item) => item.cid),
+      afterReorder.map((item) => item.cid),
     );
     failAppend = false;
 

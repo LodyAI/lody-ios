@@ -1337,6 +1337,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     queueView.onSteer = { [weak self] in self?.onSteer?($0) }
     queueView.onAction = { [weak self] in self?.onQueueAction?($0) }
     queueEditBanner.isHidden = true
+    queueEditBanner.deleteButton.addAction(UIAction { [weak self] _ in
+      guard let self, let edit = self.queueEdit, self.canDeleteQueueEdit else { return }
+      self.onQueueAction?(.deleteEdit(edit.original))
+    }, for: .touchUpInside)
     queueEditBanner.onCancel = { [weak self] in self?.cancelQueueEditFromUI() }
     queueEditBanner.onRemoveKept = { [weak self] in self?.removeKeptAttachment($0) }
     // Its own glass panel: it must not also contribute to the composer's merged glass.
@@ -2179,6 +2183,12 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     updateComposer()
   }
 
+  var canDeleteQueueEdit: Bool {
+    guard let edit = queueEdit, state.editable, state.canMutateQueue == true,
+          !state.sending, pendingDraft == nil, !queueEditSaving, state.controlling != true else { return false }
+    return queuedDrafts.contains { $0.cid == edit.cid && $0.id == edit.id && !$0.steering && !$0.isPendingLocal }
+  }
+
   private func cancelQueueEditFromUI() {
     guard let cid = queueEdit?.cid, !queueEditSaving else { return }
     finishQueueEdit(restore: true)
@@ -2209,6 +2219,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     let sending = state.sending || pendingDraft != nil || queueEditSaving
     if !state.editable && input.isFirstResponder { input.resignFirstResponder() }
     if queueEdit != nil || queueEditBanner.bannerHeight > 0 {
+      queueEditBanner.deleteButton.isEnabled = canDeleteQueueEdit
+      queueEditBanner.closeButton.isEnabled = !queueEditSaving
       queueEditBanner.render(queueEdit)
     }
     if queueEditBannerHeight.constant != queueEditBanner.bannerHeight {
