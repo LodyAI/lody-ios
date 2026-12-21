@@ -56,7 +56,7 @@ archive="$work/lody-mobile-uniffi-ios-$tag.tar.gz"
   --sha256 "$(shasum -a 256 "$archive" | awk '{print $1}')"
 if [[ -n "$bindings" ]]; then
   mkdir -p "$bindings"
-  headers="$out/lody_mobile_uniffiFFI.xcframework/$slice/Headers"
+  headers="$out/lody_mobile_uniffiFFI.xcframework/$slice/Headers/lody_mobile_uniffiFFI"
   cp "$out/LodyMobileUniffi/lody_mobile_uniffi.swift" "$headers/lody_mobile_uniffiFFI.h" "$bindings/"
   cp "$headers/module.modulemap" "$bindings/lody_mobile_uniffiFFI.modulemap"
 fi
