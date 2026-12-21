@@ -1,7 +1,12 @@
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { decompress } from 'fzstd';
 import { clientFor } from './session';
-import { stageFlockAppend } from './flock-stage.ts';
+import {
+  bindMetaClient,
+  type CurrentMetaIdentity,
+  retireMetaPeer,
+  stageFlockAppend,
+} from './flock-stage.ts';
 import {
   catalogImportCheckpoint,
   importCatalogUpdates,
@@ -105,10 +110,14 @@ function awaitWithSignal<T>(
 }
 let workspaceRepoGetter: (() => WorkspaceRepoSession | undefined) | undefined;
 
+let currentIdentity: CurrentMetaIdentity | undefined;
+
 export function setSettingsWorkspaceRepo(
   getter: (() => WorkspaceRepoSession | undefined) | undefined,
+  identity?: CurrentMetaIdentity,
 ) {
   workspaceRepoGetter = getter;
+  currentIdentity = identity;
 }
 
 const SETTINGS_LIMIT = 16 * 1024 * 1024;
@@ -192,6 +201,7 @@ async function readPageWithRetry(
     signal.throwIfAborted();
     const next = await client.readOnce({ offset, cursor, signal });
     if (next.ok) return next.result;
+    if (isStreamNotFoundError(next.result)) retireMetaPeer(client);
     const retryMs = retryDelayForStreamResult(
       next.result,
       attempt,
@@ -306,11 +316,19 @@ async function openSettingsUncachedOrCached(
   signal: AbortSignal,
   options: { cached?: boolean } = {},
 ) {
+  const identity = currentIdentity;
+  const accountId = identity?.().userId;
+  let target:
+    Pick<Awaited<ReturnType<Grant>>, 'gatewayBaseUrl' | 'bucketId'> | undefined;
   let lastToken: string | undefined;
   const trackedGrant: Grant = Object.assign(
     async () => {
       const value = await grant();
       lastToken = value.token;
+      target = {
+        gatewayBaseUrl: value.gatewayBaseUrl,
+        bucketId: value.bucketId,
+      };
       return value;
     },
     { invalidate: grant.invalidate },
@@ -320,6 +338,8 @@ async function openSettingsUncachedOrCached(
     signal.throwIfAborted();
     try {
       client = await clientFor(stream, trackedGrant);
+      if (target && accountId && identity)
+        bindMetaClient(client, accountId, target, stream, identity);
       break;
     } catch (error) {
       if (
@@ -346,6 +366,7 @@ async function openSettingsUncachedOrCached(
       return { flock: synced.flock, client };
     }
     if (isStreamNotFoundError(synced.result.error)) {
+      retireMetaPeer(client);
       throw new Error('not_found');
     }
     const code =
@@ -401,6 +422,8 @@ async function openSettingsUncachedOrCached(
         await waitRetry(READ_RETRY_DELAYS_MS[attempt], signal);
         continue;
       }
+      if (!initial.ok && isStreamNotFoundError(initial.result))
+        retireMetaPeer(client);
       if (initial.ok) {
         data = initial.result;
         break;
@@ -617,6 +640,7 @@ export async function remoteSettings(
     if (writing) {
       const planned = planSettingEdit(flock, request);
       signal.throwIfAborted();
+      let submitted = false;
       try {
         await stageFlockAppend(
           flock,
@@ -624,9 +648,16 @@ export async function remoteSettings(
           (staged) => {
             staged.set(planned.key, planned.value);
           },
-          { peerKey: stream },
+          {
+            peerKey: stream,
+            signal,
+            onSubmit() {
+              submitted = true;
+            },
+          },
         );
       } catch (error) {
+        if (!submitted) throw error;
         if (error instanceof Error && error.message === 'forbidden')
           throw new Error('setting_read_only');
         throw new Error('setting_write_unknown');

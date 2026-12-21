@@ -1,4 +1,4 @@
-import { type Value, Flock } from '@loro-dev/flock-wasm/base64';
+import type { Value, Flock } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
 import type { Session } from '../models/catalog.ts';
 import type {
@@ -20,7 +20,6 @@ import {
   isSensitiveConfigOptionKey,
   sanitizeConfigOptionValues,
 } from '../protocol/config-options';
-import { encodeFrame } from '../frames';
 import type { CreateSessionResult } from '../contract/methods.ts';
 import { clientFor } from './session';
 import {
@@ -33,13 +32,7 @@ import {
   workspaceSessionCount,
   type BillingEntitlement,
 } from './billing';
-import {
-  buildFlockDelta,
-  finishStagedFlockImport,
-  nextStagingTimestamp,
-  recordStagedBeforeGeneration,
-  stagingPeerFor,
-} from './flock-stage.ts';
+import { stageFlockAppend } from './flock-stage.ts';
 
 export type CreateSessionArgs = {
   workspaceId: string;
@@ -847,29 +840,34 @@ export async function createSession(
   });
   if (!created.ok) throw new Error(created.result.code);
   onStreamCreated?.();
-  const now = nextStagingTimestamp(replica.flock);
-  const write = new Flock(stagingPeerFor(replica.flock));
-  write.set(['e', room], true, now);
-  write.set(['m', room], meta, now);
-  write.commit();
-  const update = buildFlockDelta(write, [
-    ['e', room],
-    ['m', room],
-  ]);
-  attempted.add(args.sessionId);
+  let submitted = false;
   try {
-    const result = await replica.client.append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(new TextEncoder().encode(JSON.stringify(update))),
+    await stageFlockAppend(
+      replica.flock,
+      replica.client,
+      (staged) => {
+        if (
+          attempted.has(args.sessionId) ||
+          staged.get(['e', room]) !== undefined
+        )
+          throw new Error('session_already_exists');
+        staged.set(['e', room], true);
+        staged.set(['m', room], meta);
       },
-    });
-    if (!result.ok) throw new Error(result.result.code);
-    const before = recordStagedBeforeGeneration(replica.flock);
-    replica.flock.importJson(update);
-    finishStagedFlockImport(replica.flock, before);
+      {
+        onSubmit() {
+          attempted.add(args.sessionId);
+          submitted = true;
+        },
+      },
+    );
     return { state: 'created', session };
-  } catch {
+  } catch (error) {
+    if (!submitted) {
+      if (error instanceof Error && error.message === 'workspace_changed')
+        return { state: 'rejected', reason: 'connection_switched' };
+      throw error;
+    }
     // A lost ACK can still mean durable metadata. Keep the ID; never replay creation.
     return { state: 'unknown', session };
   }
