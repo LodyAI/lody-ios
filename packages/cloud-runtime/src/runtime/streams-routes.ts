@@ -124,6 +124,11 @@ type NetworkHint = {
 
 type Sample = { at: number; scores: Scores };
 
+// The last race result per gateway, offer and transport, so a cold start can
+// use it at once and race in the background. Local only, never uploaded.
+type RouteMemory = Pick<Storage, 'getItem' | 'setItem'>;
+const rememberedFor = 24 * 60 * 60_000;
+
 // A timeout is evidence even when the next probe is fast. Compare the same
 // operation across paths, never an authenticated request against a handshake.
 function rank(samples: Sample[], route: Route) {
@@ -160,6 +165,9 @@ type Selection = {
   cancel?: AbortController;
   pending?: Promise<void>;
   startup?: Promise<void>;
+  // Started from a remembered route: no startup wait, and the first race
+  // stops sockets still connecting to it if it is down.
+  warm?: Route;
 };
 
 // Keep the logical gateway unchanged for storage, socket pooling and grant renewal.
@@ -171,6 +179,9 @@ export class StreamsRoutes {
   private reportedHttp = false;
   private readonly proxiedSockets = new Set<WebSocket>();
   private measure: typeof probe;
+  memory?: RouteMemory;
+  // Local-trial timing of the first socket after a fresh selection.
+  private startupAt?: number;
   report: (route: string) => void;
   diagnostic: (
     route: Route,
@@ -195,6 +206,45 @@ export class StreamsRoutes {
     // Never renew credentials on a socket after the offer is withdrawn.
     for (const socket of this.proxiedSockets) socket.close(1000);
     this.proxiedSockets.clear();
+  }
+
+  private memoryKey(state: Pick<Selection, 'direct' | 'tokyo' | 'three'>) {
+    const offer = (state.tokyo ? 't' : '') + (state.three ? 'g' : '');
+    const transport = this.network?.transport ?? 'unknown';
+    return `lody.streamsRoute.v1:${state.direct}:${offer}:${transport}`;
+  }
+
+  private recall(
+    state: Pick<Selection, 'direct' | 'tokyo' | 'three'>,
+  ): Route | undefined {
+    try {
+      const raw = this.memory?.getItem(this.memoryKey(state));
+      if (!raw) return;
+      const { route, at } = JSON.parse(raw) as {
+        route?: unknown;
+        at?: unknown;
+      };
+      const age = Date.now() - Number(at);
+      if (!(age >= 0 && age < rememberedFor)) return;
+      if (route === 'direct') return route;
+      if (route === 'tokyo' && state.tokyo) return route;
+      if (route === 'gcp' && state.three) return route;
+    } catch {
+      // A broken or unavailable store only costs the startup wait.
+    }
+  }
+
+  private remember() {
+    const state = this.state;
+    if (!state || !this.memory) return;
+    try {
+      this.memory.setItem(
+        this.memoryKey(state),
+        JSON.stringify({ route: state.selected, at: Date.now() }),
+      );
+    } catch {
+      // Optional cache.
+    }
   }
 
   configure(
@@ -246,6 +296,7 @@ export class StreamsRoutes {
       this.reset();
     if (expires <= Date.now()) return;
     if (!this.state) {
+      const warm = this.recall({ direct, tokyo: offersTokyo, three });
       this.state = {
         direct,
         expires,
@@ -253,11 +304,13 @@ export class StreamsRoutes {
         origins: new Set(),
         samples: [],
         quality: new StreamsQuality(),
-        selected: 'direct',
+        selected: warm ?? 'direct',
         tokyo: offersTokyo,
         three,
         next: 0,
+        warm,
       };
+      this.startupAt = performance.now();
     }
     this.state.origins = new Set(
       [direct, ...shardOrigins].filter((origin) =>
@@ -273,7 +326,13 @@ export class StreamsRoutes {
   async waitForStartup(decision: Promise<void>) {
     const state = this.state;
     if (!state || state.next || state.pending !== decision) return;
+    // A remembered route starts at once; the race continues in the background.
+    if (state.warm) {
+      if (localTrial) this.report('startup_wait_0_memory');
+      return;
+    }
     const budget = 900;
+    const waitStart = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -307,6 +366,10 @@ export class StreamsRoutes {
       ]);
     } finally {
       clearTimeout(timer);
+      if (localTrial)
+        this.report(
+          `startup_wait_${Math.round(performance.now() - waitStart)}_cold`,
+        );
     }
   }
 
@@ -335,7 +398,49 @@ export class StreamsRoutes {
     if (localTrial) this.report('path_' + path.transport + '_' + path.revision);
     // Initial snapshot is not a handoff. The grant already starts a cold probe.
     if (initial && path.foreground && path.available) return;
+    // Background and foreground on the same network keep the selection.
+    if (
+      previous &&
+      previous.transport === path.transport &&
+      previous.available === path.available &&
+      previous.constrained === path.constrained &&
+      previous.expensive === path.expensive
+    )
+      return path.foreground ? this.resume() : this.pause();
     this.scheduleChange();
+  }
+
+  // Drop an in-flight race, whose probes the OS may starve, and the receipts of
+  // sockets it suspends, but keep the selection and race history.
+  private pause() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = undefined;
+    this.flushDiagnostics();
+    const state = this.state;
+    if (!state) return;
+    state.cancel?.abort();
+    this.state = {
+      ...state,
+      scores: undefined,
+      pending: undefined,
+      startup: undefined,
+      cancel: undefined,
+      quality: new StreamsQuality(),
+    };
+  }
+
+  // Back in the foreground on the same network: keep using the selection and
+  // re-race in the background, with the usual margin for switching.
+  private resume() {
+    if (this.settleTimer) return;
+    const state = this.state;
+    if (!state || !this.canProbe()) return;
+    state.next = 1;
+    if (!this.network) return this.refresh();
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = undefined;
+      void this.refresh();
+    }, 400);
   }
 
   online() {
@@ -387,8 +492,7 @@ export class StreamsRoutes {
   setForeground(active: boolean) {
     if (this.active === active) return;
     this.active = active;
-    if (this.network) return this.scheduleChange();
-    return this.pathChanged();
+    return active ? this.resume() : this.pause();
   }
 
   refresh() {
@@ -433,6 +537,7 @@ export class StreamsRoutes {
       return scores[route];
     };
     const coldTrial = state.three && !state.next;
+    const warm = !state.next ? state.warm : undefined;
     const primary = Promise.all([
       score('direct', state.direct),
       state.tokyo ? score('tokyo', tokyo) : Infinity,
@@ -470,6 +575,12 @@ export class StreamsRoutes {
             startup: undefined,
             cancel: undefined,
           };
+        this.remember();
+        // A remembered route that is down now must not hold the first
+        // connection until the SDK's own connect timeout.
+        if (warm && warm !== 'direct' && !Number.isFinite(raw[warm]))
+          for (const socket of this.proxiedSockets)
+            if (socket.readyState === 0 /* CONNECTING */) socket.close();
         this.report(selected);
         if (state.three) this.record(selected, 'selected');
       })
@@ -564,6 +675,7 @@ export class StreamsRoutes {
       // Re-measure within a minute even when the last race is still recent.
       next: Math.min(fresh ? state.next : Infinity, Date.now() + retry),
     };
+    this.remember();
     if (state.three) this.record(fallback, 'fallback');
     this.report('fallback');
     if (localTrial) this.report(fallback);
@@ -737,6 +849,12 @@ export class StreamsRoutes {
         if (localTrial)
           socket.addEventListener('open', () => {
             if (this.state === state) this.report(route + '_ws_open');
+            if (this.startupAt === undefined) return;
+            const ms = Math.round(performance.now() - this.startupAt);
+            this.startupAt = undefined;
+            this.report(
+              `startup_ws_open_${ms}_${route}_${state.warm ? 'memory' : 'cold'}`,
+            );
           });
         socket.addEventListener('error', () => end('disconnect'));
         socket.addEventListener('close', ({ code }) => {

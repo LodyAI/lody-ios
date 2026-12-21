@@ -1004,3 +1004,123 @@ test('only a live generation can request retiring a timed-out socket', async (t)
   assert.equal(current('ack_timeout'), true);
   assert.equal(await selected(routes), gateway + path);
 });
+
+const memoryStore = () => {
+  const items = new Map();
+  return {
+    items,
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => items.set(key, value),
+  };
+};
+class ConnectingSocket extends EventTarget {
+  constructor(url) {
+    super();
+    this.url = url;
+    this.readyState = 0;
+  }
+  close() {
+    this.closed = true;
+  }
+}
+
+test('a cold start uses the route remembered for this network at once and races in the background', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 50_000 });
+  const memory = memoryStore();
+  // First launch: nothing remembered, so the grant waits for the race.
+  const first = new StreamsRoutes(async (host) => (host === tokyo ? 60 : 300));
+  first.memory = memory;
+  first.networkChanged(hint(1, { transport: 'wifi' }));
+  await first.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  assert.equal(await selected(first), tokyo + path);
+  first.reset();
+  // Next launch on Wi-Fi: Tokyo is used before any probe answers.
+  const hanging = new StreamsRoutes(() => new Promise(() => {}));
+  hanging.memory = memory;
+  hanging.networkChanged(hint(1, { transport: 'wifi' }));
+  const decision = hanging.configure(
+    gateway,
+    ['tokyo'],
+    expiry(),
+    new Set(),
+    null,
+  );
+  let waited = false;
+  await hanging.waitForStartup(decision).then(() => (waited = true));
+  assert.ok(waited);
+  assert.equal(await selected(hanging), tokyo + path);
+  hanging.reset();
+  // Another transport, an offer without that route, or a day-old entry: none apply.
+  for (const [transport, candidates, age] of [
+    ['cellular', ['tokyo'], 0],
+    ['wifi', ['gcp'], 0],
+    ['wifi', ['tokyo'], 24 * 60 * 60_000],
+  ]) {
+    t.mock.timers.setTime(50_000 + age);
+    const routes = new StreamsRoutes(() => new Promise(() => {}));
+    routes.memory = memory;
+    routes.networkChanged(hint(1, { transport }));
+    void routes.configure(gateway, candidates, expiry(), new Set(), null);
+    assert.equal(await selected(routes), gateway + path, transport);
+    routes.reset();
+  }
+});
+
+test('a remembered route found down stops the first connection and is forgotten', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 50_000 });
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = ConnectingSocket;
+  t.after(() => (globalThis.WebSocket = original));
+  const memory = memoryStore();
+  const key = `lody.streamsRoute.v1:${gateway}:t:wifi`;
+  memory.setItem(key, JSON.stringify({ route: 'tokyo', at: 50_000 }));
+  const tokyoDown = Promise.withResolvers();
+  const routes = new StreamsRoutes(async (host) =>
+    host === tokyo ? tokyoDown.promise : 100,
+  );
+  t.after(() => routes.reset());
+  routes.memory = memory;
+  routes.networkChanged(hint(1, { transport: 'wifi' }));
+  const decision = routes.configure(
+    gateway,
+    ['tokyo'],
+    expiry(),
+    new Set(),
+    null,
+  );
+  const socket = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  assert.equal(socket.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  tokyoDown.resolve(Infinity);
+  await decision;
+  assert.ok(socket.closed);
+  assert.equal(await selected(routes), gateway + path);
+  assert.equal(JSON.parse(memory.getItem(key)).route, 'direct');
+});
+
+test('background and foreground on the same network keep the route and re-race behind it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 50_000 });
+  const times = { [gateway]: 300, [tokyo]: 60 };
+  const routes = new StreamsRoutes(async (host) => times[host]);
+  t.after(() => routes.reset());
+  routes.networkChanged(hint(1));
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), tokyo + path);
+  routes.networkChanged(hint(2, { foreground: false }));
+  routes.setForeground(false);
+  routes.setForeground(true);
+  routes.networkChanged(hint(3));
+  // Still Tokyo before the background race runs.
+  assert.equal(await selected(routes), tokyo + path);
+  // The background race keeps the usual margin: a slightly faster gateway does not switch.
+  times[gateway] = 55;
+  t.mock.timers.tick(400);
+  await flush();
+  await routes.refresh();
+  assert.equal(await selected(routes), tokyo + path);
+  // A different transport still starts over from the gateway.
+  routes.networkChanged(hint(4, { transport: 'wifi' }));
+  assert.equal(await selected(routes), gateway + path);
+});
