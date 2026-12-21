@@ -2962,10 +2962,7 @@ export class E2eeSessionController {
       ...(val.attachmentToken ? { attachmentToken: val.attachmentToken } : {}),
       bucketId,
       gatewayBaseUrl: val.gatewayBaseUrl,
-      ...(Array.isArray(val.routeCandidates) &&
-      val.routeCandidates.includes('tokyo')
-        ? { routeCandidates: ['tokyo'] }
-        : {}),
+      ...knownRoutes(val.routeCandidates),
       expiresIn: val.expiresIn,
       expiresAt: val.expiresAt ?? Date.now() + val.expiresIn * 1000,
     };
@@ -3929,4 +3926,11 @@ export function readFreshEpochKey(
     });
   }
   return Effect.fail(new ContractError('e2ee_epoch_unavailable', false));
+}
+
+/** Route names the selector understands; anything else is ignored. */
+function knownRoutes(value: unknown): { routeCandidates?: string[] } {
+  if (!Array.isArray(value)) return {};
+  const routes = ['tokyo', 'gcp'].filter((route) => value.includes(route));
+  return routes.length > 0 ? { routeCandidates: routes } : {};
 }

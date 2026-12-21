@@ -543,7 +543,8 @@ export class StreamsRoutes {
       selected: fallback,
       cancel: undefined,
       scores,
-      next: fresh ? state.next : Date.now() + retry,
+      // Re-measure within a minute even when the last race is still recent.
+      next: Math.min(fresh ? state.next : Infinity, Date.now() + retry),
     };
     if (state.three) this.record(fallback, 'fallback');
     this.report('fallback');

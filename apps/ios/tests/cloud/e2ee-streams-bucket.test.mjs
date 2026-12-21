@@ -144,6 +144,7 @@ test('fetchContentStreamsToken preserves bucketId and attachmentToken; e2eeManag
             attachmentToken: 'c'.repeat(64),
             bucketId: 'lody-e2ee-content',
             gatewayBaseUrl: 'https://streams.lody.ai',
+            routeCandidates: ['gcp', 'future-route', 'tokyo'],
             expiresIn: 300,
             expiresAt: Date.now() + 300_000,
           },
@@ -180,6 +181,8 @@ test('fetchContentStreamsToken preserves bucketId and attachmentToken; e2eeManag
   assert.equal(token.bucketId, 'lody-e2ee-content');
   assert.equal(token.attachmentToken, 'c'.repeat(64));
   assert.equal(token.gatewayBaseUrl, 'https://streams.lody.ai');
+  // Both known routes reach the selector; unknown names are dropped.
+  assert.deepEqual(token.routeCandidates, ['tokyo', 'gcp']);
 
   const summary = await management.handlers.e2eeManageList({
     workspaceId: created.workspaceId,

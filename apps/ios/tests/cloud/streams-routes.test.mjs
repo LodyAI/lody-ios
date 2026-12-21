@@ -361,6 +361,33 @@ test('routine races run every ten minutes; a failure re-measures after one', asy
   assert.equal(probes, 12);
 });
 
+test('in three-route mode a transport failure also re-measures within a minute', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  let probes = 0;
+  const routes = new StreamsRoutes(async (base) => {
+    probes++;
+    return base === tokyo ? 60 : 300;
+  });
+  t.after(() => routes.reset());
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(probes, 6);
+  assert.equal(await selected(routes), tokyo + path);
+  await request(
+    routes,
+    async (url) => {
+      if (String(url).startsWith(tokyo)) throw new Error('reset');
+      return new Response();
+    },
+    { method: 'POST', body: 'one' },
+    gateway + path,
+  ).catch(() => {});
+  assert.equal(await selected(routes), gateway + path);
+  t.mock.timers.tick(60_001);
+  await selected(routes);
+  await routes.refresh();
+  assert.equal(probes, 12);
+});
+
 test('a GCP-only grant never sends traffic to Tokyo', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
   const times = { [gateway]: 800, [tokyo]: 10, [gcp]: 100 };
