@@ -165,9 +165,10 @@ type Selection = {
   cancel?: AbortController;
   pending?: Promise<void>;
   startup?: Promise<void>;
-  // Started from a remembered route: no startup wait, and the first race
-  // stops sockets still connecting to it if it is down.
+  // The route remembered for this network. The startup waits only for its own
+  // probe; it is used once that probe passes, never before.
   warm?: Route;
+  verify?: Promise<number>;
 };
 
 // Keep the logical gateway unchanged for storage, socket pooling and grant renewal.
@@ -304,7 +305,7 @@ export class StreamsRoutes {
         origins: new Set(),
         samples: [],
         quality: new StreamsQuality(),
-        selected: warm ?? 'direct',
+        selected: 'direct',
         tokyo: offersTokyo,
         three,
         next: 0,
@@ -326,13 +327,35 @@ export class StreamsRoutes {
   async waitForStartup(decision: Promise<void>) {
     const state = this.state;
     if (!state || state.next || state.pending !== decision) return;
-    // A remembered route starts at once; the race continues in the background.
-    if (state.warm) {
-      if (localTrial) this.report('startup_wait_0_memory');
-      return;
-    }
     const budget = 900;
     const waitStart = performance.now();
+    // A remembered route only needs its own probe; the race goes on behind it.
+    if (state.warm) {
+      const { warm, verify } = state;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const ok =
+        warm !== 'direct' &&
+        verify !== undefined &&
+        (await Promise.race([
+          verify.then(Number.isFinite),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), budget);
+          }),
+        ]));
+      clearTimeout(timer);
+      if (
+        ok &&
+        state === this.state &&
+        Date.now() < state.expires &&
+        !state.next
+      )
+        state.selected = warm;
+      if (localTrial)
+        this.report(
+          `startup_wait_${Math.round(performance.now() - waitStart)}_memory`,
+        );
+      return;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -426,6 +449,8 @@ export class StreamsRoutes {
       startup: undefined,
       cancel: undefined,
       quality: new StreamsQuality(),
+      warm: undefined,
+      verify: undefined,
     };
   }
 
@@ -481,6 +506,8 @@ export class StreamsRoutes {
       selected: 'direct',
       samples: [],
       quality: new StreamsQuality(),
+      warm: undefined,
+      verify: undefined,
     };
   }
 
@@ -537,15 +564,16 @@ export class StreamsRoutes {
       return scores[route];
     };
     const coldTrial = state.three && !state.next;
-    const warm = !state.next ? state.warm : undefined;
-    const primary = Promise.all([
-      score('direct', state.direct),
-      state.tokyo ? score('tokyo', tokyo) : Infinity,
-    ]);
-    const pending = Promise.all([
-      primary,
-      state.three ? score('gcp', gcp) : Infinity,
-    ])
+    const before = state.selected;
+    const viaDirect = score('direct', state.direct);
+    const viaTokyo = state.tokyo ? score('tokyo', tokyo) : Infinity;
+    const viaGcp = state.three ? score('gcp', gcp) : Infinity;
+    if (!state.next && state.warm && state.warm !== 'direct')
+      state.verify = Promise.resolve(
+        state.warm === 'tokyo' ? viaTokyo : viaGcp,
+      );
+    const primary = Promise.all([viaDirect, viaTokyo]);
+    const pending = Promise.all([primary, viaGcp])
       .then(([[direct, via], hk]) => {
         if (state !== this.state || Date.now() >= state.expires) return;
         const now = Date.now();
@@ -576,9 +604,9 @@ export class StreamsRoutes {
             cancel: undefined,
           };
         this.remember();
-        // A remembered route that is down now must not hold the first
-        // connection until the SDK's own connect timeout.
-        if (warm && warm !== 'direct' && !Number.isFinite(raw[warm]))
+        // A kept route found down (e.g. after resume) must not hold sockets
+        // still connecting to it until the SDK's own connect timeout.
+        if (before !== 'direct' && !Number.isFinite(raw[before]))
           for (const socket of this.proxiedSockets)
             if (socket.readyState === 0 /* CONNECTING */) socket.close();
         this.report(selected);
