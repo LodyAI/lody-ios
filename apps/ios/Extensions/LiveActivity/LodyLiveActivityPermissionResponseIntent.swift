@@ -4,8 +4,11 @@ import Foundation
 
 @available(iOS 17.0, iOSApplicationExtension 17.0, *)
 struct LodyLiveActivityPermissionResponseIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Respond to Lody Permission"
+    static let title: LocalizedStringResource = LocalizedStringResource(
+        "liveActivity.intent.respond.title", defaultValue: "Respond to Lody Permission", table: "LiveActivity")
     static let openAppWhenRun: Bool = false
+    // Live Activity buttons run this; it is not a Shortcuts or Spotlight action.
+    static let isDiscoverable: Bool = false
 
     @Parameter(title: "Activity ID")
     var activityId: String
@@ -155,8 +158,10 @@ struct LodyLiveActivityPermissionResponseIntent: LiveActivityIntent {
 
 @available(iOS 17.0, iOSApplicationExtension 17.0, *)
 struct LodyLiveActivityPermissionFeedbackIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Open Lody Permission"
+    static let title: LocalizedStringResource = LocalizedStringResource(
+        "liveActivity.intent.open.title", defaultValue: "Open Lody Permission", table: "LiveActivity")
     static let openAppWhenRun: Bool = true
+    static let isDiscoverable: Bool = false
 
     @Parameter(title: "Activity ID")
     var activityId: String
