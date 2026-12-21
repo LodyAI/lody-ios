@@ -12,6 +12,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
   private var displayActive = true
   var onLink: ((String) -> Void)?
   var onGenuiPrompt: ((String) -> Void)?
+  var onGenuiInteraction: (() -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -40,10 +41,12 @@ final class ChatMarkdownCell: UICollectionViewCell {
     }
     markdown.onLink = { [weak self] in self?.onLink?($0) }
     markdown.onGenuiPrompt = { [weak self] in self?.onGenuiPrompt?($0) }
+    markdown.onGenuiInteraction = { [weak self] in self?.onGenuiInteraction?() }
     markdown.setDisplayActive(displayActive)
     markdown.setShine(row.shines)
     icon.image = row.symbol.isEmpty ? nil : UIImage(systemName: row.symbol, withConfiguration: ChatCell.iconSymbolConfiguration(for: row))
     icon.tintColor = .secondaryLabel  // No warning orange in a conversation.
+    isAccessibilityElement = !markdown.hasGenuiSurface
     accessibilityIdentifier = row.id
     accessibilityLabel = row.text
     accessibilityTraits = row.actionable ? .button : .staticText
@@ -77,6 +80,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
       markdown?.clearSelection()
       markdown?.onLink = nil
       markdown?.onGenuiPrompt = nil
+      markdown?.onGenuiInteraction = nil
       markdown?.removeFromSuperview()
     }
     markdown = nil

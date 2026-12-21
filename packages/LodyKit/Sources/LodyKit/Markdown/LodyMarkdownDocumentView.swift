@@ -25,6 +25,9 @@ final class LodyMarkdownDocumentView: LodyAppearanceView {
     document.accessibilityTraits = .staticText
     documentScroll.addSubview(document)
     document.trackedScrollView = documentScroll
+    document.onAttachmentSizeChanged = { [weak self] in
+      self?.setNeedsLayout()
+    }
     document.linkHandler = { [weak self] payload, _, _ in
       let href: String = switch payload {
       case .url(let url): url.absoluteString

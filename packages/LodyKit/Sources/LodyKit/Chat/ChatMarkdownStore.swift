@@ -274,7 +274,7 @@ final class ChatMarkdownStore {
         let nodes = MarkdownGenui.blocks(
           rewritten.nodes,
           streaming: false,
-          scope: MarkdownGenui.Scope(owner: id, firstBlock: 0)
+          scope: MarkdownGenui.Scope(owner: id, firstOrdinal: 0)
         )
         content = MarkdownContent(
           blocks: nodes,
@@ -287,13 +287,17 @@ final class ChatMarkdownStore {
         content = FileMarkdownView.content(
           context,
           streaming: false,
-          genuiScope: MarkdownGenui.Scope(owner: id, firstBlock: 0)
+          genuiScope: MarkdownGenui.Scope(owner: id, firstOrdinal: 0)
         )
         features = MarkdownBlockFeatures.scan(content.blocks)
       }
       blocks = [ChatMarkdownBlock(node: first, content: content, features: features)]
     } else if let perBlock = prepared.rewrittenPerBlock {
+      var genuiOrdinal = 0
       blocks = perBlock.enumerated().map { index, block -> ChatMarkdownBlock in
+        let blockGenuiCount = MarkdownGenui.fenceCount(in: block.nodes)
+        let startOrdinal = genuiOrdinal
+        genuiOrdinal += blockGenuiCount
         if sameContext, let previous, previous.streaming == streaming,
            index < previous.blocks.count, previous.blocks[index].node == block.sourceNode {
           return previous.blocks[index]
@@ -301,7 +305,7 @@ final class ChatMarkdownStore {
         let nodes = MarkdownGenui.blocks(
           block.nodes,
           streaming: true,
-          scope: MarkdownGenui.Scope(owner: id, firstBlock: index)
+          scope: MarkdownGenui.Scope(owner: id, firstOrdinal: startOrdinal)
         )
         let content = MarkdownContent(
           blocks: nodes,
@@ -317,7 +321,11 @@ final class ChatMarkdownStore {
       }
     } else {
       let streamingNodes = ChatParseCache.streamingBlocks(from: parsed.document)
+      var genuiOrdinal = 0
       blocks = streamingNodes.enumerated().map { index, node -> ChatMarkdownBlock in
+        let blockGenuiCount = MarkdownGenui.fenceCount(in: [node])
+        let startOrdinal = genuiOrdinal
+        genuiOrdinal += blockGenuiCount
         if sameContext, let previous, previous.streaming == streaming,
            index < previous.blocks.count, previous.blocks[index].node == node {
           return previous.blocks[index]
@@ -331,7 +339,7 @@ final class ChatMarkdownStore {
         let content = FileMarkdownView.content(
           source,
           streaming: streaming,
-          genuiScope: MarkdownGenui.Scope(owner: id, firstBlock: index)
+          genuiScope: MarkdownGenui.Scope(owner: id, firstOrdinal: startOrdinal)
         )
         return ChatMarkdownBlock(
           node: node,

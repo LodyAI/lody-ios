@@ -22,34 +22,51 @@ enum MarkdownGenui {
 
   /// Where a surface sits, so its state survives streaming revisions and row reuse
   /// without colliding with another message's surfaces (web `surfaceId`).
+  /// Counts only `genui` fences so splitting multi-item lists during streaming never
+  /// shifts a surface's identity when the message settles.
   struct Scope {
     /// The hosting message row.
     let owner: String
-    /// Index of the first block passed in within the whole message: streaming rows
-    /// prepare one top-level block at a time.
-    let firstBlock: Int
+    /// Ordinal of the first `genui` fence in the slice passed to `blocks(_:streaming:scope:)`.
+    let firstOrdinal: Int
+  }
+
+  /// Counts `genui` fences inside `nodes` without mutating or compiling them.
+  nonisolated static func fenceCount(in nodes: [MarkdownBlockNode]) -> Int {
+    var count = 0
+    _ = nodes.rewrite { (node: MarkdownBlockNode) -> [MarkdownBlockNode] in
+      if case let .codeBlock(language, _) = node,
+         language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "genui" {
+        count += 1
+      }
+      return [node]
+    }
+    return count
   }
 
   /// Rewrite each `genui` fence to a marker paragraph. A settled fence that cannot
   /// compile at all stays its original code block (the plain-code fallback).
-  static func blocks(_ nodes: [MarkdownBlockNode], streaming: Bool, scope: Scope? = nil) -> [MarkdownBlockNode] {
-    nodes.enumerated().flatMap { offset, top -> [MarkdownBlockNode] in
-      var ordinal = 0
-      return [top].rewrite { (node: MarkdownBlockNode) -> [MarkdownBlockNode] in
-        guard case let .codeBlock(language, source) = node,
-          language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "genui"
-        else { return [node] }
-        // Without a host scope the source is the identity, as on web.
-        let id = scope.map { "\($0.owner)#\($0.firstBlock + offset).\(ordinal)" } ?? "code:\(source)"
-        ordinal += 1
-        guard source.utf8.count <= maxSourceBytes, GenuiBridge.shared.isAvailable else { return [node] }
-        // An unparseable or empty settled surface degrades to its own fenced code.
-        if !streaming, !GenuiBridge.shared.renderable(source) { return [node] }
-        let payload = (streaming ? "1" : "0")
-          + String(separator) + id
-          + String(separator) + source
-        return [.paragraph(content: [.text(marker + payload)])]
-      }
+  static func blocks(
+    _ nodes: [MarkdownBlockNode],
+    streaming: Bool,
+    scope: Scope? = nil,
+    bridge: GenuiBridge = .shared
+  ) -> [MarkdownBlockNode] {
+    var ordinal = scope?.firstOrdinal ?? 0
+    return nodes.rewrite { (node: MarkdownBlockNode) -> [MarkdownBlockNode] in
+      guard case let .codeBlock(language, source) = node,
+        language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "genui"
+      else { return [node] }
+      // Without a host scope the source is the identity, as on web.
+      let id = scope.map { "\($0.owner)#genui.\(ordinal)" } ?? "code:\(source)"
+      ordinal += 1
+      guard source.utf8.count <= maxSourceBytes, bridge.isAvailable else { return [node] }
+      // An unparseable or empty settled surface degrades to its own fenced code.
+      if !streaming, !bridge.renderable(source) { return [node] }
+      let payload = (streaming ? "1" : "0")
+        + String(separator) + id
+        + String(separator) + source
+      return [.paragraph(content: [.text(marker + payload)])]
     }
   }
 
@@ -61,33 +78,25 @@ enum MarkdownGenui {
     return Surface(id: String(parts[1]), source: String(parts[2]), streaming: parts[0] == "1")
   }
 
+  static func isSurfaceView(_ view: UIView) -> Bool {
+    view is GenuiSurfaceHost
+  }
+
   static func attachment(
     _ text: String,
     label: TextLabelView,
-    onSendPrompt: @escaping (String) -> Void
+    onSendPrompt: @escaping (String) -> Void,
+    onInteraction: (() -> Void)? = nil
   ) -> TextLabel.Attachment? {
     guard let surface = decode(text) else { return nil }
     var capabilities = GenuiCapabilities()
     capabilities.sendPrompt = onSendPrompt
     let runtime = GenuiSurfaceRuntime(
       id: surface.id, source: surface.source, streaming: surface.streaming, capabilities: capabilities)
-    let host = GenuiSurfaceHost(runtime: runtime, context: GenuiRenderContext())
+    let renderContext = GenuiRenderContext()
+    renderContext.onInteraction = onInteraction
+    let host = GenuiSurfaceHost(runtime: runtime, context: renderContext)
     return GenuiSurfaceAttachment(label: label, host: host, source: surface.source)
-  }
-
-  /// Width changes re-run the attachment's run-delegate metrics, as for Mermaid.
-  static func resize(_ label: TextLabelView, width: CGFloat) {
-    guard width > 0 else { return }
-    let text = label.attributedText
-    var hasSurface = false
-    text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { value, _, _ in
-      if let attachment = value as? TextLabel.Attachment, attachment is GenuiSurfaceAttachment {
-        hasSurface = true
-      }
-    }
-    guard hasSurface, label.preferredMaxLayoutWidth != width else { return }
-    label.preferredMaxLayoutWidth = width
-    label.reloadTextLayout()
   }
 
   static func actions(_ nodes: [MarkdownBlockNode]) -> [UIAccessibilityCustomAction] {

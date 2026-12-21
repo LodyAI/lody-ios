@@ -960,6 +960,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let markdown = self.store.view(id: id, text: row.text, secondary: false, streaming: row.streaming, width: width)
         markdown.onLink = { [weak self] in self?.openMessageLink($0) }
         markdown.onGenuiPrompt = { [weak self] in self?.sendGenuiPrompt($0) }
+        markdown.onGenuiInteraction = { [weak self] in self?.pauseTracking() }
         cell.configure(row, markdown: markdown, expanded: self.expandedPlans.contains(id))
         cell.onToggle = { [weak self] in self?.toggleExpansion(row) }
         cell.onDecision = { [weak self] action in self?.onPlanDecision(["entryId": row.entryID, "itemId": row.itemID, "action": action, "id": UUID().uuidString.lowercased()]) }
@@ -971,6 +972,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let secondary = row.kind == "thought"
         cell.onLink = { [weak self] in self?.openMessageLink($0) }
         cell.onGenuiPrompt = { [weak self] in self?.sendGenuiPrompt($0) }
+        cell.onGenuiInteraction = { [weak self] in self?.pauseTracking() }
         let width = ChatCell.textWidth(row, width: self.transcriptItemWidth)
         cell.configure(
           row,
@@ -1488,7 +1490,19 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     // before UICollectionView can deliver selection (notably Retry).
     if let index = collection.indexPathForItem(at: touch.location(in: collection)),
        let id = dataSource.itemIdentifier(for: index), rows[id]?.actionable == true { return false }
-    return !(touch.view is UITextView)
+    if let view = touch.view, Self.isInteractiveGenuiOrTextInput(view) { return false }
+    return true
+  }
+
+  private static func isInteractiveGenuiOrTextInput(_ view: UIView) -> Bool {
+    var current: UIView? = view
+    while let node = current {
+      if node is UITextView || node is UITextField || node is UIControl || node is GenuiSurfaceHost {
+        return true
+      }
+      current = node.superview
+    }
+    return false
   }
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
   func setDraftKey(_ key: String) {

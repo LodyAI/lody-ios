@@ -7,7 +7,7 @@ import Foundation
 enum GenuiCatalog {
   /// UI and layout components (PascalCase).
   static let components: Set<String> = [
-    "Card", "Row", "Column", "Divider", "Spacer", "Text", "Heading", "Badge", "Icon",
+    "Card", "Grid", "Box", "Row", "Column", "Divider", "Spacer", "Text", "Code", "Heading", "Badge", "Icon",
     "Button", "Input", "Checkbox", "Switch", "Select", "Slider",
   ]
 
