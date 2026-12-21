@@ -232,9 +232,6 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         return .webview
       }
     }
-    if LodyPreferences.legacyWebViewFallbackEnabled {
-      return .webview
-    }
     return LodyPreferences.rustRuntimeEnabled ? .rust : .webview
   }
 

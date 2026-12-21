@@ -232,15 +232,12 @@ final class RustEngineRedGreenTests: XCTestCase {
   func testLiveEngineSwitchResetsE2EESessionStoreAndReopensTodayPages() async throws {
     let developer = LodyPreferences.developerModeEnabled
     let rustPref = LodyPreferences.rustRuntimeExperimentEnabled
-    let fallback = LodyPreferences.legacyWebViewFallbackExperimentEnabled
     defer {
-      LodyPreferences.saveLegacyWebViewFallbackExperiment(fallback)
       LodyPreferences.saveRustRuntimeExperiment(rustPref)
       LodyPreferences.saveDeveloperMode(developer)
       E2EESessionStore.shared.clearAll()
     }
     LodyPreferences.saveDeveloperMode(true)
-    LodyPreferences.saveLegacyWebViewFallbackExperiment(false)
     LodyPreferences.saveRustRuntimeExperiment(false)
 
     let dir = makeTempDirectory()
