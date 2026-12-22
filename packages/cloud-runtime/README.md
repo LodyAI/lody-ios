@@ -263,8 +263,8 @@ The operation result contains no cached provider/quota snapshot.
 
 Sorbet credential/provider remote management remains explicitly disabled with
 `encrypted_feature_transport_unavailable` when advertised. Its Web facade uses
-`requestEncryptedFeature` in `workspace-machine-rpc-facade.ts`, whose encrypted
-feature transport is not exposed by the standalone native runtime. Ordinary ACP
+`requestEncryptedFeature` in `workspace-machine-rpc-facade.ts`; the standalone
+native runtime does not connect Sorbet management to such a transport. Ordinary ACP
 authentication does not have that limitation. Do not substitute plaintext or
 invent RPC methods for the Sorbet-specific feature boundary.
 
