@@ -229,4 +229,363 @@ import Foundation
     guard let value = value as? [String: Any] else { throw failure("invalid_response") }
     return value
   }
+
+  /// Read-only GraphQL pull-request listing for a workspace's authorized GitHub repository.
+  /// Credentials stay in native Keychain and are re-verified after every await.
+  static func fetchRepoPullRequests(
+    workspaceId: String,
+    repository: String,
+    states: PullRequestOverviewStateFilter,
+    limit: Int = 50
+  ) async throws -> [RemotePullRequestSummary] {
+    guard !workspaceId.isEmpty, GitHubCloud.validRepository(repository) else {
+      throw failure("invalid_request")
+    }
+    let parts = repository.split(separator: "/", maxSplits: 1).map(String.init)
+    guard parts.count == 2 else { throw failure("invalid_request") }
+    guard let credential = try AuthKeychain.read(), !credential.isEmpty else {
+      throw failure("unauthorized")
+    }
+    let jwt = try await ConvexCloud.convexToken(credential)
+    try checkIdentity(credential)
+    let broker = try await request("\(BackendEnvironment.convex)/api/action", token: jwt, body: [
+      "path": "github:getOperationAccessTokenByRepoNameForClient",
+      "format": "convex_encoded_json",
+      "args": [["workspaceId": workspaceId, "repoFullName": repository, "operation": "read"]],
+    ])
+    try checkIdentity(credential)
+    guard broker["status"] as? String == "success",
+          let value = broker["value"] as? [String: Any],
+          value["success"] as? Bool == true,
+          let token = value["token"] as? String, !token.isEmpty
+    else { throw failure("authorization_required") }
+
+    let graphQlStates: [String]
+    switch states {
+    case .open: graphQlStates = ["OPEN"]
+    case .merged: graphQlStates = ["MERGED"]
+    case .closed: graphQlStates = ["CLOSED"]
+    case .all: graphQlStates = ["OPEN", "MERGED", "CLOSED"]
+    }
+    let boundedLimit = max(1, min(100, limit))
+    let query = """
+      query RepoPullRequestsOverview($owner: String!, $name: String!, $first: Int!, $states: [PullRequestState!]) {
+        repository(owner: $owner, name: $name) {
+          nameWithOwner
+          pullRequests(first: $first, states: $states, orderBy: { field: UPDATED_AT, direction: DESC }) {
+            nodes {
+              number
+              title
+              url
+              state
+              isDraft
+              isInMergeQueue
+              mergeStateStatus
+              mergeable
+              reviewDecision
+              headRefName
+              baseRefName
+              updatedAt
+              createdAt
+              additions
+              deletions
+              comments { totalCount }
+              author { login avatarUrl }
+              commits(last: 1) {
+                nodes {
+                  commit {
+                    statusCheckRollup { state }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      """
+    let response = try await request("https://api.github.com/graphql", token: token, body: [
+      "query": query,
+      "variables": ["owner": parts[0], "name": parts[1], "first": boundedLimit, "states": graphQlStates],
+    ])
+    try checkIdentity(credential)
+    return try parseGraphQLOverviewResponse(response, fallbackRepo: repository)
+  }
+
+  /// Anonymous public GitHub REST listing (plaintext workspaces ONLY after hosted repos settle).
+  /// Never sends cookies/credentials and refuses redirects (matching Web `credentials: omit, redirect: error`).
+  static func fetchPublicRepoPullRequests(
+    repository: String,
+    states: PullRequestOverviewStateFilter,
+    limit: Int = 30
+  ) async throws -> [RemotePullRequestSummary] {
+    guard GitHubCloud.validRepository(repository) else { throw failure("invalid_request") }
+    let parts = repository.split(separator: "/", maxSplits: 1).map(String.init)
+    guard parts.count == 2 else { throw failure("invalid_request") }
+    let restState: String
+    switch states {
+    case .open: restState = "open"
+    case .all: restState = "all"
+    case .merged, .closed: restState = "closed"
+    }
+    let boundedLimit = max(1, min(100, limit))
+    guard let owner = parts[0].addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+          let name = parts[1].addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+          let url = URL(string: "https://api.github.com/repos/\(owner)/\(name)/pulls?state=\(restState)&sort=updated&direction=desc&per_page=\(boundedLimit)")
+    else { throw failure("invalid_request") }
+
+    var req = URLRequest(url: url, timeoutInterval: 15)
+    req.cachePolicy = .reloadIgnoringLocalCacheData
+    req.httpShouldHandleCookies = false
+    req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+
+    let data: Data
+    let response: URLResponse
+    do {
+      (data, response) = try await anonymousNoRedirectSession.data(for: req)
+    } catch {
+      throw failure("unavailable")
+    }
+    guard let http = response as? HTTPURLResponse else { throw failure("unavailable") }
+    if http.statusCode == 403 { throw failure("forbidden") }
+    if http.statusCode == 404 { throw failure("not_found") }
+    if http.statusCode == 429 { throw failure("rate_limited") }
+    guard (200..<300).contains(http.statusCode), data.count <= 4 * 1024 * 1024 else {
+      throw failure("request_failed")
+    }
+    guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      throw failure("invalid_response")
+    }
+    return parsePublicRestOverviewResponse(rows, repository: repository, states: states)
+  }
+
+  private static let anonymousNoRedirectSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpShouldSetCookies = false
+    config.httpCookieStorage = nil
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    return URLSession(configuration: config, delegate: NoRedirectDelegate.shared, delegateQueue: nil)
+  }()
+
+  private static func parseGraphQLOverviewResponse(
+    _ response: [String: Any],
+    fallbackRepo: String
+  ) throws -> [RemotePullRequestSummary] {
+    let dataObj = response["data"] as? [String: Any]
+    let repoObj = dataObj?["repository"] as? [String: Any]
+    let prObj = repoObj?["pullRequests"] as? [String: Any]
+    guard let nodes = prObj?["nodes"] as? [Any] else {
+      if let errors = response["errors"] as? [[String: Any]], !errors.isEmpty {
+        let types = errors.compactMap { $0["type"] as? String }
+        if types.contains("NOT_FOUND") { throw failure("not_found") }
+        if types.contains("FORBIDDEN") { throw failure("forbidden") }
+        throw failure("request_failed")
+      }
+      return []
+    }
+    let rawRepo = (repoObj?["nameWithOwner"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let canonicalRepo: String
+    if let rawRepo, !rawRepo.isEmpty, GitHubCloud.validRepository(rawRepo) {
+      canonicalRepo = rawRepo
+    } else {
+      canonicalRepo = fallbackRepo
+    }
+    let repoKey = PullRequestsOverviewModel.remoteRepoKey(
+      provider: .github,
+      baseUrl: PullRequestsOverviewModel.defaultGitHubBaseUrl,
+      repoPath: canonicalRepo
+    )
+    var out: [RemotePullRequestSummary] = []
+    for rawNode in nodes {
+      guard let node = rawNode as? [String: Any],
+            let number = node["number"] as? Int, number > 0
+      else { continue }
+      let rawState = node["state"] as? String ?? "OPEN"
+      let isDraft = node["isDraft"] as? Bool == true
+      let status: PullRequestOverviewStatus
+      if rawState == "MERGED" {
+        status = .merged
+      } else if rawState == "CLOSED" {
+        status = .closed
+      } else if isDraft {
+        status = .draft
+      } else {
+        status = .open
+      }
+      let merge = mapGraphQLMergeState(
+        status: status,
+        isInMergeQueue: node["isInMergeQueue"] as? Bool == true,
+        mergeStateStatus: node["mergeStateStatus"] as? String,
+        mergeable: node["mergeable"] as? String
+      )
+      let rollupState = ((((node["commits"] as? [String: Any])?["nodes"] as? [[String: Any]])?.first)?["commit"] as? [String: Any])?["statusCheckRollup"] as? [String: Any]
+      let ci = mapGraphQLRollupCI(rollupState?["state"] as? String)
+      let displayStatus = PullRequestsOverviewModel.displayStatus(status: status, merge: merge)
+      let canonicalUrl = PullRequestsOverviewModel.canonicalPullRequestUrl(
+        provider: .github,
+        baseUrl: PullRequestsOverviewModel.defaultGitHubBaseUrl,
+        repoFullName: canonicalRepo,
+        number: number
+      )
+      let author = node["author"] as? [String: Any]
+      let authorLogin = (author?["login"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawAvatar = author?["avatarUrl"] as? String
+      let avatarUrl = rawAvatar.flatMap { PullRequestsOverviewModel.safeHttpUrlString($0) }
+      let commentsCount = (node["comments"] as? [String: Any])?["totalCount"] as? Int
+      let updatedAtMs = parseISO8601Millis(node["updatedAt"] as? String) ?? 0
+      let createdAtMs = parseISO8601Millis(node["createdAt"] as? String)
+      out.append(RemotePullRequestSummary(
+        key: canonicalUrl.lowercased(),
+        provider: .github,
+        baseUrl: PullRequestsOverviewModel.defaultGitHubBaseUrl,
+        repoFullName: canonicalRepo,
+        repoKey: repoKey,
+        number: number,
+        url: canonicalUrl,
+        title: (node["title"] as? String) ?? "",
+        status: status,
+        displayStatus: displayStatus,
+        authorLogin: authorLogin?.isEmpty == false ? authorLogin : nil,
+        authorAvatarUrl: avatarUrl,
+        headRefName: (node["headRefName"] as? String)?.isEmpty == false ? (node["headRefName"] as? String) : nil,
+        baseRefName: (node["baseRefName"] as? String)?.isEmpty == false ? (node["baseRefName"] as? String) : nil,
+        updatedAtMs: updatedAtMs,
+        createdAtMs: createdAtMs,
+        ci: ci,
+        merge: merge,
+        reviewDecision: PullRequestOverviewReviewDecision(rawValue: (node["reviewDecision"] as? String) ?? ""),
+        commentCount: commentsCount.flatMap { $0 >= 0 ? $0 : nil },
+        additions: (node["additions"] as? Int).flatMap { $0 >= 0 ? $0 : nil },
+        deletions: (node["deletions"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+      ))
+    }
+    return out
+  }
+
+  private static func parsePublicRestOverviewResponse(
+    _ rows: [[String: Any]],
+    repository: String,
+    states: PullRequestOverviewStateFilter
+  ) -> [RemotePullRequestSummary] {
+    let repoKey = PullRequestsOverviewModel.remoteRepoKey(
+      provider: .github,
+      baseUrl: PullRequestsOverviewModel.defaultGitHubBaseUrl,
+      repoPath: repository
+    )
+    var out: [RemotePullRequestSummary] = []
+    for row in rows {
+      guard let number = row["number"] as? Int, number > 0 else { continue }
+      let mergedAt = row["merged_at"] as? String
+      let isMerged = mergedAt != nil && !(mergedAt?.isEmpty ?? true)
+      let rawState = row["state"] as? String ?? "open"
+      if states == .merged && !isMerged { continue }
+      if states == .closed && (isMerged || rawState != "closed") { continue }
+      let status: PullRequestOverviewStatus
+      if isMerged {
+        status = .merged
+      } else if rawState == "closed" {
+        status = .closed
+      } else if row["draft"] as? Bool == true {
+        status = .draft
+      } else {
+        status = .open
+      }
+      let canonicalUrl = PullRequestsOverviewModel.canonicalPullRequestUrl(
+        provider: .github,
+        baseUrl: PullRequestsOverviewModel.defaultGitHubBaseUrl,
+        repoFullName: repository,
+        number: number
+      )
+      let user = row["user"] as? [String: Any]
+      let login = (user?["login"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let avatar = (user?["avatar_url"] as? String).flatMap { PullRequestsOverviewModel.safeHttpUrlString($0) }
+      let headRef = ((row["head"] as? [String: Any])?["ref"] as? String)
+      let baseRef = ((row["base"] as? [String: Any])?["ref"] as? String)
+      out.append(RemotePullRequestSummary(
+        key: canonicalUrl.lowercased(),
+        provider: .github,
+        baseUrl: PullRequestsOverviewModel.defaultGitHubBaseUrl,
+        repoFullName: repository,
+        repoKey: repoKey,
+        number: number,
+        url: canonicalUrl,
+        title: (row["title"] as? String) ?? "",
+        status: status,
+        displayStatus: PullRequestsOverviewModel.displayStatus(status: status, merge: nil),
+        authorLogin: login?.isEmpty == false ? login : nil,
+        authorAvatarUrl: avatar,
+        headRefName: headRef?.isEmpty == false ? headRef : nil,
+        baseRefName: baseRef?.isEmpty == false ? baseRef : nil,
+        updatedAtMs: parseISO8601Millis(row["updated_at"] as? String) ?? 0,
+        createdAtMs: parseISO8601Millis(row["created_at"] as? String),
+        ci: nil,
+        merge: nil,
+        reviewDecision: nil,
+        commentCount: nil,
+        additions: nil,
+        deletions: nil
+      ))
+    }
+    return out
+  }
+
+  private static func mapGraphQLMergeState(
+    status: PullRequestOverviewStatus,
+    isInMergeQueue: Bool,
+    mergeStateStatus: String?,
+    mergeable: String?
+  ) -> String? {
+    if status == .merged || status == .closed { return nil }
+    if status == .open && isInMergeQueue { return "q" }
+    if mergeable == "CONFLICTING" || mergeStateStatus == "DIRTY" { return "d" }
+    switch mergeStateStatus {
+    case "CLEAN": return "c"
+    case "BLOCKED": return "b"
+    case "BEHIND": return "h"
+    case "UNSTABLE": return "u"
+    default: return nil
+    }
+  }
+
+  private static func mapGraphQLRollupCI(_ state: String?) -> String? {
+    switch state {
+    case "SUCCESS": return "s"
+    case "FAILURE": return "f"
+    case "ERROR": return "e"
+    case "PENDING": return "p"
+    case "EXPECTED": return "x"
+    default: return nil
+    }
+  }
+
+  private static let isoFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+  private static let isoPlain = Date.ISO8601FormatStyle()
+
+  private static func parseISO8601Millis(_ raw: String?) -> Double? {
+    guard let raw, !raw.isEmpty else { return nil }
+    if let parsed = try? isoFractional.parse(raw) {
+      return parsed.timeIntervalSince1970 * 1000
+    }
+    if let parsed = try? isoPlain.parse(raw) {
+      return parsed.timeIntervalSince1970 * 1000
+    }
+    return nil
+  }
+}
+
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  static let shared = NoRedirectDelegate()
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    // Refuse redirects on anonymous public REST reads (matching Web `redirect: 'error'`).
+    task.cancel()
+    completionHandler(nil)
+  }
 }

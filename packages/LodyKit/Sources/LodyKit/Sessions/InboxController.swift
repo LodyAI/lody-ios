@@ -382,17 +382,23 @@ final class InboxController: UIViewController {
     if showE2eeGate {
       markAllReadPlan = .init()
       chrome.canMarkAllRead = false
+      chrome.pullRequestsAttentionCount = 0
       list.setSections([])
       return
     }
     guard !state.userId.isEmpty else {
       markAllReadPlan = .init()
       chrome.canMarkAllRead = false
+      chrome.pullRequestsAttentionCount = 0
       list.chats.previewControllerProvider = nil
       list.chats.owners = [:]
       list.setSections([])
       return
     }
+    chrome.pullRequestsAttentionCount = PullRequestsOverviewModel.buildSessionPullRequestIndex(
+      catalog: state.catalog,
+      nowMs: LodyRelativeTime.now()
+    ).filter(\.needsAttention).count
     let userId = state.userId
     let workspaceId = state.workspaceId
     let usesPreviewFixture = StatusViewPreview.matches(workspaceId)
@@ -564,6 +570,10 @@ final class InboxController: UIViewController {
       LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent)
     }
     chrome.openDebug = { [weak self] in LodyShell.shared.openPage("debug", from: self?.parent) }
+    chrome.openPullRequests = { [weak self] in
+      guard let self else { return }
+      HomeController.current?.openPullRequests(from: self)
+    }
     // While Schedules fills the regular-width detail column, the list's create action adds a schedule.
     chrome.newSession = { [weak self] in
       guard let self else { return }

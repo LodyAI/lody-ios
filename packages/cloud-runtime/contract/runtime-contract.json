@@ -3953,9 +3953,101 @@
         "name": { "type": "string" },
         "os": { "type": "string" },
         "online": { "type": "boolean" },
-        "outdated": { "type": "boolean" }
+        "outdated": { "type": "boolean" },
+        "prListSupported": { "type": "boolean" },
+        "e2eeRemoteControl": { "type": "boolean" }
       },
       "required": ["id", "name", "os", "online", "outdated"]
+    },
+    "GitHostPullRequestListState": {
+      "type": "string",
+      "enum": ["open", "merged", "closed", "all"]
+    },
+    "GitHostPullRequestSummary": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "enum": ["github", "gitlab"] },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "repoFullName": { "type": "string", "minLength": 1 },
+        "repoKey": { "type": "string", "minLength": 1 },
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "url": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["open", "draft", "merged", "closed"]
+        },
+        "displayStatus": {
+          "type": "string",
+          "enum": ["open", "draft", "queued", "merged", "closed"]
+        },
+        "authorLogin": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "headRefName": { "type": "string" },
+        "baseRefName": { "type": "string" },
+        "updatedAtMs": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "ci": { "type": "string", "enum": ["s", "f", "p", "e", "x"] },
+        "merge": { "type": "string", "enum": ["c", "b", "d", "h", "u", "q"] },
+        "reviewDecision": {
+          "type": "string",
+          "enum": ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]
+        },
+        "commentCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "additions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deletions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "key",
+        "provider",
+        "baseUrl",
+        "repoFullName",
+        "repoKey",
+        "number",
+        "url",
+        "title",
+        "status",
+        "displayStatus",
+        "updatedAtMs"
+      ]
+    },
+    "GitHostPullRequestsUnavailableReason": {
+      "type": "string",
+      "enum": [
+        "gh_missing",
+        "gh_not_authenticated",
+        "gitlab_unconfigured",
+        "gitlab_unauthenticated",
+        "permission_denied"
+      ]
+    },
+    "GitHostRepositorySummary": {
+      "type": "object",
+      "properties": {
+        "instanceId": { "type": "string", "minLength": 1 },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "repoPath": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "defaultBranch": { "type": "string" }
+      },
+      "required": ["instanceId", "baseUrl", "repoPath", "name"]
     },
     "GitHostsParams": {
       "oneOf": [
@@ -3964,7 +4056,8 @@
           "properties": {
             "workspaceId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string" },
-            "action": { "type": "string", "const": "machines" }
+            "action": { "type": "string", "const": "machines" },
+            "includeEncrypted": { "type": "boolean" }
           },
           "required": ["workspaceId", "userId", "action"]
         },
@@ -4022,6 +4115,61 @@
             "machineId",
             "instanceId"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list-repos" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "perPage": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          "required": ["workspaceId", "userId", "action", "machineId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list-github-prs" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "repoFullName": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 256
+            },
+            "states": { "$ref": "GitHostPullRequestListState" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "repoFullName"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list-gitlab-mrs" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "baseUrl": { "type": "string", "minLength": 1, "maxLength": 512 },
+            "repoPath": { "type": "string", "minLength": 3, "maxLength": 1024 },
+            "states": { "$ref": "GitHostPullRequestListState" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "baseUrl",
+            "repoPath"
+          ]
         }
       ]
     },
@@ -4036,6 +4184,17 @@
         },
         "host": { "$ref": "GitHostSummary" },
         "testResult": { "$ref": "GitHostTestResult" },
+        "repos": {
+          "type": "array",
+          "items": { "$ref": "GitHostRepositorySummary" }
+        },
+        "pullRequests": {
+          "type": "array",
+          "items": { "$ref": "GitHostPullRequestSummary" }
+        },
+        "pullRequestsUnavailableReason": {
+          "$ref": "GitHostPullRequestsUnavailableReason"
+        },
         "error": { "type": "string" }
       }
     },
