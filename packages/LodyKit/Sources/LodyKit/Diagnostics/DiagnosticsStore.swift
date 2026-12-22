@@ -351,6 +351,7 @@ final class DiagnosticsStore: @unchecked Sendable {
       case "streamKind": return ["meta", "workspace", "machine", "session", "repo", "roost", "other"].contains(value)
       case "permission": return ["notDetermined", "denied", "authorized", "provisional", "ephemeral"].contains(value)
       case "reason":
+        if SessionImagePreparation.FallbackReason(rawValue: value) != nil { return true }
         return ["start", "background", "foreground", "catalog_inactive", "create_cancelled", "toggle_off",
                 "identity_missing", "identity_changed", "owner_or_toggle_rejected", "explicit_end_all",
                 "workspace_changed", "native_activity_replaced", "system_ended", "system_dismissed",

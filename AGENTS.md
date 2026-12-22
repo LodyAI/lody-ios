@@ -12,7 +12,7 @@ its rules. These triggers bind callers outside the owning directory as well.
 - The Home Pinned area and pin sections, the Status grouping (Focus / Later / Settled), their drag and drop, swipes, menus and Later sheet, or the conversation page's status actions: read [Status view](docs/rules/status-view.md).
 - Conversation-list rendering, grouping, project-index interaction, family or Tab attention, including Home/Shell navigation, Projects and Activity lists, shared list models, catalog projections and their verification fixtures: read the [Sessions rules](packages/LodyKit/Sources/LodyKit/Sessions/AGENTS.md).
 - The conversation transcript, turns, header, Tabs, message actions, members, avatars, images or agent marks: read [Conversation](docs/rules/conversation.md).
-- The conversation composer, action bar, merge, the native PR page or usage beside Send: read [Composer and action bar](docs/rules/composer.md).
+- The conversation composer, attachments, action bar, merge, the native PR page or usage beside Send: read [Composer and action bar](docs/rules/composer.md).
 - @ references, `/` commands, prompt shortcuts in any composer, or Lexical `TextView` marked-text / IME handling: read [Mentions and prompt shortcuts](docs/rules/mentions.md).
 - The new-session page, creation options, new-chat Agent Roles, GitHub branches or project groups: read [Create session](docs/rules/create-session.md).
 - Settings pages or their caches: read [Settings](docs/rules/settings.md).
