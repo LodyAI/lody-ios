@@ -429,6 +429,14 @@ pnpm verify:ui --suite core --app /absolute/path/to/Lody.app  # PR core paths, R
 
 The runner captures screenshots for visual states and video for temporal behavior; missing scenes and timeouts fail the run. See [`apps/ios/verification/ui/README.md`](apps/ios/verification/ui/README.md) for the case inventory and Simulator leasing rules.
 
+### Encrypted Roost on the Rust runtime
+
+[Verify iOS](.github/workflows/verify-ios.yml) can link the pinned SDK in both Simulator jobs with
+`with_rust_sdk`. In a linked build, enable Developer Mode, the Rust runtime and Roost in Settings.
+Open an admitted encrypted workspace and start a new conversation on a machine advertising
+`sessionHistory >= 5` and `e2eeRoostStreams >= 1`. Existing conversations keep their history backend.
+A machine without both capabilities uses encrypted Loro for new conversations.
+
 ### Releases
 
 In a standalone iOS checkout, [TestFlight](.github/workflows/release.yml) links the Rust release pinned in
