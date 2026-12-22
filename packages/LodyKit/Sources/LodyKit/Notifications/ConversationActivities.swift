@@ -29,6 +29,7 @@ final class ConversationActivities {
     let inBackground: Bool
     let activityIds: [String]
     let activityStates: [ConversationActivityPolicy.ActivityLifecycle]
+    let activityAccess: [ConversationActivityPolicy.ContentAccess]
     let activityUpdatedAts: [Double]
   }
 
@@ -161,6 +162,9 @@ final class ConversationActivities {
   }
 
   private func reconcile(flushingForBackground: Bool) async {
+    // Before the saved session is read, no account looks the same as signed out.
+    // `LodyApplication` refreshes again once it is known.
+    guard AuthSession.shared.snapshot.localReady else { return }
     let list = SessionPublished.state()
     let nowDate = Date()
     if waitingForPostResumeCatalogSync {
@@ -181,8 +185,16 @@ final class ConversationActivities {
     let contentAccess = ConversationActivityPolicy.contentAccess(
       mode: workspaceMode,
       e2eeState: E2EESessionStore.shared.state(for: list.workspaceId),
-      showsEncryptedContent: SealedNotificationPreference.showContent
+      showsEncryptedContent: SealedNotificationPreference.showContent,
+      catalogSynced: list.syncedAt != nil
     )
+    let activityAccess = activities.map { activity in
+      ConversationActivityPolicy.contentAccess(
+        mode: Self.policyWorkspaceMode(WorkspaceModePins.shared.mode(activity.attributes.workspaceId)),
+        e2eeState: E2EESessionStore.shared.state(for: activity.attributes.workspaceId),
+        showsEncryptedContent: SealedNotificationPreference.showContent
+      )
+    }
     let preferenceEnabled = LodyPreferences.liveActivitiesEnabled
     let lifecycles = activities.map { Self.policyLifecycle($0.activityState) }
 
@@ -205,6 +217,7 @@ final class ConversationActivities {
       inBackground: inBackground,
       activityIds: activities.map(\.id),
       activityStates: lifecycles,
+      activityAccess: activityAccess,
       activityUpdatedAts: activities.map { $0.content.state.updatedAt }
     )
     if !flushingForBackground, !hasDeferredUpdate, !anyStaleRefreshDue, lastSkippedKey == skipKey {
@@ -222,12 +235,13 @@ final class ConversationActivities {
       contentAccess: contentAccess,
       loading: list.loading
     )
-    let descriptors = zip(activities, lifecycles).map { activity, lifecycle in
+    let descriptors = activities.indices.map { index in
       ConversationActivityPolicy.ExistingActivity(
-        id: activity.id,
-        activityId: activity.attributes.activityId,
-        workspaceId: activity.attributes.workspaceId,
-        lifecycle: lifecycle
+        id: activities[index].id,
+        activityId: activities[index].attributes.activityId,
+        workspaceId: activities[index].attributes.workspaceId,
+        lifecycle: lifecycles[index],
+        contentAccess: activityAccess[index]
       )
     }
 

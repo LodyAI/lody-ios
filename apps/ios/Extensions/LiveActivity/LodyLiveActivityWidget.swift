@@ -62,9 +62,7 @@ private extension ActivityViewContext where Attributes == LodyConversationLiveAc
     /// A remote push can start or update an activity while the app is not running, so the
     /// lock-screen content switch is also applied here, when the activity is drawn.
     var visibleState: LodyConversationLiveActivityAttributes.ContentState {
-        guard !SealedNotificationPreference.showContent,
-              SealedNotificationWorkspaces.isEncrypted(attributes.workspaceId) else { return state }
-        return state.hidingContent()
+        SealedNotificationWorkspaces.hidesActivityContent(attributes.workspaceId) ? state.hidingContent() : state
     }
 }
 

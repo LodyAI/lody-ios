@@ -45,6 +45,8 @@ enum ConversationActivityPolicy {
     let activityId: String
     let workspaceId: String
     let lifecycle: ActivityLifecycle
+    /// Access to the activity's own workspace, which may not be the selected one.
+    let contentAccess: ContentAccess
 
     func belongsTo(userId: String) -> Bool {
       guard !userId.isEmpty else { return false }
@@ -187,11 +189,13 @@ enum ConversationActivityPolicy {
 
   /// An encrypted workspace shows its activity once unlocked. It follows the same rules as its
   /// notifications: `clearsNotifications` and the lock-screen content switch remove it, while a
-  /// cold start, a temporary lock or a lost connection leaves the current activity alone.
+  /// cold start, a temporary lock or a lost connection leaves the current activity alone. After
+  /// the unlock, a list that has never synced is still empty and must not replace it either.
   static func contentAccess(
     mode: WorkspaceMode,
     e2eeState: E2EEWorkspaceState?,
-    showsEncryptedContent: Bool
+    showsEncryptedContent: Bool,
+    catalogSynced: Bool = true
   ) -> ContentAccess {
     switch mode {
     case .plaintext:
@@ -201,7 +205,7 @@ enum ConversationActivityPolicy {
     case .e2ee:
       guard showsEncryptedContent else { return .denied }
       guard let e2eeState else { return .pending }
-      if e2eeState.isUnlocked { return .available }
+      if e2eeState.isUnlocked { return catalogSynced ? .available : .pending }
       return e2eeState.clearsNotifications ? .denied : .pending
     }
   }
@@ -219,20 +223,22 @@ enum ConversationActivityPolicy {
       return .disabled(endImmediately: activities.map(\.id))
     }
 
-    // While catalog scoping or workspace mode resolution is still in flight, never tear down
-    // an existing same-user activity; still fence wrong-user activities immediately.
-    if context.loading || context.workspaceMode == .unknown {
-      let forbidden = activities.compactMap { activity -> String? in
-        activity.belongsTo(userId: context.userId) ? nil : activity.id
-      }
-      return .deferReconcile(endImmediately: forbidden)
+    // The account's last workspace is gone.
+    if context.workspaceId.isEmpty && !context.loading {
+      return .disabled(endImmediately: activities.map(\.id))
     }
 
-    // The catalog is empty until the unlock, so it must not end this workspace's activity.
-    if context.contentAccess == .pending {
-      return .deferReconcile(
-        endImmediately: activities.filter { $0.activityId != context.expectedActivityId }.map(\.id)
-      )
+    // While catalog scoping, workspace mode resolution or an unlock is still in flight, never tear
+    // down the selected workspace's activity; still fence other users and lost access immediately.
+    // A locked workspace can stay loading for good, so it does not keep another workspace's activity.
+    let awaitsUnlock = context.workspaceMode == .e2ee && context.contentAccess == .pending
+    if context.loading || context.workspaceMode == .unknown || awaitsUnlock {
+      let forbidden = activities.filter { activity in
+        !activity.belongsTo(userId: context.userId)
+          || activity.contentAccess == .denied
+          || (awaitsUnlock && activity.activityId != context.expectedActivityId)
+      }
+      return .deferReconcile(endImmediately: forbidden.map(\.id))
     }
 
     var keepId: String?
