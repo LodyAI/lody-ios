@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-import ImageIO
 import LodyCore
 import Security
 import UIKit
@@ -68,86 +67,120 @@ enum SessionAttachments {
     ]
     return components.url!
   }
-  static func upload(_ attachments: [[String: Any]], workspace: String, session: String, pins: WorkspaceModePins = .shared,
-    onProgress: @escaping ProgressHandler = { _, _, _ in }) async throws -> [[String: Any]] {
-    try pins.requirePlaintext(workspace)
+  private static let maxAttachmentBytes = 100 * 1024 * 1024
+
+  private struct PreparedAttachmentItem {
+    let id: String
+    let attempt: UUID
+    let content: Content
+
+    enum Content {
+      case image(SessionImagePreparation.PreparedImage)
+      case file(url: URL, fileName: String, mimeType: String, sizeBytes: Int)
+    }
+  }
+
+  private static func validateBatchLimits(_ attachments: [[String: Any]]) throws {
     guard attachments.count <= 16,
           attachments.filter({ $0["kind"] as? String == "image" }).count <= 8,
           attachments.filter({ $0["kind"] as? String == "file" }).count <= 8 else {
       throw error(String(localized: "native.attachment.error.limit", bundle: .lody))
     }
+  }
+
+  private static func isUTF8TextPreview(_ prefix: Data) -> Bool {
+    !prefix.contains(0) && String(data: prefix, encoding: .utf8) != nil
+  }
+
+  private static func prepareAttachment(
+    _ attachment: [String: Any],
+    tempRoot: String,
+    session: String,
+    onProgress: ProgressHandler
+  ) throws -> PreparedAttachmentItem {
+    guard let uri = attachment["uri"] as? String, let url = URL(string: uri), url.isFileURL,
+          url.resolvingSymlinksInPath().path.hasPrefix(tempRoot),
+          let name = attachment["name"] as? String, !name.isEmpty,
+          let rawKind = attachment["kind"] as? String, ["image", "file"].contains(rawKind) else {
+      throw error(String(localized: "native.attachment.error.invalid", bundle: .lody))
+    }
+    let attachmentID = attachment["id"] as? String ?? ""
+    let attempt = UUID()
+    onProgress(attachmentID, "preparing", nil)
+
+    var kind = rawKind
+    if kind == "image", UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+      kind = "file"
+    }
+    let sizeValues = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+    guard sizeValues.isRegularFile == true, let count = sizeValues.fileSize,
+          count > 0, count <= maxAttachmentBytes else {
+      throw error(String(localized: "native.attachment.error.empty", bundle: .lody))
+    }
+
+    if kind == "image" {
+      switch try SessionImagePreparation.prepare(url: url, fileName: name) {
+      case .image(let prepared):
+        DiagnosticsStore.shared.record("attachment", "image_prepared", fields: [
+          "attempt": attempt.uuidString,
+          "session": DiagnosticsStore.correlation(session),
+          "sourceType": DiagnosticsStore.attachmentMediaType(prepared.sourceMimeType),
+          "uploadType": DiagnosticsStore.attachmentMediaType(prepared.mimeType.rawValue),
+          "sourceBytes": String(count),
+          "imageBytes": String(prepared.sizeBytes),
+          "converted": String(prepared.isConverted),
+        ])
+        return PreparedAttachmentItem(id: attachmentID, attempt: attempt, content: .image(prepared))
+      case .fallbackToFile(let reason):
+        DiagnosticsStore.shared.record("attachment", "image_fallback_file", fields: [
+          "attempt": attempt.uuidString,
+          "session": DiagnosticsStore.correlation(session),
+          "sourceBytes": String(count),
+          "reason": reason.rawValue,
+        ])
+      }
+    }
+
+    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+    return PreparedAttachmentItem(
+      id: attachmentID,
+      attempt: attempt,
+      content: .file(url: url, fileName: name, mimeType: mime, sizeBytes: count)
+    )
+  }
+
+  static func upload(_ attachments: [[String: Any]], workspace: String, session: String, pins: WorkspaceModePins = .shared,
+    onProgress: @escaping ProgressHandler = { _, _, _ in }) async throws -> [[String: Any]] {
+    try pins.requirePlaintext(workspace)
+    try validateBatchLimits(attachments)
     guard let token = try AuthKeychain.read() else { throw error(String(localized: "native.attachment.error.signIn", bundle: .lody)) }
+    let tempRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
     var blocks: [[String: Any]] = []
     for attachment in attachments {
       try Task.checkCancellation()
-      guard let uri = attachment["uri"] as? String, let url = URL(string: uri), url.isFileURL,
-            url.resolvingSymlinksInPath().path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"),
-            let name = attachment["name"] as? String, !name.isEmpty,
-            var kind = attachment["kind"] as? String, ["image", "file"].contains(kind) else {
-        throw error(String(localized: "native.attachment.error.invalid", bundle: .lody))
-      }
-      let attachmentID = attachment["id"] as? String ?? ""
-      let attempt = UUID()
-      onProgress(attachmentID, "preparing", nil)
+      let item = try prepareAttachment(attachment, tempRoot: tempRoot, session: session, onProgress: onProgress)
       let report: @Sendable (Int64, Int64) -> Void = { sent, total in
         guard total > 0 else { return }
         let percent = min(100, max(0, Int(Double(sent) / Double(total) * 100)))
-        onProgress(attachmentID, sent >= total ? "verifying" : "uploading", percent)
+        onProgress(item.id, sent >= total ? "verifying" : "uploading", percent)
       }
-      if kind == "image", UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
-        kind = "file"
-      }
-      let size = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-      guard size.isRegularFile == true, let count = size.fileSize, count > 0, count <= 100 * 1024 * 1024 else {
-        throw error(String(localized: "native.attachment.error.empty", bundle: .lody))
-      }
-      let base = "\(BackendEnvironment.worker)/api/workspaces/\(segment(workspace))/session-\(kind == "image" ? "images" : "files")"
-      var responseStage: StaticString = kind == "image" ? "image_upload" : "file_upload"
-      var result: [String: Any]
-      if kind == "image" {
-        // The server checks the bytes against the declared type, so classify the content
-        // rather than the name: an edited Photos asset keeps its original `.PNG` name
-        // while its rendered data is JPEG or HEIC.
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-          throw error(String(localized: "native.attachment.error.imageRead", bundle: .lody))
-        }
-        let mime = (CGImageSourceGetType(source) as String?).flatMap { UTType($0)?.preferredMIMEType } ?? ""
-        var bytes: Data
-        var fileName = name
-        var contentType = mime
-        let converted: Bool
-        if ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime), count <= 5 * 1024 * 1024 {
-          bytes = try Data(contentsOf: url)
-          converted = false
-          if UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType != mime,
-             let ext = UTType(mimeType: mime)?.preferredFilenameExtension {
-            fileName = (name as NSString).deletingPathExtension + "." + ext
-          }
-        } else {
-          guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 2048,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                ] as CFDictionary), let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.85) else {
-            throw error(String(localized: "native.attachment.error.imageRead", bundle: .lody))
-          }
-          bytes = jpeg; contentType = "image/jpeg"; converted = true
-          fileName = (name as NSString).deletingPathExtension + ".jpg"
-        }
-        DiagnosticsStore.shared.record("attachment", "image_prepared", fields: [
-          "attempt": attempt.uuidString, "session": DiagnosticsStore.correlation(session),
-          "sourceType": DiagnosticsStore.attachmentMediaType(mime),
-          "uploadType": DiagnosticsStore.attachmentMediaType(contentType),
-          "sourceBytes": String(count), "imageBytes": String(bytes.count),
-          "converted": String(converted),
-        ])
-        guard bytes.count <= 5 * 1024 * 1024 else { throw error(String(localized: "native.attachment.error.imageTooLarge", bundle: .lody)) }
+      let kind: String
+      var responseStage: StaticString
+      let result: [String: Any]
+      switch item.content {
+      case .image(let prepared):
+        kind = "image"
+        responseStage = "image_upload"
+        let base = "\(BackendEnvironment.worker)/api/workspaces/\(segment(workspace))/session-images"
         let boundary = UUID().uuidString
-        let safeName = fileName.replacingOccurrences(of: "\"", with: "_").replacingOccurrences(of: "\r", with: "_").replacingOccurrences(of: "\n", with: "_")
-        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"sessionId\"\r\n\r\n\(session)\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: \(contentType)\r\n\r\n".utf8)
-        body.append(bytes); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        result = try await request(base + "/upload", workspace: workspace, pins: pins, token: token, stage: responseStage, attempt: attempt, headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"], body: body, onProgress: report)
-      } else {
+        let safeName = prepared.fileName.replacingOccurrences(of: "\"", with: "_").replacingOccurrences(of: "\r", with: "_").replacingOccurrences(of: "\n", with: "_")
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"sessionId\"\r\n\r\n\(session)\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: \(prepared.mimeType.rawValue)\r\n\r\n".utf8)
+        body.append(try prepared.payload.readData()); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        result = try await request(base + "/upload", workspace: workspace, pins: pins, token: token, stage: responseStage, attempt: item.attempt, headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"], body: body, onProgress: report)
+      case .file(let url, let name, let mime, let count):
+        kind = "file"
+        responseStage = "file_upload"
+        let base = "\(BackendEnvironment.worker)/api/workspaces/\(segment(workspace))/session-files"
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var hash = SHA256()
@@ -157,17 +190,16 @@ enum SessionAttachments {
         try file.seek(toOffset: 0)
         let prefix = try file.read(upToCount: 8192) ?? Data()
         try file.seek(toOffset: 0)
-        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         let headers = ["x-session-id": session, "x-file-name": segment(name), "x-file-mime-type": mime,
           "x-file-sha256": hash.finalize().map { String(format: "%02x", $0) }.joined(),
-          "x-file-size-bytes": String(count), "x-file-text-preview": String(!prefix.contains(0) && String(data: prefix, encoding: .utf8) != nil)]
+          "x-file-size-bytes": String(count), "x-file-text-preview": String(isUTF8TextPreview(prefix))]
         let partSize = 16 * 1024 * 1024
         if count <= partSize {
-          result = try await request(base + "/upload", workspace: workspace, pins: pins, token: token, stage: responseStage, attempt: attempt, headers: headers, body: try file.readToEnd(), onProgress: report)
+          result = try await request(base + "/upload", workspace: workspace, pins: pins, token: token, stage: responseStage, attempt: item.attempt, headers: headers, body: try file.readToEnd(), onProgress: report)
         } else {
-          let created = try await request(base + "/multipart/create", workspace: workspace, pins: pins, token: token, stage: "multipart_create", attempt: attempt, headers: headers)
+          let created = try await request(base + "/multipart/create", workspace: workspace, pins: pins, token: token, stage: "multipart_create", attempt: item.attempt, headers: headers)
           guard let uploadId = created["uploadId"] as? String, !uploadId.isEmpty,
-                let fileId = created["fileId"] as? String, !fileId.isEmpty else { throw invalidResponse(stage: "multipart_create", attempt: attempt) }
+                let fileId = created["fileId"] as? String, !fileId.isEmpty else { throw invalidResponse(stage: "multipart_create", attempt: item.attempt) }
           let path = base + "/multipart/" + segment(uploadId)
           let identity = ["x-session-id": session, "x-file-id": fileId]
           do {
@@ -175,17 +207,17 @@ enum SessionAttachments {
             while let data = try file.read(upToCount: partSize), !data.isEmpty {
               let number = parts.count + 1
               let offset = Int64(parts.count * partSize)
-              let part = try await request(path + "/part/\(number)", workspace: workspace, pins: pins, token: token, stage: "multipart_part", attempt: attempt, method: "PUT", headers: identity.merging(["x-file-part-size-bytes": String(data.count)], uniquingKeysWith: { _, new in new }), body: data,
+              let part = try await request(path + "/part/\(number)", workspace: workspace, pins: pins, token: token, stage: "multipart_part", attempt: item.attempt, method: "PUT", headers: identity.merging(["x-file-part-size-bytes": String(data.count)], uniquingKeysWith: { _, new in new }), body: data,
                 onProgress: { sent, _ in report(offset + sent, Int64(count)) })
-              guard let etag = part["etag"] as? String, !etag.isEmpty else { throw invalidResponse(stage: "multipart_part", attempt: attempt) }
+              guard let etag = part["etag"] as? String, !etag.isEmpty else { throw invalidResponse(stage: "multipart_part", attempt: item.attempt) }
               parts.append(["partNumber": number, "etag": etag])
               report(offset + Int64(data.count), Int64(count))
             }
             responseStage = "multipart_complete"
-            result = try await request(path + "/complete", workspace: workspace, pins: pins, token: token, stage: responseStage, attempt: attempt, headers: identity.merging(["Content-Type": "application/json"], uniquingKeysWith: { _, new in new }), body: JSONSerialization.data(withJSONObject: ["parts": parts]))
+            result = try await request(path + "/complete", workspace: workspace, pins: pins, token: token, stage: responseStage, attempt: item.attempt, headers: identity.merging(["Content-Type": "application/json"], uniquingKeysWith: { _, new in new }), body: JSONSerialization.data(withJSONObject: ["parts": parts]))
           } catch {
             // Cleanup also runs after cancellation; never retry message dispatch.
-            await Task.detached { _ = try? await request(path + "/abort", workspace: workspace, pins: pins, token: token, stage: "multipart_abort", attempt: attempt, method: "DELETE", headers: identity) }.value
+            await Task.detached { _ = try? await request(path + "/abort", workspace: workspace, pins: pins, token: token, stage: "multipart_abort", attempt: item.attempt, method: "DELETE", headers: identity) }.value
             throw error
           }
         }
@@ -193,10 +225,10 @@ enum SessionAttachments {
       guard let block = result[kind] as? [String: Any], block["type"] as? String == kind,
             let id = block[kind == "image" ? "imageId" : "fileId"] as? String, !id.isEmpty,
             block["mimeType"] is String, let bytes = block["sizeBytes"] as? Int, bytes > 0 else {
-        throw invalidResponse(stage: responseStage, attempt: attempt)
+        throw invalidResponse(stage: responseStage, attempt: item.attempt)
       }
       blocks.append(block)
-      onProgress(attachmentID, "complete", 100)
+      onProgress(item.id, "complete", 100)
     }
     return blocks
   }
@@ -424,11 +456,7 @@ extension SessionAttachments {
 
   /// Mirrors `@lody/shared` `ENCRYPTED_ATTACHMENT_CHUNK_BYTES` (4 MiB) and 100 MiB max size.
   static let e2eeChunkBytes = 4 * 1024 * 1024
-  static let e2eeMaxBytes = 100 * 1024 * 1024
-  static let e2eeMaxImageBytes = 5 * 1024 * 1024
-  static let e2eeAllowedImageMimeTypes: Set<String> = [
-    "image/png", "image/jpeg", "image/webp", "image/gif",
-  ]
+  static let e2eeMaxBytes = maxAttachmentBytes
 
   private static let e2eeRedirectDelegate = EncryptedAttachmentNoRedirectDelegate()
   private static let e2eeSession: URLSession = {
@@ -535,8 +563,8 @@ extension SessionAttachments {
       throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
     }
     if manifest.kind == .image {
-      guard manifest.sizeBytes <= e2eeMaxImageBytes,
-            e2eeAllowedImageMimeTypes.contains(manifest.mimeType) else {
+      guard manifest.sizeBytes <= SessionImagePreparation.maxImageBytes,
+            SessionImagePreparation.AllowedMime(rawValue: manifest.mimeType) != nil else {
         throw E2EEAttachmentError("e2ee_attachment_invalid_image_manifest")
       }
     }
@@ -667,8 +695,8 @@ extension SessionAttachments {
     }
     let manifestKind: RuntimeContract.E2eeAttachmentManifestKind = kind == .image ? .image : .file
     if manifestKind == .image {
-      guard sizeBytes <= e2eeMaxImageBytes,
-            e2eeAllowedImageMimeTypes.contains(mimeType) else {
+      guard sizeBytes <= SessionImagePreparation.maxImageBytes,
+            SessionImagePreparation.AllowedMime(rawValue: mimeType) != nil else {
         throw E2EEAttachmentError("e2ee_attachment_invalid_image")
       }
     }
@@ -961,142 +989,93 @@ extension SessionAttachments {
     guard !attachmentToken.isEmpty else {
       throw E2EEAttachmentError("e2ee_attachment_unavailable")
     }
-    guard attachments.count <= 16,
-          attachments.filter({ $0["kind"] as? String == "image" }).count <= 8,
-          attachments.filter({ $0["kind"] as? String == "file" }).count <= 8 else {
-      throw error(String(localized: "native.attachment.error.limit", bundle: .lody))
-    }
+    try validateBatchLimits(attachments)
+    let tempRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
     var blocks: [[String: Any]] = []
     for attachment in attachments {
       try Task.checkCancellation()
-      guard let uri = attachment["uri"] as? String, let url = URL(string: uri), url.isFileURL,
-            url.resolvingSymlinksInPath().path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"),
-            let name = attachment["name"] as? String, !name.isEmpty,
-            var kind = attachment["kind"] as? String, ["image", "file"].contains(kind) else {
-        throw error(String(localized: "native.attachment.error.invalid", bundle: .lody))
-      }
-      let attachmentID = attachment["id"] as? String ?? ""
-      onProgress(attachmentID, "preparing", nil)
-      if kind == "image", UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
-        kind = "file"
-      }
-      let sizeValues = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-      guard sizeValues.isRegularFile == true, let count = sizeValues.fileSize, count > 0, count <= e2eeMaxBytes else {
-        throw error(String(localized: "native.attachment.error.empty", bundle: .lody))
+      let item = try prepareAttachment(attachment, tempRoot: tempRoot, session: session, onProgress: onProgress)
+      onProgress(item.id, "uploading", 0)
+
+      func makeManifestDict(_ manifest: RuntimeContract.E2eeAttachmentManifest) -> [String: Any] {
+        [
+          "v": manifest.v,
+          "key": manifest.key,
+          "resourceId": manifest.resourceId,
+          "kind": manifest.kind.rawValue,
+          "sizeBytes": manifest.sizeBytes,
+          "fileName": manifest.fileName,
+          "mimeType": manifest.mimeType,
+          "parts": manifest.parts,
+        ]
       }
 
-      var uploadURL = url
-      var tempConvertedURL: URL?
-      defer {
-        if let tempConvertedURL {
-          try? FileManager.default.removeItem(at: tempConvertedURL)
+      switch item.content {
+      case .image(let prepared):
+        let uploaded = try await prepared.withFileURL { uploadURL in
+          try await uploadEncrypted(
+            workspaceId: workspace,
+            sessionId: session,
+            localUri: uploadURL.absoluteString,
+            kind: .image,
+            fileName: prepared.fileName,
+            mimeType: prepared.mimeType.rawValue,
+            attachmentToken: attachmentToken,
+            pins: pins,
+            refreshToken: refreshToken
+          )
         }
-      }
-
-      var preparedFileName = name
-      var preparedMimeType = "application/octet-stream"
-      var imageWidth: Int?
-      var imageHeight: Int?
-      var textPreview = false
-
-      if kind == "image" {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-          throw error(String(localized: "native.attachment.error.imageRead", bundle: .lody))
+        guard let manifest = uploaded.manifest, let firstPartId = manifest.parts.first else {
+          throw E2EEAttachmentError("e2ee_attachment_invalid_response")
         }
-        let mime = (CGImageSourceGetType(source) as String?).flatMap { UTType($0)?.preferredMIMEType } ?? ""
-        if e2eeAllowedImageMimeTypes.contains(mime), count <= e2eeMaxImageBytes {
-          preparedMimeType = mime
-          if UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType != mime,
-             let ext = UTType(mimeType: mime)?.preferredFilenameExtension {
-            preparedFileName = (name as NSString).deletingPathExtension + "." + ext
-          }
-          if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
-            imageWidth = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue
-            imageHeight = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
-          }
-        } else {
-          guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 2048,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                ] as CFDictionary),
-                let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85) else {
-            throw error(String(localized: "native.attachment.error.imageRead", bundle: .lody))
-          }
-          guard jpeg.count <= e2eeMaxImageBytes else {
-            throw error(String(localized: "native.attachment.error.imageTooLarge", bundle: .lody))
-          }
-          let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("e2ee-img-\(UUID().uuidString).jpg")
-          try jpeg.write(to: tmp, options: .atomic)
-          tempConvertedURL = tmp
-          uploadURL = tmp
-          preparedMimeType = "image/jpeg"
-          preparedFileName = (name as NSString).deletingPathExtension + ".jpg"
-          imageWidth = cgImage.width
-          imageHeight = cgImage.height
-        }
-      } else {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let prefix = try handle.read(upToCount: 8192) ?? Data()
-        textPreview = !prefix.contains(0) && String(data: prefix, encoding: .utf8) != nil
-        preparedMimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-      }
-
-      onProgress(attachmentID, "uploading", 0)
-      let uploaded = try await uploadEncrypted(
-        workspaceId: workspace,
-        sessionId: session,
-        localUri: uploadURL.absoluteString,
-        kind: kind == "image" ? .image : .file,
-        fileName: preparedFileName,
-        mimeType: preparedMimeType,
-        attachmentToken: attachmentToken,
-        pins: pins,
-        refreshToken: refreshToken
-      )
-      guard let manifest = uploaded.manifest, let firstPartId = manifest.parts.first else {
-        throw E2EEAttachmentError("e2ee_attachment_invalid_response")
-      }
-      let manifestDict: [String: Any] = [
-        "v": manifest.v,
-        "key": manifest.key,
-        "resourceId": manifest.resourceId,
-        "kind": manifest.kind.rawValue,
-        "sizeBytes": manifest.sizeBytes,
-        "fileName": manifest.fileName,
-        "mimeType": manifest.mimeType,
-        "parts": manifest.parts,
-      ]
-      if kind == "image" {
         var block: [String: Any] = [
           "type": "image",
           "imageId": firstPartId,
-          "mimeType": preparedMimeType,
-          "fileName": preparedFileName,
+          "mimeType": prepared.mimeType.rawValue,
+          "fileName": prepared.fileName,
           "sizeBytes": manifest.sizeBytes,
           "transport": "r2",
-          "encryption": manifestDict,
+          "encryption": makeManifestDict(manifest),
         ]
-        if let imageWidth { block["width"] = imageWidth }
-        if let imageHeight { block["height"] = imageHeight }
+        if let dimensions = prepared.dimensions {
+          block["width"] = dimensions.width
+          block["height"] = dimensions.height
+        }
         blocks.append(block)
-      } else {
+      case .file(let url, let name, let mime, _):
+        let textPreview: Bool = try {
+          let handle = try FileHandle(forReadingFrom: url)
+          defer { try? handle.close() }
+          return isUTF8TextPreview(try handle.read(upToCount: 8192) ?? Data())
+        }()
+        let uploaded = try await uploadEncrypted(
+          workspaceId: workspace,
+          sessionId: session,
+          localUri: url.absoluteString,
+          kind: .file,
+          fileName: name,
+          mimeType: mime,
+          attachmentToken: attachmentToken,
+          pins: pins,
+          refreshToken: refreshToken
+        )
+        guard let manifest = uploaded.manifest, let firstPartId = manifest.parts.first else {
+          throw E2EEAttachmentError("e2ee_attachment_invalid_response")
+        }
         blocks.append([
           "type": "file",
           "fileId": firstPartId,
-          "fileName": preparedFileName,
-          "mimeType": preparedMimeType,
+          "fileName": name,
+          "mimeType": mime,
           "sizeBytes": manifest.sizeBytes,
           "sha256": uploaded.sha256 ?? "",
           "textPreview": textPreview,
           "transport": "r2",
           "uploadedAt": Int(Date().timeIntervalSince1970 * 1000),
-          "encryption": manifestDict,
+          "encryption": makeManifestDict(manifest),
         ])
       }
-      onProgress(attachmentID, "complete", 100)
+      onProgress(item.id, "complete", 100)
     }
     return blocks
   }
