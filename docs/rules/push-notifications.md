@@ -9,7 +9,7 @@ Read before changing push registration, the Notification Service Extension or no
   selects direct APNs. OneSignal uses the original verified `userId`, unchanged, as does native ownership.
 
 - `project.yml` and `App` persist the NSE, App Group,
-  SDK pin and entitlements across prebuild. Never fix only generated `ios/` files.
+  SDK pin and entitlements across prebuild. Never fix only the generated `Lody.xcodeproj` or `.generated` files.
 
 - Notification navigation accepts only the legacy workspace/session route and resolves
   against the signed-in user's catalog. `recipientUserId` fences clicks after an

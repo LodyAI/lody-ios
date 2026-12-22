@@ -4,7 +4,7 @@
   <p><b>Native iOS Client</b> · AI Collaboration & Session Companion for Mobile</p>
 
   <p>
-    <img src="https://img.shields.io/badge/Platform-iOS%2026%2B-blue?style=flat-square&logo=apple" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-iOS%2016.4%2B-blue?style=flat-square&logo=apple" alt="Platform" />
     <img src="https://img.shields.io/badge/Swift-6.0-f05138?style=flat-square&logo=swift" alt="Swift 6.0" />
     <img src="https://img.shields.io/badge/CRDT-Loro%20%26%20Flock-orange?style=flat-square" alt="CRDT" />
     <img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue?style=flat-square" alt="License: AGPL-3.0-only" />
@@ -47,17 +47,12 @@ The application UI and native state run in Swift and UIKit. LodyKit owns navigat
 
 ## Agent settings
 
-Settings → Agent follows the Web mobile provider page: select a machine in a native
-sheet, then manage that machine’s providers and setup requests. A provider with
+Settings → AI Providers follows the Web mobile provider page: pick a machine in the
+pill strip, then manage that machine’s providers and setup requests. A provider with
 subscription quotas shows a compact line under its name (the two tightest windows, then
-`+N`); tapping it opens a usage sheet with every window, the shared/offline note and
-Refresh usage. The editor is a header card (quota line, operation status), then Basics
-(type, name), Command (custom only), Account (sign-in, preset key, endpoint and mode,
-Codex authentication), Conversation defaults (system prompt, capability-driven title
-options), Environment variables and Delete. Values are rows that open sheets or menus;
-sheets edit the draft and Save persists it. More holds Refresh capabilities, Save and
-test, and Delete. Save and test persists changes before probing a persisted agent;
-newly queued setups continue through setup status and authentication. Runtime paths,
+`+N`); tapping it opens a usage page with every window, the shared/offline note and
+Refresh usage. The editor layout is in the [Settings rules](docs/rules/settings.md).
+Newly queued setups continue through setup status and authentication. Runtime paths,
 managed-runtime status/install, descriptions and Pi extension discovery are not
 edited on mobile and are omitted from saves, so their stored values stay unchanged.
 
@@ -68,12 +63,10 @@ consent is accepted by the machine. Auth events are scoped to the active flow, a
 provider-change events refresh and merge only the affected machine. Credentials stay on the selected machine;
 list data and local caches exclude environment values. Existing keys offer Keep,
 Replace, or Remove, and submitted secrets are cleared. Ownership, machine
-capabilities, offline state, and revision checks gate writes. Sorbet connection and
-endpoint-store management still require native encrypted feature transport and
-show their specific unavailable capability.
+capabilities, offline state, and revision checks gate writes. Lody Agent (`sorbet`)
+entries are hidden.
 
-Roles remain a separate setting. Settings home has no Machines entry; machine
-details and execution-machine selectors elsewhere remain available.
+Roles remain a separate setting.
 
 ## How this was built
 
@@ -97,7 +90,7 @@ What that week actually looked like:
 
 - **Human Interface Guidelines Compliance**: Native adoption of iOS semantic colors, automatic light and dark mode adaptation, and Dynamic Type with system fonts. `LodyTextStyle` retains semantic sizes, weights, line heights and tracking for UIKit and SwiftUI; code uses the system monospaced face. Native UI needs no bundled font registration.
 - **Native Navigation**: The UIKit shell owns navigation controllers, transparent headers, and automatic scroll edge effects. Home uses an adaptive native split with session and inspector navigation. Transient flows open as native sheets through `LodyShell.presentNative`, and system grouped rows use UIKit `UICollectionViewListCell` via `LodyGroupedList`.
-- **Bilingual by Default**: English and Simplified Chinese product copy lives in `packages/LodyKit/Sources/LodyKit/Resources/Localizable.xcstrings`. Swift uses `String(localized:)`, Xcode compiles the catalog, and CI checks translation coverage and format arguments. Permission prompts live in `apps/ios/App/InfoPlist.xcstrings`.
+- **Localized**: Product copy in English, Simplified and Traditional Chinese, Japanese, Korean, Spanish, French and Russian lives in `packages/LodyKit/Sources/LodyKit/Resources/Localizable.xcstrings`. Swift uses `String(localized:)`, Xcode compiles the catalog, and CI checks translation coverage and format arguments. Permission prompts live in `apps/ios/App/InfoPlist.xcstrings`.
 
 ### High-Performance Native Streaming Chat
 
@@ -117,7 +110,7 @@ If a reference cannot be resolved, tap **Retry** below the message. The app
 resolves the original references again and keeps the attachments and quote cards.
 
 User bubbles collapse to six measured lines. Agent footer icons align with the
-message edge: Copy, Info and Fork, 32 pt apart, followed by time 12 pt after
+message edge: Copy, Read aloud, Info and Fork, 32 pt apart, followed by time 12 pt after
 the last glyph. The whole opened-chats count row toggles
 its children, while the opener above opens the conversation. Normal replies use 16 pt body text and 18 pt semibold headings;
 thoughts retain 15 pt body text and 17 pt headings, with Dynamic Type scaling.
@@ -128,8 +121,8 @@ retain the creating turn's status and refresh titles and provider marks from the
 Progress-linked successes are hidden, while errors, cancellations and uncertain or
 incomplete result batches remain visible. Reply cards open the saved Markdown reply;
 shortened receipts say so, and a separate button opens the exact conversation or Tab.
-Agent Role and schedule proposals (`lody_agent_role_create` / `_update`,
-`lody_schedule_propose`) render as `ChatProposalCell` cards from the runtime's
+Agent Role and schedule proposals (`lody_agent_role` and `lody_schedule` actions)
+render as `ChatProposalCell` cards from the runtime's
 `proposal` projection: the proposed fields (Before/After for an update, the rule in
 `ScheduleFormat` words), then Dismiss and Save / Create through `decideProposal`.
 Only the requesting member decides a Role proposal; a decided proposal is a receipt,
@@ -237,8 +230,8 @@ Reduce Motion uses immediate visibility changes.
 
 ### Native Schedules
 
-Schedules uses the Chats list layout, with task and scheduled-message rows grouped
-by Needs attention, Active, Paused and Ended. Each row separates its title and
+Schedules uses the Chats list layout, grouped into Scheduled tasks and Scheduled
+messages, each ordered Needs attention, Active, Paused, Ended. Each row separates its title and
 status from the recurrence and execution context; search filters by title.
 
 The editor places current status and quick actions above separate Task, When and
@@ -285,13 +278,12 @@ them yet.
   row opens that PR's page, which carries merge and the other PR actions. The bar's
   own actions stay Create PR / Draft and Commit & Push, sent with web's
   `withProjectGroupPrScope` text so the agent publishes every changed member.
-- A single-repository conversation shows only the latest PR of its own repository.
 
 ### Code Diffs & Workspace File Browsing
 
 - **Turn Changes Overview**: Automatically summarizes file changes for each conversation turn, with one-tap access to all modified files.
 - **Word-Level Diff Highlighting**: File, workspace and tool-detail diffs render natively in LodyKit.
-- **Remote Workspace File Tree**: Browse project directories and files on remote Macs or servers at any time, with previews via native code view `LodyCodeView` or system Quick Look.
+- **Remote Workspace File Tree**: Browse project directories and files on remote Macs or servers at any time, with previews in the native `FileContentController` or system Quick Look.
 - **Project Files from More**: a live conversation in a local project offers Project Files in its More menu (`SessionController.openProjectFiles`). `FilesController` lists folders through runtime `listDir`, which lists the conversation's own folder (its worktree when it has one) with the machine's `file/list-dir`, or the local project's folder on machines without the `sessionDirectoryListing` capability; a file opens in `FileContentController` through `readFile`, which renders Markdown with a Source toggle and opens relative Markdown links in place. Android mirrors this in `chat/ProjectFiles.kt` ([Android README](../android/README.md#project-files)).
 
 ### Live Preview & Simulator Streaming
@@ -341,9 +333,9 @@ apps/ios/Lody.xcodeproj              # Generated Xcode project
 apps/ios/project.yml                # XcodeGen: app, extensions and verify hosts
 apps/ios/App/                       # UIKit entry, plist, entitlements and app assets
 apps/ios/App/Resources/             # Images, file icons and dependency notices
-apps/ios/Extensions/                # Share and notification service
+apps/ios/Extensions/                # Share, notification service and Live Activity
 apps/ios/.generated/                # Generated plist, XcodeGen input and runtime assets
-apps/ios/runtime/decoder/           # Browser-safe decoding adapter
+apps/ios/runtime/genui/             # Genui bundle entry
 apps/ios/scripts/                   # Asset generation and source checks
 apps/ios/verification/e2e/          # Real self-host Simulator scenarios
 apps/ios/verification/ui/           # Offline UI verification
@@ -366,7 +358,7 @@ packages/lexical-swift/              # Native editor
 
 - **macOS**: Sequoia or later — GitHub iOS verification and TestFlight use the macOS 27 preview image
 - **Deployment target**: iOS 16.4; Live Activities need iOS 17, Home tabs and `UIContentUnavailable` empty states use their system APIs on iOS 17/18 and fall back below, and iOS 26 Liquid Glass, soft scroll edges, the iPad inspector column and dictation degrade on earlier systems (see [general rules](docs/rules/general.md))
-- **Xcode**: 26.5 or later with Command Line Tools — local offline Simulator baselines default to iOS 26.5; GitHub iOS jobs use the Xcode 27 preview image and iOS 27.0
+- **Xcode**: 26.5 or later with Command Line Tools — local offline Simulator baselines default to iOS 27.0; GitHub iOS jobs use Xcode 27.2 and iOS 27.2
 - **Node.js**: Node 22 LTS, version 22.13 or later
 - **pnpm**: `11.10.0` (`corepack enable`)
 - **XcodeGen**: `brew install xcodegen`
@@ -399,7 +391,7 @@ packages/lexical-swift/              # Native editor
 
 3. **Update native assets**:
 
-   After editing `packages/cloud-runtime` or `apps/ios/runtime/decoder`, run:
+   After editing `packages/cloud-runtime` or `apps/ios/runtime/genui`, run:
 
    ```sh
    pnpm bundle
@@ -439,9 +431,8 @@ The runner captures screenshots for visual states and video for temporal behavio
 
 ### Releases
 
-In a standalone iOS checkout, [TestFlight](.github/workflows/release.yml) uses the WebView build while
-[`rust-uniffi.lock.json`](packages/LodyKit/rust-uniffi.lock.json) is pending. To pin a release, remove
-`status`, copy `tag`, `sourceSha`, `cliRsTreeHash` and `uniffiVersion` from its reviewed
+In a standalone iOS checkout, [TestFlight](.github/workflows/release.yml) links the Rust release pinned in
+[`rust-uniffi.lock.json`](packages/LodyKit/rust-uniffi.lock.json). To pin another release, copy `tag`, `sourceSha`, `cliRsTreeHash` and `uniffiVersion` from its reviewed
 `manifest.json`, and copy `artifacts.ios.sha256` and `artifacts.ios.bytes` into
 `iosArchiveSha256` and `iosArchiveBytes`. Run the fetch before generating the project.
 

@@ -1,6 +1,6 @@
 # Shared Cloud runtime
 
-Browser-only Lody Cloud protocol used by the iOS and macOS offscreen WebViews.
+Browser-only Lody Cloud protocol used by the iOS and Android offscreen WebViews.
 There is no root export: mobile imports verified pure helpers and types through
 explicit public subpaths; native asset builders bundle `src/runtime/index.ts`.
 This package imports no application, React Native, Expo or platform bridge code.
@@ -14,8 +14,8 @@ Mobile attachment drafts and the durable send scheduler remain mobile-owned.
 HTML document with the existing CSP and inline WASM and copies dependency license
 text alongside it. Platform builders supply their own output directory.
 
-The runtime and native decoder pin Flock 0.5.0, Loro Repo 0.29.2, Streams Client 0.17.1,
-Streams CRDT 0.26.2 and Loro 1.21.2, matching the Lody workspace.
+The runtime pins Flock 0.5.0, Loro Repo 0.29.2, Streams Client 0.17.1,
+Streams CRDT 0.26.2 and Loro 1.21.2.
 When IndexedDB is available, `src/runtime/workspace-repo.ts` opens one workspace-scoped
 `LoroRepo` backed by `IndexedDBStorageAdaptor`, `ResilientRemoteCursorStore`,
 `IncompleteRecoveryStore`, and `StreamsTransportAdapter` so `:meta`, `:wf:workspace`,
@@ -168,8 +168,7 @@ discriminator; `z.unknown()` becomes `RuntimeContract.JSONValue`.
 To add a method: define its schemas in a domain file and its table entry,
 register the runtime side in the matching handler module (`channel.handle`) or
 call the host with `channel.request` / `channel.emit`, handle it in the host
-through `RuntimeChannel` (iOS: `DataRuntime+*.swift`, using `callForRN` when
-the result goes to RN), run `pnpm contract`, and add its envelopes to
+through `RuntimeChannel` (iOS: `DataRuntime+*.swift`), run `pnpm contract`, and add its envelopes to
 `contract/fixtures/to-runtime.json` / `to-host.json`. Both
 `apps/ios/tests/cloud/contract.test.mjs` and
 `swift test --package-path packages/lody-core` check the same fixtures.

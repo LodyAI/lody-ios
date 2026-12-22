@@ -21,7 +21,7 @@
 以下是本轮确认的调查入口；开工前重新检查工作树、调用方、导出、fixture 和配置。新增文件及协议以实施时的证据为准。
 
 - `apps/mobile/verification/ui/README.md`
-- [docs/oss-alignment.md](../../../../docs/oss-alignment.md)
+- docs/oss-alignment.md（已删除，见 git 历史）
 - [AGENTS.md](../../../../AGENTS.md)
 
 ## 工作内容
@@ -116,7 +116,7 @@
 ## 本轮实施记录
 
 - 已核对 20 个主文件、实际首页和相关消费路径；总计划将原先笼统“待核实”替换为已确认协议、已实现范围与未接入操作。
-- 旧 [OSS 对齐文档](../../../oss-alignment.md)只刷新本次实际复核的 MCP、角色设置与发送偏好，不更改其他九月条目或远程 issue 状态。其余旧状态仍不是当前事实。
+- 旧 OSS 对齐文档 `docs/oss-alignment.md`（已删除，见 git 历史）只刷新本次实际复核的 MCP、角色设置与发送偏好，不更改其他九月条目或远程 issue 状态。其余旧状态仍不是当前事实。
 - 复用 SET-19 的正常签名 Release 包；`Lody`、`main.jsbundle`、`Info.plist` SHA256 与上轮 provenance 相同，工作区没有本轮产品代码变化，`codesign --verify --deep --strict` 通过。不为纯文档改动重复构建整个 App。
 - `pnpm check` 通过；文档检查覆盖 20 个唯一主文件、依赖双向一致／无环、395 个本地链接与用户原有修改哈希。上述检查为支持门禁，交付判断来自逐项阅读覆盖、权限、证据和恢复条件。
 - 五类表单的 `settings-form-backgrounds` 英文浅深色分别 140.47 秒／119.62 秒通过；24 张关键截图逐张审阅、两段 1206×2622 原始视频抽检首／中／尾。取消后返回场景列表，未保存或执行网络操作；背景范围已在 SET-08 关闭。
