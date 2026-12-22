@@ -32,12 +32,19 @@ enum ConversationActivityPolicy {
     case unknown
   }
 
+  /// Whether the selected workspace's conversations may be shown outside the app.
+  enum ContentAccess: Equatable, Sendable {
+    case available
+    /// Waiting for an unlock: keep what is shown, start and change nothing.
+    case pending
+    case denied
+  }
+
   struct ExistingActivity: Equatable, Sendable {
     let id: String
     let activityId: String
     let workspaceId: String
     let lifecycle: ActivityLifecycle
-    let workspaceMode: WorkspaceMode
 
     func belongsTo(userId: String) -> Bool {
       guard !userId.isEmpty else { return false }
@@ -52,6 +59,7 @@ enum ConversationActivityPolicy {
     let userId: String
     let workspaceId: String
     let workspaceMode: WorkspaceMode
+    let contentAccess: ContentAccess
     let loading: Bool
 
     var expectedActivityId: String {
@@ -177,6 +185,27 @@ enum ConversationActivityPolicy {
     }
   }
 
+  /// An encrypted workspace shows its activity once unlocked. It follows the same rules as its
+  /// notifications: `clearsNotifications` and the lock-screen content switch remove it, while a
+  /// cold start, a temporary lock or a lost connection leaves the current activity alone.
+  static func contentAccess(
+    mode: WorkspaceMode,
+    e2eeState: E2EEWorkspaceState?,
+    showsEncryptedContent: Bool
+  ) -> ContentAccess {
+    switch mode {
+    case .plaintext:
+      return .available
+    case .unknown:
+      return .pending
+    case .e2ee:
+      guard showsEncryptedContent else { return .denied }
+      guard let e2eeState else { return .pending }
+      if e2eeState.isUnlocked { return .available }
+      return e2eeState.clearsNotifications ? .denied : .pending
+    }
+  }
+
   static func planExisting(
     _ activities: [ExistingActivity],
     context: ReconcileContext
@@ -185,21 +214,25 @@ enum ConversationActivityPolicy {
       && context.preferenceEnabled
       && context.systemAuthorized
       && !context.userId.isEmpty
-      && context.workspaceMode != .e2ee
+      && context.contentAccess != .denied
     guard globallyAllowed else {
       return .disabled(endImmediately: activities.map(\.id))
     }
 
     // While catalog scoping or workspace mode resolution is still in flight, never tear down
-    // an existing same-user non-E2EE activity; still fence wrong-user or E2EE activities immediately.
+    // an existing same-user activity; still fence wrong-user activities immediately.
     if context.loading || context.workspaceMode == .unknown {
       let forbidden = activities.compactMap { activity -> String? in
-        guard activity.belongsTo(userId: context.userId), activity.workspaceMode != .e2ee else {
-          return activity.id
-        }
-        return nil
+        activity.belongsTo(userId: context.userId) ? nil : activity.id
       }
       return .deferReconcile(endImmediately: forbidden)
+    }
+
+    // The catalog is empty until the unlock, so it must not end this workspace's activity.
+    if context.contentAccess == .pending {
+      return .deferReconcile(
+        endImmediately: activities.filter { $0.activityId != context.expectedActivityId }.map(\.id)
+      )
     }
 
     var keepId: String?
@@ -207,9 +240,7 @@ enum ConversationActivityPolicy {
     var endedSummaryIds: [String] = []
 
     for activity in activities {
-      let matchesExpected = activity.activityId == context.expectedActivityId
-        && activity.workspaceMode != .e2ee
-      guard matchesExpected else {
+      guard activity.activityId == context.expectedActivityId else {
         endImmediately.append(activity.id)
         continue
       }

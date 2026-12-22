@@ -20,6 +20,7 @@ final class ConversationActivities {
     let userId: String
     let workspaceId: String
     let workspaceMode: ConversationActivityPolicy.WorkspaceMode
+    let contentAccess: ConversationActivityPolicy.ContentAccess
     let loading: Bool
     let connected: Bool
     let catalogRevision: Int?
@@ -177,6 +178,11 @@ final class ConversationActivities {
     let workspace = list.workspace
     let activities = Activity<Attributes>.activities
     let workspaceMode = Self.policyWorkspaceMode(workspace?.resolvedMode)
+    let contentAccess = ConversationActivityPolicy.contentAccess(
+      mode: workspaceMode,
+      e2eeState: E2EESessionStore.shared.state(for: list.workspaceId),
+      showsEncryptedContent: SealedNotificationPreference.showContent
+    )
     let preferenceEnabled = LodyPreferences.liveActivitiesEnabled
     let lifecycles = activities.map { Self.policyLifecycle($0.activityState) }
 
@@ -190,6 +196,7 @@ final class ConversationActivities {
       userId: list.userId,
       workspaceId: list.workspaceId,
       workspaceMode: workspaceMode,
+      contentAccess: contentAccess,
       loading: list.loading,
       connected: list.connected,
       catalogRevision: list.catalogRevision,
@@ -212,6 +219,7 @@ final class ConversationActivities {
       userId: list.userId,
       workspaceId: list.workspaceId,
       workspaceMode: workspaceMode,
+      contentAccess: contentAccess,
       loading: list.loading
     )
     let descriptors = zip(activities, lifecycles).map { activity, lifecycle in
@@ -219,8 +227,7 @@ final class ConversationActivities {
         id: activity.id,
         activityId: activity.attributes.activityId,
         workspaceId: activity.attributes.workspaceId,
-        lifecycle: lifecycle,
-        workspaceMode: Self.policyWorkspaceMode(WorkspaceModePins.shared.mode(activity.attributes.workspaceId))
+        lifecycle: lifecycle
       )
     }
 

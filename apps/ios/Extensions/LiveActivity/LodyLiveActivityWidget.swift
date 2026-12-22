@@ -18,7 +18,7 @@ struct LodyLiveActivityWidget: Widget {
                 .activityBackgroundTint(LodyWidgetAppearance.background)
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            let permissionItem = context.state.items.first { $0.status == .permission }
+            let permissionItem = context.visibleState.items.first { $0.status == .permission }
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     LodyActivityBrand(compact: true)
@@ -34,27 +34,37 @@ struct LodyLiveActivityWidget: Widget {
                         .padding(.horizontal, 14)
                         .padding(.top, 2)
                     } else {
-                        LodyConversationRows(items: Array(context.state.items.prefix(3)))
+                        LodyConversationRows(items: Array(context.visibleState.items.prefix(3)))
                             .padding(.horizontal, 14)
                             .padding(.top, 4)
                     }
                 }
             } compactLeading: {
-                LodyCompactIslandMark(status: context.state.items.first?.status ?? .unread)
+                LodyCompactIslandMark(status: context.visibleState.items.first?.status ?? .unread)
             } compactTrailing: {
-                Text("\(context.state.totalCount)")
+                Text("\(context.visibleState.totalCount)")
                     .font(.caption.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
             } minimal: {
                 LodyMinimalIslandMark(
-                    status: context.state.items.first?.status ?? .unread,
-                    totalCount: context.state.totalCount
+                    status: context.visibleState.items.first?.status ?? .unread,
+                    totalCount: context.visibleState.totalCount
                 )
             }
-            .keylineTint(statusColor(context.state.items.first?.status ?? .unread))
+            .keylineTint(statusColor(context.visibleState.items.first?.status ?? .unread))
         }
         .addLodySupplementalActivityFamilies()
+    }
+}
+
+private extension ActivityViewContext where Attributes == LodyConversationLiveActivityAttributes {
+    /// A remote push can start or update an activity while the app is not running, so the
+    /// lock-screen content switch is also applied here, when the activity is drawn.
+    var visibleState: LodyConversationLiveActivityAttributes.ContentState {
+        guard !SealedNotificationPreference.showContent,
+              SealedNotificationWorkspaces.isEncrypted(attributes.workspaceId) else { return state }
+        return state.hidingContent()
     }
 }
 
@@ -108,14 +118,14 @@ private struct LodyLockScreenActivityView: View {
                 LodyActivityBrand(compact: false)
             }
 
-            let visibleItems = Array(context.state.items.prefix(4))
+            let visibleItems = Array(context.visibleState.items.prefix(4))
             LodyConversationRows(items: visibleItems)
 
-            if context.state.totalCount > visibleItems.count {
+            if context.visibleState.totalCount > visibleItems.count {
                 Text(
                     String(
                         format: lodyLiveActivityLocalized("liveActivity.more"),
-                        context.state.totalCount - visibleItems.count
+                        context.visibleState.totalCount - visibleItems.count
                     )
                 )
                     .font(.caption2.weight(.medium))
@@ -132,11 +142,11 @@ private struct LodyWatchSmallActivityView: View {
     let context: ActivityViewContext<LodyConversationLiveActivityAttributes>
 
     private var featuredItem: LodyConversationLiveActivityAttributes.ConversationItem? {
-        context.state.items.first
+        context.visibleState.items.first
     }
 
     private var counts: LodyResolvedStatusCounts {
-        LodyResolvedStatusCounts(state: context.state)
+        LodyResolvedStatusCounts(state: context.visibleState)
     }
 
     var body: some View {

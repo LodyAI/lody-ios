@@ -102,6 +102,8 @@ final class NotificationSettingsController: UIViewController {
     case ("rowToggle", "sealed-lock-screen-content"):
       guard let value = body["value"] as? Bool else { return }
       SealedNotificationPreference.save(value)
+      // An encrypted workspace's Live Activity follows this switch too.
+      NotificationCenter.default.post(name: .lodyPreferencesDidChange, object: nil)
       render()
     case ("rowPress", "live-activities"):
       Task {
