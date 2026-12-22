@@ -1,6 +1,6 @@
 # LodyCore
 
-Local Swift package used by iOS LodyKit, the iOS Share Extension and AppKit.
+Local Swift package used by iOS LodyKit and the iOS Share Extension.
 
 `LodyCore` contains Foundation-only creation models, selection rules and runtime
 health. `LodyRuntime` depends on WebKit and owns shared nonpersistent WebView
@@ -14,5 +14,3 @@ facade and sender. The Share Extension links only `LodyCore` and continues runni
 without network or Keychain access.
 
 Run `swift test --package-path packages/lody-core` from the repository root.
-The existing native iOS verification runner also compiles this same package
-module for host or Simulator checks.

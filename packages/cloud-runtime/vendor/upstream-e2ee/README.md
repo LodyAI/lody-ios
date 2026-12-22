@@ -25,8 +25,7 @@ Electron imports.
 `apps/ios/tests/cloud/e2ee-vendor-vectors.test.mjs` loads the generated bundle and checks it
 against byte-identical copies of the shared vectors in `apps/ios/tests/cloud/e2ee-vectors/`
 (hashes in `shared-vectors.json`; refresh the copies and hashes together from
-`LodyAI/Lody packages/e2ee-core/test/`). The current snapshot (`0108e8ab…`) predates the
-exported device-local byte builders (`clientCustodyAad`, `installedEpochKeyHeader`,
-`rotationCandidateBindingPrefix`), so the bundle is checked there through the deviceId it
-derives, content-v1 and notification-v1. A re-vendor from a newer commit must export those
-builders from `entry.ts` as `e2eeInternal`; the test fails until it does and then pins their bytes.
+`LodyAI/Lody packages/e2ee-core/test/`). It covers the deviceId the bundle derives, content-v1,
+notification-v1 and the device-local byte builders (`clientCustodyAad`, `installedEpochKeyHeader`,
+`rotationCandidateBindingPrefix`). `entry.ts` exports those builders as `e2eeInternal`; a re-vendor
+must keep that export, or the test fails.

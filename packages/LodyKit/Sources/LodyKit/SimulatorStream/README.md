@@ -52,10 +52,3 @@ live platform.
 Interactive dismissal uses UIKit's zoom transition. `LodyWillPush` configures
 it before UIKit starts the push; native preferred transitions own their interaction gestures. Swipes inside the remote
 device remain remote input.
-
-Development builds also carry the upstream `expo-dev-menu` gesture fix from
-[PR #43338](https://github.com/expo/expo/pull/43338) for
-[issue #43253](https://github.com/expo/expo/issues/43253): window/scene notifications
-replace the window getter interception, and unrelated touch sequences fail early.
-Check held, cancelled and committed preview gestures when updating or
-removing these patches; checking only the final route misses the regression.

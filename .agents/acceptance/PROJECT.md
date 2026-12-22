@@ -31,7 +31,7 @@ cache per checkout, and never copy the checkout into the temp directory to build
 credentials or connected machine is needed. See
 `apps/ios/verification/ui/README.md` for cases, evidence and CI setup.
 
-For live regression use `apps/ios/verification/e2e/selfhost_e2e.py` with its isolated local self-host account. For production, use official Lody Device Flow and simulator Keychain only. Inspect the simulator UI for existing login; never copy desktop credentials. No seeded account is provided. Unauthenticated checks must be reported separately from authenticated flows.
+For live regression use `apps/ios/verification/e2e/selfhost_e2e.py` with its isolated local self-host account. For production, use the app’s native sign-in and simulator Keychain only. Inspect the simulator UI for existing login; never copy desktop credentials. No seeded account is provided. Unauthenticated checks must be reported separately from authenticated flows.
 
 ## 4. Surfaces
 
@@ -47,7 +47,7 @@ that alignment; regression runs stay programmatic gates and are never ingested.
 
 ## 5. Project probes & quick navigation
 
-`xcrun simctl list devices booted`; `axe describe-ui --udid <id>`. Home has an adaptive inbox/session/inspector split; Settings opens from the inbox. Development-only Debug lives under Settings.
+`xcrun simctl list devices booted`; `axe describe-ui --udid <id>`. Home has an adaptive inbox/session/inspector split; Settings is a Home tab. Development-only Debug lives under Settings.
 
 ## 6. Known constraints
 
