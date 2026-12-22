@@ -15,6 +15,15 @@ final class DiagnosticsStore: @unchecked Sendable {
     case app, notificationService
   }
 
+  enum ImageFallbackReason: String, CaseIterable, Equatable, Sendable {
+    case animatedTooLarge = "animated_too_large"
+    case screenshotTooLarge = "screenshot_too_large"
+    case photoExceedsLimit = "photo_exceeds_limit"
+    case originalExceedsLimit = "original_exceeds_limit"
+    case unsupportedType = "unsupported_type"
+    case unreadableDimensions = "unreadable_dimensions"
+  }
+
   static let shared = DiagnosticsStore(
     directory: storageRoot,
     process: Bundle.main.bundleIdentifier?.hasSuffix(".notification-service") == true ? .notificationService : .app
@@ -351,7 +360,7 @@ final class DiagnosticsStore: @unchecked Sendable {
       case "streamKind": return ["meta", "workspace", "machine", "session", "repo", "roost", "other"].contains(value)
       case "permission": return ["notDetermined", "denied", "authorized", "provisional", "ephemeral"].contains(value)
       case "reason":
-        if SessionImagePreparation.FallbackReason(rawValue: value) != nil { return true }
+        if ImageFallbackReason(rawValue: value) != nil { return true }
         return ["start", "background", "foreground", "catalog_inactive", "create_cancelled", "toggle_off",
                 "identity_missing", "identity_changed", "owner_or_toggle_rejected", "explicit_end_all",
                 "workspace_changed", "native_activity_replaced", "system_ended", "system_dismissed",

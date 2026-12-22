@@ -110,14 +110,7 @@ enum SessionImagePreparation {
     }
   }
 
-  enum FallbackReason: String, CaseIterable, Equatable, Sendable {
-    case animatedTooLarge = "animated_too_large"
-    case screenshotTooLarge = "screenshot_too_large"
-    case photoExceedsLimit = "photo_exceeds_limit"
-    case originalExceedsLimit = "original_exceeds_limit"
-    case unsupportedType = "unsupported_type"
-    case unreadableDimensions = "unreadable_dimensions"
-  }
+  typealias FallbackReason = DiagnosticsStore.ImageFallbackReason
 
   enum Outcome: Equatable, Sendable {
     case image(PreparedImage)
