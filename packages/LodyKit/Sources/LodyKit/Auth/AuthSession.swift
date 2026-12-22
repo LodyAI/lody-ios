@@ -558,6 +558,10 @@ final class AuthSession {
         SealedNotificationWorkspaces.markEncrypted(workspaceId: ws.id, slug: ws.slug)
       }
     }
+    if localReady {
+      let plaintext = (account?.workspaces ?? []).filter { $0.resolvedMode == .plaintext }
+      SealedNotificationWorkspaces.setPlaintext(Set(plaintext.map(\.id)))
+    }
     if localReady && (!busy || account == nil) {
       PushNotifications.shared.identify(account?.user.id, credential: credential)
     }
