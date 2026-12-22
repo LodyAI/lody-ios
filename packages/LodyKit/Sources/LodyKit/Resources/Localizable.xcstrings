@@ -17037,49 +17037,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rust Runtime (Experimental)"
+            "value": "Use Rust Engine (Experimental)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rust 运行时（实验性）"
+            "value": "使用 Rust 引擎（实验性）"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rust 執行階段（實驗性）"
+            "value": "使用 Rust 引擎（實驗性）"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rustランタイム（実験的）"
+            "value": "Rustエンジンを使用（実験的）"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rust 런타임(실험적)"
+            "value": "Rust 엔진 사용(실험적)"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Runtime de Rust (experimental)"
+            "value": "Usar el motor Rust (experimental)"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Runtime Rust (expérimental)"
+            "value": "Utiliser le moteur Rust (expérimental)"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Среда выполнения Rust (эксперим.)"
+            "value": "Использовать движок Rust (экспериментально)"
           }
         }
       }
