@@ -1099,7 +1099,7 @@ test('joining with a code a new device shows says it needs approval here', async
         mode: 'requester',
         pairingCode: shown.qrPayload,
       }),
-      { code: 'e2ee_pairing_code_shown_by_new_device' },
+      { code: 'e2ee_pairing_shown_by_new_device' },
     );
   }
   assert.equal(relayed.requestHex, requestHex);

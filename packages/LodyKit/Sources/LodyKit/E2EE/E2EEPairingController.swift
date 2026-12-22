@@ -53,7 +53,7 @@ enum E2EEPairingMessage {
       return String(localized: "e2ee.pairing.error.codeUsed", bundle: .lody)
     case "e2ee_pairing_already_joined":
       return String(localized: "e2ee.pairing.error.alreadyJoined", bundle: .lody)
-    case "e2ee_pairing_code_shown_by_new_device":
+    case "e2ee_pairing_shown_by_new_device":
       return String(localized: "e2ee.pairing.error.needsApproval", bundle: .lody)
     case "timeout":
       return String(localized: "e2ee.recovery.error.timeout", bundle: .lody)
@@ -402,7 +402,7 @@ final class E2EEPairingModel: ObservableObject {
       activeAttempt = nil
       activePairingCode = nil
       errorMessage = text
-    case "e2ee_pairing_code_shown_by_new_device":
+    case "e2ee_pairing_shown_by_new_device":
       // The code asks to join, so it can only be approved; `started` goes on with that.
       newDeviceCode = Self.normalizedPairingCode(activePairingCode)
       activeAttempt = nil

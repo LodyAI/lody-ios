@@ -1765,10 +1765,7 @@ export function createE2eeOnboardingController(
         ) {
           e2eeProtocol.disposePairingKeys(pairingKeys);
           secret.fill(0);
-          throw new ContractError(
-            'e2ee_pairing_code_shown_by_new_device',
-            false,
-          );
+          throw new ContractError('e2ee_pairing_shown_by_new_device', false);
         }
         if (inFlightStart?.cancelled) {
           e2eeProtocol.disposePairingKeys(pairingKeys);

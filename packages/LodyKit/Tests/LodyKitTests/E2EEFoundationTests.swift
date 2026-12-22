@@ -323,7 +323,7 @@ final class E2EEFoundationTests: XCTestCase {
       model.withdrawUnstarted = { _, _ in XCTFail("Nothing was sent, so nothing is withdrawn") }
       model.performPairStart = { params in
         started.append(params)
-        guard params.mode == .approver else { throw DataRuntime.failure("e2ee_pairing_code_shown_by_new_device", "") }
+        guard params.mode == .approver else { throw DataRuntime.failure("e2ee_pairing_shown_by_new_device", "") }
         return .init(pairingSessionId: "lookup", status: "request_received", deviceLabel: "New Mac")
       }
       model.scan(.requester)
