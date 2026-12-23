@@ -17,6 +17,9 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
   /// The field to focus; the host begins overlay editing with it.
   var onBeginSearch: ((UITextField) -> Void)?
   var onEndSearch: (() -> Void)?
+  var onSearchFocusEnded: (() -> Void)?
+  /// The row count changed while filtering; the host re-measures the page.
+  var onContentSizeChange: (() -> Void)?
   private(set) var isSearching = false
 
   /// Rows the page shows before it scrolls.
@@ -112,7 +115,7 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   /// Shows the category's rows of `catalog` matching the search query. Returns whether the row
-  /// count changed, so the host can resize the overlay (search instead fills above the keyboard).
+  /// count changed, so the host can resize the overlay.
   @discardableResult
   func update(catalog: [ChatMentionItem], enabled: Bool) -> Bool {
     self.catalog = catalog
@@ -251,9 +254,12 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
     let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed != query else { return }
     query = trimmed
-    update(catalog: catalog, enabled: enabled)
+    let resized = update(catalog: catalog, enabled: enabled)
     list.setContentOffset(.zero, animated: false)
+    if resized { onContentSizeChange?() }
   }
+
+  func textFieldDidEndEditing(_ textField: UITextField) { onSearchFocusEnded?() }
 
   /// Return picks the best match.
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {

@@ -1118,7 +1118,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   /// The card is open: always on the new-chat page; in a conversation while editing, and at
   /// rest while a typed draft remains, so the prompt keeps showing its lines.
-  private var cardOpen: Bool { cardStyle && (!restsCollapsed || input.isFirstResponder || hasDraftText || queueEdit != nil) }
+  private var cardOpen: Bool { cardStyle && (!restsCollapsed || promptFocused || hasDraftText || queueEdit != nil) }
+  /// The prompt's layout counts it as focused while the `+` overlay's search holds the keyboard,
+  /// so the composer keeps its editing shape under the overlay instead of collapsing.
+  private var promptFocused: Bool {
+    #if !LODY_SHARE_EXTENSION
+    if attachmentOverlay.isEditing { return true }
+    #endif
+    return input.isFirstResponder
+  }
   private var hasDraftText: Bool { !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   /// The action bar and queue line up with the resting surface's edges.
   private var laneInset: CGFloat { ChatComposerLiquidGlassSurfaceLayout.restInset(card: cardStyle) }
@@ -1802,6 +1810,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       list.onChoose = { [weak self] item in self?.chooseOverlayReference(item) }
       list.onBeginSearch = { [weak self] field in self?.beginOverlaySearch(field) }
       list.onEndSearch = { [weak self] in self?.attachmentPages.endEditing() }
+      // The field giving up the keyboard can end the prompt's focused layout.
+      list.onSearchFocusEnded = { [weak self] in self?.updateComposer() }
+      list.onContentSizeChange = { [weak self] in self?.attachmentOverlay.invalidateContentSize() }
       self?.mentionOverlayLists.add(list)
       return list
     }
@@ -1809,24 +1820,19 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     attachmentPages.push(page)
   }
 
-  /// Search moves the page above the keyboard, widened to the prompt, and focuses its field.
-  /// The prompt gets the keyboard back when search ends, the page changes or the overlay closes.
+  /// Search docks the page on the keyboard, as wide as the prompt and sized to its matches (up to
+  /// `searchMaxHeight`), and focuses its field. The prompt gets the keyboard back when search
+  /// ends, the page changes or the overlay closes.
   private func beginOverlaySearch(_ field: UITextField) {
     let editing = input.isFirstResponder
     overlaySearchCaret = editing ? input.selectedRange : nil
-    attachmentPages.beginEditing(field, layout: attachmentSearchLayout, returningFocusTo: editing ? input : nil)
-  }
-
-  /// Search fills the space above the keyboard (up to `searchMaxHeight`), as wide as the prompt;
-  /// the anchored page clamps above it while the kit's editing turns overlap off.
-  private var attachmentSearchLayout: OverlayLayout {
     var width: CGFloat = 360
     if ChatAttachmentMenu.isPhone, inputSurface.window != nil {
       width = max(320, inputSurface.convert(inputSurface.bounds, to: nil).width)
     }
-    var layout = attachmentMenuLayout(width: width, maxHeight: 0)
-    layout.height = .available(max: ChatAttachmentMenu.searchMaxHeight)
-    return layout
+    attachmentPages.beginEditing(field, width: .fixed(width), maxHeight: ChatAttachmentMenu.searchMaxHeight,
+                                 returningFocusTo: editing ? input : nil)
+    updateComposer()
   }
 
   /// A reference chosen in the `+` overlay goes in at the caret (the end when the prompt was not
@@ -2323,7 +2329,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       mentionPanel.update(input: input, items: activeMentionItems ?? [], enabled: activeMentionItems != nil)
     }
     // Card style (new session) has no @ button, like web: typing @ still opens mentions.
-    mentionButton.isHidden = cardStyle || activeMentionItems == nil || !input.isFirstResponder
+    mentionButton.isHidden = cardStyle || activeMentionItems == nil || !promptFocused
     mentionButton.isEnabled = state.editable && !state.sending && pendingDraft == nil
     let sending = state.sending || pendingDraft != nil || queueEditSaving
     if !state.editable && input.isFirstResponder { input.resignFirstResponder() }
@@ -2335,9 +2341,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     if queueEditBannerHeight.constant != queueEditBanner.bannerHeight {
       queueEditBannerHeight.constant = queueEditBanner.bannerHeight
     }
-    let expanded = input.isFirstResponder || cardOpen
+    let expanded = promptFocused || cardOpen
     // The card always shows its controls; editing is what gives the bar's row to the editor.
-    let editing = input.isFirstResponder
+    let editing = promptFocused
     let expansionChanged = composerExpanded != expanded
     // The bottom anchor belongs to the host; animate its layout with the contents.
     let layoutRoot = superview ?? self
@@ -2571,7 +2577,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     let nextHintLeading = leadingInset + input.textContainer.lineFragmentPadding
     if hintLeading.constant != nextHintLeading { hintLeading.constant = nextHintLeading }
     if hintTop.constant != topInset { hintTop.constant = topInset }
-    let caretRoom: CGFloat = input.isFirstResponder ? 4 : 0
+    let caretRoom: CGFloat = promptFocused ? 4 : 0
     let nextSuggestionLeading = nextHintLeading + caretRoom
     if suggestionLeading.constant != nextSuggestionLeading { suggestionLeading.constant = nextSuggestionLeading }
     let nextSuggestionTrailing = -(trailingInset + input.textContainer.lineFragmentPadding)
@@ -2586,7 +2592,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     var minimumHeight: CGFloat = 132
     if cardStyle {
       var lines: CGFloat = 1
-      if input.isFirstResponder { lines = showsAttachmentRow ? 2 : 3 }
+      if promptFocused { lines = showsAttachmentRow ? 2 : 3 }
       minimumHeight = topInset + verticalInset + lines * input.font!.lineHeight
     }
     if expanded, visibleSuggestion != nil {
@@ -2617,8 +2623,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     if dock > 0 { fullProgress = 0 }
     // A conversation's card opens with focus (the expansion's own animation carries it).
     // A conversation's card can also stay open across a focus change when a draft keeps it open.
-    let cardFocusChanged = cardStyle && !expansionChanged && cardFocused != input.isFirstResponder
-    cardFocused = input.isFirstResponder
+    let cardFocusChanged = cardStyle && !expansionChanged && cardFocused != promptFocused
+    cardFocused = promptFocused
     let fullHeight = fullScreenInputHeight(chrome: chrome, minimum: inlineHeight)
     dragDistance = max(1, fullHeight - inlineHeight)
     let nextInputHeight = fullProgress > 0
