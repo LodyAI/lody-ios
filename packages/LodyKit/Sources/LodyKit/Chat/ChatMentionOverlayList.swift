@@ -32,8 +32,6 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
   private var data: UICollectionViewDiffableDataSource<Int, String>!
   private var rows: [String: ChatMentionItem] = [:]
   private var items: [ChatMentionItem] = []
-  /// The category's rows before the query; the page keeps their height while filtering.
-  private var unfilteredCount = 0
   private var catalog: [ChatMentionItem] = []
   private var query = ""
   private var enabled = true
@@ -113,17 +111,16 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  /// Shows the category's rows of `catalog` matching the search query. Returns whether the page
-  /// height changed (it follows the unfiltered rows), so the host can resize the overlay.
+  /// Shows the category's rows of `catalog` matching the search query. Returns whether the row
+  /// count changed, so the host can resize the overlay (search instead fills above the keyboard).
   @discardableResult
   func update(catalog: [ChatMentionItem], enabled: Bool) -> Bool {
     self.catalog = catalog
     let all = ChatMentionPanel.rows(for: .category(category), catalog: catalog, query: "", scoped: nil)
-    let resized = all.count != unfilteredCount
-    unfilteredCount = all.count
     searchButton.isHidden = !searchable || (all.isEmpty && !isSearching)
     let next = query.isEmpty ? all : ChatMentionPanel.rows(for: .category(category), catalog: catalog, query: query, scoped: nil)
-    guard next != items || enabled != self.enabled || data.snapshot().numberOfSections == 0 else { return resized }
+    guard next != items || enabled != self.enabled || data.snapshot().numberOfSections == 0 else { return false }
+    let resized = next.count != items.count
     items = next
     self.enabled = enabled
     rows = Dictionary(next.map { (Self.id($0), $0) }, uniquingKeysWith: { first, _ in first })
@@ -141,12 +138,11 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
 
   func overlayHeight(forWidth width: CGFloat) -> CGFloat {
     let header = metrics.menuVerticalInset + 44 + 1 / UIScreen.main.scale
-    // Filtering keeps the page's height; fewer matches leave room below them.
-    guard unfilteredCount > 0 else {
+    guard !items.isEmpty else {
       let text = empty.sizeThatFits(CGSize(width: max(1, width - metrics.menuSideInset * 2), height: .greatestFiniteMagnitude))
       return ceil(header + 20 + text.height + 24)
     }
-    let rowsHeight = min(CGFloat(unfilteredCount), Self.visibleRows) * metrics.rowHeight
+    let rowsHeight = min(CGFloat(items.count), Self.visibleRows) * metrics.rowHeight
     return ceil(header + rowsHeight + metrics.menuVerticalInset)
   }
 
@@ -202,9 +198,9 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
     field.placeholder = String(localized: "native.chat.mention.search", bundle: .lody)
     field.font = .preferredFont(forTextStyle: .body)
     field.adjustsFontForContentSizeCategory = true
-    field.autocorrectionType = .no
+    // Otherwise default traits: the keyboard keeps the prompt's height (with its suggestion
+    // bar) when the field takes it, so the panel does not move again after settling.
     field.autocapitalizationType = .none
-    field.spellCheckingType = .no
     field.smartQuotesType = .no
     field.smartDashesType = .no
     field.returnKeyType = .done

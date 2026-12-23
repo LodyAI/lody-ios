@@ -1817,13 +1817,16 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     attachmentPages.beginEditing(field, layout: attachmentSearchLayout, returningFocusTo: editing ? input : nil)
   }
 
-  /// The anchored page clamps above the keyboard while the kit's editing turns overlap off.
+  /// Search fills the space above the keyboard (up to `searchMaxHeight`), as wide as the prompt;
+  /// the anchored page clamps above it while the kit's editing turns overlap off.
   private var attachmentSearchLayout: OverlayLayout {
     var width: CGFloat = 360
     if ChatAttachmentMenu.isPhone, inputSurface.window != nil {
       width = max(320, inputSurface.convert(inputSurface.bounds, to: nil).width)
     }
-    return attachmentMenuLayout(width: width, maxHeight: 480)
+    var layout = attachmentMenuLayout(width: width, maxHeight: 0)
+    layout.height = .available(max: ChatAttachmentMenu.searchMaxHeight)
+    return layout
   }
 
   /// A reference chosen in the `+` overlay goes in at the caret (the end when the prompt was not

@@ -19,6 +19,9 @@ extension UIColor {
   /// The `+` menu's radius; its pages share it as their top radius.
   static var menuRadius: CGFloat { isPhone ? 44 : 34 }
 
+  /// Tallest an @ category page grows to while searching, filling the space above the keyboard.
+  static let searchMaxHeight: CGFloat = 520
+
   /// Native menu proportions (as the system's iOS 26 menus): roomier rows and icon discs on
   /// iPhone, a denser grid on iPad. Every page of the overlay shares them.
   static var metrics: OverlayControlMetrics {
