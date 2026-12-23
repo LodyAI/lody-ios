@@ -1,9 +1,16 @@
-# Upstream Roost 0.4.0 replica snapshot
+# Upstream Roost 0.5.0 replica snapshot
 
-The browser Roost 0.4.0 replica (`packages/components/src/lib/roost-history-replica.ts`,
+The browser Roost 0.5.0 replica (`packages/components/src/lib/roost-history-replica.ts`,
 `packages/components/src/lib/roost-replica/*`, `json-value-equal.ts`) and shared
 session-data / Streams routing / E2EE intent support files are copied from public Lody commit
 [`51de2974105b9daf35f4f11052fa980a903eb749`](https://github.com/LodyAI/Lody/commit/51de2974105b9daf35f4f11052fa980a903eb749).
+
+`roost-replica/leader-runtime.ts`, `roost-replica/storage.ts` and
+`packages/shared/src/roost-stream-format.ts` also carry the Roost 0.5.0 change from
+[Lody #5069](https://github.com/LodyAI/Lody/pull/5069). Roost 0.5.0 reads wire v1 and v2 and
+writes v2. The stored device seed stays in place and only derives the public owner ID.
+Download progress carries `ROOST_STREAM_PROGRESS_VERSION`, so each Roost history is downloaded
+once more after the upgrade: Roost 0.4.0 skipped v2 frames while advancing its cursor.
 
 Mobile forwards the optional WebSocket factory to the durable stream so both
 plaintext and encrypted history can use the selected transport. Auth pool keys
@@ -42,7 +49,7 @@ To refresh, export each file's repository-relative path from its recorded public
 source commit. Keep the three browser export selectors (`entry.ts`, `shared-entry.ts`,
 `session-data.ts`) local; they select public APIs without implementing Roost behavior.
 
-The runtime bundle uses `@loro-dev/roost@0.4.0` bundled into `src/runtime/upstream-roost.js`
+The runtime bundle uses `@loro-dev/roost@0.5.0` bundled into `src/runtime/upstream-roost.js`
 while externalizing `effect`, `@loro-dev/streams-client`, and `@loro-dev/streams-crdt`
 (and `@loro-dev/streams-crdt/effect`) so both iOS and Android share one runtime copy of
 Effect and the workspace Streams WebSocket multiplexer. Run

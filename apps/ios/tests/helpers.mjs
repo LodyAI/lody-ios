@@ -398,7 +398,9 @@ export async function createRoostFrameProducer(
   const explicitSync = new ExplicitSync(storage);
   const physicalStreamId = `${workspaceId}:sh:${sessionId}`;
   const stream = store.stream(physicalStreamId);
-  const identity = Identity.fromSeed(new Uint8Array(32).fill(writerSeedByte));
+  const identity = Identity.fromLegacySeed(
+    new Uint8Array(32).fill(writerSeedByte),
+  );
   const history = new LodyHistory(stream, identity);
   const scope = logicalWorkScope(
     new Uint8Array(16).fill(writerSeedByte),

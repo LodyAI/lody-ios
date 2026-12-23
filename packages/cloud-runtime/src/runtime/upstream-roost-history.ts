@@ -1090,7 +1090,7 @@ function restoreTrackedChanges(
   }
 }
 
-/** Observe a Roost 0.4.0 bidirectional Streams replica in the mobile transcript window format. */
+/** Observe a Roost 0.5.0 bidirectional Streams replica in the mobile transcript window format. */
 export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
   let forceCleanup: (() => void) | undefined;
   let onTerminal: ((error: ContractError) => void) | undefined;

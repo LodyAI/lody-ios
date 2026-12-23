@@ -1320,7 +1320,7 @@ test(
         );
         const cliHistory = new LodyHistory(
           cliStream,
-          Identity.fromSeed(new Uint8Array(32).fill(0x62)),
+          Identity.fromLegacySeed(new Uint8Array(32).fill(0x62)),
         );
         for (const posted of server.postedWireBodies) {
           const outerEnvelopes = decodeRoostStreamItems(posted.body);
