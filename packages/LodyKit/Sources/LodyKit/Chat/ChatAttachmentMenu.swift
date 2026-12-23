@@ -1,10 +1,51 @@
 import AnchoredOverlayKit
 import UIKit
 
+extension UIColor {
+  /// The scrim behind the `+` overlay's media pages.
+  static let lodyOverlayDim = UIColor { traits in
+    UIColor.black.withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.45 : 0.25)
+  }
+}
+
 /// App-owned actions/localization; layout and controls belong to the overlay kit.
 @MainActor enum ChatAttachmentMenu {
   static var mediaActionAppearance: OverlayActionAppearance {
     .clearGlass(backingColor: .black.withAlphaComponent(0.60))
+  }
+
+  static var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+
+  /// The `+` menu's radius; its pages share it as their top radius.
+  static var menuRadius: CGFloat { isPhone ? 44 : 34 }
+
+  /// Native menu proportions (as the system's iOS 26 menus): roomier rows and icon discs on
+  /// iPhone, a denser grid on iPad. Every page of the overlay shares them.
+  static var metrics: OverlayControlMetrics {
+    var metrics = OverlayControlMetrics()
+    if isPhone {
+      metrics.diameter = 40
+      metrics.rowHeight = 64
+      metrics.symbolSize = 15
+      metrics.labelGap = 17
+    } else {
+      metrics.diameter = 44
+      metrics.rowHeight = 58
+      metrics.symbolSize = 18
+    }
+    metrics.menuRadius = menuRadius
+    return metrics
+  }
+
+  /// The @ categories the menu offers as pushed pages, in the @ panel's order.
+  static let referenceCategories = ["role", "shortcut", "skill", "session"]
+
+  /// Categories with something to list; skills always show, as at the @ panel's root.
+  static func references(in items: [ChatMentionItem]?) -> [String] {
+    guard let items else { return [] }
+    return referenceCategories.filter { category in
+      category == "skill" || items.contains { $0.kind != "category" && $0.category == category }
+    }
   }
 
   enum Action: String, CaseIterable {
@@ -18,34 +59,50 @@ import UIKit
       }
     }
   }
-
-  static func content(mcp: ChatComposerMcpState? = nil, onSelect: @escaping (Action) -> Void) -> ChatAttachmentMenuView {
-    ChatAttachmentMenuView(mcp: mcp, onSelect: onSelect)
-  }
 }
 
-/// Root view of the composer `+` popover: attachment items, plus a separated MCP entry when the workspace has servers.
+/// Root view of the composer `+` popover: attachment items, the @ categories (Agent Roles, prompt
+/// shortcuts, skills, conversations) that push their lists, and a separated MCP entry when the
+/// workspace has servers. Scrolls when the overlay caps its height.
 @MainActor
-final class ChatAttachmentMenuView: UIView {
+final class ChatAttachmentMenuView: UIView, OverlayContentSizing {
   private let metrics: OverlayControlMetrics
+  private let scroll = UIScrollView()
   private let stack = UIStackView()
+  private let referenceSeparator = UIView()
+  private let referenceStack = UIStackView()
   private let mcpSeparator = UIView()
   private let mcpButton = UIButton(type: .custom)
   private let mcpLabel = UILabel()
   private let onSelect: (ChatAttachmentMenu.Action) -> Void
+  private let onReference: (String) -> Void
+  private var references: [String] = []
+  private var referencesEnabled = true
 
-  init(mcp: ChatComposerMcpState?, metrics: OverlayControlMetrics = .init(), onSelect: @escaping (ChatAttachmentMenu.Action) -> Void) {
+  init(mcp: ChatComposerMcpState?, references: [String], referencesEnabled: Bool,
+       metrics: OverlayControlMetrics = ChatAttachmentMenu.metrics,
+       onSelect: @escaping (ChatAttachmentMenu.Action) -> Void, onReference: @escaping (String) -> Void) {
     self.metrics = metrics
     self.onSelect = onSelect
+    self.onReference = onReference
     super.init(frame: .zero)
+    scroll.alwaysBounceVertical = false
+    scroll.showsHorizontalScrollIndicator = false
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(scroll)
     stack.axis = .vertical
     stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
+    scroll.addSubview(stack)
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: metrics.menuVerticalInset),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -metrics.menuVerticalInset),
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: topAnchor),
+      scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+      scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: metrics.menuVerticalInset),
+      stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -metrics.menuVerticalInset),
+      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
     ])
 
     let attachmentActions: [ChatAttachmentMenu.Action] = [.recentPhotos, .takePhoto, .files]
@@ -61,9 +118,15 @@ final class ChatAttachmentMenuView: UIView {
       })
     }
 
-    mcpSeparator.backgroundColor = .separator.withAlphaComponent(0.35)
-    mcpSeparator.translatesAutoresizingMaskIntoConstraints = false
-    mcpSeparator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+    Self.configureSeparator(referenceSeparator)
+    stack.addArrangedSubview(referenceSeparator)
+    referenceStack.axis = .vertical
+    stack.addArrangedSubview(referenceStack)
+    self.references = references
+    self.referencesEnabled = referencesEnabled
+    rebuildReferences()
+
+    Self.configureSeparator(mcpSeparator)
     stack.addArrangedSubview(mcpSeparator)
 
     configureMcpButton()
@@ -74,6 +137,15 @@ final class ChatAttachmentMenuView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  func overlayHeight(forWidth width: CGFloat) -> CGFloat {
+    let size = stack.systemLayoutSizeFitting(
+      CGSize(width: max(width, 1), height: UIView.layoutFittingCompressedSize.height),
+      withHorizontalFittingPriority: .required,
+      verticalFittingPriority: .fittingSizeLevel
+    )
+    return ceil(size.height + metrics.menuVerticalInset * 2)
+  }
+
   func updateMcp(_ mcp: ChatComposerMcpState?) {
     let visible = mcp?.hasServers == true
     mcpSeparator.isHidden = !visible
@@ -83,6 +155,45 @@ final class ChatAttachmentMenuView: UIView {
     mcpLabel.text = title
     mcpButton.accessibilityLabel = title
     mcpButton.isEnabled = !mcp.disabled
+  }
+
+  /// Rebuilds the @ category rows when the offered categories change. Returns whether the
+  /// menu's natural height changed, so the host can resize the overlay.
+  @discardableResult
+  func updateReferences(_ categories: [String], enabled: Bool) -> Bool {
+    guard categories != references || enabled != referencesEnabled else { return false }
+    let resized = categories.count != references.count
+    references = categories
+    referencesEnabled = enabled
+    rebuildReferences()
+    return resized
+  }
+
+  private func rebuildReferences() {
+    for row in referenceStack.arrangedSubviews {
+      referenceStack.removeArrangedSubview(row)
+      row.removeFromSuperview()
+    }
+    for category in references {
+      let row = makeRow(
+        title: ChatMentionPanel.title(category),
+        systemImage: ChatMentionItem.glyphs[category] ?? "at",
+        identifier: "attachment-menu-reference-" + category,
+        trailingChevron: true
+      ) { [weak self] in
+        self?.onReference(category)
+      }
+      row.isEnabled = referencesEnabled
+      referenceStack.addArrangedSubview(row)
+    }
+    referenceSeparator.isHidden = references.isEmpty
+    referenceStack.isHidden = references.isEmpty
+  }
+
+  private static func configureSeparator(_ separator: UIView) {
+    separator.backgroundColor = .separator.withAlphaComponent(0.35)
+    separator.translatesAutoresizingMaskIntoConstraints = false
+    separator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
   }
 
   private func configureMcpButton() {
@@ -135,19 +246,8 @@ final class ChatAttachmentMenuView: UIView {
       control.alpha = !control.isEnabled || control.isHighlighted ? 0.55 : 1
     }
 
-    let icon = UIImageView(image: UIImage(systemName: systemImage))
-    icon.preferredSymbolConfiguration = metrics.symbolConfiguration
-    icon.tintColor = .label
-    icon.contentMode = .center
-    icon.translatesAutoresizingMaskIntoConstraints = false
-
-    let disc = UIView()
-    disc.backgroundColor = .label.withAlphaComponent(0.08)
-    disc.layer.cornerRadius = metrics.diameter / 2
-    disc.translatesAutoresizingMaskIntoConstraints = false
-    disc.isUserInteractionEnabled = false
-    disc.isAccessibilityElement = false
-    disc.addSubview(icon)
+    let disc = ChatOverlayIconDisc(metrics: metrics)
+    disc.setSymbol(systemImage)
 
     label.text = title
     label.font = .preferredFont(forTextStyle: .body)
@@ -164,12 +264,6 @@ final class ChatAttachmentMenuView: UIView {
       button.heightAnchor.constraint(greaterThanOrEqualToConstant: metrics.rowHeight),
       disc.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: metrics.menuSideInset),
       disc.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-      disc.widthAnchor.constraint(equalToConstant: metrics.diameter),
-      disc.heightAnchor.constraint(equalToConstant: metrics.diameter),
-      icon.centerXAnchor.constraint(equalTo: disc.centerXAnchor),
-      icon.centerYAnchor.constraint(equalTo: disc.centerYAnchor),
-      icon.widthAnchor.constraint(equalToConstant: metrics.symbolBox),
-      icon.heightAnchor.constraint(equalToConstant: metrics.symbolBox),
       label.leadingAnchor.constraint(equalTo: disc.trailingAnchor, constant: metrics.labelGap),
       label.centerYAnchor.constraint(equalTo: button.centerYAnchor),
       label.topAnchor.constraint(greaterThanOrEqualTo: button.topAnchor, constant: 12),
@@ -177,17 +271,11 @@ final class ChatAttachmentMenuView: UIView {
     ]
 
     if trailingChevron {
-      let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
-      chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-      chevron.tintColor = .tertiaryLabel
-      chevron.contentMode = .center
-      chevron.translatesAutoresizingMaskIntoConstraints = false
-      chevron.isUserInteractionEnabled = false
+      let chevron = ChatOverlayIconDisc.chevron(metrics: metrics)
       button.addSubview(chevron)
       constraints += [
         chevron.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -metrics.menuSideInset),
         chevron.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-        chevron.widthAnchor.constraint(equalToConstant: metrics.symbolBox),
         label.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -metrics.labelGap),
       ]
     } else {
@@ -195,5 +283,59 @@ final class ChatAttachmentMenuView: UIView {
     }
 
     NSLayoutConstraint.activate(constraints)
+  }
+}
+
+/// The overlay kit's menu icon: an SF Symbol (or a Role's emoji) on a faint disc.
+@MainActor
+final class ChatOverlayIconDisc: UIView {
+  private let metrics: OverlayControlMetrics
+  private let icon = UIImageView()
+
+  init(metrics: OverlayControlMetrics) {
+    self.metrics = metrics
+    super.init(frame: .zero)
+    backgroundColor = .label.withAlphaComponent(0.08)
+    layer.cornerRadius = metrics.diameter / 2
+    translatesAutoresizingMaskIntoConstraints = false
+    isUserInteractionEnabled = false
+    isAccessibilityElement = false
+    icon.preferredSymbolConfiguration = metrics.symbolConfiguration
+    icon.tintColor = .label
+    icon.contentMode = .center
+    icon.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(icon)
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: metrics.diameter),
+      heightAnchor.constraint(equalToConstant: metrics.diameter),
+      icon.centerXAnchor.constraint(equalTo: centerXAnchor),
+      icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+      icon.widthAnchor.constraint(equalToConstant: metrics.symbolBox),
+      icon.heightAnchor.constraint(equalToConstant: metrics.symbolBox),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func setSymbol(_ name: String) {
+    icon.image = UIImage(systemName: name)
+  }
+
+  /// An emoji in its own colours, sized like the symbols.
+  func setEmoji(_ emoji: String) {
+    icon.image = ChatMentionItem.emojiImage(emoji, size: metrics.symbolBox)
+  }
+
+  /// The trailing disclosure chevron of a row that pushes a page.
+  static func chevron(metrics: OverlayControlMetrics) -> UIImageView {
+    let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+    chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+    chevron.tintColor = .tertiaryLabel
+    chevron.contentMode = .center
+    chevron.translatesAutoresizingMaskIntoConstraints = false
+    chevron.isUserInteractionEnabled = false
+    chevron.widthAnchor.constraint(equalToConstant: metrics.symbolBox).isActive = true
+    return chevron
   }
 }

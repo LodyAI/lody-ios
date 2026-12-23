@@ -137,6 +137,26 @@ struct ChatMentionItem: Decodable, Equatable {
     return fields
   }
 
+  /// The row's SF Symbol: a category's own, a prompt shortcut's, or its kind's.
+  var glyph: String {
+    let key: String
+    if kind == "category" {
+      key = path
+    } else if category == "shortcut" {
+      key = "shortcut"
+    } else {
+      key = kind
+    }
+    return Self.glyphs[key] ?? "doc.text"
+  }
+
+  /// A listed row's title: a file's name, a skill's or command's token, otherwise its name.
+  var listTitle: String {
+    if kind == "file" || kind == "directory" { return (path as NSString).lastPathComponent }
+    if kind == "skill" || kind == "cmd" { return insertText ?? name }
+    return name
+  }
+
   var content: UIListContentConfiguration {
     var content = UIListContentConfiguration.subtitleCell()
     content.text = name
@@ -145,7 +165,6 @@ struct ChatMentionItem: Decodable, Equatable {
     content.secondaryTextProperties.font = .dynamic(of: 13)
     content.secondaryTextProperties.color = .secondaryLabel
     content.secondaryTextProperties.numberOfLines = 1
-    let glyph = Self.glyphs[kind == "category" ? path : (category == "shortcut" ? "shortcut" : kind)] ?? "doc.text"
     content.image = UIImage(systemName: glyph, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))
     if kind == "role" {
       content.image = Self.emojiImage(emoji?.isEmpty == false ? emoji! : "🪼", size: 20)
@@ -520,22 +539,29 @@ final class ChatMentionPanel: UIView {
   /// expands it at send), and the body replaces that chip alone when it arrives, never the text
   /// typed meanwhile.
   private func insertShortcut(_ item: ChatMentionItem) {
-    guard let input, let range, let load = loadShortcut, let composer = input as? ChatComposerInput,
-          let token = item.insertText else { return insert(item) }
+    guard let input, let range else { return }
+    insertShortcut(item, into: input, range: range)
+  }
+
+  private func insertShortcut(_ item: ChatMentionItem, into input: UITextView, range: NSRange, prefix: String = "") {
+    guard let load = loadShortcut, let composer = input as? ChatComposerInput,
+          let token = item.insertText else { return insert(item, into: input, range: range, prefix: prefix) }
     let length = ((input.text ?? "") as NSString).length
     guard NSMaxRange(range) <= length else { return }
+    let lead: [ChatComposerSegment] = prefix.isEmpty ? [] : [.plain(prefix)]
+    let leadLength = (prefix as NSString).length
     if let body = shortcutBodies[Self.bodyKey(item)] {
-      let segments = segments(body)
+      let segments = lead + self.segments(body)
       guard length - range.length + segments.reduce(1, { $0 + ($1.text as NSString).length }) <= 32000 else { return }
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       edit { _ = composer.insertSegments(segments, replacing: range) }
       return
     }
     let label = item.subtitle.isEmpty ? token : item.subtitle
-    guard length - range.length + (label as NSString).length + 1 <= 32000 else { return }
+    guard length - range.length + leadLength + (label as NSString).length + 1 <= 32000 else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     var chip: String?
-    edit { chip = composer.insertReference(token, label: label == token ? nil : label, replacing: range) }
+    edit { chip = composer.insertSegments(lead + [.reference(display: label, wire: token)], replacing: range).first }
     guard let chip else { return }
     Task { @MainActor [weak self, weak composer] in
       guard let body = try? await load(item.path), let self, let composer else { return }
@@ -675,25 +701,46 @@ final class ChatMentionPanel: UIView {
     }
   }
 
-  private func insert(_ item: ChatMentionItem, into input: UITextView, range: NSRange) {
-    let text = (item.insertText ?? ("@" + item.path)) + " "
+  private func insert(_ item: ChatMentionItem, into input: UITextView, range: NSRange, prefix: String = "") {
+    let text = prefix + (item.insertText ?? ("@" + item.path)) + " "
     let currentLength = ((input.text ?? "") as NSString).length
     guard NSMaxRange(range) <= currentLength, currentLength - range.length + (text as NSString).length <= 32000 else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     if let composer = input as? ChatComposerInput {
       let resolved = item.resolvedReference
+      let lead: [ChatComposerSegment] = prefix.isEmpty ? [] : [.plain(prefix)]
       edit {
-        composer.insertReference(resolved.token, label: resolved.label, copyText: resolved.copyText, replacing: range)
+        _ = composer.insertSegments(lead + [.reference(display: resolved.label ?? resolved.token, wire: resolved.token, copy: resolved.copyText)],
+                                replacing: range)
       }
       return
     }
+    let prefixLength = (prefix as NSString).length
     edit {
       Self.performReplacingMarkedTextIfNeeded(in: input) {
         input.selectedRange = range
         input.insertText(text)
       }
-      input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
+      input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent,
+        range: NSRange(location: range.location + prefixLength, length: (text as NSString).length - 1 - prefixLength))
       input.typingAttributes[.foregroundColor] = UIColor.label
+    }
+  }
+
+  /// Inserts a row chosen outside the panel (the composer `+` overlay's reference pages) at the
+  /// caret, as the same chip a trigger would produce; a space separates it from a preceding word,
+  /// as a trigger always follows one. `items` is the composer's catalog, for Role labels.
+  func insertAtCaret(_ item: ChatMentionItem, in input: UITextView, items: [ChatMentionItem]) {
+    guard !applyingEdit, input.markedTextRange == nil else { return }
+    catalog = items
+    let text = (input.text ?? "") as NSString
+    let location = min(max(0, input.selectedRange.location), text.length)
+    let range = NSRange(location: location, length: min(input.selectedRange.length, text.length - location))
+    let prefix = location > 0 && text.substring(to: location).last?.isWhitespace == false ? " " : ""
+    if item.category == "shortcut", loadShortcut != nil {
+      insertShortcut(item, into: input, range: range, prefix: prefix)
+    } else {
+      insert(item, into: input, range: range, prefix: prefix)
     }
   }
 }
@@ -859,8 +906,7 @@ final class ChatMentionLevelController: UIViewController, UICollectionViewDelega
       content.image = UIImage(systemName: glyph, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
       content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
     } else {
-      if item.kind == "file" || item.kind == "directory" { content.text = (item.path as NSString).lastPathComponent }
-      if item.kind == "skill" || item.kind == "cmd" { content.text = item.insertText ?? item.name }
+      content.text = item.listTitle
     }
     return content
   }

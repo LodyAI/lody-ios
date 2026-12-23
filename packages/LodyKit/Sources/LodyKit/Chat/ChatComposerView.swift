@@ -871,6 +871,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private lazy var attachmentPages = OverlayPages(controller: attachmentOverlay, transitionStyle: .blurredCrossfade)
   private weak var attachmentMenuView: ChatAttachmentMenuView?
   private weak var mcpSelectionView: ChatMcpSelectionView?
+  /// The `+` overlay's retained @ category pages, kept current with the mention catalog.
+  private let mentionOverlayLists = NSHashTable<ChatMentionOverlayList>.weakObjects()
   #endif
   /// Per-turn MCP selection exposed in the `+` menu when the workspace has servers.
   var mcpState: ChatComposerMcpState? {
@@ -1272,6 +1274,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     ])
 #else
     attachmentOverlay.anchorTransition = .fade
+    // Quicker with a slight overshoot on iPhone, as the system's context menus.
+    if ChatAttachmentMenu.isPhone { attachmentOverlay.spring = .snappy }
     attach.addTarget(self, action: #selector(presentAttachments), for: .touchUpInside)
 #endif
     modelButton.accessibilityIdentifier = "session-model"
@@ -1718,9 +1722,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   @objc private func presentAttachments() {
     guard attach.isEnabled else { return }
     if attachmentOverlay.isPresented { attachmentOverlay.dismiss(); return }
-    let page = OverlayPage(id: "attachments", layout: OverlayLayout(width: .fixed(280), height: .content(max: 340)),
-      appearance: OverlayAppearance(corners: .fixed(OverlayControlMetrics().menuRadius)), contentScaling: .fit) { [weak self] in
-      let menu = ChatAttachmentMenu.content(mcp: self?.mcpState) { [weak self] action in
+    let page = OverlayPage(id: "attachments", layout: attachmentMenuLayout(width: 280, maxHeight: 600),
+      appearance: attachmentMenuAppearance, contentScaling: .fit) { [weak self] in
+      let menu = ChatAttachmentMenuView(
+        mcp: self?.mcpState,
+        references: ChatAttachmentMenu.references(in: self?.activeMentionItems),
+        referencesEnabled: self?.attach.isEnabled ?? false
+      ) { [weak self] action in
         guard let self else { return }
         switch action {
         case .recentPhotos: self.presentRecentPhotos()
@@ -1729,6 +1737,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
           self.finishAttachmentOverlay { owner, controller in owner.filePicker.files(from: controller) }
         case .mcp: self.presentMcpSelection()
         }
+      } onReference: { [weak self] category in
+        self?.presentMentionCategory(category)
       }
       self?.attachmentMenuView = menu
       return menu
@@ -1738,12 +1748,29 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
   }
 
+  /// The menu and its list pages share one glass shell with the kit's menu radius.
+  private var attachmentMenuAppearance: OverlayAppearance {
+    OverlayAppearance(corners: .fixed(ChatAttachmentMenu.menuRadius))
+  }
+
+  /// On iPhone the menu grows from the composer's leading edge (the `+` sits inside it), as
+  /// a system menu from its control; iPad keeps it on the button.
+  private func attachmentMenuLayout(width: CGFloat, maxHeight: CGFloat) -> OverlayLayout {
+    var position = OverlayLayout.Position.anchored
+    if ChatAttachmentMenu.isPhone, attach.window != nil, inputSurface.window != nil {
+      let surface = inputSurface.convert(inputSurface.bounds, to: nil)
+      let anchor = attach.convert(attach.bounds, to: nil)
+      position = .anchoredLeading(offset: min(0, surface.minX - anchor.minX))
+    }
+    return OverlayLayout(width: .fixed(width), height: .content(max: maxHeight), position: position)
+  }
+
   private func presentMcpSelection() {
     guard let initial = mcpState, initial.hasServers else { return }
-    let page = OverlayPage(id: "mcp", layout: OverlayLayout(width: .fixed(320), height: .content(max: 380)),
-      appearance: OverlayAppearance(corners: .fixed(OverlayControlMetrics().menuRadius)), contentScaling: .fit) { [weak self] in
+    let page = OverlayPage(id: "mcp", layout: attachmentMenuLayout(width: 320, maxHeight: 420),
+      appearance: attachmentMenuAppearance, contentScaling: .fit) { [weak self] in
       let current = self?.mcpState ?? initial
-      let view = ChatMcpSelectionView(state: current)
+      let view = ChatMcpSelectionView(state: current, metrics: ChatAttachmentMenu.metrics)
       view.onBack = { [weak self] in self?.attachmentPages.back() }
       view.onToggle = { [weak self] serverId in
         guard let self, let active = self.mcpState else { return }
@@ -1754,6 +1781,45 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       return view
     }
     attachmentPages.push(page)
+  }
+
+  /// One @ category (Agent Roles, prompt shortcuts, skills, conversations) as a pushed page of
+  /// the `+` overlay, listing what the docked @ panel lists for it.
+  private func presentMentionCategory(_ category: String) {
+    let page = OverlayPage(id: "reference:" + category, layout: attachmentMenuLayout(width: 320, maxHeight: 480),
+      appearance: attachmentMenuAppearance, contentScaling: .fit) { [weak self] in
+      let list = ChatMentionOverlayList(category: category)
+      list.update(catalog: self?.activeMentionItems ?? [], enabled: self?.attach.isEnabled ?? false)
+      list.onBack = { [weak self] in self?.attachmentPages.back() }
+      list.onChoose = { [weak self] item in self?.chooseOverlayReference(item) }
+      self?.mentionOverlayLists.add(list)
+      return list
+    }
+    UISelectionFeedbackGenerator().selectionChanged()
+    attachmentPages.push(page)
+  }
+
+  /// A reference chosen in the `+` overlay goes in at the caret (the end when the prompt was not
+  /// being edited) as the chip the @ panel would insert, and the overlay closes into the `+`.
+  private func chooseOverlayReference(_ item: ChatMentionItem) {
+    guard attach.isEnabled, input.isEditable, let items = activeMentionItems else { return }
+    attachmentOverlay.dismiss()
+    if !input.isFirstResponder {
+      input.selectedRange = NSRange(location: ((input.text ?? "") as NSString).length, length: 0)
+      input.becomeFirstResponder()
+    }
+    mentionPanel.insertAtCaret(item, in: input, items: items)
+  }
+
+  /// Keeps the open `+` overlay's @ categories and their pages in step with the catalog.
+  private func updateAttachmentReferences() {
+    guard attachmentOverlay.isPresented else { return }
+    let items = activeMentionItems
+    var resized = attachmentMenuView?.updateReferences(ChatAttachmentMenu.references(in: items), enabled: attach.isEnabled) ?? false
+    for list in mentionOverlayLists.allObjects {
+      if list.update(catalog: items ?? [], enabled: attach.isEnabled) { resized = true }
+    }
+    if resized { attachmentOverlay.invalidateContentSize() }
   }
 
   private func finishAttachmentOverlay(onCancel: (() -> Void)? = nil, _ action: @escaping (ChatComposerView, UIViewController) -> Void) {
@@ -1768,9 +1834,16 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     .bottomEdge(inset: 12, height: .viewportFraction(0.60))
   }
 
+  private func attachmentMediaAppearance(_ appearance: OverlayAppearance) -> OverlayAppearance {
+    var appearance = appearance
+    // The screen (keyboard included) dims behind the media pages on iPhone.
+    if ChatAttachmentMenu.isPhone { appearance.dim = .lodyOverlayDim }
+    return appearance
+  }
+
   private func presentRecentPhotos() {
     attachmentPages.push(OverlayPage(id: "recent-photos", layout: attachmentMediaLayout,
-      appearance: ChatRecentPhotosView.initialAppearance) { [weak self] in
+      appearance: attachmentMediaAppearance(ChatRecentPhotosView.initialAppearance)) { [weak self] in
       let photos = ChatRecentPhotosView()
       photos.onBack = { [weak self] in self?.attachmentPages.back() }
       photos.onLibrary = { [weak self] in
@@ -1799,7 +1872,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 
   private func presentCamera() {
     attachmentPages.push(OverlayPage(id: "camera", layout: attachmentMediaLayout,
-      appearance: OverlayAppearance(corners: .bottomConcentric(top: 40)), contentLayout: .stable) { [weak self] in
+      appearance: attachmentMediaAppearance(OverlayAppearance(corners: .bottomConcentric(top: 40))), contentLayout: .stable) { [weak self] in
       let camera = ChatCameraPage()
       camera.onBack = { [weak self] in self?.attachmentPages.back() }
       camera.onRequestAccess = { [weak self] in self?.requestCameraAccess() }
@@ -2259,6 +2332,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     #if !LODY_SHARE_EXTENSION
     if !attach.isEnabled { attachmentOverlay.cancel() }
     if !attachmentOverlay.isPresented { attach.alpha = attach.isEnabled ? 1 : 0.5 }
+    updateAttachmentReferences()
     #else
     attach.alpha = attach.isEnabled ? 1 : 0.5
     #endif
