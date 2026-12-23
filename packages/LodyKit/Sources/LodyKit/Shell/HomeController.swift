@@ -199,8 +199,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
   private func clearSession() {
     leaveDetailDestination()
-    pullRequests?.inDetailColumn = false
-    pullRequests = nil
     session = nil
     closePanel()
     secondary.setViewControllers([placeholder()], animated: false)
@@ -212,7 +210,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     }
   }
   func isShowingSession(_ id: String) -> Bool {
-    guard session?.sessionId == id, detailDestination == nil, pullRequests == nil, !listInPopover, !panelOpen,
+    guard session?.sessionId == id, detailDestination == nil, !listInPopover, !panelOpen,
           secondary.viewControllers.count == 1 else { return false }
     if split.isCollapsed {
       let top = compactTabsInstalled ? compactNavigation.topViewController : primary.topViewController
@@ -228,8 +226,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       return
     }
     leaveDetailDestination()
-    pullRequests?.inDetailColumn = false
-    pullRequests = nil
     if session?.sessionId != id {
       closePanel()
       let next = SessionController(sessionId: id, findQuery: query, choice: choice, source: source)
@@ -251,8 +247,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       reset()
     } else {
       leaveDetailDestination()
-      pullRequests?.inDetailColumn = false
-      pullRequests = nil
       closePanel()
     }
     let next = SessionController(sessionId: draft.id, choice: choice, source: source, draftTab: draft)
@@ -386,12 +380,11 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       // the persisted `todayPinned` preference stays untouched so widening restores it.
       detailHost.clearTodayRoot()
       detailHost.updateState(pinned: todayPinned, regular: false, folded: false, panelOpen: panelOpen, animated: false)
-      // Today and Schedules leave the regular-width detail column for their tabs; the selection stays.
-      if detailDestination != nil || pullRequests != nil {
+      // Today, Pull Requests and Schedules leave the regular-width detail column for their tabs; the selection stays.
+      if detailDestination != nil {
         today?.inDetailColumn = false
         schedules?.inDetailColumn = false
         pullRequests?.inDetailColumn = false
-        pullRequests = nil
         secondary.setViewControllers([placeholder()], animated: false)
       }
       tabsHost.install { [weak self] destination in
@@ -421,10 +414,10 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
         if selectedTab == .today { selectedTab = .chats }
         attachPinnedToday()
         syncPinnedToday(animated: false)
-        if selectedTab == .schedules, session == nil {
-          showInDetail(.schedules)
+        if (selectedTab == .schedules || selectedTab == .pullRequests), session == nil {
+          showInDetail(selectedTab)
         }
-      } else if (selectedTab == .today || selectedTab == .schedules), session == nil {
+      } else if (selectedTab == .today || selectedTab == .pullRequests || selectedTab == .schedules), session == nil {
         showInDetail(selectedTab)
       } else {
         selectedTab = .chats
@@ -493,9 +486,10 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
         } else {
           showInDetail(.today)
         }
+      case .pullRequests: showInDetail(.pullRequests)
       case .schedules: showInDetail(.schedules)
       case .chats:
-        if detailDestination != nil || pullRequests != nil { clearSession() }
+        if detailDestination != nil { clearSession() }
         else { primary.popToRootViewController(animated: !UIAccessibility.isReduceMotionEnabled) }
       }
       return
@@ -587,45 +581,22 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     updateBookSidebar()
   }
 
+  func setPullRequestsAttentionCount(_ count: Int) {
+    tabsHost.setPullRequestsBadge(count)
+    inbox.setPullRequestsAttentionCount(count)
+  }
+
   private var detailDestination: HomeTab? {
-    guard !compactTabsInstalled, (selectedTab == .today || selectedTab == .schedules) else { return nil }
+    guard !compactTabsInstalled, (selectedTab == .today || selectedTab == .pullRequests || selectedTab == .schedules) else { return nil }
     return tabPages[selectedTab].map { secondary.viewControllers.first === $0 } == true ? selectedTab : nil
   }
 
-  /// Opens Pull Requests Overview: pushes full-screen over tabs on compact iPhone,
-  /// or displays in the regular-width detail column on iPad.
-  func openPullRequests(from sourceController: UIViewController) {
-    let title = String(localized: "prs.title", bundle: .lody)
-    if compactTabsInstalled || traitCollection.horizontalSizeClass != .regular {
-      let controller = PullRequestsOverviewController(source: source)
-      LodyShell.shared.pushNative(controller, title: title, from: sourceController)
-      return
-    }
-    if listInPopover {
-      dismissBookList { [weak self] in self?.openPullRequests(from: sourceController) }
-      return
-    }
-    leaveDetailDestination()
-    session = nil
-    closePanel()
-    markListSelection()
-    let controller = PullRequestsOverviewController(source: source)
-    controller.inDetailColumn = true
-    pullRequests = controller
-    secondary.setViewControllers([page(controller, title: title)], animated: false)
-    updateBookSidebar()
-    layoutColumns()
-    if !folded { split.show(.secondary) }
-  }
-
-  /// Regular width: Today or Schedules fills the detail column, as the desktop main area, while the list
+  /// Regular width: Today, Pull Requests or Schedules fills the detail column, as the desktop main area, while the list
   /// column keeps Chats. A root page has one parent, so it leaves its compact tab navigation here.
   private func showInDetail(_ destination: HomeTab) {
     if destination == .today {
       detailHost.clearTodayRoot()
     }
-    pullRequests?.inDetailColumn = false
-    pullRequests = nil
     let root = tabPage(destination)
     if let navigation = tabNavigations[destination] {
       root.isTransferringNavigation = true
@@ -637,6 +608,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     markListSelection()
     selectedTab = destination
     today?.inDetailColumn = destination == .today
+    pullRequests?.inDetailColumn = destination == .pullRequests
     schedules?.inDetailColumn = destination == .schedules
     if secondary.viewControllers.first !== root { secondary.setViewControllers([root], animated: false) }
     inbox.setDestination(destination)
@@ -646,11 +618,12 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     if !folded { split.show(.secondary) }
   }
 
-  /// A conversation or the empty detail replaces Today/Schedules; the bottom bar returns to Chats.
+  /// A conversation or the empty detail replaces Today/Pull Requests/Schedules; the bottom bar returns to Chats.
   private func leaveDetailDestination() {
-    guard !compactTabsInstalled, selectedTab == .today || selectedTab == .schedules else { return }
+    guard !compactTabsInstalled, selectedTab == .today || selectedTab == .pullRequests || selectedTab == .schedules else { return }
     selectedTab = .chats
     today?.inDetailColumn = false
+    pullRequests?.inDetailColumn = false
     schedules?.inDetailColumn = false
     inbox.setDestination(.chats)
   }
@@ -665,6 +638,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     let (content, title): (UIViewController, String) = switch tab {
     case .chats: (inbox, "")
     case .today: (todayPage(), tab.title)
+    case .pullRequests: (pullRequestsPage(), tab.title)
     // Schedules shares the Chats header (workspace capsule, search): no title.
     case .schedules: (schedulesPage(), "")
     case .settings: (SettingsController(), tab.title)
@@ -680,6 +654,12 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     let page = TodayTabController(source: source)
     today = page
     syncTodayPinState()
+    return page
+  }
+
+  private func pullRequestsPage() -> PullRequestsOverviewController {
+    let page = PullRequestsOverviewController(source: source)
+    pullRequests = page
     return page
   }
 

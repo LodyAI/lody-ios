@@ -274,4 +274,9 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertEqual(fallbackTarget.projectId, "github:LodyAI/Lody")
     XCTAssertEqual(fallbackTarget.context, "github")
   }
+
+  func testPullRequestsIsFirstClassHomeTab() {
+    XCTAssertEqual(HomeTab.allCases, [.chats, .today, .pullRequests, .schedules, .settings])
+    XCTAssertEqual(HomeTab.pullRequests.icon, .pullRequest)
+  }
 }

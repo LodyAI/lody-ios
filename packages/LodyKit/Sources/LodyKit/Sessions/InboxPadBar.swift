@@ -2,9 +2,9 @@ import LodyDesignSystem
 import UIKit
 
 // Regular width has no tab bar, so the list column carries its counterpart: a glass capsule
-// with Chats, Today, Schedules and Settings (leading) and the create action (trailing). Chats
-// keeps the list column; Today and Schedules fill the detail column; Settings opens its sheet
-// (long-press opens Debug).
+// with Chats, Today, Pull Requests, Schedules and Settings (leading) and the create action (trailing).
+// Chats keeps the list column; Today, Pull Requests and Schedules fill the detail column; Settings
+// opens its sheet (long-press opens Debug).
 // Search lives in the navigation bar, as on iPhone. UIKit retires the primary column's
 // toolbar while the split hides or shows it, so this row lives inside the column and slides with it.
 @MainActor
@@ -20,9 +20,11 @@ final class InboxPadBar: UIView {
   var create: (() -> Void)?
   /// The page this bar belongs to: its tab reads as selected and the create action follows it.
   var destination: HomeTab = .chats { didSet { if destination != oldValue { apply() } } }
+  var pullRequestsAttentionCount = 0 { didSet { if pullRequestsAttentionCount != oldValue { applyBadge() } } }
   private let tabsGlass = UIVisualEffectView(effect: LodyGlass.effect())
   private let tabs = UIStackView()
   private var buttons: [HomeTab: UIButton] = [:]
+  private let prBadgeLabel = UILabel()
   private let createButton = UIButton(configuration: .lodyGlass())
 
   override init(frame: CGRect) {
@@ -40,6 +42,24 @@ final class InboxPadBar: UIView {
       }
       buttons[tab] = button
       tabs.addArrangedSubview(button)
+      if tab == .pullRequests {
+        prBadgeLabel.font = LodyTextStyle.micro.uiFont
+        prBadgeLabel.textColor = LodyUIColor.textOnDanger
+        prBadgeLabel.backgroundColor = LodyUIColor.dangerSolid
+        prBadgeLabel.textAlignment = .center
+        prBadgeLabel.clipsToBounds = true
+        prBadgeLabel.layer.cornerRadius = 7.5
+        prBadgeLabel.isUserInteractionEnabled = false
+        prBadgeLabel.isHidden = true
+        prBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(prBadgeLabel)
+        NSLayoutConstraint.activate([
+          prBadgeLabel.topAnchor.constraint(equalTo: button.topAnchor, constant: 4),
+          prBadgeLabel.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
+          prBadgeLabel.heightAnchor.constraint(equalToConstant: 15),
+          prBadgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 15),
+        ])
+      }
     }
     createButton.accessibilityIdentifier = "home-create"
     createButton.addAction(UIAction { [weak self] _ in self?.create?() }, for: .primaryActionTriggered)
@@ -64,6 +84,7 @@ final class InboxPadBar: UIView {
       createButton.heightAnchor.constraint(equalToConstant: Self.height),
     ])
     apply()
+    applyBadge()
   }
 
   @available(*, unavailable)
@@ -96,6 +117,17 @@ final class InboxPadBar: UIView {
     createButton.accessibilityLabel = String(
       localized: String.LocalizationValue(destination == .schedules ? "schedules.new" : "tabs.newSession"), bundle: .lody
     )
+  }
+
+  private func applyBadge() {
+    if pullRequestsAttentionCount > 0 {
+      let text = pullRequestsAttentionCount > 99 ? "99+" : "\(pullRequestsAttentionCount)"
+      prBadgeLabel.text = " \(text) "
+      prBadgeLabel.isHidden = false
+    } else {
+      prBadgeLabel.text = nil
+      prBadgeLabel.isHidden = true
+    }
   }
 
   private func pressed(_ tab: HomeTab) {

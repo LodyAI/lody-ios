@@ -35,8 +35,7 @@ final class InboxChrome {
   }
   var openSettings: (() -> Void)?
   var openDebug: (() -> Void)?
-  var openPullRequests: (() -> Void)?
-  var pullRequestsAttentionCount = 0
+  var pullRequestsAttentionCount = 0 { didSet { padBar.pullRequestsAttentionCount = pullRequestsAttentionCount } }
   var newSession: (() -> Void)?
   var searchChanged: ((String) -> Void)?
   var openFilter: ((HomeFilterTab) -> Void)?
@@ -438,27 +437,8 @@ final class InboxChrome {
     groupingMenu.preferredElementSize = .medium
     let filterMenu = UIMenu(title: String(localized: "home.filter.menuTitle", bundle: .lody), options: .displayInline, children: [filters])
     filterMenu.preferredElementSize = .medium
-    let pullRequestsEntry = UIMenu(options: .displayInline, children: [UIDeferredMenuElement.uncached { [weak self] completion in
-      guard let self, let open = self.openPullRequests else { completion([]); return }
-      let attention = self.pullRequestsAttentionCount
-      let subtitle: String?
-      if attention > 0 {
-        subtitle = String.localizedStringWithFormat(
-          String(localized: "prs.menu.attentionSubtitle", bundle: .lody),
-          attention
-        )
-      } else {
-        subtitle = nil
-      }
-      completion([UIAction(
-        title: String(localized: "prs.title", bundle: .lody),
-        subtitle: subtitle,
-        image: LodyIcon.pullRequest.uiImage ?? UIImage(systemName: "arrow.triangle.pull")
-      ) { _ in open() }])
-    }])
     return UIMenu(
       children: [
-        pullRequestsEntry,
         scopeMenu,
         groupingMenu,
         filterMenu,

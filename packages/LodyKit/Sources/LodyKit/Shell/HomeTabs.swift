@@ -3,12 +3,13 @@ import UIKit
 
 /// iPhone Home's top-level destinations. iPad keeps the split view and does not show tabs.
 enum HomeTab: CaseIterable, Sendable {
-  case chats, today, schedules, settings
+  case chats, today, pullRequests, schedules, settings
 
   var icon: LodyIcon {
     switch self {
     case .chats: .sessions
     case .today: .calendarDays
+    case .pullRequests: .pullRequest
     case .schedules: .clock
     case .settings: .settings
     }
@@ -18,6 +19,7 @@ enum HomeTab: CaseIterable, Sendable {
     switch self {
     case .chats: String(localized: "home.tab.chats", bundle: .lody)
     case .today: String(localized: "today.title", bundle: .lody)
+    case .pullRequests: String(localized: "prs.title", bundle: .lody)
     case .schedules: String(localized: "schedules.title", bundle: .lody)
     case .settings: String(localized: "tabs.settings", bundle: .lody)
     }
@@ -31,14 +33,18 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
   var onCreate: () -> Void = {}
   var onDebug: () -> Void = {}
   private static let createID = "home-new-session"
-  /// On systems without prominent tabs the create action floats above the tab bar's trailing edge instead of taking a tab.
+  /// Compact `UITabBar` fits at most 5 tabs before overflowing trailing destinations into a system
+  /// More tab, so the create action only uses iOS 27's prominent tab when fewer than 5 destinations exist.
+  static let usesProminentCreateTab = HomeTab.allCases.count < 5
+  /// When the create action cannot take a tab slot it floats above the tab bar's trailing edge.
   private lazy var floatingCreate: UIButton? = Self.makeFloatingCreate()
   private var floatingBarConstraint: NSLayoutConstraint?
+  private var pullRequestsBadgeValue: String?
   private static let floatingSize: CGFloat = 56
   private static let floatingMargin: CGFloat = 16
 
   private static func makeFloatingCreate() -> UIButton? {
-    if #available(iOS 27.0, *) { return nil }
+    if usesProminentCreateTab, #available(iOS 27.0, *) { return nil }
     var configuration = UIButton.Configuration.lodyProminent()
     configuration.image = LodyIcon.compose.uiImage?.withRenderingMode(.alwaysTemplate)
     configuration.cornerStyle = .capsule
@@ -106,6 +112,9 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
         item.imageInsets = UIEdgeInsets(top: 6, left: 0, bottom: -6, right: 0)
         item.accessibilityIdentifier = "home-tab-\(destination)"
         item.accessibilityLabel = destination.title
+        if destination == .pullRequests {
+          item.badgeValue = pullRequestsBadgeValue
+        }
         controller.tabBarItem = item
       }
       viewControllers = navigations.map(\.1)
@@ -126,17 +135,41 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
         identifier: "home-tab-\(destination)") { _ in controller }
       tab.accessibilityIdentifier = tab.identifier
       tab.accessibilityLabel = destination.title
+      if destination == .pullRequests {
+        tab.badgeValue = pullRequestsBadgeValue
+      }
       return tab
     }
-    if #available(iOS 27.0, *) {
+    if Self.usesProminentCreateTab, #available(iOS 27.0, *) {
       let create = UITab(title: String(localized: "tabs.newSession", bundle: .lody), image: LodyIcon.compose.uiImage,
         identifier: Self.createID) { _ in UIViewController() }
       create.accessibilityIdentifier = Self.createID
       built.append(create)
     }
     tabs = built
-    if #available(iOS 27.0, *) {
+    if Self.usesProminentCreateTab, #available(iOS 27.0, *) {
       prominentTabIdentifier = Self.createID
+    }
+  }
+
+  func setPullRequestsBadge(_ count: Int) {
+    let badge: String?
+    if count > 99 {
+      badge = "99+"
+    } else if count > 0 {
+      badge = "\(count)"
+    } else {
+      badge = nil
+    }
+    guard badge != pullRequestsBadgeValue else { return }
+    pullRequestsBadgeValue = badge
+    if #available(iOS 18.0, *) {
+      tab(forIdentifier: "home-tab-pullRequests")?.badgeValue = badge
+    } else if let idx = HomeTab.allCases.firstIndex(of: .pullRequests),
+              let controllers = viewControllers,
+              idx < controllers.count
+    {
+      controllers[idx].tabBarItem.badgeValue = badge
     }
   }
 
@@ -153,7 +186,7 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
   /// The create action keeps the compose glyph; on Schedules it adds a schedule, elsewhere it starts a chat.
   private func updateCreate(_ destination: HomeTab) {
     let title = String(localized: String.LocalizationValue(destination == .schedules ? "schedules.new" : "tabs.newSession"), bundle: .lody)
-    if #available(iOS 27.0, *) { tab(forIdentifier: Self.createID)?.title = title }
+    if Self.usesProminentCreateTab, #available(iOS 27.0, *) { tab(forIdentifier: Self.createID)?.title = title }
     floatingCreate?.accessibilityLabel = title
     if #unavailable(iOS 26.0) { floatingCreate?.isHidden = destination == .settings }
   }
