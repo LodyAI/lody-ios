@@ -207,9 +207,17 @@ class Evidence:
         return dict(sha256=digest, cipherBytes=size + 16)
 
     def acp_event(self, marker, event, **fields):
+        return next(self._acp_events(marker, event, **fields), None)
+
+    def verify_single_prompt(self, marker):
+        count = sum(1 for _ in self._acp_events(marker, 'prompt-start'))
+        require(count == 1, f'Expected one scripted ACP prompt, found {count}')
+        return count
+
+    def _acp_events(self, marker, event, **fields):
         if self.acp.is_file():
             for line in self.acp.read_bytes().splitlines():
                 row = json.loads(line)
                 if row.get('event') == event and row.get('marker') == marker and all(
                         row.get(k) == v for k, v in fields.items()):
-                    return row
+                    yield row

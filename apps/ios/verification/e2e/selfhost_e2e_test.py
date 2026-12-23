@@ -425,6 +425,23 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.driver.main(bad)
 
+    def test_roost_checks_single_prompt_across_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            audit = object.__new__(self.driver.Evidence)
+            audit.acp = Path(folder) / 'acp.jsonl'
+            def event(marker, name):
+                return json.dumps(dict(event=name, marker=marker)) + '\n'
+            unrelated = event('other', 'prompt-start') + event('turn', 'prompt-end')
+            audit.acp.write_text(unrelated)
+            with self.assertRaisesRegex(AssertionError, 'found 0'):
+                audit.verify_single_prompt('turn')
+            start = event('turn', 'prompt-start')
+            audit.acp.write_text(start + unrelated)
+            self.assertEqual(audit.verify_single_prompt('turn'), 1)
+            audit.acp.write_text(start + unrelated + start)
+            with self.assertRaisesRegex(AssertionError, 'found 2'):
+                audit.verify_single_prompt('turn')
+
     def test_roost_requires_matching_encrypted_history_and_no_plaintext_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
             audit = object.__new__(self.driver.Evidence)

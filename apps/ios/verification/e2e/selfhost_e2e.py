@@ -716,6 +716,8 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
     ui.capture('11-persisted', reuse_state=True)
     if rust:
         evidence['restarted'] = verify_rust_chat(ui, restart, restart_start, timeout)
+    if args.scenario == 'e2ee-roost':
+        evidence['acpPrompts'] = audit.verify_single_prompt(marker)
     return {'nonce': nonce, 'sessionId': sid, 'enteredVia': entered_via, 'bubbles': bubbles,
             'runtime': evidence, 'backendState': snapshot, 'restart': restart, 'restartStart': restart_start}
 
