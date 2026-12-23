@@ -868,7 +868,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private let sendFeedback = UIImpactFeedbackGenerator(style: .medium)
   #if !LODY_SHARE_EXTENSION
   private let attachmentOverlay = AnchoredOverlayController()
-  private lazy var attachmentPages = OverlayPages(controller: attachmentOverlay, transitionStyle: .blurredCrossfade)
+  /// A plain crossfade on the panel's spring: `.blurredCrossfade` lays a tinted system blur over
+  /// both pages mid-exchange, which reads as a flash when the panel barely changes size.
+  private lazy var attachmentPages = OverlayPages(controller: attachmentOverlay, transitionStyle: .crossfade)
   private weak var attachmentMenuView: ChatAttachmentMenuView?
   private weak var mcpSelectionView: ChatMcpSelectionView?
   /// The `+` overlay's retained @ category pages, kept current with the mention catalog.
