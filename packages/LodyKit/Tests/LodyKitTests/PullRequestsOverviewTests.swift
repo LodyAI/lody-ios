@@ -249,7 +249,7 @@ final class PullRequestsOverviewTests: XCTestCase {
     )
   }
 
-  func testResolveCreateTargetPrefersOnlineLocalCheckoutThenGitHub() {
+  func testResolveCreateTargetPrefersOnlineLocalCheckoutThenGitHubOnlyWhenPlaintext() {
     let item = PullRequestsOverviewModel.buildSessionPullRequestIndex(
       catalog: SessionCatalog(sessions: [
         SessionItem(
@@ -266,17 +266,224 @@ final class PullRequestsOverviewTests: XCTestCase {
     var onlineProject = SessionProject(id: "p-on", name: "Online", rootPath: "/b", repoFullName: "LodyAI/Lody")
     onlineProject.machineId = "m-on"
     let catalog = SessionCatalog(projects: [offlineProject, onlineProject])
-    let onlineTarget = PullRequestsOverviewModel.resolveCreateTarget(for: item, catalog: catalog, onlineMachineIds: ["m-on"])
+    let onlineTarget = PullRequestsOverviewModel.resolveCreateTarget(
+      for: item,
+      catalog: catalog,
+      onlineMachineIds: ["m-on"],
+      allowHostedGitHub: false
+    )
     XCTAssertEqual(onlineTarget.projectId, "p-on")
     XCTAssertEqual(onlineTarget.context, "local")
 
-    let fallbackTarget = PullRequestsOverviewModel.resolveCreateTarget(for: item, catalog: SessionCatalog(), onlineMachineIds: [])
-    XCTAssertEqual(fallbackTarget.projectId, "github:LodyAI/Lody")
-    XCTAssertEqual(fallbackTarget.context, "github")
+    let plaintextFallback = PullRequestsOverviewModel.resolveCreateTarget(
+      for: item,
+      catalog: SessionCatalog(),
+      onlineMachineIds: [],
+      allowHostedGitHub: true
+    )
+    XCTAssertEqual(plaintextFallback.projectId, "github:LodyAI/Lody")
+    XCTAssertEqual(plaintextFallback.context, "github")
+
+    // E2EE / unknown workspaces must NEVER fall back to hosted `github:` targets.
+    let e2eeFallback = PullRequestsOverviewModel.resolveCreateTarget(
+      for: item,
+      catalog: SessionCatalog(),
+      onlineMachineIds: [],
+      allowHostedGitHub: false
+    )
+    XCTAssertNil(e2eeFallback.projectId)
+    XCTAssertNil(e2eeFallback.context)
+  }
+
+  func testPlaintextGitHubSinksFailClosedForEncryptedAndUnknownWorkspaces() async {
+    let e2eeWorkspace = "ws-p0-e2ee-\(UUID().uuidString)"
+    let unknownWorkspace = "ws-p0-unknown-\(UUID().uuidString)"
+    _ = try? WorkspaceModePins.shared.observe(e2eeWorkspace, mode: .e2ee, genesis: "g-test")
+
+    for ws in [e2eeWorkspace, unknownWorkspace] {
+      do {
+        _ = try await GitHubCloud.repositories(workspace: ws)
+        XCTFail("Expected GitHubCloud.repositories to block workspace \(ws)")
+      } catch WorkspaceContentError.blocked {
+        // Expected fail-closed.
+      } catch {
+        XCTFail("Unexpected error for repositories(\(ws)): \(error)")
+      }
+
+      do {
+        _ = try await GitHubCloud.branches(workspace: ws, repo: "LodyAI/Secret", page: 1)
+        XCTFail("Expected GitHubCloud.branches to block workspace \(ws)")
+      } catch WorkspaceContentError.blocked {
+        // Expected fail-closed.
+      } catch {
+        XCTFail("Unexpected error for branches(\(ws)): \(error)")
+      }
+
+      do {
+        _ = try await GitHubPullRequests.fetchRepoPullRequests(workspaceId: ws, repository: "LodyAI/Secret", states: .open)
+        XCTFail("Expected fetchRepoPullRequests to block workspace \(ws)")
+      } catch WorkspaceContentError.blocked {
+        // Expected fail-closed.
+      } catch {
+        XCTFail("Unexpected error for fetchRepoPullRequests(\(ws)): \(error)")
+      }
+
+      do {
+        _ = try await GitHubPullRequests.fetchPublicRepoPullRequests(workspaceId: ws, repository: "LodyAI/Secret", states: .open)
+        XCTFail("Expected fetchPublicRepoPullRequests to block workspace \(ws)")
+      } catch WorkspaceContentError.blocked {
+        // Expected fail-closed.
+      } catch {
+        XCTFail("Unexpected error for fetchPublicRepoPullRequests(\(ws)): \(error)")
+      }
+    }
+  }
+
+  func testStoreModeDegradationCancelsInflightFetchAndWipesPlaintextState() async {
+    let wsId = "ws-p0-degrade-\(UUID().uuidString)"
+    _ = try? WorkspaceModePins.shared.observe(wsId, mode: .plaintext)
+
+    var currentWorkspace = AuthWorkspace(id: wsId, name: "Test", slug: nil, image: nil, contentMode: .plaintext)
+    let stateBox = StateBox(SessionListState(
+      userId: "u1",
+      workspaceId: wsId,
+      workspaces: [currentWorkspace],
+      catalog: SessionCatalog()
+    ))
+    let source = SessionSource(
+      changes: [],
+      read: { stateBox.value },
+      write: { _, _, _ in }
+    )
+
+    let releaseFirstBatch = AsyncGate()
+    let initialLoaded = expectation(description: "initial plaintext load")
+    var initialFulfilled = false
+    let secondFetchEntered = expectation(description: "second fetch entered")
+    let secondFetchCancelled = expectation(description: "second fetch cancelled")
+    var hostedFetchCount = 0
+    var cancelledDuringFetch = false
+    let samplePr = RemotePullRequestSummary(
+      key: "https://github.com/lodyai/lody/pull/42",
+      provider: .github,
+      baseUrl: "https://github.com",
+      repoFullName: "LodyAI/Lody",
+      repoKey: "github|https://github.com|lodyai/lody",
+      number: 42,
+      url: "https://github.com/LodyAI/Lody/pull/42",
+      title: "Plaintext PR",
+      status: .open,
+      displayStatus: .open,
+      updatedAtMs: 5_000
+    )
+
+    let service = PullRequestsOverviewService(
+      listHostedRepos: { _ in ["LodyAI/Lody"] },
+      fetchHostedPrs: { _, _, _ in
+        hostedFetchCount += 1
+        if hostedFetchCount == 2 {
+          secondFetchEntered.fulfill()
+          do {
+            try await releaseFirstBatch.wait()
+          } catch is CancellationError {
+            cancelledDuringFetch = true
+            secondFetchCancelled.fulfill()
+            throw CancellationError()
+          }
+        }
+        return [samplePr]
+      },
+      fetchPublicPrs: { _, _, _ in [] },
+      gitHosts: { _, _ in .init(machines: []) }
+    )
+
+    let store = PullRequestsOverviewStore(
+      source: source,
+      service: service,
+      retrySleep: { _ in }
+    )
+    let watcherOwner = NSObject()
+    store.watch(watcherOwner) {
+      if !initialFulfilled && !store.hostedRepoKeys.isEmpty {
+        initialFulfilled = true
+        initialLoaded.fulfill()
+      }
+    }
+    if !initialFulfilled && !store.hostedRepoKeys.isEmpty {
+      initialFulfilled = true
+      initialLoaded.fulfill()
+    }
+    await fulfillment(of: [initialLoaded], timeout: 5.0)
+    XCTAssertEqual(store.hostedRepoKeys, ["github|https://github.com|lodyai/lody"])
+    XCTAssertEqual(store.mergedItems.count, 1)
+
+    // Start a second refresh that suspends mid-flight, then degrade the SAME workspace to E2EE.
+    store.refreshRemote(force: true)
+    await fulfillment(of: [secondFetchEntered], timeout: 5.0)
+    XCTAssertEqual(hostedFetchCount, 2)
+
+    currentWorkspace = AuthWorkspace(id: wsId, name: "Test", slug: nil, image: nil, contentMode: .e2ee)
+    stateBox.value = SessionListState(
+      userId: "u1",
+      workspaceId: wsId,
+      workspaces: [currentWorkspace],
+      catalog: SessionCatalog()
+    )
+    _ = try? WorkspaceModePins.shared.observe(wsId, mode: .e2ee, genesis: "g-degraded")
+    store.catalogChanged()
+    await fulfillment(of: [secondFetchCancelled], timeout: 5.0)
+
+    XCTAssertTrue(cancelledDuringFetch)
+    XCTAssertTrue(store.hostedRepoKeys.isEmpty)
+    XCTAssertTrue(store.mergedItems.isEmpty)
+    XCTAssertFalse(store.loadingRemote)
+    _ = watcherOwner
   }
 
   func testPullRequestsIsFirstClassHomeTab() {
     XCTAssertEqual(HomeTab.allCases, [.chats, .today, .pullRequests, .schedules, .settings])
     XCTAssertEqual(HomeTab.pullRequests.icon, .pullRequest)
+  }
+}
+
+@MainActor
+private final class StateBox {
+  var value: SessionListState
+  init(_ value: SessionListState) { self.value = value }
+}
+
+private actor AsyncGate {
+  private var opened = false
+  private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+  func wait() async throws {
+    if opened { return }
+    let id = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+        if opened {
+          cont.resume()
+        } else {
+          waiters[id] = cont
+        }
+      }
+    } onCancel: {
+      Task { await self.cancel(id: id) }
+    }
+  }
+
+  private func cancel(id: UUID) {
+    if let cont = waiters.removeValue(forKey: id) {
+      cont.resume(throwing: CancellationError())
+    }
+  }
+
+  func open() {
+    opened = true
+    let all = waiters.values
+    waiters.removeAll()
+    for cont in all {
+      cont.resume()
+    }
   }
 }

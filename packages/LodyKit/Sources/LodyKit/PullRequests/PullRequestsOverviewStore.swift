@@ -1,11 +1,15 @@
 import Foundation
 import LodyCore
 
+extension WorkspaceContentError: AutoRefreshClassifiableError {
+  var isAutoRefreshRetryable: Bool { false }
+}
+
 @MainActor
 struct PullRequestsOverviewService {
   var listHostedRepos: @MainActor (_ workspaceId: String) async throws -> [String]
   var fetchHostedPrs: @MainActor (_ workspaceId: String, _ repo: String, _ states: PullRequestOverviewStateFilter) async throws -> [RemotePullRequestSummary]
-  var fetchPublicPrs: @MainActor (_ repo: String, _ states: PullRequestOverviewStateFilter) async throws -> [RemotePullRequestSummary]
+  var fetchPublicPrs: @MainActor (_ workspaceId: String, _ repo: String, _ states: PullRequestOverviewStateFilter) async throws -> [RemotePullRequestSummary]
   var gitHosts: @MainActor (_ workspaceId: String, _ params: RuntimeContract.GitHostsParams) async throws -> RuntimeContract.GitHostsResult
 
   static let live = PullRequestsOverviewService(
@@ -15,8 +19,8 @@ struct PullRequestsOverviewService {
     fetchHostedPrs: { workspaceId, repo, states in
       try await GitHubPullRequests.fetchRepoPullRequests(workspaceId: workspaceId, repository: repo, states: states, limit: 50)
     },
-    fetchPublicPrs: { repo, states in
-      try await GitHubPullRequests.fetchPublicRepoPullRequests(repository: repo, states: states, limit: 30)
+    fetchPublicPrs: { workspaceId, repo, states in
+      try await GitHubPullRequests.fetchPublicRepoPullRequests(workspaceId: workspaceId, repository: repo, states: states, limit: 30)
     },
     gitHosts: { workspaceId, params in
       guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
@@ -162,16 +166,44 @@ final class PullRequestsOverviewStore {
     refreshRemote(force: false)
   }
 
+  private func resetRemoteForRestrictedMode() {
+    generation &+= 1
+    loader.cancel()
+    let hadState = !hostedRepos.isEmpty || !hostedRepoKeys.isEmpty || hostedReposSettled ||
+      !discoveredGitLabRepos.isEmpty || !remotePrs.isEmpty || loadingRemote || remoteError != nil ||
+      lastFetchedSignature != nil
+    hostedRepos = []
+    hostedRepoKeys = []
+    hostedReposSettled = false
+    discoveredGitLabRepos = []
+    remotePrs = []
+    remoteError = nil
+    loadingRemote = false
+    lastFetchedSignature = nil
+    if hadState {
+      recomputeProjection()
+    } else {
+      publish()
+    }
+  }
+
   func refreshRemote(force: Bool = true) {
     let state = source.state
-    guard !state.userId.isEmpty, !state.workspaceId.isEmpty else { return }
+    guard !state.userId.isEmpty, !state.workspaceId.isEmpty else {
+      resetRemoteForRestrictedMode()
+      return
+    }
     let mode = state.workspace?.resolvedMode ?? .unknown
     let e2eeUnlocked = mode == .e2ee && E2EESessionStore.shared.isUnlocked(state.workspaceId)
     if mode == .unknown || (mode == .e2ee && !e2eeUnlocked) {
-      loadingRemote = false
-      remoteError = nil
-      publish()
+      resetRemoteForRestrictedMode()
       return
+    }
+    if mode != .plaintext && (!hostedRepos.isEmpty || !hostedRepoKeys.isEmpty || hostedReposSettled) {
+      hostedRepos = []
+      hostedRepoKeys = []
+      hostedReposSettled = false
+      recomputeProjection()
     }
     let knownRepoKeys = Set(
       PullRequestsOverviewModel.knownRepos(from: state.catalog).map(\.repoKey)
@@ -200,18 +232,23 @@ final class PullRequestsOverviewStore {
       },
       run: { [weak self] () -> AutoRefreshOutcome<RemoteFetchBatch> in
         guard let self else { throw CancellationError() }
-        let batch = try await Self.executeFetchBatch(
-          mode: mode,
-          e2eeUnlocked: e2eeUnlocked,
-          userId: userId,
-          workspaceId: workspaceId,
-          catalog: catalogSnapshot,
-          presence: presence,
-          sessionItems: existingSessionItems,
-          selectedRepoKey: selectedRepo,
-          requestedState: requestedState,
-          service: svc
-        )
+        let batch: RemoteFetchBatch
+        do {
+          batch = try await Self.executeFetchBatch(
+            mode: mode,
+            e2eeUnlocked: e2eeUnlocked,
+            userId: userId,
+            workspaceId: workspaceId,
+            catalog: catalogSnapshot,
+            presence: presence,
+            sessionItems: existingSessionItems,
+            selectedRepoKey: selectedRepo,
+            requestedState: requestedState,
+            service: svc
+          )
+        } catch is WorkspaceContentError {
+          throw CancellationError()
+        }
         guard self.source.state.key == targetScope && self.generation == currentGen else {
           throw CancellationError()
         }
@@ -346,10 +383,14 @@ final class PullRequestsOverviewStore {
     var discoveredGitLabRepos: [PullRequestOverviewKnownRepo] = []
 
     if isPlaintext {
-      if let repos = try? await service.listHostedRepos(workspaceId) {
-        hostedRepos = repos
+      do {
+        hostedRepos = try await service.listHostedRepos(workspaceId)
         hostedSettled = true
-      } else {
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch is WorkspaceContentError {
+        throw WorkspaceContentError.blocked
+      } catch {
         // Keep hostedReposSettled = false if broker errored so private repos are not probed publicly.
         hostedSettled = false
       }
@@ -467,6 +508,8 @@ final class PullRequestsOverviewStore {
         if fetched.countedAsSuccess { hadAnySuccess = true }
       } catch is CancellationError {
         throw CancellationError()
+      } catch is WorkspaceContentError {
+        throw WorkspaceContentError.blocked
       } catch {
         let code = error.localizedDescription.lowercased()
         let benign = code.contains("not_found") || code.contains("forbidden") || code.contains("authorization_required") || code.contains("permission_denied") || code.contains("unsupported")
@@ -505,8 +548,12 @@ final class PullRequestsOverviewStore {
 
     case .publicGitHub(_, let repoFullName):
       do {
-        let prs = try await service.fetchPublicPrs(repoFullName, requestedState)
+        let prs = try await service.fetchPublicPrs(workspaceId, repoFullName, requestedState)
         return (prs, true)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch is WorkspaceContentError {
+        throw WorkspaceContentError.blocked
       } catch {
         // Private/404 repos degrade silently to Layer 1.
         return ([], false)

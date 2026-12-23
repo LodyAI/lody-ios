@@ -241,6 +241,7 @@ import Foundation
     guard !workspaceId.isEmpty, GitHubCloud.validRepository(repository) else {
       throw failure("invalid_request")
     }
+    try WorkspaceModePins.shared.requirePlaintext(workspaceId)
     let parts = repository.split(separator: "/", maxSplits: 1).map(String.init)
     guard parts.count == 2 else { throw failure("invalid_request") }
     guard let credential = try AuthKeychain.read(), !credential.isEmpty else {
@@ -248,12 +249,14 @@ import Foundation
     }
     let jwt = try await ConvexCloud.convexToken(credential)
     try checkIdentity(credential)
+    try WorkspaceModePins.shared.requirePlaintext(workspaceId)
     let broker = try await request("\(BackendEnvironment.convex)/api/action", token: jwt, body: [
       "path": "github:getOperationAccessTokenByRepoNameForClient",
       "format": "convex_encoded_json",
       "args": [["workspaceId": workspaceId, "repoFullName": repository, "operation": "read"]],
     ])
     try checkIdentity(credential)
+    try WorkspaceModePins.shared.requirePlaintext(workspaceId)
     guard broker["status"] as? String == "success",
           let value = broker["value"] as? [String: Any],
           value["success"] as? Bool == true,
@@ -308,17 +311,20 @@ import Foundation
       "variables": ["owner": parts[0], "name": parts[1], "first": boundedLimit, "states": graphQlStates],
     ])
     try checkIdentity(credential)
+    try WorkspaceModePins.shared.requirePlaintext(workspaceId)
     return try parseGraphQLOverviewResponse(response, fallbackRepo: repository)
   }
 
   /// Anonymous public GitHub REST listing (plaintext workspaces ONLY after hosted repos settle).
   /// Never sends cookies/credentials and refuses redirects (matching Web `credentials: omit, redirect: error`).
   static func fetchPublicRepoPullRequests(
+    workspaceId: String,
     repository: String,
     states: PullRequestOverviewStateFilter,
     limit: Int = 30
   ) async throws -> [RemotePullRequestSummary] {
-    guard GitHubCloud.validRepository(repository) else { throw failure("invalid_request") }
+    guard !workspaceId.isEmpty, GitHubCloud.validRepository(repository) else { throw failure("invalid_request") }
+    try WorkspaceModePins.shared.requirePlaintext(workspaceId)
     let parts = repository.split(separator: "/", maxSplits: 1).map(String.init)
     guard parts.count == 2 else { throw failure("invalid_request") }
     let restState: String
@@ -346,6 +352,8 @@ import Foundation
     } catch {
       throw failure("unavailable")
     }
+    try Task.checkCancellation()
+    try WorkspaceModePins.shared.requirePlaintext(workspaceId)
     guard let http = response as? HTTPURLResponse else { throw failure("unavailable") }
     if http.statusCode == 403 { throw failure("forbidden") }
     if http.statusCode == 404 { throw failure("not_found") }

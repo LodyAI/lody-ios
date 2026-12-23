@@ -1102,11 +1102,13 @@ enum PullRequestsOverviewModel {
   }
 
   /// Resolves which project / context to seed when opening "Start conversation" for a PR/repo.
-  /// Prefers an online local checkout matching the repo, falling back to `github:<repoFullName>`.
+  /// Prefers an online local checkout matching the repo, falling back to `github:<repoFullName>`
+  /// strictly when `allowHostedGitHub` is true (plaintext workspaces only).
   static func resolveCreateTarget(
     for item: PullRequestOverviewItem,
     catalog: SessionCatalog,
-    onlineMachineIds: Set<String>
+    onlineMachineIds: Set<String>,
+    allowHostedGitHub: Bool
   ) -> (projectId: String?, context: String?) {
     let targetKey = item.repoKey
     let localCandidates = catalog.projects.filter { project in
@@ -1127,7 +1129,7 @@ enum PullRequestsOverviewModel {
     if let anyLocal = localCandidates.first {
       return (anyLocal.id, "local")
     }
-    if item.provider == .github {
+    if allowHostedGitHub && item.provider == .github {
       return ("github:\(item.repoFullName)", "github")
     }
     return (nil, nil)

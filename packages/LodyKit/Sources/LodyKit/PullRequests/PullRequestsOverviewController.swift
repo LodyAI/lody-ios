@@ -578,11 +578,13 @@ final class PullRequestsOverviewController: UIViewController, UICollectionViewDe
   private func startConversation(for item: PullRequestOverviewItem) {
     let state = store.source.state
     guard !state.workspaceId.isEmpty else { return }
+    let mode = state.workspace?.resolvedMode ?? .unknown
     let onlineIds = Set(state.presence.onlineMachineIds)
     let target = PullRequestsOverviewModel.resolveCreateTarget(
       for: item,
       catalog: state.catalog,
-      onlineMachineIds: onlineIds
+      onlineMachineIds: onlineIds,
+      allowHostedGitHub: mode == .plaintext
     )
     var fields: [String: Any] = ["workspaceId": state.workspaceId]
     if let projectId = target.projectId { fields["projectId"] = projectId }
