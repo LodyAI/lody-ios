@@ -35,7 +35,6 @@ final class InboxChrome {
   }
   var openSettings: (() -> Void)?
   var openDebug: (() -> Void)?
-  var pullRequestsAttentionCount = 0 { didSet { padBar.pullRequestsAttentionCount = pullRequestsAttentionCount } }
   var newSession: (() -> Void)?
   var searchChanged: ((String) -> Void)?
   var openFilter: ((HomeFilterTab) -> Void)?

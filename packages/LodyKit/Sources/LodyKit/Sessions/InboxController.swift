@@ -382,24 +382,17 @@ final class InboxController: UIViewController {
     if showE2eeGate {
       markAllReadPlan = .init()
       chrome.canMarkAllRead = false
-      HomeController.current?.setPullRequestsAttentionCount(0)
       list.setSections([])
       return
     }
     guard !state.userId.isEmpty else {
       markAllReadPlan = .init()
       chrome.canMarkAllRead = false
-      HomeController.current?.setPullRequestsAttentionCount(0)
       list.chats.previewControllerProvider = nil
       list.chats.owners = [:]
       list.setSections([])
       return
     }
-    let prAttentionCount = PullRequestsOverviewModel.buildSessionPullRequestIndex(
-      catalog: state.catalog,
-      nowMs: LodyRelativeTime.now()
-    ).filter(\.needsAttention).count
-    HomeController.current?.setPullRequestsAttentionCount(prAttentionCount)
     let userId = state.userId
     let workspaceId = state.workspaceId
     let usesPreviewFixture = StatusViewPreview.matches(workspaceId)
@@ -872,8 +865,6 @@ final class InboxController: UIViewController {
 
   /// Regular width: which Home destination the detail column shows (the bottom bar's selection).
   func setDestination(_ tab: HomeTab) { chrome.destination = tab }
-
-  func setPullRequestsAttentionCount(_ count: Int) { chrome.pullRequestsAttentionCount = count }
 
   func newSession() {
     let state = source.state

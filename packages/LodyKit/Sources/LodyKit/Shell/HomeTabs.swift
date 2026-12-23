@@ -39,7 +39,6 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
   /// When the create action cannot take a tab slot it floats above the tab bar's trailing edge.
   private lazy var floatingCreate: UIButton? = Self.makeFloatingCreate()
   private var floatingBarConstraint: NSLayoutConstraint?
-  private var pullRequestsBadgeValue: String?
   private static let floatingSize: CGFloat = 56
   private static let floatingMargin: CGFloat = 16
 
@@ -112,9 +111,6 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
         item.imageInsets = UIEdgeInsets(top: 6, left: 0, bottom: -6, right: 0)
         item.accessibilityIdentifier = "home-tab-\(destination)"
         item.accessibilityLabel = destination.title
-        if destination == .pullRequests {
-          item.badgeValue = pullRequestsBadgeValue
-        }
         controller.tabBarItem = item
       }
       viewControllers = navigations.map(\.1)
@@ -135,9 +131,6 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
         identifier: "home-tab-\(destination)") { _ in controller }
       tab.accessibilityIdentifier = tab.identifier
       tab.accessibilityLabel = destination.title
-      if destination == .pullRequests {
-        tab.badgeValue = pullRequestsBadgeValue
-      }
       return tab
     }
     if Self.usesProminentCreateTab, #available(iOS 27.0, *) {
@@ -149,27 +142,6 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
     tabs = built
     if Self.usesProminentCreateTab, #available(iOS 27.0, *) {
       prominentTabIdentifier = Self.createID
-    }
-  }
-
-  func setPullRequestsBadge(_ count: Int) {
-    let badge: String?
-    if count > 99 {
-      badge = "99+"
-    } else if count > 0 {
-      badge = "\(count)"
-    } else {
-      badge = nil
-    }
-    guard badge != pullRequestsBadgeValue else { return }
-    pullRequestsBadgeValue = badge
-    if #available(iOS 18.0, *) {
-      tab(forIdentifier: "home-tab-pullRequests")?.badgeValue = badge
-    } else if let idx = HomeTab.allCases.firstIndex(of: .pullRequests),
-              let controllers = viewControllers,
-              idx < controllers.count
-    {
-      controllers[idx].tabBarItem.badgeValue = badge
     }
   }
 

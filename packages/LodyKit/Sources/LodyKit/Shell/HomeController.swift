@@ -581,11 +581,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     updateBookSidebar()
   }
 
-  func setPullRequestsAttentionCount(_ count: Int) {
-    tabsHost.setPullRequestsBadge(count)
-    inbox.setPullRequestsAttentionCount(count)
-  }
-
   private var detailDestination: HomeTab? {
     guard !compactTabsInstalled, (selectedTab == .today || selectedTab == .pullRequests || selectedTab == .schedules) else { return nil }
     return tabPages[selectedTab].map { secondary.viewControllers.first === $0 } == true ? selectedTab : nil
