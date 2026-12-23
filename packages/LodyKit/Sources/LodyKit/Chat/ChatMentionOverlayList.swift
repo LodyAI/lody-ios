@@ -201,13 +201,8 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
     field.placeholder = String(localized: "native.chat.mention.search", bundle: .lody)
     field.font = .preferredFont(forTextStyle: .body)
     field.adjustsFontForContentSizeCategory = true
-    // Otherwise default traits: the keyboard keeps the prompt's height (with its suggestion
-    // bar) when the field takes it, so the panel does not move again after settling.
-    field.autocapitalizationType = .none
-    field.smartQuotesType = .no
-    field.smartDashesType = .no
-    field.returnKeyType = .done
-    field.enablesReturnKeyAutomatically = true
+    // The prompt's (default) keyboard traits, so focus moving between the two keeps the same
+    // keyboard: different traits reload it, blanking its candidate bar and swapping Return.
     field.accessibilityIdentifier = "attachment-reference-search-field"
     field.delegate = self
     field.isHidden = true
