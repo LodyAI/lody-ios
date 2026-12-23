@@ -875,6 +875,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private weak var mcpSelectionView: ChatMcpSelectionView?
   /// The `+` overlay's retained @ category pages, kept current with the mention catalog.
   private let mentionOverlayLists = NSHashTable<ChatMentionOverlayList>.weakObjects()
+  /// The prompt's selection when an @ category page's search took the keyboard from it; a
+  /// reference chosen from the results goes in there.
+  private var overlaySearchCaret: NSRange?
   #endif
   /// Per-turn MCP selection exposed in the `+` menu when the workspace has servers.
   var mcpState: ChatComposerMcpState? {
@@ -1724,6 +1727,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   @objc private func presentAttachments() {
     guard attach.isEnabled else { return }
     if attachmentOverlay.isPresented { attachmentOverlay.dismiss(); return }
+    overlaySearchCaret = nil
     let page = OverlayPage(id: "attachments", layout: attachmentMenuLayout(width: 280, maxHeight: 600),
       appearance: attachmentMenuAppearance, contentScaling: .fit) { [weak self] in
       let menu = ChatAttachmentMenuView(
@@ -1796,6 +1800,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       list.update(catalog: self?.activeMentionItems ?? [], enabled: self?.attach.isEnabled ?? false)
       list.onBack = { [weak self] in self?.attachmentPages.back() }
       list.onChoose = { [weak self] item in self?.chooseOverlayReference(item) }
+      list.onBeginSearch = { [weak self] field in self?.beginOverlaySearch(field) }
+      list.onEndSearch = { [weak self] in self?.attachmentPages.endEditing() }
       self?.mentionOverlayLists.add(list)
       return list
     }
@@ -1803,15 +1809,38 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     attachmentPages.push(page)
   }
 
+  /// Search moves the page above the keyboard, widened to the prompt, and focuses its field.
+  /// The prompt gets the keyboard back when search ends, the page changes or the overlay closes.
+  private func beginOverlaySearch(_ field: UITextField) {
+    let editing = input.isFirstResponder
+    overlaySearchCaret = editing ? input.selectedRange : nil
+    attachmentPages.beginEditing(field, layout: attachmentSearchLayout, returningFocusTo: editing ? input : nil)
+  }
+
+  /// The anchored page clamps above the keyboard while the kit's editing turns overlap off.
+  private var attachmentSearchLayout: OverlayLayout {
+    var width: CGFloat = 360
+    if ChatAttachmentMenu.isPhone, inputSurface.window != nil {
+      width = max(320, inputSurface.convert(inputSurface.bounds, to: nil).width)
+    }
+    return attachmentMenuLayout(width: width, maxHeight: 480)
+  }
+
   /// A reference chosen in the `+` overlay goes in at the caret (the end when the prompt was not
   /// being edited) as the chip the @ panel would insert, and the overlay closes into the `+`.
   private func chooseOverlayReference(_ item: ChatMentionItem) {
     guard attach.isEnabled, input.isEditable, let items = activeMentionItems else { return }
-    attachmentOverlay.dismiss()
+    let length = ((input.text ?? "") as NSString).length
+    let saved = overlaySearchCaret.flatMap { NSMaxRange($0) <= length ? $0 : nil }
+    overlaySearchCaret = nil
+    // Focus the prompt before closing: it takes the keyboard straight from a search field.
     if !input.isFirstResponder {
-      input.selectedRange = NSRange(location: ((input.text ?? "") as NSString).length, length: 0)
+      let caret = saved ?? NSRange(location: length, length: 0)
+      input.selectedRange = caret
       input.becomeFirstResponder()
+      if input.selectedRange != caret { input.selectedRange = caret }
     }
+    attachmentOverlay.dismiss()
     mentionPanel.insertAtCaret(item, in: input, items: items)
   }
 
