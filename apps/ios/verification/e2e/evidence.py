@@ -210,9 +210,10 @@ class Evidence:
         return next(self._acp_events(marker, event, **fields), None)
 
     def verify_single_prompt(self, marker):
-        count = sum(1 for _ in self._acp_events(marker, 'prompt-start'))
-        require(count == 1, f'Expected one scripted ACP prompt, found {count}')
-        return count
+        # The independent title generator also receives the first turn's marker.
+        modes = [row.get('mode') for row in self._acp_events(marker, 'prompt-start') if row.get('mode') != 'title']
+        require(modes == ['reply'], f'Expected one scripted ACP reply, found {len(modes)} non-title prompts')
+        return len(modes)
 
     def _acp_events(self, marker, event, **fields):
         if self.acp.is_file():

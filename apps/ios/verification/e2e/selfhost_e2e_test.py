@@ -429,9 +429,9 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             audit = object.__new__(self.driver.Evidence)
             audit.acp = Path(folder) / 'acp.jsonl'
-            def event(marker, name):
-                return json.dumps(dict(event=name, marker=marker)) + '\n'
-            unrelated = event('other', 'prompt-start') + event('turn', 'prompt-end')
+            def event(marker, name, mode='reply'):
+                return json.dumps(dict(event=name, marker=marker, mode=mode)) + '\n'
+            unrelated = event('other', 'prompt-start') + event('turn', 'prompt-end') + event('turn', 'prompt-start', 'title')
             audit.acp.write_text(unrelated)
             with self.assertRaisesRegex(AssertionError, 'found 0'):
                 audit.verify_single_prompt('turn')
