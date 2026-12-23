@@ -47,8 +47,8 @@ def local_log_timestamp():
 
 
 ELECTRON_VAULT_SCENARIO = 'e2ee-electron-vault'
-ENCRYPTED = ('e2ee-chat', 'e2ee-today', 'e2ee-files', 'e2ee-all', ELECTRON_VAULT_SCENARIO)
-LIVE = ('plaintext', 'permission-recovery', 'e2ee-chat', 'e2ee-today', 'e2ee-files', 'e2ee-all')
+ENCRYPTED = ('e2ee-chat', 'e2ee-roost', 'e2ee-today', 'e2ee-files', 'e2ee-all', ELECTRON_VAULT_SCENARIO)
+LIVE = ('plaintext', 'permission-recovery', 'e2ee-chat', 'e2ee-roost', 'e2ee-today', 'e2ee-files', 'e2ee-all')
 
 
 def build_parser():
@@ -284,7 +284,7 @@ def ensure_built_app(args, config, udid):
     }
 
 
-def launch_real_app(udid, engine, *, session_status=False, require_termination=False):
+def launch_real_app(udid, engine, *, session_status=False, require_termination=False, roost=False):
     """Launch Lody.app without --ui-verify and with real runtime/gate env variables."""
     if require_termination:
         sim_tool.run_simctl('terminate', udid, BUNDLE_ID)
@@ -314,6 +314,8 @@ def launch_real_app(udid, engine, *, session_status=False, require_termination=F
         '-AppleLocale',
         'en_US',
     ]
+    if roost:
+        args.extend(['-developerModeEnabled', 'YES', '-roostHistoryExperimentEnabled', 'YES'])
     result = subprocess.run(args, env=launch_env, capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f'Failed to launch {BUNDLE_ID}: {result.stderr.strip() or result.stdout.strip()}')
@@ -700,7 +702,7 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
         evidence['live'] = verify_rust_chat(ui, launch, start, timeout, created=created, sent_after=sent_after)
 
     restart_start = local_log_timestamp()
-    restart = launch_real_app(udid, engine, require_termination=True)
+    restart = launch_real_app(udid, engine, require_termination=True, roost=args.scenario == 'e2ee-roost')
     ui.invalidate_axe()
     if rust:
         if restart['stdout'] == launch['stdout']:
@@ -715,6 +717,8 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
     ui.capture('11-persisted', reuse_state=True)
     if rust:
         evidence['restarted'] = verify_rust_chat(ui, restart, restart_start, timeout)
+    if args.scenario == 'e2ee-roost':
+        evidence['acpPrompts'] = audit.verify_single_prompt(marker)
     return {'nonce': nonce, 'sessionId': sid, 'enteredVia': entered_via, 'bubbles': bubbles,
             'runtime': evidence, 'backendState': snapshot, 'restart': restart, 'restartStart': restart_start}
 
@@ -798,7 +802,7 @@ def create_and_pair(ui, config, args, audit, resources, launch, start):
     audit.acp = machine / 'acp.jsonl'
     env = dict(HOME=str(home), PATH=os.environ['PATH'], LODY_HOME=str(home), LODY_DATA_DIR=str(data),
                LODY_PLATFORM='cloud', LODY_E2E='1', LODY_E2EE_DEV_CUSTODY='1', LODY_AUTH_URL=config['convexUrl'],
-               LODY_AUTH_SITE_URL=config['convexSiteUrl'], LODY_SERVER_URL=config['convexUrl'],
+               LODY_AUTH_SITE_URL=config['convexSiteUrl'], LODY_SERVER_URL=config['cfWorkerUrl'],
                LODY_LORO_STREAMS_BASE_URL=config['cfWorkerUrl'], LODY_CA_BUNDLE=config['caPath'],
                LODY_LORO_STREAMS_WS_ENABLED='1', LODY_SCRIPTED_ACP_LOG=str(audit.acp),
                ACP_BIN=str(binaries / 'lody-scripted-acp'))
@@ -1334,7 +1338,7 @@ def main(argv=None):
                 run_step('snapshot_clean_container', lambda: sim_tool.snapshot_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
 
             launch_start_log = local_log_timestamp()
-            launch = run_step('launch_app', lambda: launch_real_app(udid, args.engine, session_status=history))
+            launch = run_step('launch_app', lambda: launch_real_app(udid, args.engine, session_status=history, roost=args.scenario == 'e2ee-roost'))
 
             if args.reset_app:
                 # If Simulator Keychain kept an old token across --reset-app, sign out once and re-restore clean container.
@@ -1348,7 +1352,7 @@ def main(argv=None):
                     run_step('sign_out_stale_keychain', lambda: (_sign_out_via_settings(ui), {'signedOut': True})[1])
                     run_step('restore_clean_after_signout', lambda: sim_tool.restore_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
                     launch_start_log = local_log_timestamp()
-                    launch = run_step('relaunch_clean_app', lambda: launch_real_app(udid, args.engine, session_status=history))
+                    launch = run_step('relaunch_clean_app', lambda: launch_real_app(udid, args.engine, session_status=history, roost=args.scenario == 'e2ee-roost'))
                     ui.invalidate_axe()
 
             login_detail = run_step('login_smoke', lambda: perform_login(ui, config, timeout=args.login_timeout))
@@ -1391,7 +1395,7 @@ def main(argv=None):
                         run_step('encrypted_runtime', lambda: check_mode(ui, restart, since, True, args.reply_timeout))
                         final = fetch_backend_state(config['stateUrl'], config['caPath'])
                         report['backendStateSnapshot'] = final
-                        run_step('wire_canary', lambda: audit.scan(final['body'], sid))
+                        run_step('wire_canary', lambda: audit.scan(final['body'], sid, roost=args.scenario == 'e2ee-roost'))
                     else:
                         run_step('plaintext_runtime', lambda: check_mode(ui, restart, since, False, args.reply_timeout))
                         run_step('controls', lambda: turn_controls(ui, audit, args, restart, since, sid))
