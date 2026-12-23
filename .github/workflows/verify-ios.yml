@@ -111,7 +111,7 @@ jobs:
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.with_rust_sdk && 90 || 45 }}
     steps:
       - uses: actions/checkout@v6
         with:
