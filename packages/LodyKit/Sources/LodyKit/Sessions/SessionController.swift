@@ -739,7 +739,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       onClose: { [weak self] in self?.setTabClosed($0, closed: true) },
       onRestore: { [weak self] in self?.setTabClosed($0, closed: false) }
     )
-    // Hide without removing the SwiftUI drag source so UIKit keeps the lift alive.
+    // Hide without removing the panel, which holds the drag source, so UIKit keeps the lift alive.
     state.onReferenceDrag = { overlay?.stepAsideForDrop() }
     overlay = ChatTabsOverlay.present(panel, tabs: items.count, in: host, source: directoryTabs.count > 1 ? tabsButton : chat.tabsAnchorView)
   }

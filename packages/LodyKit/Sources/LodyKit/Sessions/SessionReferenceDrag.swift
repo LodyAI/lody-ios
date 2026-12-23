@@ -1,5 +1,4 @@
 import LodyDesignSystem
-import SwiftUI
 import UIKit
 
 /// A conversation dragged onto a conversation page to be referenced in its composer (web
@@ -78,27 +77,10 @@ struct SessionReferenceDrag: Codable, Equatable, Sendable {
     return UIDragPreview(view: card, parameters: parameters)
   }
 
-  /// The payload of a SwiftUI `onDrag` source, which cannot attach a local object. The source arms
-  /// it when the drag lifts; drop targets read it while the drop session carries the type.
-  @MainActor private(set) static var armed: SessionReferenceDrag?
-
-  /// The provider for a SwiftUI `onDrag`, arming its payload for synchronous drop proposals.
-  @MainActor func armedItemProvider() -> NSItemProvider {
-    Self.armed = self
-    return itemProvider()
-  }
-
-  @MainActor static func disarm() { armed = nil }
-
   /// The conversations a drop session carries; empty for any other drag.
   @MainActor static func payloads(in session: UIDropSession) -> [SessionReferenceDrag] {
     guard session.localDragSession != nil else { return [] }
-    let local = session.items.compactMap { $0.localObject as? SessionReferenceDrag }
-    if !local.isEmpty { return local }
-    if let armed, session.items.count == 1, session.hasItemsConforming(toTypeIdentifiers: [typeIdentifier]) {
-      return [armed]
-    }
-    return []
+    return session.items.compactMap { $0.localObject as? SessionReferenceDrag }
   }
 }
 
@@ -217,7 +199,6 @@ final class SessionReferenceDropTarget: NSObject, UIDropInteractionDelegate {
 
   private func end() {
     leave()
-    SessionReferenceDrag.disarm()
     onEnd?()
   }
 
@@ -334,15 +315,6 @@ final class SessionReferenceDragCard: UIView {
     frame = CGRect(x: 0, y: 0, width: width, height: max(LodySize.listRow, y + LodySpacing.sm + 2))
   }
   required init?(coder: NSCoder) { fatalError() }
-}
-
-/// SwiftUI sources (`onDrag(_:preview:)`) fly the same card.
-struct SessionReferenceDragCardView: UIViewRepresentable {
-  let reference: SessionReferenceDrag
-
-  func makeUIView(context: Context) -> SessionReferenceDragCard { SessionReferenceDragCard(reference) }
-  func updateUIView(_ uiView: SessionReferenceDragCard, context: Context) {}
-  func sizeThatFits(_ proposal: ProposedViewSize, uiView: SessionReferenceDragCard, context: Context) -> CGSize? { uiView.bounds.size }
 }
 
 /// Web `ConversationDropOverlay`: a dashed accent outline over a light accent wash, inset from the
