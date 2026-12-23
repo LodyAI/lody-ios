@@ -7224,12 +7224,16 @@ extension RuntimeContract {
     public var os: String
     public var online: Bool
     public var outdated: Bool
-    public init(id: String, name: String, os: String, online: Bool, outdated: Bool) {
+    public var prListSupported: Bool?
+    public var e2eeRemoteControl: Bool?
+    public init(id: String, name: String, os: String, online: Bool, outdated: Bool, prListSupported: Bool? = nil, e2eeRemoteControl: Bool? = nil) {
       self.id = id
       self.name = name
       self.os = os
       self.online = online
       self.outdated = outdated
+      self.prListSupported = prListSupported
+      self.e2eeRemoteControl = e2eeRemoteControl
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -7238,6 +7242,8 @@ extension RuntimeContract {
       self.os = try c.decode(String.self, forKey: Key("os"))
       self.online = try c.decode(Bool.self, forKey: Key("online"))
       self.outdated = try c.decode(Bool.self, forKey: Key("outdated"))
+      self.prListSupported = try c.decodeIfPresent(Bool.self, forKey: Key("prListSupported"))
+      self.e2eeRemoteControl = try c.decodeIfPresent(Bool.self, forKey: Key("e2eeRemoteControl"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -7246,25 +7252,219 @@ extension RuntimeContract {
       try c.encode(self.os, forKey: Key("os"))
       try c.encode(self.online, forKey: Key("online"))
       try c.encode(self.outdated, forKey: Key("outdated"))
+      try c.encodeIfPresent(self.prListSupported, forKey: Key("prListSupported"))
+      try c.encodeIfPresent(self.e2eeRemoteControl, forKey: Key("e2eeRemoteControl"))
+    }
+  }
+
+  public enum GitHostPullRequestListState: String, Codable, Sendable, Equatable, CaseIterable {
+    case `open` = "open"
+    case merged = "merged"
+    case closed = "closed"
+    case all = "all"
+  }
+
+  public enum GitHostPullRequestSummaryProvider: String, Codable, Sendable, Equatable, CaseIterable {
+    case github = "github"
+    case gitlab = "gitlab"
+  }
+
+  public enum GitHostPullRequestSummaryStatus: String, Codable, Sendable, Equatable, CaseIterable {
+    case `open` = "open"
+    case draft = "draft"
+    case merged = "merged"
+    case closed = "closed"
+  }
+
+  public enum GitHostPullRequestSummaryDisplayStatus: String, Codable, Sendable, Equatable, CaseIterable {
+    case `open` = "open"
+    case draft = "draft"
+    case queued = "queued"
+    case merged = "merged"
+    case closed = "closed"
+  }
+
+  public enum GitHostPullRequestSummaryCi: String, Codable, Sendable, Equatable, CaseIterable {
+    case s = "s"
+    case f = "f"
+    case p = "p"
+    case e = "e"
+    case x = "x"
+  }
+
+  public enum GitHostPullRequestSummaryMerge: String, Codable, Sendable, Equatable, CaseIterable {
+    case c = "c"
+    case b = "b"
+    case d = "d"
+    case h = "h"
+    case u = "u"
+    case q = "q"
+  }
+
+  public enum GitHostPullRequestSummaryReviewDecision: String, Codable, Sendable, Equatable, CaseIterable {
+    case aPPROVED = "APPROVED"
+    case cHANGESREQUESTED = "CHANGES_REQUESTED"
+    case rEVIEWREQUIRED = "REVIEW_REQUIRED"
+  }
+
+  public struct GitHostPullRequestSummary: Codable, Sendable, Equatable {
+    public var key: String
+    public var provider: GitHostPullRequestSummaryProvider
+    public var baseUrl: String
+    public var repoFullName: String
+    public var repoKey: String
+    public var number: Int
+    public var url: String
+    public var title: String
+    public var status: GitHostPullRequestSummaryStatus
+    public var displayStatus: GitHostPullRequestSummaryDisplayStatus
+    public var authorLogin: String?
+    public var authorAvatarUrl: String?
+    public var headRefName: String?
+    public var baseRefName: String?
+    public var updatedAtMs: Double
+    public var createdAtMs: Double?
+    public var ci: GitHostPullRequestSummaryCi?
+    public var merge: GitHostPullRequestSummaryMerge?
+    public var reviewDecision: GitHostPullRequestSummaryReviewDecision?
+    public var commentCount: Int?
+    public var additions: Int?
+    public var deletions: Int?
+    public init(key: String, provider: GitHostPullRequestSummaryProvider, baseUrl: String, repoFullName: String, repoKey: String, number: Int, url: String, title: String, status: GitHostPullRequestSummaryStatus, displayStatus: GitHostPullRequestSummaryDisplayStatus, authorLogin: String? = nil, authorAvatarUrl: String? = nil, headRefName: String? = nil, baseRefName: String? = nil, updatedAtMs: Double, createdAtMs: Double? = nil, ci: GitHostPullRequestSummaryCi? = nil, merge: GitHostPullRequestSummaryMerge? = nil, reviewDecision: GitHostPullRequestSummaryReviewDecision? = nil, commentCount: Int? = nil, additions: Int? = nil, deletions: Int? = nil) {
+      self.key = key
+      self.provider = provider
+      self.baseUrl = baseUrl
+      self.repoFullName = repoFullName
+      self.repoKey = repoKey
+      self.number = number
+      self.url = url
+      self.title = title
+      self.status = status
+      self.displayStatus = displayStatus
+      self.authorLogin = authorLogin
+      self.authorAvatarUrl = authorAvatarUrl
+      self.headRefName = headRefName
+      self.baseRefName = baseRefName
+      self.updatedAtMs = updatedAtMs
+      self.createdAtMs = createdAtMs
+      self.ci = ci
+      self.merge = merge
+      self.reviewDecision = reviewDecision
+      self.commentCount = commentCount
+      self.additions = additions
+      self.deletions = deletions
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.key = try c.decode(String.self, forKey: Key("key"))
+      self.provider = try c.decode(GitHostPullRequestSummaryProvider.self, forKey: Key("provider"))
+      self.baseUrl = try c.decode(String.self, forKey: Key("baseUrl"))
+      self.repoFullName = try c.decode(String.self, forKey: Key("repoFullName"))
+      self.repoKey = try c.decode(String.self, forKey: Key("repoKey"))
+      self.number = try c.decode(Int.self, forKey: Key("number"))
+      self.url = try c.decode(String.self, forKey: Key("url"))
+      self.title = try c.decode(String.self, forKey: Key("title"))
+      self.status = try c.decode(GitHostPullRequestSummaryStatus.self, forKey: Key("status"))
+      self.displayStatus = try c.decode(GitHostPullRequestSummaryDisplayStatus.self, forKey: Key("displayStatus"))
+      self.authorLogin = try c.decodeIfPresent(String.self, forKey: Key("authorLogin"))
+      self.authorAvatarUrl = try c.decodeIfPresent(String.self, forKey: Key("authorAvatarUrl"))
+      self.headRefName = try c.decodeIfPresent(String.self, forKey: Key("headRefName"))
+      self.baseRefName = try c.decodeIfPresent(String.self, forKey: Key("baseRefName"))
+      self.updatedAtMs = try c.decode(Double.self, forKey: Key("updatedAtMs"))
+      self.createdAtMs = try c.decodeIfPresent(Double.self, forKey: Key("createdAtMs"))
+      self.ci = try c.decodeIfPresent(GitHostPullRequestSummaryCi.self, forKey: Key("ci"))
+      self.merge = try c.decodeIfPresent(GitHostPullRequestSummaryMerge.self, forKey: Key("merge"))
+      self.reviewDecision = try c.decodeIfPresent(GitHostPullRequestSummaryReviewDecision.self, forKey: Key("reviewDecision"))
+      self.commentCount = try c.decodeIfPresent(Int.self, forKey: Key("commentCount"))
+      self.additions = try c.decodeIfPresent(Int.self, forKey: Key("additions"))
+      self.deletions = try c.decodeIfPresent(Int.self, forKey: Key("deletions"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.key, forKey: Key("key"))
+      try c.encode(self.provider, forKey: Key("provider"))
+      try c.encode(self.baseUrl, forKey: Key("baseUrl"))
+      try c.encode(self.repoFullName, forKey: Key("repoFullName"))
+      try c.encode(self.repoKey, forKey: Key("repoKey"))
+      try c.encode(self.number, forKey: Key("number"))
+      try c.encode(self.url, forKey: Key("url"))
+      try c.encode(self.title, forKey: Key("title"))
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encode(self.displayStatus, forKey: Key("displayStatus"))
+      try c.encodeIfPresent(self.authorLogin, forKey: Key("authorLogin"))
+      try c.encodeIfPresent(self.authorAvatarUrl, forKey: Key("authorAvatarUrl"))
+      try c.encodeIfPresent(self.headRefName, forKey: Key("headRefName"))
+      try c.encodeIfPresent(self.baseRefName, forKey: Key("baseRefName"))
+      try c.encode(self.updatedAtMs, forKey: Key("updatedAtMs"))
+      try c.encodeIfPresent(self.createdAtMs, forKey: Key("createdAtMs"))
+      try c.encodeIfPresent(self.ci, forKey: Key("ci"))
+      try c.encodeIfPresent(self.merge, forKey: Key("merge"))
+      try c.encodeIfPresent(self.reviewDecision, forKey: Key("reviewDecision"))
+      try c.encodeIfPresent(self.commentCount, forKey: Key("commentCount"))
+      try c.encodeIfPresent(self.additions, forKey: Key("additions"))
+      try c.encodeIfPresent(self.deletions, forKey: Key("deletions"))
+    }
+  }
+
+  public enum GitHostPullRequestsUnavailableReason: String, Codable, Sendable, Equatable, CaseIterable {
+    case ghMissing = "gh_missing"
+    case ghNotAuthenticated = "gh_not_authenticated"
+    case gitlabUnconfigured = "gitlab_unconfigured"
+    case gitlabUnauthenticated = "gitlab_unauthenticated"
+    case permissionDenied = "permission_denied"
+  }
+
+  public struct GitHostRepositorySummary: Codable, Sendable, Equatable {
+    public var instanceId: String
+    public var baseUrl: String
+    public var repoPath: String
+    public var name: String
+    public var defaultBranch: String?
+    public init(instanceId: String, baseUrl: String, repoPath: String, name: String, defaultBranch: String? = nil) {
+      self.instanceId = instanceId
+      self.baseUrl = baseUrl
+      self.repoPath = repoPath
+      self.name = name
+      self.defaultBranch = defaultBranch
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.instanceId = try c.decode(String.self, forKey: Key("instanceId"))
+      self.baseUrl = try c.decode(String.self, forKey: Key("baseUrl"))
+      self.repoPath = try c.decode(String.self, forKey: Key("repoPath"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.defaultBranch = try c.decodeIfPresent(String.self, forKey: Key("defaultBranch"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.instanceId, forKey: Key("instanceId"))
+      try c.encode(self.baseUrl, forKey: Key("baseUrl"))
+      try c.encode(self.repoPath, forKey: Key("repoPath"))
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encodeIfPresent(self.defaultBranch, forKey: Key("defaultBranch"))
     }
   }
 
   public struct GitHostsParamsMachines: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var userId: String
-    public init(workspaceId: String, userId: String) {
+    public var includeEncrypted: Bool?
+    public init(workspaceId: String, userId: String, includeEncrypted: Bool? = nil) {
       self.workspaceId = workspaceId
       self.userId = userId
+      self.includeEncrypted = includeEncrypted
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.includeEncrypted = try c.decodeIfPresent(Bool.self, forKey: Key("includeEncrypted"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.userId, forKey: Key("userId"))
+      try c.encodeIfPresent(self.includeEncrypted, forKey: Key("includeEncrypted"))
     }
   }
 
@@ -7372,12 +7572,116 @@ extension RuntimeContract {
     }
   }
 
+  public struct GitHostsParamsListRepos: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var perPage: Int?
+    public init(workspaceId: String, userId: String, machineId: String, perPage: Int? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.perPage = perPage
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.perPage = try c.decodeIfPresent(Int.self, forKey: Key("perPage"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encodeIfPresent(self.perPage, forKey: Key("perPage"))
+    }
+  }
+
+  public struct GitHostsParamsListGithubPrs: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var repoFullName: String
+    public var states: GitHostPullRequestListState?
+    public var limit: Int?
+    public init(workspaceId: String, userId: String, machineId: String, repoFullName: String, states: GitHostPullRequestListState? = nil, limit: Int? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.repoFullName = repoFullName
+      self.states = states
+      self.limit = limit
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.repoFullName = try c.decode(String.self, forKey: Key("repoFullName"))
+      self.states = try c.decodeIfPresent(GitHostPullRequestListState.self, forKey: Key("states"))
+      self.limit = try c.decodeIfPresent(Int.self, forKey: Key("limit"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.repoFullName, forKey: Key("repoFullName"))
+      try c.encodeIfPresent(self.states, forKey: Key("states"))
+      try c.encodeIfPresent(self.limit, forKey: Key("limit"))
+    }
+  }
+
+  public struct GitHostsParamsListGitlabMrs: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var baseUrl: String
+    public var repoPath: String
+    public var states: GitHostPullRequestListState?
+    public var limit: Int?
+    public init(workspaceId: String, userId: String, machineId: String, baseUrl: String, repoPath: String, states: GitHostPullRequestListState? = nil, limit: Int? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.baseUrl = baseUrl
+      self.repoPath = repoPath
+      self.states = states
+      self.limit = limit
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.baseUrl = try c.decode(String.self, forKey: Key("baseUrl"))
+      self.repoPath = try c.decode(String.self, forKey: Key("repoPath"))
+      self.states = try c.decodeIfPresent(GitHostPullRequestListState.self, forKey: Key("states"))
+      self.limit = try c.decodeIfPresent(Int.self, forKey: Key("limit"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.baseUrl, forKey: Key("baseUrl"))
+      try c.encode(self.repoPath, forKey: Key("repoPath"))
+      try c.encodeIfPresent(self.states, forKey: Key("states"))
+      try c.encodeIfPresent(self.limit, forKey: Key("limit"))
+    }
+  }
+
   public enum GitHostsParams: Codable, Sendable, Equatable {
     case machines(GitHostsParamsMachines)
     case list(GitHostsParamsList)
     case upsert(GitHostsParamsUpsert)
     case test(GitHostsParamsTest)
     case remove(GitHostsParamsRemove)
+    case listRepos(GitHostsParamsListRepos)
+    case listGithubPrs(GitHostsParamsListGithubPrs)
+    case listGitlabMrs(GitHostsParamsListGitlabMrs)
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       let tag = try c.decode(String.self, forKey: Key("action"))
@@ -7387,6 +7691,9 @@ extension RuntimeContract {
       case "upsert": self = .upsert(try GitHostsParamsUpsert(from: decoder))
       case "test": self = .test(try GitHostsParamsTest(from: decoder))
       case "remove": self = .remove(try GitHostsParamsRemove(from: decoder))
+      case "list-repos": self = .listRepos(try GitHostsParamsListRepos(from: decoder))
+      case "list-github-prs": self = .listGithubPrs(try GitHostsParamsListGithubPrs(from: decoder))
+      case "list-gitlab-mrs": self = .listGitlabMrs(try GitHostsParamsListGitlabMrs(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("action"), in: c, debugDescription: "Unknown action \(tag)")
       }
     }
@@ -7408,6 +7715,15 @@ extension RuntimeContract {
       case .remove(let value):
         try c.encode("remove", forKey: Key("action"))
         try value.encode(to: encoder)
+      case .listRepos(let value):
+        try c.encode("list-repos", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .listGithubPrs(let value):
+        try c.encode("list-github-prs", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .listGitlabMrs(let value):
+        try c.encode("list-gitlab-mrs", forKey: Key("action"))
+        try value.encode(to: encoder)
       }
     }
   }
@@ -7418,13 +7734,19 @@ extension RuntimeContract {
     public var discovered: [GitHostCandidate]?
     public var host: GitHostSummary?
     public var testResult: GitHostTestResult?
+    public var repos: [GitHostRepositorySummary]?
+    public var pullRequests: [GitHostPullRequestSummary]?
+    public var pullRequestsUnavailableReason: GitHostPullRequestsUnavailableReason?
     public var error: String?
-    public init(machines: [GitHostMachine]? = nil, hosts: [GitHostSummary]? = nil, discovered: [GitHostCandidate]? = nil, host: GitHostSummary? = nil, testResult: GitHostTestResult? = nil, error: String? = nil) {
+    public init(machines: [GitHostMachine]? = nil, hosts: [GitHostSummary]? = nil, discovered: [GitHostCandidate]? = nil, host: GitHostSummary? = nil, testResult: GitHostTestResult? = nil, repos: [GitHostRepositorySummary]? = nil, pullRequests: [GitHostPullRequestSummary]? = nil, pullRequestsUnavailableReason: GitHostPullRequestsUnavailableReason? = nil, error: String? = nil) {
       self.machines = machines
       self.hosts = hosts
       self.discovered = discovered
       self.host = host
       self.testResult = testResult
+      self.repos = repos
+      self.pullRequests = pullRequests
+      self.pullRequestsUnavailableReason = pullRequestsUnavailableReason
       self.error = error
     }
     public init(from decoder: any Decoder) throws {
@@ -7434,6 +7756,9 @@ extension RuntimeContract {
       self.discovered = try c.decodeIfPresent([GitHostCandidate].self, forKey: Key("discovered"))
       self.host = try c.decodeIfPresent(GitHostSummary.self, forKey: Key("host"))
       self.testResult = try c.decodeIfPresent(GitHostTestResult.self, forKey: Key("testResult"))
+      self.repos = try c.decodeIfPresent([GitHostRepositorySummary].self, forKey: Key("repos"))
+      self.pullRequests = try c.decodeIfPresent([GitHostPullRequestSummary].self, forKey: Key("pullRequests"))
+      self.pullRequestsUnavailableReason = try c.decodeIfPresent(GitHostPullRequestsUnavailableReason.self, forKey: Key("pullRequestsUnavailableReason"))
       self.error = try c.decodeIfPresent(String.self, forKey: Key("error"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -7443,6 +7768,9 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.discovered, forKey: Key("discovered"))
       try c.encodeIfPresent(self.host, forKey: Key("host"))
       try c.encodeIfPresent(self.testResult, forKey: Key("testResult"))
+      try c.encodeIfPresent(self.repos, forKey: Key("repos"))
+      try c.encodeIfPresent(self.pullRequests, forKey: Key("pullRequests"))
+      try c.encodeIfPresent(self.pullRequestsUnavailableReason, forKey: Key("pullRequestsUnavailableReason"))
       try c.encodeIfPresent(self.error, forKey: Key("error"))
     }
   }

@@ -28,6 +28,8 @@ export const MACHINE_PROTOCOL_CAPABILITIES = {
   sorbetProvidersRemote: 'sorbetProvidersRemote',
   sorbetHostSettings: 'sorbetHostSettings',
   sorbetHostSettingsRemote: 'sorbetHostSettingsRemote',
+  sorbetPlugins: 'sorbetPlugins',
+  sorbetPluginsRemote: 'sorbetPluginsRemote',
   sorbetRemoteRpc: 'sorbetRemoteRpc',
   localProjectHistoryProvider: 'localProjectHistoryProvider',
   codexAuthProfiles: 'codexAuthProfiles',
@@ -167,8 +169,16 @@ export const SORBET_HOST_SETTINGS_PROTOCOL_VERSION = 1;
 export const SORBET_HOST_SETTINGS_HARNESS_FEEDBACK_PROTOCOL_VERSION = 2;
 /** Update patches may null `defaultChildModel`/`approvalReviewer` to clear them; older daemons reject null. */
 export const SORBET_HOST_SETTINGS_CLEAR_PROTOCOL_VERSION = 3;
+/** Host settings carry optional `locale` (nullable in updates to clear to system locale); older daemons reject it. */
+export const SORBET_HOST_SETTINGS_LOCALE_PROTOCOL_VERSION = 4;
+/** Get/update carry the `tools` execution policy (read/search/edit); older daemons reject the field and `includeTools`. */
+export const SORBET_HOST_SETTINGS_TOOLS_PROTOCOL_VERSION = 5;
 /** The encrypted feature path forwards the same machine-wide host-settings methods. */
 export const SORBET_HOST_SETTINGS_REMOTE_PROTOCOL_VERSION = SORBET_HOST_SETTINGS_PROTOCOL_VERSION;
+/** `sorbet/plugins-{scan,config-get,config-update,entry-configure}` over Local Machine RPC. */
+export const SORBET_PLUGINS_PROTOCOL_VERSION = 1;
+/** The encrypted feature path forwards the same machine-wide Sorbet plugins methods. */
+export const SORBET_PLUGINS_REMOTE_PROTOCOL_VERSION = SORBET_PLUGINS_PROTOCOL_VERSION;
 /** Closed Sorbet management operations over encrypted payloads on ordinary workspace RPC. */
 export const SORBET_REMOTE_RPC_PROTOCOL_VERSION = 1;
 export const LOCAL_PROJECT_HISTORY_PROVIDER_PROTOCOL_VERSION = 1;
@@ -193,7 +203,9 @@ const SCHEDULES_PROMPT_PROTOCOL_VERSION = 2;
 const SCHEDULED_MESSAGES_PROTOCOL_VERSION = 3;
 // v4 supports optional per-schedule `mcpServerIds` selection on `ScheduleDefinition`.
 const SCHEDULE_MCP_PROTOCOL_VERSION = 4;
-export const SCHEDULES_PROTOCOL_VERSION = SCHEDULE_MCP_PROTOCOL_VERSION;
+// v5 supports optional Agent Role binding on `ScheduleDefinition.agent`.
+const SCHEDULE_AGENT_ROLE_PROTOCOL_VERSION = 5;
+export const SCHEDULES_PROTOCOL_VERSION = SCHEDULE_AGENT_ROLE_PROTOCOL_VERSION;
 export const MANAGED_CLOUD_SCHEDULES_PROTOCOL_VERSION = 1;
 export const PREPARED_SESSION_INPUT_PROTOCOL_VERSION = 1;
 export const MESSAGE_QUOTES_PROTOCOL_VERSION = 1;
@@ -255,8 +267,10 @@ const LOCAL_PROJECT_SKILLS_DISPLAY_NAMES_PROTOCOL_VERSION = 2;
 export const SESSION_TITLE_REGENERATION_PROTOCOL_VERSION = 1;
 /** Base `machine/git-host-control` protocol (list/discover/upsert/remove/test). */
 export const GIT_HOST_CONTROL_BASE_PROTOCOL_VERSION = 1;
-/** Daemon answers `machine/git-host-control` v2 (adds MR details/actions and repo/branch browsing + managed GitLab worktrees). */
-export const GIT_HOST_CONTROL_PROTOCOL_VERSION = 2;
+/** `machine/git-host-control` v2 (MR details/actions, repo/branch browsing, and managed GitLab worktrees). */
+export const GIT_HOST_CONTROL_MR_PROTOCOL_VERSION = 2;
+/** Daemon answers `machine/git-host-control` v3 (adds read-only `list-github-prs` and `list-gitlab-mrs` overview queries). */
+export const GIT_HOST_CONTROL_PROTOCOL_VERSION = 3;
 /** Daemon supports switching to another Agent Config on the same machine for the next turn. */
 export const SESSION_AGENT_SWITCH_PROTOCOL_VERSION = 1;
 
@@ -300,10 +314,10 @@ export function machineSupportsMemoryProviders(
   );
 }
 
-/** Whether the daemon supports `machine/git-host-control` (v1: host settings; v2: MR review + managed repos). */
+/** Whether the daemon supports `machine/git-host-control` (v1: host settings; v2: MR review + managed repos; v3: repo PR/MR listing). */
 export function machineSupportsGitHostControl(
   machine: MachineProtocolCapabilityCarrier | null | undefined,
-  minimumVersion: 1 | 2 = GIT_HOST_CONTROL_BASE_PROTOCOL_VERSION
+  minimumVersion: 1 | 2 | 3 = GIT_HOST_CONTROL_BASE_PROTOCOL_VERSION
 ): boolean {
   return machineSupportsProtocolCapability(
     machine,
@@ -1010,6 +1024,29 @@ export function machineSupportsScheduleMcpProtocol(
     MACHINE_PROTOCOL_CAPABILITIES.schedules,
     SCHEDULE_MCP_PROTOCOL_VERSION
   );
+}
+
+/** Older strict schedule schemas reject `definition.agent.agentRole`, so Role bindings require v5. */
+export function machineSupportsScheduleAgentRoleProtocol(
+  machine: MachineProtocolCapabilityCarrier | null | undefined
+): boolean {
+  return machineSupportsProtocolCapability(
+    machine,
+    MACHINE_PROTOCOL_CAPABILITIES.schedules,
+    SCHEDULE_AGENT_ROLE_PROTOCOL_VERSION
+  );
+}
+
+/** Minimum `schedules` protocol version required for a schedule's feature set. */
+export function requiredSchedulesProtocolVersion(features: {
+  hasMessage?: boolean;
+  hasMcpServers?: boolean;
+  hasAgentRole?: boolean;
+}): number {
+  if (features.hasAgentRole) return SCHEDULE_AGENT_ROLE_PROTOCOL_VERSION;
+  if (features.hasMcpServers) return SCHEDULE_MCP_PROTOCOL_VERSION;
+  if (features.hasMessage) return SCHEDULED_MESSAGES_PROTOCOL_VERSION;
+  return SCHEDULES_PROMPT_PROTOCOL_VERSION;
 }
 
 export function machineSupportsAndroidEmulatorProtocol(

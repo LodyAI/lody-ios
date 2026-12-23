@@ -4,7 +4,7 @@ Browser-safe E2EE 0.21 modules (`@lody/e2ee-core`, `@lody/e2ee-client`,
 `@lody/client-e2ee`, `@lody/cloud-api`, `@lody/e2ee-machine-sharing`,
 `@lody/loro-streams-rpc/e2ee-client`, `@lody/platform`, and E2EE subpaths of
 `@lody/shared`) copied verbatim from public Lody commit
-[`7f428f1517cfa1093865af7a4ec35f2d50ee2010`](https://github.com/LodyAI/Lody/commit/7f428f1517cfa1093865af7a4ec35f2d50ee2010).
+[`400bbecb9914329f24fcf75489cab35689e43df1`](https://github.com/LodyAI/Lody/commit/400bbecb9914329f24fcf75489cab35689e43df1).
 
 File-level SHA-256 digests and embedded post-quantum WASM digests (ML-DSA-65 and
 X-Wing HPKE, both base64-inlined inside `@lody/e2ee-core`) are recorded in

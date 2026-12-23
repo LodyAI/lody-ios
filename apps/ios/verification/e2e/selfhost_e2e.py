@@ -513,7 +513,8 @@ def _first_session_row(items):
         return None
     reserved = {
         'home', 'ipad-home', 'home-chat-list', 'ipad-inbox-list', 'home-tab-chats',
-        'home-tab-today', 'home-tab-schedules', 'home-tab-settings', 'home-new-session',
+        'home-tab-today', 'home-tab-pullRequests', 'home-tab-schedules', 'home-tab-settings',
+        'home-new-session',
         'home-create', 'home-sync-status', 'workspace-menu', 'project-index', 'archive-delete',
         'LodyKit.LodyPage',
     }

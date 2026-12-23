@@ -53,6 +53,8 @@ enum E2EEPairingMessage {
       return String(localized: "e2ee.pairing.error.codeUsed", bundle: .lody)
     case "e2ee_pairing_already_joined":
       return String(localized: "e2ee.pairing.error.alreadyJoined", bundle: .lody)
+    case "e2ee_pairing_shown_by_new_device":
+      return String(localized: "e2ee.pairing.error.needsApproval", bundle: .lody)
     case "timeout":
       return String(localized: "e2ee.recovery.error.timeout", bundle: .lody)
     case nil, "e2ee_cloud_failed", "e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_unavailable", "not_ready",
@@ -123,6 +125,11 @@ final class E2EEPairingModel: ObservableObject {
   var withdrawRequest: @MainActor (String) -> Void
   var withdrawUnstarted: @MainActor (_ attemptId: String?, _ pairingCode: String?) -> Void
   var performPairStart: @MainActor (RuntimeContract.E2eePairStartParams) async throws -> RuntimeContract.E2eePairStartResult
+  /// The open encrypted workspace, the only one this device can approve another device for.
+  var openEncryptedWorkspace: @MainActor () -> String? = {
+    let id = SessionSource.live.state.workspaceId
+    return E2EESessionStore.shared.isUnlocked(id) ? id : nil
+  }
 
   private let previewMode: Bool
   private var isVisible = false
@@ -132,6 +139,10 @@ final class E2EEPairingModel: ObservableObject {
   private var activePairingCode: String?
   private var inFlightWithdrawnAttemptId: String?
   private var joinedWorkspaceId: String?
+  private var newDeviceCode: String?
+  /// Set when a scan to join turned into an approval; `workspaceId` keeps the scope of the join.
+  private var approvalWorkspaceId: String?
+  private var approverWorkspaceId: String? { workspaceId ?? approvalWorkspaceId }
   private var pollTask: Task<Void, Never>?
   private var pendingTask: Task<Void, Never>?
 
@@ -361,6 +372,20 @@ final class E2EEPairingModel: ObservableObject {
       activeAttempt = nil
       activePairingCode = nil
     }
+    let code = newDeviceCode
+    newDeviceCode = nil
+    if let code, !isClosed { reviewNewDevice(code) }
+  }
+
+  /// Goes on from a scan to join to the new device's request. It still waits for Approve.
+  private func reviewNewDevice(_ code: String) {
+    guard let open = openEncryptedWorkspace(), workspaceId == nil || workspaceId == open else { return }
+    approvalWorkspaceId = open
+    errorMessage = nil
+    codeInput = ""
+    mode = .approver
+    approverCodeInput = code
+    startApproverWithCode()
   }
 
   /// Some failures end the attempt: the code was used, or the request is gone or was replaced.
@@ -374,6 +399,12 @@ final class E2EEPairingModel: ObservableObject {
       activePairingCode = nil
       finish(.failed(text, canCheckAgain: false))
     case let c? where c.hasPrefix("e2ee_pairing_code_"):
+      activeAttempt = nil
+      activePairingCode = nil
+      errorMessage = text
+    case "e2ee_pairing_shown_by_new_device":
+      // The code asks to join, so it can only be approved; `started` goes on with that.
+      newDeviceCode = Self.normalizedPairingCode(activePairingCode)
       activeAttempt = nil
       activePairingCode = nil
       errorMessage = text
@@ -430,7 +461,7 @@ final class E2EEPairingModel: ObservableObject {
       RuntimeContract.Calls.E2eeAutoPair.self,
       RuntimeContract.E2eeAutoPairParams(
         operation: .pending,
-        workspaceId: workspaceId
+        workspaceId: approverWorkspaceId
       )
     ), result.ok, let records = result.records, !Task.isCancelled {
       pendingAutoPairRequests = records
@@ -465,7 +496,7 @@ final class E2EEPairingModel: ObservableObject {
           RuntimeContract.E2eeAutoPairParams(
             operation: .respond,
             id: id,
-            workspaceId: workspaceId,
+            workspaceId: approverWorkspaceId,
             terminal: .declined
           )
         )
@@ -571,15 +602,12 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        let runtime = try DataRuntime.requireCurrent()
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eePairStart.self,
+        let result = try await performPairStart(
           RuntimeContract.E2eePairStartParams(
             mode: .approver,
-            workspaceId: workspaceId,
+            workspaceId: approverWorkspaceId,
             pairingCode: trimmed
-          ),
-          timeout: RuntimeContract.Calls.E2eePairStart.timeout
+          )
         )
         pairingSessionId = result.pairingSessionId
         safetyNumber = result.safetyNumber
@@ -618,7 +646,7 @@ final class E2EEPairingModel: ObservableObject {
         let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairStart.self,
-          RuntimeContract.E2eePairStartParams(mode: .approver, workspaceId: workspaceId),
+          RuntimeContract.E2eePairStartParams(mode: .approver, workspaceId: approverWorkspaceId),
           timeout: RuntimeContract.Calls.E2eePairStart.timeout
         )
         pairingSessionId = result.pairingSessionId
@@ -634,7 +662,7 @@ final class E2EEPairingModel: ObservableObject {
 
   func decisionParams(sessionId: String, approve: Bool) -> RuntimeContract.E2eePairApproveParams {
     .init(pairingSessionId: sessionId, pairingCode: activePairingCode ?? generatedCode,
-          workspaceId: workspaceId, approve: approve, autoPairId: approve ? pendingAutoPairId : nil)
+          workspaceId: approverWorkspaceId, approve: approve, autoPairId: approve ? pendingAutoPairId : nil)
   }
 
   func decideApprover(approve: Bool) {
@@ -676,6 +704,12 @@ final class E2EEPairingModel: ObservableObject {
     copiedCode = true
   }
 
+  /// The workspace that Approve opens for the new device.
+  var approvalWorkspaceName: String? {
+    guard let id = approverWorkspaceId else { return nil }
+    return AuthSession.shared.snapshot.account?.workspaces.first { $0.id == id }?.name
+  }
+
   private func names(of workspaceIds: [String]) -> String? {
     guard !workspaceIds.isEmpty else { return nil }
     let workspaces = AuthSession.shared.snapshot.account?.workspaces ?? []
@@ -700,7 +734,10 @@ final class E2EEPairingModel: ObservableObject {
         // Keep polling on transient network errors.
         guard let runtime = DataRuntime.current, let reply = try? await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairPoll.self,
-          RuntimeContract.E2eePairPollParams(pairingSessionId: sessionId, workspaceId: self.workspaceId)
+          RuntimeContract.E2eePairPollParams(
+            pairingSessionId: sessionId,
+            workspaceId: mode == .approver ? self.approverWorkspaceId : self.workspaceId
+          )
         ) else { continue }
         guard !Task.isCancelled else { return }
         self.status = reply.status
@@ -882,7 +919,7 @@ private struct E2EEPairingView: View {
   }
 
   private var incomingRequestSection: some View {
-    Section(header: Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))) {
+    Section {
       if let label = model.peerDeviceLabel {
         VStack(alignment: .leading, spacing: 2) {
           Text(label).font(.headline)
@@ -913,6 +950,13 @@ private struct E2EEPairingView: View {
       }
       .disabled(model.isBusy)
       .accessibilityIdentifier("e2ee-pairing-decline-button")
+    } header: {
+      Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))
+    } footer: {
+      if let name = model.approvalWorkspaceName {
+        Text(String.localizedStringWithFormat(String(localized: "e2ee.pairing.approveScope", bundle: .lody), name))
+          .accessibilityIdentifier("e2ee-pairing-approve-scope")
+      }
     }
   }
 
@@ -1015,6 +1059,48 @@ private struct E2EEPairingView: View {
 
   @ViewBuilder
   private var approverSection: some View {
+    Section(footer: Text(String(localized: "e2ee.pairing.scanNewDeviceFooter", bundle: .lody))) {
+      Button { model.scan(.approver) } label: {
+        Label(String(localized: "e2ee.pairing.scanNewDeviceButton", bundle: .lody), systemImage: "qrcode.viewfinder")
+          .fontWeight(.semibold)
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(LodyProminentButtonStyle())
+      .disabled(model.isBusy)
+      .listRowInsets(EdgeInsets())
+      .listRowBackground(Color.clear)
+      .accessibilityIdentifier("e2ee-pairing-approver-scan-button")
+    }
+
+    Section(
+      header: Text(String(localized: "e2ee.pairing.approverEnterCodeHeader", bundle: .lody)),
+      footer: Text(String(localized: "e2ee.pairing.approverEnterCodeFooter", bundle: .lody))
+    ) {
+      TextField(
+        String(localized: "e2ee.pairing.codePlaceholder", bundle: .lody),
+        text: $model.approverCodeInput
+      )
+      .font(.system(.callout, design: .monospaced))
+      .autocorrectionDisabled()
+      .textInputAutocapitalization(.characters)
+      .accessibilityIdentifier("e2ee-pairing-approver-code-field")
+
+      Button(action: { model.startApproverWithCode() }) {
+        HStack {
+          Spacer()
+          if model.isBusy {
+            ProgressView().padding(.trailing, 6)
+          }
+          Text(String(localized: "e2ee.pairing.approverSubmitButton", bundle: .lody))
+            .fontWeight(.semibold)
+          Spacer()
+        }
+        .frame(minHeight: 44)
+      }
+      .disabled(model.approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
+      .accessibilityIdentifier("e2ee-pairing-approver-submit-button")
+    }
+
     Section(
       header: Text(String(localized: "e2ee.pairing.showCodeHeader", bundle: .lody)),
       footer: Text(String(localized: "e2ee.pairing.showCodeFooter", bundle: .lody))
@@ -1068,44 +1154,6 @@ private struct E2EEPairingView: View {
         .disabled(model.isBusy)
         .accessibilityIdentifier("e2ee-pairing-generate-button")
       }
-    }
-
-    Section(
-      header: Text(String(localized: "e2ee.pairing.approverEnterCodeHeader", bundle: .lody)),
-      footer: Text(String(localized: "e2ee.pairing.approverEnterCodeFooter", bundle: .lody))
-    ) {
-      TextField(
-        String(localized: "e2ee.pairing.codePlaceholder", bundle: .lody),
-        text: $model.approverCodeInput
-      )
-      .font(.system(.callout, design: .monospaced))
-      .autocorrectionDisabled()
-      .textInputAutocapitalization(.characters)
-      .accessibilityIdentifier("e2ee-pairing-approver-code-field")
-
-      Button { model.scan(.approver) } label: {
-        Label(
-          String(localized: "e2ee.pairing.scanQRButton", bundle: .lody),
-          systemImage: "qrcode.viewfinder"
-        )
-        .frame(minHeight: 44)
-      }
-      .accessibilityIdentifier("e2ee-pairing-approver-scan-button")
-
-      Button(action: { model.startApproverWithCode() }) {
-        HStack {
-          Spacer()
-          if model.isBusy {
-            ProgressView().padding(.trailing, 6)
-          }
-          Text(String(localized: "e2ee.pairing.approverSubmitButton", bundle: .lody))
-            .fontWeight(.semibold)
-          Spacer()
-        }
-        .frame(minHeight: 44)
-      }
-      .disabled(model.approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
-      .accessibilityIdentifier("e2ee-pairing-approver-submit-button")
     }
 
     if !model.pendingAutoPairRequests.isEmpty {
@@ -1170,7 +1218,8 @@ final class E2EEPairingController: UIViewController {
   let model: E2EEPairingModel
   private var hostingController: UIHostingController<E2EEPairingView>?
   private let previewMode: Bool
-  /// Opened to join by scanning: the scanner comes up first and only joining is offered.
+  /// Opened to scan: the scanner comes up first and only joining is offered, until the scanned code
+  /// turns out to be a new device's own.
   private let scansToJoin: Bool
   private var offeredScanner = false
   private var joining: AnyCancellable?
