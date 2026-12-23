@@ -878,6 +878,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   /// The prompt's selection when an @ category page's search took the keyboard from it; a
   /// reference chosen from the results goes in there.
   private var overlaySearchCaret: NSRange?
+  /// Whether the prompt was focused when search first took the keyboard; set while the composer
+  /// holds its shape and place for the overlay (until it closes or a reference goes in).
+  private var overlayHeldFocus: Bool?
   #endif
   /// Per-turn MCP selection exposed in the `+` menu when the workspace has servers.
   var mcpState: ChatComposerMcpState? {
@@ -1010,6 +1013,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private(set) var inlineTotalHeight: CGFloat = 64
   var isFullScreenActive: Bool { fullScreen || dragProgress != nil }
   var onBeginEditing: (() -> Void)?
+  /// The host pins (true) or releases (false) the composer's position; see `LodyChatView.holdComposer`.
+  var onHoldPosition: ((Bool) -> Void)?
   private var fullScreen = false
   private var fittedRoom: CGFloat?
   private var fittingRoom = false
@@ -1119,11 +1124,11 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   /// The card is open: always on the new-chat page; in a conversation while editing, and at
   /// rest while a typed draft remains, so the prompt keeps showing its lines.
   private var cardOpen: Bool { cardStyle && (!restsCollapsed || promptFocused || hasDraftText || queueEdit != nil) }
-  /// The prompt's layout counts it as focused while the `+` overlay's search holds the keyboard,
-  /// so the composer keeps its editing shape under the overlay instead of collapsing.
+  /// While the `+` overlay's search has taken the keyboard, the composer keeps the shape it had
+  /// (focused or not) rather than following focus, so nothing behind the overlay changes.
   private var promptFocused: Bool {
     #if !LODY_SHARE_EXTENSION
-    if attachmentOverlay.isEditing { return true }
+    if let held = overlayHeldFocus { return held }
     #endif
     return input.isFirstResponder
   }
@@ -1287,6 +1292,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     ])
 #else
     attachmentOverlay.anchorTransition = .fade
+    attachmentOverlay.onDismiss = { [weak self] in self?.releaseOverlayHold() }
     // Quicker with a slight overshoot on iPhone, as the system's context menus.
     if ChatAttachmentMenu.isPhone { attachmentOverlay.spring = .snappy }
     attach.addTarget(self, action: #selector(presentAttachments), for: .touchUpInside)
@@ -1810,8 +1816,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       list.onChoose = { [weak self] item in self?.chooseOverlayReference(item) }
       list.onBeginSearch = { [weak self] field in self?.beginOverlaySearch(field) }
       list.onEndSearch = { [weak self] in self?.attachmentPages.endEditing() }
-      // The field giving up the keyboard can end the prompt's focused layout.
-      list.onSearchFocusEnded = { [weak self] in self?.updateComposer() }
       list.onContentSizeChange = { [weak self] in self?.attachmentOverlay.invalidateContentSize() }
       self?.mentionOverlayLists.add(list)
       return list
@@ -1826,12 +1830,23 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private func beginOverlaySearch(_ field: UITextField) {
     let editing = input.isFirstResponder
     overlaySearchCaret = editing ? input.selectedRange : nil
+    if overlayHeldFocus == nil {
+      overlayHeldFocus = editing
+      onHoldPosition?(true)
+    }
     var width: CGFloat = 360
     if ChatAttachmentMenu.isPhone, inputSurface.window != nil {
       width = max(320, inputSurface.convert(inputSurface.bounds, to: nil).width)
     }
     attachmentPages.beginEditing(field, width: .fixed(width), maxHeight: ChatAttachmentMenu.searchMaxHeight,
                                  returningFocusTo: editing ? input : nil)
+  }
+
+  /// The composer follows focus and the keyboard again.
+  private func releaseOverlayHold() {
+    guard overlayHeldFocus != nil else { return }
+    overlayHeldFocus = nil
+    onHoldPosition?(false)
     updateComposer()
   }
 
@@ -1849,6 +1864,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       input.becomeFirstResponder()
       if input.selectedRange != caret { input.selectedRange = caret }
     }
+    // The prompt now has the keyboard: rejoin it as the overlay closes.
+    releaseOverlayHold()
     attachmentOverlay.dismiss()
     mentionPanel.insertAtCaret(item, in: input, items: items)
   }

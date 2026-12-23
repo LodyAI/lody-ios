@@ -17,7 +17,6 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
   /// The field to focus; the host begins overlay editing with it.
   var onBeginSearch: ((UITextField) -> Void)?
   var onEndSearch: (() -> Void)?
-  var onSearchFocusEnded: (() -> Void)?
   /// The row count changed while filtering; the host re-measures the page.
   var onContentSizeChange: (() -> Void)?
   private(set) var isSearching = false
@@ -253,8 +252,6 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
     list.setContentOffset(.zero, animated: false)
     if resized { onContentSizeChange?() }
   }
-
-  func textFieldDidEndEditing(_ textField: UITextField) { onSearchFocusEnded?() }
 
   /// Return picks the best match.
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
