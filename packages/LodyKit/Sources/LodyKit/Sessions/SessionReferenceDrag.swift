@@ -1,4 +1,5 @@
 import LodyDesignSystem
+import SwiftUI
 import UIKit
 
 /// A conversation dragged onto a conversation page to be referenced in its composer (web
@@ -11,16 +12,19 @@ struct SessionReferenceDrag: Codable, Equatable, Sendable {
   let scope: String
   let sessionId: String
   let title: String
+  /// The drag card's second line: the project, or Chat for a project-less conversation.
+  var detail = ""
 
   static let typeIdentifier = ChatComposerInput.droppedReferenceType
 
   /// The wire token its chip sends, as the @ panel's `@session:<id>`.
   var token: String { "@session:" + sessionId }
 
-  init(scope: String, sessionId: String, title: String) {
+  init(scope: String, sessionId: String, title: String, detail: String = "") {
     self.scope = scope
     self.sessionId = sessionId
     self.title = title
+    self.detail = detail
   }
 
   /// A listed conversation that can be referenced: known to the catalog, not archived and not an
@@ -28,14 +32,21 @@ struct SessionReferenceDrag: Codable, Equatable, Sendable {
   init?(_ session: SessionItem?, state: SessionListState) {
     guard let session, !state.key.isEmpty, !session.id.isEmpty, !session.archived,
           !state.pendingSessionIds.contains(session.id) else { return nil }
-    self.init(scope: state.key, sessionId: session.id, title: session.title)
+    let detail = SessionRows.isChat(session.projectId)
+      ? String(localized: "inbox.section.chat", bundle: .lody)
+      : state.catalog.projects.first { $0.id == session.projectId }?.name ?? ""
+    self.init(scope: state.key, sessionId: session.id, title: session.title, detail: detail)
+  }
+
+  /// The title the chip and the drag card show.
+  var displayTitle: String {
+    let title = self.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    return title.isEmpty ? String(localized: "session.operation.untitled", bundle: .lody) : title
   }
 
   /// The chip's label and portable copy text, exactly as choosing the conversation from the @ panel.
   var segment: ChatComposerSegment {
-    var title = self.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    if title.isEmpty { title = String(localized: "session.operation.untitled", bundle: .lody) }
-    let resolved = ChatMentionItem(path: sessionId, name: title, kind: "session", subtitle: "", insertText: token).resolvedReference
+    let resolved = ChatMentionItem(path: sessionId, name: displayTitle, kind: "session", subtitle: "", insertText: token).resolvedReference
     return .reference(display: resolved.label ?? resolved.token, wire: resolved.token, copy: resolved.copyText)
   }
 
@@ -50,10 +61,21 @@ struct SessionReferenceDrag: Codable, Equatable, Sendable {
     return provider
   }
 
+  /// The item for a UIKit source. Once lifted it flies as the drag card (desktop's row ghost),
+  /// whatever the lifted row looked like.
   @MainActor func dragItem() -> UIDragItem {
     let item = UIDragItem(itemProvider: itemProvider())
     item.localObject = self
+    item.previewProvider = { [self] in MainActor.assumeIsolated { self.dragPreview() } }
     return item
+  }
+
+  @MainActor func dragPreview() -> UIDragPreview {
+    let card = SessionReferenceDragCard(self)
+    let parameters = UIDragPreviewParameters()
+    parameters.visiblePath = UIBezierPath(roundedRect: card.bounds, cornerRadius: SessionReferenceDragCard.radius)
+    parameters.backgroundColor = .clear
+    return UIDragPreview(view: card, parameters: parameters)
   }
 
   /// The payload of a SwiftUI `onDrag` source, which cannot attach a local object. The source arms
@@ -136,8 +158,8 @@ enum SessionReferenceDropVerdict: Equatable, Sendable {
   }
 }
 
-/// The whole conversation page as a drop target for dragged conversations: the page shows the
-/// drop overlay while a drag is over it and inserts the accepted conversations as chips.
+/// The conversation page below its header as a drop target for dragged conversations: the area
+/// shows the drop overlay while a drag is over it and inserts the accepted conversations as chips.
 @MainActor
 final class SessionReferenceDropTarget: NSObject, UIDropInteractionDelegate {
   private weak var host: UIView?
@@ -148,8 +170,13 @@ final class SessionReferenceDropTarget: NSObject, UIDropInteractionDelegate {
   var verdict: (SessionReferenceDrag) -> SessionReferenceDropVerdict = { _ in .readOnly }
   /// Inserts the accepted conversations; `point` is the drop location in the host's coordinates.
   var insert: (_ drags: [SessionReferenceDrag], _ point: CGPoint) -> Bool = { _, _ in false }
+  /// What of the host takes drops: everything but these insets (the page header above, the space
+  /// below the composer). Drops elsewhere on the host are cancelled.
+  var area: () -> UIEdgeInsets = { .zero }
   /// Called when a drag session ends (for example, to dismiss a panel that stepped aside).
   var onEnd: (() -> Void)?
+  /// The verdict while a drag hovers the area, resolved when it enters: updates arrive every frame.
+  private var hovering: SessionReferenceDropVerdict?
 
   init(host: UIView) {
     self.host = host
@@ -163,52 +190,68 @@ final class SessionReferenceDropTarget: NSObject, UIDropInteractionDelegate {
     textView.textDropDelegate = self
   }
 
-  func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-    !SessionReferenceDrag.payloads(in: session).isEmpty
-  }
-
-  /// The verdict while a drag hovers, resolved when it enters: updates arrive every frame.
-  private var hovering: SessionReferenceDropVerdict?
-
   private func resolve(_ session: UIDropSession) -> (accepted: [SessionReferenceDrag], verdict: SessionReferenceDropVerdict) {
     SessionReferenceDropVerdict.resolve(SessionReferenceDrag.payloads(in: session), verdict: verdict)
   }
 
-  func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
-    guard let host else { return }
-    feedback.prepare()
-    let verdict = resolve(session).verdict
-    hovering = verdict
-    overlay.render(verdict)
-    overlay.show(in: host)
-  }
-
-  func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+  /// Follows a hovering drag: the verdict inside the area (showing the overlay), nil outside it.
+  private func track(_ session: UIDropSession) -> SessionReferenceDropVerdict? {
+    guard let host else { return nil }
+    let frame = host.bounds.inset(by: area())
+    guard frame.contains(session.location(in: host)) else {
+      leave()
+      return nil
+    }
+    if hovering == nil { feedback.prepare() }
     let verdict = hovering ?? resolve(session).verdict
     hovering = verdict
     overlay.render(verdict)
-    return UIDropProposal(operation: verdict.accepts ? .copy : .forbidden)
+    overlay.show(in: host, frame: frame)
+    return verdict
   }
 
-  func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+  private func leave() {
     hovering = nil
     overlay.hide()
   }
 
-  func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
-    hovering = nil
-    overlay.hide()
+  private func end() {
+    leave()
     SessionReferenceDrag.disarm()
     onEnd?()
   }
 
-  func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-    hovering = nil
-    overlay.hide()
+  private func perform(_ session: UIDropSession) {
+    leave()
     guard let host else { return }
     let resolved = resolve(session)
     guard !resolved.accepted.isEmpty, insert(resolved.accepted, session.location(in: host)) else { return }
     feedback.impactOccurred()
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+    !SessionReferenceDrag.payloads(in: session).isEmpty
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
+    _ = track(session)
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+    guard let verdict = track(session) else { return UIDropProposal(operation: .cancel) }
+    return UIDropProposal(operation: verdict.accepts ? .copy : .forbidden)
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+    leave()
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+    end()
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+    perform(session)
   }
 }
 
@@ -217,10 +260,7 @@ extension SessionReferenceDropTarget: UITextDropDelegate {
     guard !SessionReferenceDrag.payloads(in: drop.dropSession).isEmpty else {
       return UITextDropProposal(operation: drop.isSameView ? .move : .copy)
     }
-    let verdict = hovering ?? resolve(drop.dropSession).verdict
-    hovering = verdict
-    overlay.render(verdict)
-    if let host { overlay.show(in: host) }
+    guard let verdict = track(drop.dropSession) else { return UITextDropProposal(operation: .cancel) }
     guard verdict.accepts else { return UITextDropProposal(operation: .forbidden) }
     let proposal = UITextDropProposal(operation: .copy)
     proposal.dropPerformer = .delegate
@@ -230,67 +270,109 @@ extension SessionReferenceDropTarget: UITextDropDelegate {
 
   func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
     guard !SessionReferenceDrag.payloads(in: drop.dropSession).isEmpty else { return }
-    hovering = nil
-    overlay.hide()
-    guard let host else { return }
-    let resolved = resolve(drop.dropSession)
-    let point = drop.dropSession.location(in: host)
-    guard !resolved.accepted.isEmpty, insert(resolved.accepted, point) else { return }
-    feedback.impactOccurred()
+    perform(drop.dropSession)
   }
 
   func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnter session: UIDropSession) {
-    guard !SessionReferenceDrag.payloads(in: session).isEmpty, let host else { return }
-    feedback.prepare()
-    let verdict = resolve(session).verdict
-    hovering = verdict
-    overlay.render(verdict)
-    overlay.show(in: host)
+    guard !SessionReferenceDrag.payloads(in: session).isEmpty else { return }
+    _ = track(session)
   }
 
   func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidExit session: UIDropSession) {
     guard !SessionReferenceDrag.payloads(in: session).isEmpty else { return }
-    hovering = nil
-    overlay.hide()
+    leave()
   }
 
   func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnd session: UIDropSession) {
     guard !SessionReferenceDrag.payloads(in: session).isEmpty else { return }
-    hovering = nil
-    overlay.hide()
-    SessionReferenceDrag.disarm()
-    onEnd?()
+    end()
   }
 }
 
-/// Web `ConversationDropOverlay`: an accent outline inside the page's safe area with a pill naming
-/// what the drop does. It never takes touches.
+/// The dragged conversation in flight, as desktop's row ghost: its title and project on an
+/// elevated card, whatever its source looked like.
+final class SessionReferenceDragCard: UIView {
+  static let radius = LodyRadius.md
+  static let maxWidth: CGFloat = 300
+  private let title = UILabel()
+  private let detail = UILabel()
+
+  init(_ reference: SessionReferenceDrag) {
+    super.init(frame: .zero)
+    // The card flies outside the window's hierarchy: take the app's light or dark look explicitly.
+    let traits = UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.traitCollection
+      ?? UITraitCollection.current
+    overrideUserInterfaceStyle = traits.userInterfaceStyle
+    backgroundColor = LodyUIColor.bgRaised
+    layer.cornerRadius = Self.radius
+    layer.cornerCurve = .continuous
+    layer.borderWidth = 0.5
+    layer.borderColor = UIColor.separator.resolvedColor(with: traits).cgColor
+    title.font = LodyTextStyle.body.uiFont
+    title.textColor = LodyUIColor.textPrimary
+    title.text = reference.displayTitle
+    detail.font = LodyTextStyle.footnote.uiFont
+    detail.textColor = LodyUIColor.textSecondary
+    detail.text = reference.detail
+    detail.isHidden = reference.detail.isEmpty
+    for label in [title, detail] {
+      label.lineBreakMode = .byTruncatingTail
+      addSubview(label)
+    }
+    let inner = Self.maxWidth - 2 * LodySpacing.md
+    let titleSize = title.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude))
+    let detailSize = detail.isHidden ? .zero : detail.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude))
+    let width = min(Self.maxWidth, max(200, max(titleSize.width, detailSize.width) + 2 * LodySpacing.md))
+    var y = LodySpacing.sm + 2
+    title.frame = CGRect(x: LodySpacing.md, y: y, width: width - 2 * LodySpacing.md, height: titleSize.height)
+    y = title.frame.maxY
+    if !detail.isHidden {
+      y += LodySpacing.xxs
+      detail.frame = CGRect(x: LodySpacing.md, y: y, width: width - 2 * LodySpacing.md, height: detailSize.height)
+      y = detail.frame.maxY
+    }
+    frame = CGRect(x: 0, y: 0, width: width, height: max(LodySize.listRow, y + LodySpacing.sm + 2))
+  }
+  required init?(coder: NSCoder) { fatalError() }
+}
+
+/// SwiftUI sources (`onDrag(_:preview:)`) fly the same card.
+struct SessionReferenceDragCardView: UIViewRepresentable {
+  let reference: SessionReferenceDrag
+
+  func makeUIView(context: Context) -> SessionReferenceDragCard { SessionReferenceDragCard(reference) }
+  func updateUIView(_ uiView: SessionReferenceDragCard, context: Context) {}
+  func sizeThatFits(_ proposal: ProposedViewSize, uiView: SessionReferenceDragCard, context: Context) -> CGSize? { uiView.bounds.size }
+}
+
+/// Web `ConversationDropOverlay`: a dashed accent outline over a light accent wash, inset from the
+/// drop area, with a pill naming what the drop does (or why it is refused). It never takes touches.
 private final class SessionReferenceDropOverlay: UIView {
   private let outline = CAShapeLayer()
   private let pill = UIView()
   private let glyph = UIImageView(image: UIImage(systemName: "at"))
   private let label = UILabel()
   private var verdict: SessionReferenceDropVerdict = .accept
+  private var showing = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     isUserInteractionEnabled = false
-    autoresizingMask = [.flexibleWidth, .flexibleHeight]
     accessibilityIdentifier = "session-reference-drop"
-    outline.lineWidth = LodyStroke.focus
-    outline.lineDashPattern = [6, 4]
+    outline.lineWidth = 2
+    outline.lineDashPattern = [6, 6]
     layer.addSublayer(outline)
-    pill.backgroundColor = LodyUIColor.bgRaised
     pill.layer.cornerCurve = .continuous
+    pill.layer.borderWidth = 1
     pill.layer.shadowColor = UIColor.black.cgColor
-    pill.layer.shadowOpacity = 0.12
-    pill.layer.shadowRadius = 12
-    pill.layer.shadowOffset = CGSize(width: 0, height: 4)
+    pill.layer.shadowOpacity = 0.1
+    pill.layer.shadowRadius = 3
+    pill.layer.shadowOffset = CGSize(width: 0, height: 1)
     addSubview(pill)
     glyph.contentMode = .scaleAspectFit
-    glyph.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: LodyTextStyle.subhead.uiFont)
+    glyph.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
     pill.addSubview(glyph)
-    label.font = LodyTextStyle.subhead.uiFont
+    label.font = LodyTextStyle.bodyEmphasis.uiFont
     label.adjustsFontForContentSizeCategory = true
     label.lineBreakMode = .byTruncatingTail
     pill.addSubview(label)
@@ -301,31 +383,40 @@ private final class SessionReferenceDropOverlay: UIView {
   }
   required init?(coder: NSCoder) { fatalError() }
 
-  func show(in host: UIView) {
+  func show(in host: UIView, frame: CGRect) {
     if superview !== host {
       removeFromSuperview()
-      frame = host.bounds
       host.addSubview(self)
+      showing = false
     }
+    if self.frame != frame { self.frame = frame }
     host.bringSubviewToFront(self)
+    guard !showing else { return }
+    showing = true
     alpha = 0
     UIView.animate(withDuration: LodyMotion.fast) { self.alpha = 1 }
   }
 
   func hide() {
-    guard superview != nil else { return }
+    guard showing, superview != nil else { return }
+    showing = false
     UIView.animate(withDuration: LodyMotion.fast, animations: { self.alpha = 0 }) { _ in
-      if self.alpha == 0 { self.removeFromSuperview() }
+      if !self.showing { self.removeFromSuperview() }
     }
   }
 
   func render(_ verdict: SessionReferenceDropVerdict) {
     self.verdict = verdict
-    let tint = verdict.accepts ? UIColor.lodyAccent : LodyUIColor.textTertiary
-    outline.strokeColor = tint.resolvedColor(with: traitCollection).cgColor
-    outline.fillColor = tint.withAlphaComponent(verdict.accepts ? 0.06 : 0.04).resolvedColor(with: traitCollection).cgColor
+    let traits = traitCollection
+    let dark = traits.userInterfaceStyle == .dark
+    let tint = (verdict.accepts ? UIColor.lodyAccent : LodyUIColor.textTertiary).resolvedColor(with: traits)
+    // Desktop: the outline at 55% (45% dark) and the wash at 12% (16% dark) of the accent.
+    outline.strokeColor = tint.withAlphaComponent(dark ? 0.45 : 0.55).cgColor
+    outline.fillColor = tint.withAlphaComponent(dark ? 0.16 : 0.12).cgColor
+    pill.backgroundColor = UIColor.lodyBackground.resolvedColor(with: traits).withAlphaComponent(0.9)
+    pill.layer.borderColor = tint.withAlphaComponent(0.25).cgColor
     glyph.tintColor = tint
-    label.textColor = verdict.accepts ? UIColor.lodyAccent : LodyUIColor.textSecondary
+    label.textColor = verdict.accepts ? LodyUIColor.textPrimary : LodyUIColor.textSecondary
     if label.text != verdict.message {
       label.text = verdict.message
       setNeedsLayout()
@@ -334,18 +425,20 @@ private final class SessionReferenceDropOverlay: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let frame = bounds.inset(by: safeAreaInsets).insetBy(dx: LodySpacing.sm, dy: LodySpacing.sm)
+    let frame = bounds.insetBy(dx: LodySpacing.md, dy: LodySpacing.md)
     outline.frame = bounds
-    outline.path = UIBezierPath(roundedRect: frame, cornerRadius: LodyRadius.lg).cgPath
-    let glyphSize = glyph.intrinsicContentSize
-    let maxLabel = max(0, frame.width - 2 * LodySpacing.lg - glyphSize.width - LodySpacing.xs - 2 * LodySpacing.md)
+    outline.path = UIBezierPath(roundedRect: frame, cornerRadius: 16).cgPath
+    let glyphSize = CGSize(width: 16, height: 16)
+    let maxWidth = min(320, max(0, frame.width - 2 * LodySpacing.lg))
+    let maxLabel = max(0, maxWidth - 2 * LodySpacing.lg - glyphSize.width - LodySpacing.sm)
     let labelSize = label.sizeThatFits(CGSize(width: maxLabel, height: .greatestFiniteMagnitude))
     let labelWidth = min(labelSize.width, maxLabel)
-    let height = max(36, labelSize.height + 2 * LodySpacing.sm)
-    let width = LodySpacing.md + glyphSize.width + LodySpacing.xs + labelWidth + LodySpacing.md
+    let height = labelSize.height + 2 * LodySpacing.sm
+    let width = LodySpacing.lg + glyphSize.width + LodySpacing.sm + labelWidth + LodySpacing.lg
     pill.frame = CGRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height)
     pill.layer.cornerRadius = height / 2
-    glyph.frame = CGRect(x: LodySpacing.md, y: (height - glyphSize.height) / 2, width: glyphSize.width, height: glyphSize.height)
-    label.frame = CGRect(x: glyph.frame.maxX + LodySpacing.xs, y: (height - labelSize.height) / 2, width: labelWidth, height: labelSize.height)
+    pill.layer.shadowPath = UIBezierPath(roundedRect: pill.bounds, cornerRadius: height / 2).cgPath
+    glyph.frame = CGRect(x: LodySpacing.lg, y: (height - glyphSize.height) / 2, width: glyphSize.width, height: glyphSize.height)
+    label.frame = CGRect(x: glyph.frame.maxX + LodySpacing.sm, y: (height - labelSize.height) / 2, width: labelWidth, height: labelSize.height)
   }
 }

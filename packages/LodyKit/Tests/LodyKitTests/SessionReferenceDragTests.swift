@@ -20,6 +20,17 @@ final class SessionReferenceDragTests: XCTestCase {
     XCTAssertNil(SessionReferenceDrag(SessionItem(id: "s1"), state: SessionListState()), "no account or workspace")
   }
 
+  func testDragCardNamesTheProjectOrChat() {
+    var state = self.state
+    state.catalog.projects = [SessionProject(id: "p1", name: "lody-ios")]
+    XCTAssertEqual(SessionReferenceDrag(SessionItem(id: "s1", projectId: "p1"), state: state)?.detail, "lody-ios")
+    XCTAssertEqual(
+      SessionReferenceDrag(SessionItem(id: "s2", projectId: "m1:unassigned"), state: state)?.detail,
+      String(localized: "inbox.section.chat", bundle: .lody)
+    )
+    XCTAssertEqual(SessionReferenceDrag(SessionItem(id: "s3", projectId: "gone"), state: state)?.detail, "")
+  }
+
   func testChipMatchesTheMentionPanel() {
     let drag = SessionReferenceDrag(scope: "u1:w1", sessionId: "s1", title: "Fix [login]")
     XCTAssertEqual(drag.token, "@session:s1")

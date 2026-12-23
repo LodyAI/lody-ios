@@ -1638,7 +1638,8 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
     guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
     let parameters = UIDragPreviewParameters()
     parameters.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: LodyRadius.md)
-    parameters.backgroundColor = archivedStyle ? LodyUIColor.bgArchived : LodyUIColor.bgBase
+    // Lifted off the page like desktop's row ghost; once lifted a reference flies as its drag card.
+    parameters.backgroundColor = archivedStyle ? LodyUIColor.bgArchived : LodyUIColor.bgRaised
     return parameters
   }
 

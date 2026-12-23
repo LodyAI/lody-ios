@@ -207,6 +207,7 @@ extension ConversationTabStrip: UIDragInteractionDelegate {
     guard let view = interaction.view, let index = buttons.firstIndex(where: { $0 === view }), contents.indices.contains(index) else { return nil }
     let parameters = UIDragPreviewParameters()
     parameters.visiblePath = UIBezierPath(roundedRect: contents[index].bounds, cornerRadius: LodyRadius.md)
+    parameters.backgroundColor = LodyUIColor.bgRaised
     return UITargetedDragPreview(view: contents[index], parameters: parameters)
   }
 

@@ -15,6 +15,18 @@ extension SessionController {
       let inInput = self.chat.convert(point, to: composer.input)
       return composer.insertDroppedReferences(drags.map(\.segment), at: inInput)
     }
+    // Desktop's drop layer covers the conversation column, not its header: from below the page
+    // header to the composer's bottom edge, inside the safe area.
+    target.area = { [weak self] in
+      guard let self else { return .zero }
+      let chat = self.chat
+      let safe = chat.safeAreaInsets
+      var bottom = safe.bottom
+      if !chat.composer.isHidden, chat.composer.window != nil {
+        bottom = max(0, chat.bounds.maxY - chat.composer.convert(chat.composer.bounds, to: chat).maxY)
+      }
+      return UIEdgeInsets(top: safe.top + chat.pageHeaderHeight, left: safe.left, bottom: bottom, right: safe.right)
+    }
     target.onEnd = { [weak self] in
       guard let self, let host = (self.parent ?? self).view,
             let overlay = ChatTabsOverlay.shown(in: host), !overlay.isUserInteractionEnabled else { return }

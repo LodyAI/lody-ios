@@ -36,11 +36,13 @@ private struct ChatTabReferenceDrag: ViewModifier {
 
   @ViewBuilder func body(content: Content) -> some View {
     if let reference {
-      content.onDrag { [state] in
+      content.onDrag({ [state] in
         // After the lift: removing the panel while UIKit builds the preview would cancel it.
         Task { @MainActor in state.onReferenceDrag?() }
         return reference.armedItemProvider()
-      }
+      }, preview: {
+        SessionReferenceDragCardView(reference: reference)
+      })
     } else {
       content
     }
