@@ -19,7 +19,7 @@
     "@loro-dev/streams-client": "0.17.1",
     "@loro-dev/streams-crdt": "0.26.2",
     "@pierre/diffs": "1.4.1",
-    "@rien7/anchored-overlay-kit": "0.4.2",
+    "@rien7/anchored-overlay-kit": "0.5.0",
     "acorn": "8.15.0",
     "acorn-jsx": "5.3.2",
     "base64-js": "1.5.1",
