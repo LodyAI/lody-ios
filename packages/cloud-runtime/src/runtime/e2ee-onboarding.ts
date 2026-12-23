@@ -619,6 +619,36 @@ export function createE2eeOnboardingController(
     pendingPairings.delete(id);
   }
 
+  /**
+   * True only for a verified request whose own tagged direction says the new device shows the
+   * code. An unreadable relay or any other request leaves the join to report its own result.
+   */
+  async function isShownByNewDevice(
+    upstream: UpstreamE2eeModule,
+    secret: Uint8Array,
+    accountId: string,
+    lookupId: string,
+  ): Promise<boolean> {
+    const reply = await deps.bridge
+      .cloud({
+        transport: 'convex',
+        kind: 'query',
+        path: 'e2eeAccountPairing:read',
+        args: { lookupId },
+      })
+      .catch(() => undefined);
+    if (!reply?.ok || !reply.value || typeof reply.value !== 'object') {
+      return false;
+    }
+    const auth = authenticateIncomingPairingRequest(
+      upstream,
+      secret,
+      accountId,
+      reply.value as { requestHex?: string; requestTagHex?: string },
+    );
+    return auth.ok && auth.decoded.direction === 'requester-shows';
+  }
+
   /** Keeps the request that is about to be shown, so nothing else can be approved. */
   function keepShownRequest(
     pending: PendingPairingState,
@@ -1726,6 +1756,21 @@ export function createE2eeOnboardingController(
             status: answer === 'sent' ? 'awaiting_approval' : 'sending',
             safetyNumber: sent.safetyNumber,
           };
+        }
+        // Both sides show the same kind of code. One that already carries a new device's own
+        // request can only be approved, so name that instead of failing as a join.
+        if (
+          direction === 'approver-shows' &&
+          (await isShownByNewDevice(upstream, secret, accountId, sessionIdHex))
+        ) {
+          e2eeProtocol.disposePairingKeys(pairingKeys);
+          secret.fill(0);
+          throw new ContractError('e2ee_pairing_shown_by_new_device', false);
+        }
+        if (inFlightStart?.cancelled) {
+          e2eeProtocol.disposePairingKeys(pairingKeys);
+          secret.fill(0);
+          throw new ContractError('e2ee_pairing_cancelled', false);
         }
         const seeds = generateDistinctDeviceSeeds();
         const { credentialBytes, credential, credentialHash } =

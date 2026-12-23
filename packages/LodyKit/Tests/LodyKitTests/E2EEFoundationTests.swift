@@ -313,6 +313,49 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
+  func testScanningANewDevicesCodeGoesOnToItsApproval() async {
+    let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    var started: [RuntimeContract.E2eePairStartParams] = []
+    func scanning(open workspace: String?, scope: String? = nil) async -> E2EEPairingModel {
+      started = []
+      let model = E2EEPairingModel(workspaceId: scope, previewMode: false)
+      model.openEncryptedWorkspace = { workspace }
+      model.withdrawUnstarted = { _, _ in XCTFail("Nothing was sent, so nothing is withdrawn") }
+      model.performPairStart = { params in
+        started.append(params)
+        guard params.mode == .approver else { throw DataRuntime.failure("e2ee_pairing_shown_by_new_device", "") }
+        return .init(pairingSessionId: "lookup", status: "request_received", deviceLabel: "New Mac")
+      }
+      model.scan(.requester)
+      XCTAssertTrue(model.scanned("lody://pair/\(code)"))
+      for _ in 0..<100 where model.isBusy || (workspace != nil && started.count < 2) { await Task.yield() }
+      await waitUntilIdle(model)
+      return model
+    }
+
+    let model = await scanning(open: "ws-open")
+    XCTAssertEqual(started.map(\.mode), [.requester, .approver])
+    XCTAssertNil(started.first?.workspaceId, "The join still covers every encrypted workspace")
+    XCTAssertEqual(started.last?.workspaceId, "ws-open")
+    XCTAssertEqual(started.last?.pairingCode, code)
+    XCTAssertEqual(model.mode, .approver)
+    XCTAssertEqual(model.status, "request_received")
+    XCTAssertEqual(model.peerDeviceLabel, "New Mac")
+    XCTAssertNil(model.errorMessage)
+    XCTAssertNil(model.outcome, "Scanning must not approve the device")
+    XCTAssertEqual(model.decisionParams(sessionId: "lookup", approve: true).workspaceId, "ws-open")
+    model.closed()
+
+    // Without an open encrypted workspace, or for another one, it says what is needed instead.
+    let locked = await scanning(open: nil)
+    XCTAssertEqual(started.count, 1)
+    XCTAssertEqual(locked.mode, .requester)
+    XCTAssertNotNil(locked.errorMessage)
+    XCTAssertFalse(locked.isJoining)
+    locked.closed()
+  }
+
+  @MainActor
   func testAUsedPairingCodeAsksForANewOneInsteadOfARetry() {
     let model = E2EEPairingModel(previewMode: true)
     model.codeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
