@@ -722,7 +722,10 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   /// The directory panel grows from its toolbar button; selection, creation and history stay together.
   private func presentTabs(showClosed: Bool = false) {
     let host: UIViewController = parent ?? self
-    if let shown = ChatTabsOverlay.shown(in: host.view) { return shown.close() }
+    if let shown = ChatTabsOverlay.shown(in: host.view) {
+      if shown.isUserInteractionEnabled { return shown.close() }
+      shown.close()
+    }
     guard host.presentedViewController == nil else { return }
     let items = tabItems(directoryTabs)
     let state = ChatTabsState(tabs: items, closed: tabItems(closedDirectoryTabs))
@@ -736,8 +739,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       onClose: { [weak self] in self?.setTabClosed($0, closed: true) },
       onRestore: { [weak self] in self?.setTabClosed($0, closed: false) }
     )
-    // The panel's tap-to-dismiss layer covers the page that takes the drop.
-    state.onReferenceDrag = { overlay?.close() }
+    // Hide without removing the SwiftUI drag source so UIKit keeps the lift alive.
+    state.onReferenceDrag = { overlay?.stepAsideForDrop() }
     overlay = ChatTabsOverlay.present(panel, tabs: items.count, in: host, source: directoryTabs.count > 1 ? tabsButton : chat.tabsAnchorView)
   }
 

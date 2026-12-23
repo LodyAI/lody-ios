@@ -148,11 +148,19 @@ final class SessionReferenceDropTarget: NSObject, UIDropInteractionDelegate {
   var verdict: (SessionReferenceDrag) -> SessionReferenceDropVerdict = { _ in .readOnly }
   /// Inserts the accepted conversations; `point` is the drop location in the host's coordinates.
   var insert: (_ drags: [SessionReferenceDrag], _ point: CGPoint) -> Bool = { _, _ in false }
+  /// Called when a drag session ends (for example, to dismiss a panel that stepped aside).
+  var onEnd: (() -> Void)?
 
   init(host: UIView) {
     self.host = host
     super.init()
     host.addInteraction(interaction)
+  }
+
+  /// Shares the same drop handling with a `UITextView` so its built-in text drop interaction does
+  /// not swallow conversation references dragged directly onto the composer input.
+  func attach(to textView: UITextView) {
+    textView.textDropDelegate = self
   }
 
   func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
@@ -191,6 +199,7 @@ final class SessionReferenceDropTarget: NSObject, UIDropInteractionDelegate {
     hovering = nil
     overlay.hide()
     SessionReferenceDrag.disarm()
+    onEnd?()
   }
 
   func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
@@ -200,6 +209,57 @@ final class SessionReferenceDropTarget: NSObject, UIDropInteractionDelegate {
     let resolved = resolve(session)
     guard !resolved.accepted.isEmpty, insert(resolved.accepted, session.location(in: host)) else { return }
     feedback.impactOccurred()
+  }
+}
+
+extension SessionReferenceDropTarget: UITextDropDelegate {
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: UITextDropRequest) -> UITextDropProposal {
+    guard !SessionReferenceDrag.payloads(in: drop.dropSession).isEmpty else {
+      return UITextDropProposal(operation: drop.isSameView ? .move : .copy)
+    }
+    let verdict = hovering ?? resolve(drop.dropSession).verdict
+    hovering = verdict
+    overlay.render(verdict)
+    if let host { overlay.show(in: host) }
+    guard verdict.accepts else { return UITextDropProposal(operation: .forbidden) }
+    let proposal = UITextDropProposal(operation: .copy)
+    proposal.dropPerformer = .delegate
+    proposal.dropProgressMode = .custom
+    return proposal
+  }
+
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
+    guard !SessionReferenceDrag.payloads(in: drop.dropSession).isEmpty else { return }
+    hovering = nil
+    overlay.hide()
+    guard let host else { return }
+    let resolved = resolve(drop.dropSession)
+    let point = drop.dropSession.location(in: host)
+    guard !resolved.accepted.isEmpty, insert(resolved.accepted, point) else { return }
+    feedback.impactOccurred()
+  }
+
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnter session: UIDropSession) {
+    guard !SessionReferenceDrag.payloads(in: session).isEmpty, let host else { return }
+    feedback.prepare()
+    let verdict = resolve(session).verdict
+    hovering = verdict
+    overlay.render(verdict)
+    overlay.show(in: host)
+  }
+
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidExit session: UIDropSession) {
+    guard !SessionReferenceDrag.payloads(in: session).isEmpty else { return }
+    hovering = nil
+    overlay.hide()
+  }
+
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnd session: UIDropSession) {
+    guard !SessionReferenceDrag.payloads(in: session).isEmpty else { return }
+    hovering = nil
+    overlay.hide()
+    SessionReferenceDrag.disarm()
+    onEnd?()
   }
 }
 

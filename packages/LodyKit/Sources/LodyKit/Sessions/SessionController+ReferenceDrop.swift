@@ -15,6 +15,12 @@ extension SessionController {
       let inInput = self.chat.convert(point, to: composer.input)
       return composer.insertDroppedReferences(drags.map(\.segment), at: inInput)
     }
+    target.onEnd = { [weak self] in
+      guard let self, let host = (self.parent ?? self).view,
+            let overlay = ChatTabsOverlay.shown(in: host), !overlay.isUserInteractionEnabled else { return }
+      overlay.close()
+    }
+    target.attach(to: chat.composer.input)
     referenceDrop = target
   }
 

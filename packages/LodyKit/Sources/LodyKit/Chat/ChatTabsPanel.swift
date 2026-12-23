@@ -160,6 +160,14 @@ final class ChatTabsOverlay: UIView {
   let state: ChatTabsState
   private var collapsedTransform = CGAffineTransform.identity
 
+  /// Hides the panel and lets drops reach the page below while keeping the SwiftUI drag source alive
+  /// until the drag session ends.
+  func stepAsideForDrop() {
+    isUserInteractionEnabled = false
+    accessibilityViewIsModal = false
+    UIView.animate(withDuration: LodyMotion.fast) { self.alpha = 0 }
+  }
+
   /// The panel currently shown in `host`, if any.
   static func shown(in host: UIView) -> ChatTabsOverlay? { host.subviews.compactMap { $0 as? ChatTabsOverlay }.first }
 
