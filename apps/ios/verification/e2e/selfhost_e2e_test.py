@@ -1,9 +1,11 @@
 """Unit tests for the selfhost_e2e driver (config resolution, launch guardrails, AX predicates)."""
 
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -422,6 +424,28 @@ class EvidenceTests(unittest.TestCase):
             ):
                 with self.assertRaises(SystemExit):
                     self.driver.main(bad)
+
+    def test_roost_requires_matching_encrypted_history_and_no_plaintext_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            audit = object.__new__(self.driver.Evidence)
+            audit.root = Path(folder)
+            audit.db = audit.root / 'riverrun.sqlite'
+            audit.workspace, audit.needles, audit.log = 'ws', ['ROOST_CANARY'], None
+            state = dict(workspaces=dict(e2ee='ws'), canaryViolationCount=0, canaryViolations=[])
+            with closing(sqlite3.connect(audit.db)) as db:
+                db.execute('CREATE TABLE streams (bucket_id TEXT, stream_id TEXT, next_offset INT)')
+                db.executemany("INSERT INTO streams VALUES ('lody-ec', ?, ?)",
+                               [('ws:s:sid', 1), ('ws:sh:other', 2), ('ws:sh:sid', 0)])
+                db.commit()
+                with self.assertRaisesRegex(AssertionError, 'Missing encrypted Roost history'):
+                    audit.scan(state, 'sid', roost=True)
+                db.execute("UPDATE streams SET next_offset=10 WHERE stream_id='ws:sh:sid'")
+                db.commit()
+                self.assertEqual(audit.scan(state, 'sid', roost=True)['violations'], 0)
+                db.execute("INSERT INTO streams VALUES ('lody', 'ws:sh:sid', 1)")
+                db.commit()
+                with self.assertRaisesRegex(AssertionError, 'plaintext streams'):
+                    audit.scan(state, 'sid', roost=True)
 
     def test_scan_vault_checks_today_stream_and_wire_canaries(self):
         with tempfile.TemporaryDirectory() as folder:
