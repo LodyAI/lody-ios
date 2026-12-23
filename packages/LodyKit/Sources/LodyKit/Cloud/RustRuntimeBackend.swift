@@ -375,8 +375,21 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         if ledger == .unlocking {
           // A new client starts locked even when the device already has custody.
           // Only startup may restore keys. Resume must respect an explicit lock.
-          try await self.runClientBlocking {
-            _ = try client.executeE2eeCommand(.unlock, workspaceId: workspace)
+          do {
+            try await self.runClientBlocking {
+              _ = try client.executeE2eeCommand(.unlock, workspaceId: workspace)
+            }
+          } catch MobileClientError.failed(let code, let message)
+            where code == "not_found" && (message == "e2ee workspace custody is not initialized"
+              || message == "e2ee workspace is not initialized") {
+            // An unpaired device has no local keys. Keep the pinned client for
+            // pairing, without attaching content or treating a refusal as offline.
+            guard !Task.isCancelled, self.generation == scope, self.state.ledger == .unlocking else { return }
+            self.publish(.lockedForPairing, reason: "rust_locked")
+            self.onRuntimeEvent(.e2eeStateChanged(.init(
+              workspaceId: workspace, state: .locked, genesisHash: self.modePins.genesisHash(workspace)
+            )))
+            return
           }
           guard !Task.isCancelled, self.generation == scope else { return }
           self.state = .activating(.checking)
