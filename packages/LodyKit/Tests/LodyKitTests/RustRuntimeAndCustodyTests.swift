@@ -668,6 +668,36 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: [:]), enabled)
   }
 
+  func testUnpairedStartRequiresPairingBeforeAttachingEncryptedContent() async throws {
+    let dir = makeTempDirectory()
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    let genesis = String(repeating: "b", count: 64)
+    try pins.observe("ws", mode: .e2ee, genesis: genesis)
+    for missing in [true, false] {
+      let client = RuntimeClientProbe()
+      client.jsonReplyProvider = { json in
+        if json.contains("\"unlock\"") {
+          throw MobileClientError.failed(
+            code: "not_found", message: missing ? "e2ee workspace custody is not initialized" : "missing ledger"
+          )
+        }
+        return "{}"
+      }
+      var gate: RuntimeContract.E2eeStateEvent?
+      let backend = RustRuntimeBackend(
+        rustRepoURL: dir, modePins: pins, clientFactory: { _ in client },
+        onRuntimeEvent: { if case .e2eeStateChanged(let event) = $0 { gate = event } }
+      )
+      defer { backend.stop(owner: nil) }
+      backend.start(workspace: "ws", owner: "one", userId: "user", genesisHash: nil)
+      try await waitForBridge { gate != nil || backend.errorCount > 0 }
+      XCTAssertEqual(gate, missing ? .init(workspaceId: "ws", state: .locked, genesisHash: genesis) : nil)
+      XCTAssertEqual(backend.errorCount, missing ? 0 : 1)
+      XCTAssertEqual(client.commandActions, ["pin_security_mode", "unlock"])
+      XCTAssertTrue(client.verifiedPlaintextWorkspaces.isEmpty)
+    }
+  }
+
   func testEncryptedStartUnlocksAndVerifiesLedgerBeforeActivation() async throws {
     let dir = makeTempDirectory()
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
