@@ -7,6 +7,9 @@ struct ChatTabItem: Identifiable {
   let title: String
   let attention: Attention?
   let current: Bool
+  /// Dragging the row onto the page references the Tab in the composer; nil for the current Tab
+  /// and Tabs that cannot be referenced (drafts, closed).
+  var reference: SessionReferenceDrag? = nil
 }
 
 @MainActor
@@ -16,10 +19,31 @@ final class ChatTabsState: ObservableObject {
   @Published var busy: String?
   @Published var showingClosed = false
   var resize: ((CGFloat) -> Void)?
+  /// A row was lifted to reference its Tab: the panel steps aside so the page takes the drop.
+  var onReferenceDrag: (() -> Void)?
   init(tabs: [ChatTabItem], closed: [ChatTabItem]) { self.tabs = tabs; self.closed = closed }
   var height: CGFloat {
     let rows = showingClosed ? max(1, closed.count) + 1 : tabs.count + 1
     return min(420, CGFloat(rows) * LodySize.listRow + LodySpacing.xs * 2 + 1)
+  }
+}
+
+/// SwiftUI `onDrag` has no local object or begin callback: the provider arms the payload for the
+/// page's drop target, and the panel closes once the row has lifted.
+private struct ChatTabReferenceDrag: ViewModifier {
+  let reference: SessionReferenceDrag?
+  let state: ChatTabsState
+
+  @ViewBuilder func body(content: Content) -> some View {
+    if let reference {
+      content.onDrag { [state] in
+        // After the lift: removing the panel while UIKit builds the preview would cancel it.
+        Task { @MainActor in state.onReferenceDrag?() }
+        return reference.armedItemProvider()
+      }
+    } else {
+      content
+    }
   }
 }
 
@@ -93,6 +117,7 @@ struct ChatTabsPanel: View {
         }.frame(minHeight: LodySize.listRow).contentShape(Rectangle())
       }
       .buttonStyle(.plain).disabled(state.busy != nil)
+      .modifier(ChatTabReferenceDrag(reference: closed ? nil : tab.reference, state: state))
       .accessibilityIdentifier((closed ? "restoreTab:" : "tab:") + tab.id)
       .accessibilityHint(closed ? text("session.tabs.restore") : text("session.tabs.swipeClose"))
       .accessibilityAddTraits(tab.current && !closed ? [.isButton, .isSelected] : .isButton)

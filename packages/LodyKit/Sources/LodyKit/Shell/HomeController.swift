@@ -780,6 +780,13 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     }
   }
 
+  /// A conversation dragged out of the list toward the conversation: an overlaid list (portrait
+  /// iPad) dims the conversation and takes its touches, so it steps aside for the drop.
+  func uncoverConversationForDrop() {
+    guard session != nil, !folded, split.displayMode == .oneOverSecondary || split.displayMode == .twoOverSecondary else { return }
+    split.hide(.primary)
+  }
+
   private func toggleSidebar() {
     if split.displayMode == .secondaryOnly { split.show(.primary) } else { split.hide(.primary) }
   }

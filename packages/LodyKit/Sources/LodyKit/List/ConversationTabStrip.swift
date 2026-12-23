@@ -41,6 +41,11 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
   /// Inner room on each side of a row; hosts widen the strip by this much so content stays put.
   var rowPadding: CGFloat = 0
   var onSelect: ((String) -> Void)?
+  /// Lifting a row drags its conversation to be referenced on the page below; nil (or a nil
+  /// payload) keeps rows tap-only. Set before `configure`.
+  var referenceDrag: ((_ id: String) -> SessionReferenceDrag?)?
+  /// A row was lifted for a reference drag.
+  var onReferenceDragBegin: (() -> Void)?
   var onOpen: ((String) -> Void)?
 
   private struct FadeState: Equatable {
@@ -81,6 +86,12 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
       button.accessibilityTraits = item.current ? [.button, .selected] : [.button]
       if item.opensReply { button.accessibilityHint = String(localized: "session.operation.fullReply", bundle: .lody) }
       button.addAction(UIAction { [weak self] _ in self?.onSelect?(item.id) }, for: .touchUpInside)
+      if referenceDrag != nil {
+        let drag = UIDragInteraction(delegate: self)
+        // Off by default on iPhone.
+        drag.isEnabled = true
+        button.addInteraction(drag)
+      }
       scroll.addSubview(button)
       let content = ConversationTreeRow()
       content.titleLabel.text = item.title
@@ -182,5 +193,26 @@ final class ConversationTabStrip: UIView, UIScrollViewDelegate {
       if layer.mask !== fade { layer.mask = fade }
     }
     CATransaction.commit()
+  }
+}
+
+extension ConversationTabStrip: UIDragInteractionDelegate {
+  func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+    guard let view = interaction.view, let index = buttons.firstIndex(where: { $0 === view }), items.indices.contains(index),
+          let reference = referenceDrag?(items[index].id) else { return [] }
+    return [reference.dragItem()]
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
+    guard let view = interaction.view, let index = buttons.firstIndex(where: { $0 === view }), contents.indices.contains(index) else { return nil }
+    let parameters = UIDragPreviewParameters()
+    parameters.visiblePath = UIBezierPath(roundedRect: contents[index].bounds, cornerRadius: LodyRadius.md)
+    return UITargetedDragPreview(view: contents[index], parameters: parameters)
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
+
+  func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+    onReferenceDragBegin?()
   }
 }
