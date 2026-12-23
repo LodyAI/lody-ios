@@ -87,6 +87,8 @@ final class ChatAttachmentMenuView: UIView, OverlayContentSizing {
     self.onReference = onReference
     super.init(frame: .zero)
     scroll.alwaysBounceVertical = false
+    // The panel crosses the Home Indicator while it morphs; system insets would shift the rows.
+    scroll.contentInsetAdjustmentBehavior = .never
     scroll.showsHorizontalScrollIndicator = false
     scroll.translatesAutoresizingMaskIntoConstraints = false
     addSubview(scroll)

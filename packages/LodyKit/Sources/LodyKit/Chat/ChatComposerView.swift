@@ -1767,8 +1767,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 
   private func presentMcpSelection() {
     guard let initial = mcpState, initial.hasServers else { return }
+    // Pushed pages keep their point size: the panel morphs around them and reveals them by
+    // clipping. Only the root menu scales with the panel (`.fit`), as the kit's menus do.
     let page = OverlayPage(id: "mcp", layout: attachmentMenuLayout(width: 320, maxHeight: 420),
-      appearance: attachmentMenuAppearance, contentScaling: .fit) { [weak self] in
+      appearance: attachmentMenuAppearance) { [weak self] in
       let current = self?.mcpState ?? initial
       let view = ChatMcpSelectionView(state: current, metrics: ChatAttachmentMenu.metrics)
       view.onBack = { [weak self] in self?.attachmentPages.back() }
@@ -1787,7 +1789,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   /// the `+` overlay, listing what the docked @ panel lists for it.
   private func presentMentionCategory(_ category: String) {
     let page = OverlayPage(id: "reference:" + category, layout: attachmentMenuLayout(width: 320, maxHeight: 480),
-      appearance: attachmentMenuAppearance, contentScaling: .fit) { [weak self] in
+      appearance: attachmentMenuAppearance) { [weak self] in
       let list = ChatMentionOverlayList(category: category)
       list.update(catalog: self?.activeMentionItems ?? [], enabled: self?.attach.isEnabled ?? false)
       list.onBack = { [weak self] in self?.attachmentPages.back() }
