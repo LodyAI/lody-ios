@@ -16,7 +16,35 @@ extension RustRuntimeBackend {
     if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params, client: client) {
       return todayResult
     }
+    let scope = generation
     let result = try await performJsonBackedCall(call, params, client: client)
+    // An ambiguous write must go through Outbox reconciliation. A receipt for
+    // another session, turn or client generation cannot acknowledge this input.
+    if let receipt = result as? RuntimeContract.CreateSessionResult {
+      let requested = (params as? RuntimeContract.CreateSessionParams)?.sessionId
+        ?? (params as? RuntimeContract.CreateTabParams)?.sessionId
+      let id: String?
+      switch receipt {
+      case .created(let value): id = value.session.id
+      case .unknown(let value): id = value.session?.id
+      case .rejected: id = nil
+      }
+      guard scope == generation, activeClient === client,
+            id == nil || id == requested else { throw DataRuntime.failure("invalid_reply", C.method) }
+    }
+    if let turn = params as? RuntimeContract.SendTurnParams,
+       let receipt = result as? RuntimeContract.SendTurnResult {
+      let id: String?
+      switch receipt {
+      case .notSent(let value): id = value.id
+      case .unknown(let value): id = value.id
+      case .accepted(let value): id = value.id
+      case .uploaded(let value): id = value.id
+      case .queued(let value): id = value.id
+      }
+      guard scope == generation, activeClient === client,
+            turn.id == nil || id == nil || id == turn.id else { throw DataRuntime.failure("invalid_reply", C.method) }
+    }
     #if DEBUG
     traceWriteResult(C.method, result)
     #endif

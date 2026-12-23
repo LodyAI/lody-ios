@@ -45,6 +45,10 @@ export type PullRequestReference = {
   repository: string;
   number: number;
   status: PullRequestPreviewData['state'];
+  /** Omitted for default `https://github.com` PRs; set to `'gitlab'` for GitLab MRs. */
+  provider?: 'github' | 'gitlab';
+  /** Canonical Git host base URL when non-default GitHub (e.g. `https://gitlab.com`). */
+  baseUrl?: string;
   ci?: 's' | 'f' | 'p' | 'e' | 'x';
   /**
    * GitHub merge state: clean / blocked / dirty (conflicts) / behind / unstable / queued

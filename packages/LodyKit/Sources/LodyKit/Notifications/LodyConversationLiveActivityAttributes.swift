@@ -99,6 +99,17 @@ public struct LodyConversationLiveActivityAttributes: OneSignalLiveActivityAttri
             self.updatedAt = updatedAt
             self.onesignal = onesignal
         }
+
+        /// Counts, statuses and agents without session titles or commands.
+        func hidingContent() -> ContentState {
+            var hidden = self
+            for index in hidden.items.indices {
+                hidden.items[index].title = "Lody"
+                hidden.items[index].permissionRequestId = nil
+                hidden.items[index].permissionCommand = nil
+            }
+            return hidden
+        }
     }
 
     public var activityId: String

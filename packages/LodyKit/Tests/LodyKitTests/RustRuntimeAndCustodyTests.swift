@@ -300,6 +300,63 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertFalse(E2EESessionStore.shared.isUnlocked("new"))
   }
 
+  func testRustRoostCreationAndTurnReceiptsKeepTheirIdentity() async throws {
+    let dir = makeTempDirectory()
+    let client = RuntimeClientProbe()
+    client.runtimeReplies["createSession"] = """
+    {"state":"created","session":{"id":"session-a","machineId":"m","title":"Test","status":"idle",
+    "archived":false,"pinned":false,"projectId":"p","createdAt":"2026-01-01T00:00:00Z"}}
+    """
+    client.runtimeReplies["sendTurn"] = #"{"state":"uploaded","id":"turn-a","awaitingGuide":true}"#
+    client.runtimeReplies["createTab"] = client.runtimeReplies["createSession"]
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    let hash = String(repeating: "e", count: 64)
+    try pins.observe("ws", mode: .e2ee, genesis: hash)
+    let backend = RustRuntimeBackend(rustRepoURL: dir, modePins: pins, clientFactory: { _ in client },
+                                     replaceKeys: { _, _, _ in })
+    defer { backend.stop(owner: nil) }
+    backend.start(workspace: "ws", owner: "one", userId: "user", genesisHash: nil)
+    try await waitForBridge { client.commandActions.contains("set_active") }
+    let listener = try XCTUnwrap(client.eventListener)
+    listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
+      .workspaceAttached(workspaceId: "ws", securityMode: .encrypted(genesisHash: hash)))))
+    listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "ws"))))
+    try await waitForBridge { backend.phase == "live" && !backend.needsLedgerSync }
+    var creation = RuntimeContract.CreateSessionParams(
+      workspaceId: "ws", projectId: "p", sessionId: "session-a", machineId: "m", agentConfigId: "agent",
+      userId: "user", preferRoost: true, title: "Test", billingEntitlement: nil
+    )
+    let created = try await backend.performRuntimeCall(RuntimeContract.Calls.CreateSession.self, creation)
+    guard case .created(let value) = created else { return XCTFail("Missing creation receipt") }
+    XCTAssertEqual(value.session.id, "session-a")
+    let request = try XCTUnwrap(client.runtimeCalls.first { $0.method == "createSession" })
+    let wire = try JSONDecoder().decode(RuntimeContract.CreateSessionParams.self, from: Data(request.params.utf8))
+    XCTAssertEqual(wire.preferRoost, true)
+    var turn = RuntimeContract.SendTurnParams(
+      sessionId: "session-a", id: "turn-a", guide: true, machineId: "m", userId: "user",
+      text: "Follow up", billingEntitlement: nil
+    )
+    let sent = try await backend.performRuntimeCall(RuntimeContract.Calls.SendTurn.self, turn)
+    XCTAssertEqual(sent, .uploaded(.init(id: "turn-a", awaitingGuide: true)))
+
+    creation.sessionId = "session-b"
+    do {
+      _ = try await backend.performRuntimeCall(RuntimeContract.Calls.CreateSession.self, creation)
+      XCTFail("A different session must not be acknowledged")
+    } catch { XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "invalid_reply") }
+    let tab = RuntimeContract.CreateTabParams(workspaceId: "ws", sessionId: "tab-b", parentSessionId: "session-a",
+                                              preferRoost: true, title: "Tab", billingEntitlement: nil)
+    do {
+      _ = try await backend.performRuntimeCall(RuntimeContract.Calls.CreateTab.self, tab)
+      XCTFail("The parent session cannot acknowledge creation of its tab")
+    } catch { XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "invalid_reply") }
+    turn.id = "turn-b"
+    do {
+      _ = try await backend.performRuntimeCall(RuntimeContract.Calls.SendTurn.self, turn)
+      XCTFail("A different turn must not be acknowledged")
+    } catch { XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "invalid_reply") }
+  }
+
   func testRustRuntimeReportsMalformedEventsAndRejectsOtherWorkspaces() async throws {
     let dir = makeTempDirectory()
     let client = RuntimeClientProbe()

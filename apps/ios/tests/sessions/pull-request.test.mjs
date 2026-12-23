@@ -222,7 +222,7 @@ test('linked PRs follow Web: unlinked associations hide, lifecycle registers win
     [`prLink:${c}`]: { k: 'l', o: 'a', t: 3 },
     'prLink:https://github.com/acme/api/pull/9': { k: 'l', o: 's', t: 4 },
     'prLinkCheck:https://github.com/acme/api/pull/9': { r: 'u', t: 4 },
-    'prLink:https://gitlab.com/acme/api/-/merge_requests/2': {
+    'prLink:https://bitbucket.org/acme/api/pull-requests/2': {
       k: 'l',
       o: 'a',
       t: 1,
@@ -236,7 +236,7 @@ test('linked PRs follow Web: unlinked associations hide, lifecycle registers win
   );
   assert.deepEqual(linked.pullRequestLinks, [
     {
-      url: 'https://gitlab.com/acme/api/-/merge_requests/2',
+      url: 'https://bitbucket.org/acme/api/pull-requests/2',
       reason: 'unsupported',
     },
     { url: c, repository: 'acme/api', number: 3, reason: 'checking' },
@@ -301,4 +301,47 @@ test('the merge queue mark reaches the app only for an open PR', async () => {
       [5, 'open', undefined],
     ],
   );
+});
+
+test('GitLab MR associations preserve provider, baseUrl, subgroup paths, and lifecycle overrides', async () => {
+  const { projectRows } =
+    await import('../../../../packages/cloud-runtime/src/protocol/catalog.ts');
+  const url = 'https://git.example.com/sub/team/app/-/merge_requests/14';
+  const [session] = projectRows(
+    [
+      { key: ['e', 'session-gl'], value: true },
+      {
+        key: ['m', 'session-gl'],
+        value: {
+          id: 'gl',
+          machineId: 'm1',
+          project: {
+            kind: 'local',
+            localProjectId: 'p1',
+            remoteRepo: {
+              provider: 'gitlab',
+              baseUrl: 'https://git.example.com/sub',
+              repoPath: 'team/app',
+            },
+          },
+          pullRequests: [{ url, status: 'open' }],
+          pullRequestState: { [url]: { s: 's', m: 'c' } },
+          [`prLifecycle:machine:${url.toLowerCase()}`]: { s: 'merged', u: 50 },
+        },
+      },
+    ],
+    'meta',
+  ).sessions;
+  assert.deepEqual(session.pullRequests, [
+    {
+      url,
+      repository: 'team/app',
+      number: 14,
+      status: 'merged',
+      provider: 'gitlab',
+      baseUrl: 'https://git.example.com/sub',
+      ci: 's',
+      merge: 'c',
+    },
+  ]);
 });

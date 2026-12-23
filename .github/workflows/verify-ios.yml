@@ -3,6 +3,10 @@ name: Verify iOS (Manual)
 on:
   workflow_dispatch:
     inputs:
+      with_rust_sdk:
+        description: 'Link the pinned mobile Rust SDK in simulator builds and tests'
+        type: boolean
+        default: false
       run_lodykit_tests:
         description: 'Run LodyCore (with WebKit) and LodyKit Simulator tests'
         type: boolean
@@ -21,6 +25,7 @@ permissions:
 
 env:
   LODY_LORO_STREAMS_WS_ENABLED: '1'
+  LODY_REQUIRE_RUST_UNIFFI: ${{ inputs.with_rust_sdk && '1' || '0' }}
 
 concurrency:
   group: verify-ios-${{ github.ref }}
@@ -50,6 +55,13 @@ jobs:
           node-version: 22
       - run: pnpm install --frozen-lockfile
         id: install
+      - name: Verify and install the pinned Rust SDK
+        if: ${{ inputs.with_rust_sdk }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          command -v gh >/dev/null || brew install gh
+          apps/ios/scripts/fetch-rust-xcframework.sh --lockfile packages/LodyKit/rust-uniffi.lock.json
       - name: Core routing and protocol policies
         run: swift test --package-path packages/lody-core
       # A Core failure still fails the job, but must not hide the native results.
@@ -65,6 +77,7 @@ jobs:
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           pnpm prebuild
+          /bin/bash .github/scripts/verify-ios-build-mode.sh apps/ios
           cd packages/LodyKit
           xcodebuild -scheme LodyKit -destination "id=$UI_UDID" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES build-for-testing
       - name: Run all LodyKit tests on Simulator
@@ -98,7 +111,7 @@ jobs:
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.with_rust_sdk && 90 || 45 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -114,6 +127,13 @@ jobs:
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
+      - name: Verify and install the pinned Rust SDK
+        if: ${{ inputs.with_rust_sdk }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          command -v gh >/dev/null || brew install gh
+          apps/ios/scripts/fetch-rust-xcframework.sh --lockfile packages/LodyKit/rust-uniffi.lock.json
       - name: Generate native project
         working-directory: apps/ios
         run: |
@@ -122,8 +142,17 @@ jobs:
       - name: Verify native dependencies
         run: /bin/bash .github/scripts/verify-ios-build-mode.sh apps/ios
       - name: Build signed Simulator app
+        env:
+          LODY_VERIFY_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
         run: |
-          APP=$(pnpm --silent verify:build --configuration Release --derived-data "$RUNNER_TEMP/lody-build")
+          build=(pnpm --silent verify:build --configuration Release --derived-data "$RUNNER_TEMP/lody-build")
+          if [[ "$LODY_REQUIRE_RUST_UNIFFI" == 1 ]]; then
+            # The pinned ConvexMobile simulator library ships arm64. Use the runner's
+            # active architecture via the same Simulator lease as local verification.
+            APP=$(pnpm --silent verify:simulator --name 'Rust SDK' -- "${build[@]}")
+          else
+            APP=$("${build[@]}")
+          fi
           /bin/bash .github/scripts/verify-apple-bundle-linkage.sh "$APP"
           codesign --verify --deep --strict "$APP"
           tar -czf "$RUNNER_TEMP/lody-simulator.tar.gz" -C "$(dirname "$APP")" Lody.app

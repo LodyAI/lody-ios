@@ -51,6 +51,7 @@ import Foundation
 
   static func branches(workspace: String, repo: String, page: Int) async throws -> CreateBranches {
     guard validRepository(repo), page > 0, page < Int.max else { throw failure() }
+    try WorkspaceModePins.shared.requirePlaintext(workspace)
     let account = try AuthKeychain.read()
     guard let result = try await call(
       "action", path: "github:getAccessTokenByRepoNameForClient",
@@ -58,6 +59,7 @@ import Foundation
     ) as? [String: Any], result["success"] as? Bool == true,
       let token = result["token"] as? String, !token.isEmpty else { throw failure() }
     try Task.checkCancellation()
+    try WorkspaceModePins.shared.requirePlaintext(workspace)
     let base = "https://api.github.com/repos/\(repo)"
     var defaultBranch: String?
     if page == 1 {
@@ -76,12 +78,15 @@ import Foundation
       names.append(name)
     } else if names.isEmpty { defaultBranch = nil }
     try Task.checkCancellation()
+    try WorkspaceModePins.shared.requirePlaintext(workspace)
     guard try AuthKeychain.read() == account else { throw failure() }
     return CreateBranches(names: Array(Set(names)), defaultBranch: defaultBranch, nextPage: rows.count == 100 ? page + 1 : nil)
   }
 
   static func repositories(workspace: String) async throws -> [String] {
+    try WorkspaceModePins.shared.requirePlaintext(workspace)
     let value = try await call("query", path: "github:getWorkspaceRepositories", args: ["workspaceId": workspace])
+    try WorkspaceModePins.shared.requirePlaintext(workspace)
     if value is NSNull { return [] }
     guard let rows = value as? [[String: Any]] else { throw failure() }
     var seen = Set<String>()

@@ -1,9 +1,17 @@
+export type ProjectRemoteRepo = {
+  provider: 'github' | 'gitlab';
+  baseUrl: string;
+  repoPath: string;
+};
+
 export type Project = {
   id: string;
   machineId: string;
   name: string;
   rootPath: string;
   repoFullName?: string;
+  /** Canonical remote repository (GitHub or GitLab) detected on a local or GitLab project. */
+  remoteRepo?: ProjectRemoteRepo;
   /** A multi-repository project's GitHub members (`projectRun`), in member order. */
   repositories?: string[];
 };

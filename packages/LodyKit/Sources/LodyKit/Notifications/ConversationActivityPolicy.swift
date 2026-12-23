@@ -32,12 +32,21 @@ enum ConversationActivityPolicy {
     case unknown
   }
 
+  /// Whether the selected workspace's conversations may be shown outside the app.
+  enum ContentAccess: Equatable, Sendable {
+    case available
+    /// Waiting for an unlock: keep what is shown, start and change nothing.
+    case pending
+    case denied
+  }
+
   struct ExistingActivity: Equatable, Sendable {
     let id: String
     let activityId: String
     let workspaceId: String
     let lifecycle: ActivityLifecycle
-    let workspaceMode: WorkspaceMode
+    /// Access to the activity's own workspace, which may not be the selected one.
+    let contentAccess: ContentAccess
 
     func belongsTo(userId: String) -> Bool {
       guard !userId.isEmpty else { return false }
@@ -52,6 +61,7 @@ enum ConversationActivityPolicy {
     let userId: String
     let workspaceId: String
     let workspaceMode: WorkspaceMode
+    let contentAccess: ContentAccess
     let loading: Bool
 
     var expectedActivityId: String {
@@ -177,6 +187,29 @@ enum ConversationActivityPolicy {
     }
   }
 
+  /// An encrypted workspace shows its activity once unlocked. It follows the same rules as its
+  /// notifications: `clearsNotifications` and the lock-screen content switch remove it, while a
+  /// cold start, a temporary lock or a lost connection leaves the current activity alone. After
+  /// the unlock, a list that has never synced is still empty and must not replace it either.
+  static func contentAccess(
+    mode: WorkspaceMode,
+    e2eeState: E2EEWorkspaceState?,
+    showsEncryptedContent: Bool,
+    catalogSynced: Bool = true
+  ) -> ContentAccess {
+    switch mode {
+    case .plaintext:
+      return .available
+    case .unknown:
+      return .pending
+    case .e2ee:
+      guard showsEncryptedContent else { return .denied }
+      guard let e2eeState else { return .pending }
+      if e2eeState.isUnlocked { return catalogSynced ? .available : .pending }
+      return e2eeState.clearsNotifications ? .denied : .pending
+    }
+  }
+
   static func planExisting(
     _ activities: [ExistingActivity],
     context: ReconcileContext
@@ -185,21 +218,27 @@ enum ConversationActivityPolicy {
       && context.preferenceEnabled
       && context.systemAuthorized
       && !context.userId.isEmpty
-      && context.workspaceMode != .e2ee
+      && context.contentAccess != .denied
     guard globallyAllowed else {
       return .disabled(endImmediately: activities.map(\.id))
     }
 
-    // While catalog scoping or workspace mode resolution is still in flight, never tear down
-    // an existing same-user non-E2EE activity; still fence wrong-user or E2EE activities immediately.
-    if context.loading || context.workspaceMode == .unknown {
-      let forbidden = activities.compactMap { activity -> String? in
-        guard activity.belongsTo(userId: context.userId), activity.workspaceMode != .e2ee else {
-          return activity.id
-        }
-        return nil
+    // The account's last workspace is gone.
+    if context.workspaceId.isEmpty && !context.loading {
+      return .disabled(endImmediately: activities.map(\.id))
+    }
+
+    // While catalog scoping, workspace mode resolution or an unlock is still in flight, never tear
+    // down the selected workspace's activity; still fence other users and lost access immediately.
+    // A locked workspace can stay loading for good, so it does not keep another workspace's activity.
+    let awaitsUnlock = context.workspaceMode == .e2ee && context.contentAccess == .pending
+    if context.loading || context.workspaceMode == .unknown || awaitsUnlock {
+      let forbidden = activities.filter { activity in
+        !activity.belongsTo(userId: context.userId)
+          || activity.contentAccess == .denied
+          || (awaitsUnlock && activity.activityId != context.expectedActivityId)
       }
-      return .deferReconcile(endImmediately: forbidden)
+      return .deferReconcile(endImmediately: forbidden.map(\.id))
     }
 
     var keepId: String?
@@ -207,9 +246,7 @@ enum ConversationActivityPolicy {
     var endedSummaryIds: [String] = []
 
     for activity in activities {
-      let matchesExpected = activity.activityId == context.expectedActivityId
-        && activity.workspaceMode != .e2ee
-      guard matchesExpected else {
+      guard activity.activityId == context.expectedActivityId else {
         endImmediately.append(activity.id)
         continue
       }

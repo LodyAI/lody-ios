@@ -13,13 +13,23 @@ import {
   removeMachineMeta,
   renameMachineMeta,
 } from '../machine-settings';
-import { isEncryptedWorkspace, machineRpc } from '../machine-rpc';
 import {
+  e2eeTransportSupportsMethod,
+  isEncryptedWorkspace,
+  machineRpc,
+} from '../machine-rpc';
+import {
+  GIT_HOST_CONTROL_METHOD,
   candidateList,
   gitHostControl,
+  gitHostControlDirect,
   gitHostMachines,
   hostList,
   hostSummary,
+  pullRequestList,
+  pullRequestUnavailableReason,
+  repoList,
+  supportsGitHostRepoList,
   testSummary,
   type GitHostOperation,
 } from '../git-hosts';
@@ -174,34 +184,124 @@ export function registerSettings(ctx: RuntimeContext) {
     if (args.action === 'machines')
       await waitForMetaAndMachines(state, args.workspaceId);
     const { flock, check, scopedGrant } = replicaScope(args);
-    // Mobile never sends machine requests for encrypted workspaces in plaintext.
-    if (await isEncryptedWorkspace(args.workspaceId, scopedGrant))
-      throw new Error('e2ee_feature_unavailable');
+    const encrypted = await isEncryptedWorkspace(args.workspaceId, scopedGrant);
     check();
+    const isPrOverviewAction =
+      args.action === 'list-github-prs' ||
+      args.action === 'list-gitlab-mrs' ||
+      args.action === 'list-repos' ||
+      (args.action === 'machines' && args.includeEncrypted === true);
+    if (encrypted) {
+      // Plaintext-only GitLab Settings actions stay gated; PR Overview v3 reads route strictly over E2EE feature RPC.
+      if (
+        !isPrOverviewAction ||
+        !(await e2eeTransportSupportsMethod(GIT_HOST_CONTROL_METHOD))
+      )
+        throw new Error('e2ee_feature_unavailable');
+      check();
+    }
     const online =
       state.presence.state === 'live' ? state.presence.onlineMachineIds : [];
-    const machines = gitHostMachines(flock, args.userId, online);
+    const machines = gitHostMachines(flock, args.userId, online, { encrypted });
     if (args.action === 'machines') return { machines };
+    if (args.action === 'list-github-prs' && !encrypted) {
+      // Never borrow a personal computer's `gh` credentials over unattributed plaintext remote RPC.
+      return {
+        pullRequests: [],
+        pullRequestsUnavailableReason: 'permission_denied',
+      };
+    }
     const machine = machines.find((item) => item.id === args.machineId);
     if (!machine || !machine.online) throw new Error('machine_unavailable');
-    if (machine.outdated) throw new Error('machine_outdated');
+    const machineRoom = `machine-${machine.id}`;
+    const machineRoot =
+      (flock.get(['m', machineRoom]) as Record<string, unknown> | undefined) ??
+      {};
+    const caps =
+      flock.get(['m', machineRoom, 'protocolCapabilities']) ??
+      machineRoot.protocolCapabilities;
+    if (
+      args.action === 'list-github-prs' ||
+      args.action === 'list-gitlab-mrs'
+    ) {
+      if (!machine.prListSupported) throw new Error('machine_outdated');
+    } else if (args.action === 'list-repos') {
+      if (!supportsGitHostRepoList(caps, encrypted))
+        throw new Error('machine_outdated');
+    } else if (machine.outdated) {
+      throw new Error('machine_outdated');
+    }
     const signal = AbortSignal.timeout(80_000);
-    const run = (operation: GitHostOperation) =>
-      gitHostControl(
-        { workspaceId: args.workspaceId, machineId: machine.id },
-        operation,
-        (method, params, timeoutMs) =>
-          machineRpc(
-            args.workspaceId,
-            machine.id,
-            method,
-            params,
-            scopedGrant,
-            signal,
-            undefined,
-            timeoutMs,
-          ),
+    const rpc = (
+      method: string,
+      params: Record<string, unknown>,
+      timeoutMs: number,
+    ) =>
+      machineRpc(
+        args.workspaceId,
+        machine.id,
+        method,
+        params,
+        scopedGrant,
+        signal,
+        undefined,
+        timeoutMs,
       );
+    const run = (operation: GitHostOperation) =>
+      encrypted
+        ? gitHostControlDirect(operation, rpc)
+        : gitHostControl(
+            { workspaceId: args.workspaceId, machineId: machine.id },
+            operation,
+            rpc,
+          );
+    if (args.action === 'list-repos') {
+      const outcome = await run({
+        action: 'list-repos',
+        ...(args.perPage ? { perPage: args.perPage } : {}),
+      });
+      check();
+      if (!outcome.ok) return { error: outcome.error };
+      return { repos: repoList(outcome.result.repos) };
+    }
+    if (args.action === 'list-github-prs') {
+      const outcome = await run({
+        action: 'list-github-prs',
+        repoFullName: args.repoFullName,
+        ...(args.states ? { states: args.states } : {}),
+        ...(args.limit ? { limit: args.limit } : {}),
+      });
+      check();
+      if (!outcome.ok) return { error: outcome.error };
+      const reason = pullRequestUnavailableReason(
+        outcome.result.pullRequestsUnavailableReason,
+      );
+      return {
+        pullRequests: pullRequestList(outcome.result.pullRequests),
+        ...(reason ? { pullRequestsUnavailableReason: reason } : {}),
+      };
+    }
+    if (args.action === 'list-gitlab-mrs') {
+      const outcome = await run({
+        action: 'list-gitlab-mrs',
+        remoteRepo: {
+          provider: 'gitlab',
+          baseUrl: args.baseUrl,
+          repoPath: args.repoPath,
+        },
+        ...(args.states ? { states: args.states } : {}),
+        ...(args.limit ? { limit: args.limit } : {}),
+      });
+      check();
+      if (!outcome.ok) return { error: outcome.error };
+      const reason = pullRequestUnavailableReason(
+        outcome.result.pullRequestsUnavailableReason,
+      );
+      return {
+        pullRequests: pullRequestList(outcome.result.pullRequests),
+        ...(reason ? { pullRequestsUnavailableReason: reason } : {}),
+      };
+    }
     if (args.action === 'list') {
       // Discovery may fail on its own (slow probes); the configured list still shows.
       const [listed, found] = await Promise.all([

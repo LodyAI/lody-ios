@@ -4,18 +4,27 @@ struct SessionPullRequest: Decodable, Equatable, Sendable {
   var repository: String
   var number: Int
   var status: String
+  var provider: String? = nil
+  var baseUrl: String? = nil
   var ci: String?
   var url: String? = nil
   /// GitHub merge state: `c` clean, `b` blocked, `d` conflicts, `h` behind, `u` unstable,
   /// `q` waiting in the merge queue.
   var merge: String? = nil
 
+  var isGitLab: Bool { provider == "gitlab" }
+
   /// Web `resolveSessionPullRequestDisplayStatus`: `queued` only for an open PR in GitHub's merge
   /// queue; merged, closed and draft always win over a stale queue mark.
   var displayStatus: String { status == "open" && merge == "q" ? "queued" : status }
 
   var resolvedURL: String {
-    url ?? "https://github.com/\(repository)/pull/\(number)"
+    if let url, !url.isEmpty { return url }
+    if isGitLab {
+      let base = (baseUrl ?? "https://gitlab.com").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+      return "\(base)/\(repository)/-/merge_requests/\(number)"
+    }
+    return "https://github.com/\(repository)/pull/\(number)"
   }
 }
 
@@ -96,7 +105,11 @@ struct SessionItem: Equatable, Sendable {
   var unreadMessageAt: Double?
   var unreadQuiet = false
   var lastReadAt: Double?
+  var lastRunningSeen: Double?
   var awaitingUserSince: Double?
+  var snoozedUntil: Double?
+  var settledAt: Double?
+  var focusRestoredAt: Double?
   /// Latest user turn id recorded in `:meta` (for Outbox reconciliation).
   var latestUserMsgId: String?
   /// Latest user turn the machine finished (session meta `lastHandledUserMsgId`).
@@ -199,7 +212,8 @@ extension SessionItem {
 extension SessionItem: Decodable {
   private enum CodingKeys: String, CodingKey {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
-    case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
+    case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, lastRunningSeen, awaitingUserSince
+    case snoozedUntil, settledAt, focusRestoredAt, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
     case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId, agentRoleId
     case workspaceDirty, workspaceUnpushed, autoDelivery, projectRun
@@ -240,7 +254,11 @@ extension SessionItem: Decodable {
     unreadMessageAt = value(.unreadMessageAt)
     unreadQuiet = values.contains(.unreadMessageAt) && ((try? values.decodeNil(forKey: .unreadMessageAt)) ?? false)
     lastReadAt = value(.lastReadAt)
+    lastRunningSeen = value(.lastRunningSeen)
     awaitingUserSince = value(.awaitingUserSince)
+    snoozedUntil = value(.snoozedUntil)
+    settledAt = value(.settledAt)
+    focusRestoredAt = value(.focusRestoredAt)
     latestUserMsgId = value(.latestUserMsgId)
     lastHandledUserMsgId = present(value(.lastHandledUserMsgId))
     lastFailedUserMsgId = present(value(.lastFailedUserMsgId))
@@ -270,12 +288,19 @@ extension SessionItem: Decodable {
   }
 }
 
+struct SessionProjectRemoteRepo: Decodable, Equatable, Sendable {
+  var provider: String
+  var baseUrl: String
+  var repoPath: String
+}
+
 struct SessionProject: Decodable, Equatable, Sendable {
   var id: String
   var name = ""
   var rootPath = ""
   var machineId = ""
   var repoFullName: String?
+  var remoteRepo: SessionProjectRemoteRepo?
   /// A multi-repository project's GitHub members (`projectRun`), in member order.
   var repositories: [String] = []
   /// A Project group (`group:<id>`): its member count, from the workspace's group list.
@@ -283,13 +308,14 @@ struct SessionProject: Decodable, Equatable, Sendable {
 
   var isGroup: Bool { id.hasPrefix("group:") }
 
-  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, machineId, repositories }
+  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, remoteRepo, machineId, repositories }
 
-  init(id: String, name: String = "", rootPath: String = "", repoFullName: String? = nil) {
+  init(id: String, name: String = "", rootPath: String = "", repoFullName: String? = nil, remoteRepo: SessionProjectRemoteRepo? = nil) {
     self.id = id
     self.name = name
     self.rootPath = rootPath
     self.repoFullName = repoFullName
+    self.remoteRepo = remoteRepo
   }
 
   init(from decoder: any Decoder) throws {
@@ -299,6 +325,7 @@ struct SessionProject: Decodable, Equatable, Sendable {
     rootPath = (try? values.decodeIfPresent(String.self, forKey: .rootPath)) ?? ""
     machineId = (try? values.decodeIfPresent(String.self, forKey: .machineId)) ?? ""
     repoFullName = (try? values.decodeIfPresent(String.self, forKey: .repoFullName)) ?? nil
+    remoteRepo = (try? values.decodeIfPresent(SessionProjectRemoteRepo.self, forKey: .remoteRepo)) ?? nil
     repositories = (try? values.decodeIfPresent([String].self, forKey: .repositories)) ?? []
   }
 
