@@ -126,11 +126,11 @@ final class TodayTests: XCTestCase {
     let e2eeViews = descendants(window)
     XCTAssertTrue(e2eeViews.contains { $0.accessibilityIdentifier == "today-e2ee-lock" })
 
-    // Regular-width InboxPadBar fits all 4 tabs + create within the 320pt sidebar column without overlap.
+    // Regular-width InboxPadBar fits all 5 tabs + create within the 320pt sidebar column without overlap.
     let padBar = InboxPadBar(frame: CGRect(x: 0, y: 0, width: 320, height: InboxPadBar.height))
     padBar.layoutIfNeeded()
     let buttons = descendants(padBar).compactMap { $0 as? UIButton }
-    let orderedIds = ["home-tab-chats", "home-tab-today", "home-tab-schedules", "home-tab-settings", "home-create"]
+    let orderedIds = ["home-tab-chats", "home-tab-today", "home-tab-pullRequests", "home-tab-schedules", "home-tab-settings", "home-create"]
     let frames = orderedIds.compactMap { id in buttons.first(where: { $0.accessibilityIdentifier == id })?.convert(buttons.first(where: { $0.accessibilityIdentifier == id })!.bounds, to: padBar) }
     XCTAssertEqual(frames.count, orderedIds.count)
     for idx in 0..<(frames.count - 1) {
@@ -169,7 +169,7 @@ final class TodayTests: XCTestCase {
         XCTAssertEqual(tab.accessibilityIdentifier, id)
         XCTAssertEqual(tab.accessibilityLabel, destination.title, "Bottom tab \(id) must keep its VoiceOver label")
       }
-      for destination in [HomeTab.today, .schedules, .settings, .chats] {
+      for destination in [HomeTab.today, .pullRequests, .schedules, .settings, .chats] {
         home.selectTab(destination)
         XCTAssertEqual(tabsHost.selectedTab?.identifier, "home-tab-\(destination)")
       }

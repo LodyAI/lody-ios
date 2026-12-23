@@ -59,9 +59,18 @@ final class HomeCreateButtonTests: XCTestCase {
     LodyShell.shared.start(in: window, content: home)
     window.layoutIfNeeded()
 
-    // On iOS < 27 the create action is the floating UIButton; on iOS 27+ it is the prominent UITab.
+    // When fewer than 5 destination tabs exist on iOS 27+, the create action is the prominent UITab;
+    // otherwise (all 5 compact tab slots occupied, or iOS < 27) it stays the floating UIButton so
+    // compact UITabBar never overflows trailing destinations into a system More tab.
     func assertCreateEnabled(_ context: String) {
-      if #available(iOS 27.0, *) {
+      if #available(iOS 18.0, *), let tabController = Self.findTabBarController(in: home) {
+        XCTAssertLessThanOrEqual(
+          tabController.tabs.count,
+          5,
+          "Compact tab bar must never exceed 5 tabs (would trigger More overflow): \(context)"
+        )
+      }
+      if HomeTabsController.usesProminentCreateTab, #available(iOS 27.0, *) {
         if let tabController = Self.findTabBarController(in: home) {
           let createTab = tabController.tab(forIdentifier: "home-new-session")
           XCTAssertEqual(createTab?.isEnabled, true, "iOS 27 create tab must stay enabled: \(context)")

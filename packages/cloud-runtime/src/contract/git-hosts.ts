@@ -22,8 +22,65 @@ export const GitHostMachine = z
     online: z.boolean(),
     /** The computer's Lody predates Git host control or sealed requests. */
     outdated: z.boolean(),
+    /** True when the computer advertises `machine/git-host-control` v3 (PR/MR listing). */
+    prListSupported: z.boolean().optional(),
+    /** True when the computer advertises `e2eeRemoteControl` for encrypted feature RPC. */
+    e2eeRemoteControl: z.boolean().optional(),
   })
   .meta({ id: 'GitHostMachine' });
+
+export const GitHostPullRequestListState = z
+  .enum(['open', 'merged', 'closed', 'all'])
+  .meta({ id: 'GitHostPullRequestListState' });
+
+export const GitHostPullRequestsUnavailableReason = z
+  .enum([
+    'gh_missing',
+    'gh_not_authenticated',
+    'gitlab_unconfigured',
+    'gitlab_unauthenticated',
+    'permission_denied',
+  ])
+  .meta({ id: 'GitHostPullRequestsUnavailableReason' });
+
+export const GitHostPullRequestSummary = z
+  .object({
+    key: z.string().min(1),
+    provider: z.enum(['github', 'gitlab']),
+    baseUrl: z.string().min(1),
+    repoFullName: z.string().min(1),
+    repoKey: z.string().min(1),
+    number: z.number().int().positive(),
+    url: z.string().min(1),
+    title: z.string(),
+    status: z.enum(['open', 'draft', 'merged', 'closed']),
+    displayStatus: z.enum(['open', 'draft', 'queued', 'merged', 'closed']),
+    authorLogin: z.string().optional(),
+    authorAvatarUrl: z.string().optional(),
+    headRefName: z.string().optional(),
+    baseRefName: z.string().optional(),
+    updatedAtMs: z.number(),
+    createdAtMs: z.number().optional(),
+    ci: z.enum(['s', 'f', 'p', 'e', 'x']).optional(),
+    merge: z.enum(['c', 'b', 'd', 'h', 'u', 'q']).optional(),
+    reviewDecision: z
+      .enum(['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'])
+      .optional(),
+    commentCount: z.number().int().min(0).optional(),
+    additions: z.number().int().min(0).optional(),
+    deletions: z.number().int().min(0).optional(),
+  })
+  .meta({ id: 'GitHostPullRequestSummary' });
+
+export const GitHostRepositorySummary = z
+  .object({
+    instanceId: z.string().min(1),
+    baseUrl: z.string().min(1),
+    repoPath: z.string().min(1),
+    name: z.string().min(1),
+    defaultBranch: z.string().optional(),
+  })
+  .meta({ id: 'GitHostRepositorySummary' });
 
 export const GitHostSummary = z
   .object({
@@ -85,7 +142,12 @@ export const GitHostTestResult = z
 
 export const GitHostsParams = z
   .discriminatedUnion('action', [
-    z.object({ ...scope, action: z.literal('machines') }),
+    z.object({
+      ...scope,
+      action: z.literal('machines'),
+      /** Allows PR Overview to discover owned v3+E2EE machines in encrypted workspaces. */
+      includeEncrypted: z.boolean().optional(),
+    }),
     z.object({
       ...scope,
       action: z.literal('list'),
@@ -109,6 +171,29 @@ export const GitHostsParams = z
       machineId: z.string().min(1),
       instanceId: z.string().min(1).max(256),
     }),
+    z.object({
+      ...scope,
+      action: z.literal('list-repos'),
+      machineId: z.string().min(1),
+      perPage: z.number().int().min(1).max(100).optional(),
+    }),
+    z.object({
+      ...scope,
+      action: z.literal('list-github-prs'),
+      machineId: z.string().min(1),
+      repoFullName: z.string().trim().min(3).max(256),
+      states: GitHostPullRequestListState.optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
+    z.object({
+      ...scope,
+      action: z.literal('list-gitlab-mrs'),
+      machineId: z.string().min(1),
+      baseUrl: z.string().trim().min(1).max(512),
+      repoPath: z.string().trim().min(3).max(1024),
+      states: GitHostPullRequestListState.optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
   ])
   .meta({ id: 'GitHostsParams' });
 
@@ -119,6 +204,10 @@ export const GitHostsResult = z
     discovered: z.array(GitHostCandidate).optional(),
     host: GitHostSummary.optional(),
     testResult: GitHostTestResult.optional(),
+    repos: z.array(GitHostRepositorySummary).optional(),
+    pullRequests: z.array(GitHostPullRequestSummary).optional(),
+    pullRequestsUnavailableReason:
+      GitHostPullRequestsUnavailableReason.optional(),
     /** The computer's own refusal (bad URL, unreachable host), shown as written. */
     error: z.string().optional(),
   })

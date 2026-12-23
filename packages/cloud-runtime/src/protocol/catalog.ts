@@ -101,6 +101,47 @@ const contextWindowOf = (value: unknown): Session['contextWindowUsage'] => {
   if (size === undefined || size <= 0) return;
   return { size, used: Math.max(0, stamp(usage.used) ?? 0) };
 };
+const remoteRepoOf = (value: unknown): Project['remoteRepo'] => {
+  const raw = object(value);
+  const provider = raw.provider;
+  if (provider !== 'github' && provider !== 'gitlab') return undefined;
+  const rawBase = text(raw.baseUrl).trim();
+  const rawPath = text(raw.repoPath)
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\.git$/i, '');
+  if (!rawBase || !rawPath) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBase);
+  } catch {
+    return undefined;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    !parsed.hostname ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  )
+    return undefined;
+  const pathname = parsed.pathname.replace(/\/+$/g, '');
+  const origin = `${parsed.protocol}//${parsed.host.toLowerCase()}`;
+  const baseUrl =
+    pathname && pathname !== '/' ? `${origin}${pathname}` : origin;
+  const segments = rawPath.split('/').filter(Boolean);
+  if (
+    segments.length < 2 ||
+    (provider === 'github' && segments.length !== 2) ||
+    segments.some(
+      (s) =>
+        s === '.' || s === '..' || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(s),
+    )
+  )
+    return undefined;
+  return { provider, baseUrl, repoPath: segments.join('/') };
+};
 const diffOf = (value: unknown) => {
   const change = object(object(value).allChange);
   const add = stamp(change.add) ?? 0,
@@ -183,11 +224,24 @@ export function projectRows(
       const value = object(row.value),
         id = text(row.key[1]);
       if (!id || deleted.has(id) || value.standaloneVisible === false) continue;
+      const remoteRepo = remoteRepoOf(value.remoteRepo);
+      const githubRepo = text(value.githubRepoFullName).trim();
       projects.push({
         id: `${mode}:local:${id}`,
         machineId: mode,
         name: text(value.name) || id,
         rootPath: text(value.rootPath),
+        ...(remoteRepo
+          ? { remoteRepo }
+          : githubRepo
+            ? {
+                remoteRepo: {
+                  provider: 'github',
+                  baseUrl: 'https://github.com',
+                  repoPath: githubRepo,
+                },
+              }
+            : {}),
       });
     }
     return {
@@ -250,11 +304,24 @@ export function projectRows(
       )) {
         const project = object(item);
         if (project.standaloneVisible === false) continue;
+        const remoteRepo = remoteRepoOf(project.remoteRepo);
+        const githubRepo = text(project.githubRepoFullName).trim();
         projects.push({
           id: `${machineId}:local:${localId}`,
           machineId,
           name: text(project.name) || localId,
           rootPath: text(project.rootPath),
+          ...(remoteRepo
+            ? { remoteRepo }
+            : githubRepo
+              ? {
+                  remoteRepo: {
+                    provider: 'github',
+                    baseUrl: 'https://github.com',
+                    repoPath: githubRepo,
+                  },
+                }
+              : {}),
         });
       }
     }
@@ -355,12 +422,14 @@ export function projectRows(
       });
     } else if (localId || repo) {
       const githubRepo = repo || text(project.githubRepoFullName);
+      const remoteRepo = remoteRepoOf(project.remoteRepo);
       projects.push({
         id: projectId,
         machineId,
         name: repo || labels.local,
         rootPath: '',
         ...(githubRepo ? { repoFullName: githubRepo } : {}),
+        ...(remoteRepo ? { remoteRepo } : {}),
       });
     }
   }
@@ -377,6 +446,9 @@ export function projectRows(
         ...first,
         ...(!first.repoFullName && p.repoFullName
           ? { repoFullName: p.repoFullName }
+          : {}),
+        ...(!first.remoteRepo && p.remoteRepo
+          ? { remoteRepo: p.remoteRepo }
           : {}),
         ...(repositories.length ? { repositories } : {}),
       });
