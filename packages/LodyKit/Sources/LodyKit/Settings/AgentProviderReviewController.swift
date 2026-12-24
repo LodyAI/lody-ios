@@ -11,7 +11,6 @@ final class AgentProviderReviewController: LodyFormController {
   private let scopeKey: String
   private let service: AgentProviderService
   private var review: AgentProviderReview?
-  private var busy = false
   private var failed = false
   /// Called with the snapshot of a decision the machine accepted.
   var decided: ((AgentProviderSnapshot) -> Void)?
@@ -63,25 +62,13 @@ final class AgentProviderReviewController: LodyFormController {
   }
 
   private func decide(_ decision: String) {
-    guard let review, !busy, scope.key == scopeKey else { return }
-    busy = true
-    status.text = nil
-    render()
+    guard let review, scope.key == scopeKey else { return }
     let request = AgentProviderRequest(workspaceId: scope.workspaceId, action: "review", machineId: machine.id, id: item.id,
                                        revision: review.revision, decision: decision)
-    Task { [weak self, service] in
-      do {
-        let next = try await service(request)
-        guard let self, self.scope.key == self.scopeKey else { return }
-        self.busy = false
-        self.decided?(next)
-        self.closeForm()
-      } catch {
-        guard let self, self.scope.key == self.scopeKey else { return }
-        self.busy = false
-        self.status.text = AgentProviderSections.writeMessage(error)
-        self.render()
-      }
+    closeAndWrite(failure: { AgentProviderSections.writeMessage($0) }) { [self] in
+      let next = try await service(request)
+      guard scope.key == scopeKey else { return }
+      decided?(next)
     }
   }
 
@@ -127,7 +114,7 @@ final class AgentProviderReviewController: LodyFormController {
       stack.addArrangedSubview(spinner)
     }
     stack.addArrangedSubview(LodyFormGroup.inset(status))
-    let enabled = review != nil && !busy && machine.canManage
+    let enabled = review != nil && machine.canManage
     keepButton.isEnabled = enabled
     removeButton.isEnabled = enabled
     stack.addArrangedSubview(LodyFormGroup(removeButton, keepButton))

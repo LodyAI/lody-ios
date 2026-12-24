@@ -379,10 +379,8 @@ class DirectoryController: UIViewController {
   }
 
   private func render() {
-    let busy = activity.blocksInteraction
     let header = parent?.navigationItem
     if root, let parent, parent.navigationController?.viewControllers.first === parent {
-      cancelItem.isEnabled = !busy
       if header?.leftBarButtonItems != [cancelItem] { header?.leftBarButtonItems = [cancelItem] }
     }
     switch mode {

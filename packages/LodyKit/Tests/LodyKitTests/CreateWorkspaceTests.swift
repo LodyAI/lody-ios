@@ -214,12 +214,16 @@ final class CreateWorkspaceTests: XCTestCase {
       onEncryptedComplete: { _ in }
     )
 
+    // A page closed while it waits still has to report the refusal.
+    var reported: [String] = []
+    model.onStandardFailed = { reported.append($0) }
     model.workspaceName = "Another Workspace"
     model.submit()
     for _ in 0..<20 where model.isSubmitting {
       await Task.yield()
     }
     XCTAssertEqual(model.errorMessage, String(localized: "workspace.create.freeLimitGeneric", bundle: .lody))
+    XCTAssertEqual(reported, [String(localized: "workspace.create.freeLimitGeneric", bundle: .lody)])
     XCTAssertEqual(standardCompletions, 0)
   }
 
