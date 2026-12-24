@@ -130,13 +130,13 @@ final class ConversationActivityPolicyTests: XCTestCase {
     XCTAssertFalse(hides("never-read", true))
   }
 
-  func testHidingContentKeepsStatusButNoTitleOrCommand() throws {
+  func testHidingContentKeepsWaitingPermissionStatusButNoTitle() throws {
     let state = LodyConversationLiveActivityAttributes.ContentState(
       totalCount: 1,
       statusCounts: .init(permission: 1, question: 0, running: 0, unread: 0),
       items: [.init(
-        id: "session", status: .permission, statusLabel: "permission", permissionRequestId: "request",
-        permissionCommand: "deploy secret-host", agentLogoKind: "codex", agentLogoText: "CO",
+        id: "session", status: .permission, statusLabel: "permission",
+        agentLogoKind: "codex", agentLogoText: "CO",
         title: "Rotate secret keys", updatedAt: 1, updatedAtLabel: "now"
       )],
       updatedAt: 1
@@ -144,9 +144,79 @@ final class ConversationActivityPolicyTests: XCTestCase {
     let hidden = state.hidingContent()
     let json = String(decoding: try JSONEncoder().encode(hidden), as: UTF8.self)
     XCTAssertFalse(json.contains("secret"))
-    XCTAssertNil(hidden.items[0].permissionRequestId)
     XCTAssertEqual(hidden.items[0].status, .permission)
     XCTAssertEqual(hidden.statusCounts.permission, 1)
     XCTAssertEqual(hidden.totalCount, 1)
+  }
+
+  /// Protected assumption: Live Activities started by older app versions or push payloads
+  /// carrying legacy lock-screen approval keys must still decode cleanly and surface the
+  /// waiting-for-approval state.
+  func testLegacyPermissionApprovalPayloadDecodesCleanly() throws {
+    let legacyJSON = Data("""
+      {
+        "totalCount": 1,
+        "statusCounts": {
+          "permission": 1,
+          "question": 0,
+          "running": 0,
+          "unread": 0
+        },
+        "items": [
+          {
+            "id": "session-1",
+            "status": "permission",
+            "statusLabel": "permission",
+            "permissionRequestId": "req-123",
+            "permissionCommand": "deploy secret-host",
+            "permissionResponseState": "sending",
+            "agentLogoKind": "codex",
+            "agentLogoText": "CO",
+            "title": "Deploy service",
+            "updatedAt": 1700000000000,
+            "updatedAtLabel": "now"
+          }
+        ],
+        "updatedAt": 1700000000000
+      }
+      """.utf8)
+
+    let decoded = try JSONDecoder().decode(
+      LodyConversationLiveActivityAttributes.ContentState.self,
+      from: legacyJSON
+    )
+    XCTAssertEqual(decoded.totalCount, 1)
+    XCTAssertEqual(decoded.statusCounts.permission, 1)
+    XCTAssertEqual(decoded.items.count, 1)
+    XCTAssertEqual(decoded.items[0].id, "session-1")
+    XCTAssertEqual(decoded.items[0].status, .permission)
+    XCTAssertEqual(decoded.items[0].title, "Deploy service")
+
+    let reencoded = String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self)
+    XCTAssertFalse(reencoded.contains("permissionRequestId"))
+    XCTAssertFalse(reencoded.contains("permissionCommand"))
+    XCTAssertFalse(reencoded.contains("permissionResponseState"))
+  }
+
+  /// Protected assumption: a session waiting for approval still appears as `.permission`
+  /// in the Live Activity summary with accurate permission counts.
+  func testWaitingPermissionSessionStaysInSummary() {
+    var session = SessionItem(id: "s-perm")
+    session.userId = "user"
+    session.title = "Approve migration"
+    session.status = "requestPermission"
+    session.agentType = "codex"
+    session.lastMessageAt = 1_000
+    let list = SessionListState(
+      userId: "user",
+      workspaceId: "ws-1",
+      catalog: SessionCatalog(sessions: [session]),
+      syncedAt: 1_000
+    )
+    let summary = ConversationActivities.summary(list)
+    XCTAssertEqual(summary.totalCount, 1)
+    XCTAssertEqual(summary.statusCounts.permission, 1)
+    XCTAssertEqual(summary.items.first?.id, "s-perm")
+    XCTAssertEqual(summary.items.first?.status, .permission)
   }
 }

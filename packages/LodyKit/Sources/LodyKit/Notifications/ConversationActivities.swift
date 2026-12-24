@@ -3,7 +3,7 @@ import Foundation
 @preconcurrency import OneSignalLiveActivities
 
 /// Serialize ActivityKit writes while coalescing catalog changes, avoiding redundant updates
-/// during streaming, and preserving remote-push / AppIntent state across foreground/background handoff.
+/// during streaming, and preserving remote-push state across foreground/background handoff.
 @MainActor
 final class ConversationActivities {
   typealias Attributes = LodyConversationLiveActivityAttributes
@@ -266,8 +266,8 @@ final class ConversationActivities {
       let existing = keepId.flatMap { activitiesById[$0] }
       let nowMs = nowDate.timeIntervalSince1970 * 1000
 
-      // When an existing activity is live, avoid clobbering a fresher remote push or
-      // AppIntent update with offline or pre-resume cached catalog data.
+      // When an existing activity is live, avoid clobbering a fresher remote push
+      // update with offline or pre-resume cached catalog data.
       if let existing, existing.activityState != .stale {
         let catalogStale = ConversationActivityPolicy.isCatalogStaleRelativeToExisting(
           existingUpdatedAtMs: existing.content.state.updatedAt,
@@ -422,9 +422,6 @@ final class ConversationActivities {
           agentLogoKind: item.agentLogoKind,
           agentLogoText: item.agentLogoText,
           title: item.title,
-          permissionRequestId: item.permissionRequestId,
-          permissionCommand: item.permissionCommand,
-          permissionResponseState: item.permissionResponseState?.rawValue,
           updatedAt: item.updatedAt
         )
       },
@@ -485,36 +482,17 @@ final class ConversationActivities {
       existingItems: existingItems,
       limit: 4
     )
-    let rawSnapshots: [ConversationActivityPolicy.ItemSnapshot] = ordered.compactMap { row in
+    let items: [Attributes.ConversationItem] = ordered.compactMap { row in
       guard let (session, status) = sessionsById[row.id] else { return nil }
       let kind = LodyAgentIcon.liveActivityLogoKind(for: session.agentType)
-      return ConversationActivityPolicy.ItemSnapshot(
+      return Attributes.ConversationItem(
         id: session.id,
-        status: status.rawValue,
+        status: status,
+        statusLabel: status.rawValue,
         agentLogoKind: kind,
         agentLogoText: String(kind.prefix(2)).uppercased(),
         title: String(session.title.prefix(96)),
-        updatedAt: stamp(session)
-      )
-    }
-    let mergedSnapshots = ConversationActivityPolicy.preservingPermissionMetadata(
-      into: rawSnapshots,
-      from: existingItems
-    )
-    let items: [Attributes.ConversationItem] = mergedSnapshots.compactMap { snap in
-      guard let (session, status) = sessionsById[snap.id] else { return nil }
-      let responseState = snap.permissionResponseState.flatMap(LodyPermissionResponseState.init(rawValue:))
-      return Attributes.ConversationItem(
-        id: snap.id,
-        status: status,
-        statusLabel: status.rawValue,
-        permissionRequestId: snap.permissionRequestId,
-        permissionCommand: snap.permissionCommand,
-        permissionResponseState: responseState,
-        agentLogoKind: snap.agentLogoKind,
-        agentLogoText: snap.agentLogoText,
-        title: snap.title,
-        updatedAt: snap.updatedAt,
+        updatedAt: stamp(session),
         updatedAtLabel: LodyRelativeTime.compact(session.activityAt, now: now)
       )
     }
