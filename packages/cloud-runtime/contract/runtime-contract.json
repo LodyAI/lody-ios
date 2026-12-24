@@ -8047,7 +8047,9 @@
         "woken": { "type": "boolean" },
         "idle": { "type": "boolean" },
         "canManage": { "type": "boolean" },
-        "canPrefer": { "type": "boolean" }
+        "canPrefer": { "type": "boolean" },
+        "followsParent": { "type": "boolean" },
+        "placeholderParentId": { "type": ["string", "null"] }
       },
       "required": [
         "id",
@@ -8059,7 +8061,9 @@
         "woken",
         "idle",
         "canManage",
-        "canPrefer"
+        "canPrefer",
+        "followsParent",
+        "placeholderParentId"
       ]
     },
     "StatusViewTier": {

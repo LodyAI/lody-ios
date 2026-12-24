@@ -46,16 +46,16 @@ enum StatusViewPreview {
   static func reset() {
     let now = LodyRelativeTime.now()
     snapshotNow = now
-    func row(_ id: String, _ tier: StatusViewRow.Tier, until: Double? = nil) -> StatusViewRow {
+    func row(_ id: String, _ tier: StatusViewRow.Tier, until: Double? = nil, follows: Bool = false) -> StatusViewRow {
       let woken = id == "focus-woken" || (id == "ui-design" && LodyUIVerify.has("--ui-review-status-woken-tab"))
       return StatusViewRow(id: id, tier: tier, activityAt: now - hour, unread: woken,
-        snoozedUntil: until, woken: woken, canManage: true, canPrefer: true)
+        snoozedUntil: until, woken: woken, canManage: true, canPrefer: true, followsParent: follows)
     }
     let extraFocus = LodyUIVerify.has("--ui-review-status-long")
       ? (1...24).map { row("focus-extra-\($0)", .focus) } : []
     let family = LodyUIVerify.has("--ui-review-status-family")
     var pinned = row("pin-a", .pinned)
-    if family { pinned.children = [row("pin-child", .pinned)] }
+    if family { pinned.children = [row("pin-child", .pinned, follows: true)] }
     layout = StatusViewLayout(
       pinned: [
         .init(sectionId: nil, name: nil, rows: [pinned, row("pin-c", .pinned)]),
@@ -80,11 +80,13 @@ enum StatusViewPreview {
       layout.later = []
       layout.settled = [row("settled-new", .settled), row("settled-old", .settled)]
     } else if LodyUIVerify.has("--ui-review-status-undo") {
-      layout.later.append(row("later-child", .later, until: now + 3 * hour))
+      var done = row("settled-child", .settled, follows: true)
+      done.placeholderParentId = "focus-a"
+      layout.settled.append(done)
     }
     if LodyUIVerify.has("--ui-review-status-children") {
       var parent = row("parent", .focus)
-      parent.children = ["waiting", "running", "error", "unread"].map { row($0, .focus) }
+      parent.children = ["waiting", "running", "error", "unread"].map { row($0, .focus, follows: true) }
       layout.pinned = [.init(sectionId: "review", name: "Review")]
       layout.focus = [parent, row("refused", .focus)]
       layout.later = []
@@ -177,14 +179,11 @@ enum StatusViewPreview {
     case .setPinned(let id, let pinned):
       let move = StatusViewCommand.move(sessionId: id, to: pinned ? .pinned(nil) : .focus, beforeId: nil)
       if let hold = StatusViewHold(move, base: layout) { layout = hold.apply(to: layout) }
-    case .snooze(let id, let until, let includeOpened):
-      guard until > LodyRelativeTime.now() else { return 0 }
-      changeTier(id, includeOpened: includeOpened, until: until)
-    case .settle(let id, let includeOpened):
-      changeTier(id, includeOpened: includeOpened, until: nil)
-    case .moveToFocus(let id, _):
-      let move = StatusViewCommand.move(sessionId: id, to: .focus, beforeId: layout.focus.first?.id)
-      if let hold = StatusViewHold(move, base: layout) { layout = hold.apply(to: layout) }
+    case .snooze(_, let until, _) where until <= LodyRelativeTime.now():
+      return 0
+    case .snooze(let id, _, let includeOpened), .settle(let id, let includeOpened), .moveToFocus(let id, let includeOpened):
+      let opened = includeOpened ? initialIds.filter { opener(of: $0) == id } : []
+      if let hold = StatusViewHold(command, base: layout, openedIds: opened) { layout = hold.apply(to: layout) }
     case .createSection(let id, let name):
       layout.pinned.append(.init(sectionId: id, name: name))
     case .renameSection(let id, let name):
@@ -217,7 +216,7 @@ enum StatusViewPreview {
   private static func opener(of id: String) -> String? {
     switch id {
     case "pin-child": return "pin-a"
-    case "later-child": return "focus-a"
+    case "settled-child": return "focus-a"
     case "waiting", "running", "error", "unread": return "parent"
     case "focus-a", "focus-b", "quiet-week":
       return layout.focus.first { $0.children.contains { $0.id == id } }?.id
@@ -231,10 +230,11 @@ enum StatusViewPreview {
   }
 
   static func setParent(_ id: String, to parent: String?) -> Int {
-    guard let child = layout.index[id], child.tier == .focus,
+    guard var child = layout.index[id], child.tier == .focus,
           parent.map({ parentCandidates(id).contains($0) }) ?? true else { return 0 }
     layout.focus.removeAll { $0.id == id }
     for index in layout.focus.indices { layout.focus[index].children.removeAll { $0.id == id } }
+    child.followsParent = parent != nil
     if let index = layout.focus.firstIndex(where: { $0.id == parent }) {
       layout.focus[index].children.append(child)
     } else {
@@ -242,18 +242,6 @@ enum StatusViewPreview {
     }
     publish()
     return 1
-  }
-
-  private static func changeTier(_ id: String, includeOpened: Bool, until: Double?) {
-    let index = layout.index
-    let ids = [id] + (includeOpened ? initialIds.filter { opener(of: $0) == id } : [])
-    for id in ids {
-      guard var row = index[id] else { continue }
-      removeRow(id)
-      row.tier = until == nil ? .settled : .later
-      row.snoozedUntil = until
-      if until == nil { layout.settled.insert(row, at: 0) } else { layout.later.append(row) }
-    }
   }
 
   private static func removeRow(_ id: String) {

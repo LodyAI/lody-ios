@@ -25,6 +25,15 @@ struct StatusViewRow: Equatable, Sendable {
   var canManage = false
   /// Pin, unpin and pin placement.
   var canPrefer = false
+  /// The parent places this row: it has no Later, pin, section or order of its own.
+  var followsParent = false
+  /// On a top-level Settled row whose parent is not settled: the row that parent is listed under.
+  var placeholderParentId: String?
+
+  /// Later, Move to Focus from an active tier, a place in Focus.
+  var canSnooze: Bool { canManage && !followsParent }
+  /// Pin, unpin, a place in a pin section.
+  var canPin: Bool { canPrefer && !followsParent }
 
   /// This row and its children, depth first.
   var family: [StatusViewRow] { [self] + children.flatMap(\.family) }
@@ -35,12 +44,13 @@ struct StatusViewRow: Equatable, Sendable {
       && (left.activityAt == right.activityAt || (left.activityAt.isNaN && right.activityAt.isNaN))
       && left.unread == right.unread && left.snoozedUntil == right.snoozedUntil
       && left.woken == right.woken && left.idle == right.idle && left.canManage == right.canManage && left.canPrefer == right.canPrefer
+      && left.followsParent == right.followsParent && left.placeholderParentId == right.placeholderParentId
   }
 }
 
 extension StatusViewRow: Decodable {
   private enum CodingKeys: String, CodingKey {
-    case id, tier, children, activityAt, unread, snoozedUntil, woken, idle, canManage, canPrefer
+    case id, tier, children, activityAt, unread, snoozedUntil, woken, idle, canManage, canPrefer, followsParent, placeholderParentId
   }
 
   init(from decoder: any Decoder) throws {
@@ -57,6 +67,8 @@ extension StatusViewRow: Decodable {
     idle = value(.idle) ?? false
     canManage = value(.canManage) ?? false
     canPrefer = value(.canPrefer) ?? false
+    followsParent = value(.followsParent) ?? false
+    placeholderParentId = value(.placeholderParentId)
   }
 }
 
@@ -141,8 +153,8 @@ struct StatusViewLayout: Equatable, Sendable {
       for var row in rows {
         if row.id == id {
           if !keepChildren {
-            next.append(contentsOf: row.children)
-            row.children = []
+            next.append(contentsOf: row.children.filter { !$0.followsParent })
+            row.children.removeAll { !$0.followsParent }
           }
           found = row
           continue
@@ -174,6 +186,27 @@ struct StatusViewLayout: Equatable, Sendable {
         pinned.insert(StatusViewPinnedSection(sectionId: id, name: nil, rows: rows), at: id == nil ? 0 : pinned.count)
       }
     }
+  }
+
+  /// Nests a settled row its parent places back under that parent; false when none is listed.
+  fileprivate mutating func returnToParent(_ row: StatusViewRow) -> Bool {
+    guard row.followsParent, let parentId = row.placeholderParentId else { return false }
+    var returned = false
+    mutateRowLists { rows in
+      guard !returned, let index = rows.firstIndex(where: { $0.id == parentId }) else { return }
+      for member in row.family {
+        var child = member
+        child.children = []
+        child.tier = rows[index].tier
+        child.snoozedUntil = rows[index].tier == .later ? rows[index].snoozedUntil : nil
+        child.woken = false
+        child.followsParent = true
+        child.placeholderParentId = nil
+        rows[index].children.append(child)
+      }
+      returned = true
+    }
+    return returned
   }
 
   func rows(in area: StatusViewArea) -> [StatusViewRow] {
@@ -412,8 +445,9 @@ enum StatusViewPlanning {
   /// The command for dropping root row `id` into `area`, or nil when the drop is not allowed:
   /// Focus takes Focus, Later and Settled rows (`canManage`) and pinned rows, which it unpins
   /// (`canManage` and `canPrefer`, Spec "Dragging a row from … the Pinned area (which unpins it)
-  /// into Focus"); the Pinned area takes any row (`canPrefer`).
+  /// into Focus"); the Pinned area takes any row (`canPrefer`). A row its parent places moves with it.
   static func drop(_ row: StatusViewRow, into area: StatusViewArea, beforeId: String?) -> StatusViewCommand? {
+    guard !row.followsParent else { return nil }
     switch area {
     case .focus:
       guard row.canManage, row.tier != .pinned || row.canPrefer else { return nil }
@@ -466,8 +500,8 @@ enum StatusViewPlanning {
     guard let found = layout.root(of: id), found.row.id == id, let area = found.area else { return nil }
     let row = found.row
     switch area {
-    case .focus: guard row.canManage else { return nil }
-    case .pinned: guard row.canPrefer else { return nil }
+    case .focus: guard row.canSnooze else { return nil }
+    case .pinned: guard row.canPin else { return nil }
     }
     guard let first = layout.rows(in: area).first?.id, first != id else { return nil }
     return .move(sessionId: id, to: area, beforeId: first)
@@ -496,13 +530,17 @@ enum StatusViewPlanning {
     var seen = Set<String>()
     return previous.filter { seen.insert($0.id).inserted }.flatMap { row -> [StatusViewCommand] in
       let restore = undo(row, includeOpened: false, now: now)
-      guard row.tier == .pinned, let pin = pins[row.id] else { return [restore] }
+      guard row.tier == .pinned, !row.followsParent, let pin = pins[row.id] else { return [restore] }
       return [restore, .move(sessionId: row.id, to: pin.area, beforeId: pin.beforeId)]
     }
   }
 
-  /// The command that undoes a Settle or Later on `previous` (the row as it was rendered).
+  /// The command that undoes a Settle or Later on `previous` (the row as it was rendered). A row
+  /// its parent places only has to leave Settled to be back.
   static func undo(_ previous: StatusViewRow, includeOpened: Bool, now: Double) -> StatusViewCommand {
+    if previous.followsParent, previous.tier != .settled {
+      return .moveToFocus(sessionId: previous.id, includeOpened: includeOpened)
+    }
     switch previous.tier {
     case .later:
       if let until = previous.snoozedUntil, until > now {
@@ -651,7 +689,11 @@ struct StatusViewHold: Equatable, Sendable {
         return true
       }
     case let .moveToFocus(ids):
-      return Self.targetsLanded(ids, in: layout) { $0.tier == .focus && !$0.woken }
+      // A row restored to its parent stands wherever that parent does.
+      return Self.targetsLanded(ids, in: layout) { row in
+        if row.followsParent { return row.tier != .settled }
+        return row.tier == .focus && !row.woken
+      }
     case let .setPinned(pinned):
       // The catalog flag is also true in named sections. Wait for the destination itself.
       if let session = catalog?.session(sessionId), session.pinned != pinned { return false }
@@ -688,7 +730,7 @@ struct StatusViewHold: Equatable, Sendable {
   private func applyPlacement(
     area: StatusViewArea, beforeId: String?, atTop: Bool, to layout: StatusViewLayout
   ) -> StatusViewLayout {
-    // A nested row moves on its own (desktop): it leaves its opener's children for the target area.
+    // The rows that follow the moved one come along; other nested rows stay where they are.
     var result = layout
     guard let extracted = result.extractRow(id: sessionId, keepChildren: layout.root(of: sessionId)?.area == area) else { return layout }
     let moved = Self.retier(extracted, to: area.tier)
@@ -701,6 +743,10 @@ struct StatusViewHold: Equatable, Sendable {
     guard !targetSet.isEmpty, layout.index[sessionId] != nil else { return layout }
     var result = layout
     var extracted: [String: StatusViewRow] = [:]
+    // Left by a parent that settles: they place themselves again, in Focus.
+    var orphaned: [StatusViewRow] = []
+    var settles = false
+    if case .settle = kind { settles = true }
 
     func extract(from rows: inout [StatusViewRow]) {
       var next: [StatusViewRow] = []
@@ -710,8 +756,10 @@ struct StatusViewHold: Equatable, Sendable {
           var keptChildren: [StatusViewRow] = []
           var promoted: [StatusViewRow] = []
           for child in row.children {
-            if targetSet.contains(child.id) {
+            if targetSet.contains(child.id) || (child.followsParent && !settles) {
               keptChildren.append(child)
+            } else if child.followsParent {
+              orphaned.append(Self.unfollowed(child))
             } else {
               promoted.append(child)
             }
@@ -723,6 +771,8 @@ struct StatusViewHold: Equatable, Sendable {
           var keptChildren: [StatusViewRow] = []
           for child in row.children {
             if targetSet.contains(child.id) {
+              var child = child
+              if child.followsParent { child.placeholderParentId = row.id }
               extracted[child.id] = child
             } else {
               keptChildren.append(child)
@@ -736,8 +786,11 @@ struct StatusViewHold: Equatable, Sendable {
     }
 
     result.mutateRowLists { extract(from: &$0) }
+    let top = result.focus.firstIndex { !$0.woken } ?? result.focus.count
+    result.focus.insert(contentsOf: orphaned, at: top)
 
     guard let rawRoot = extracted[sessionId] else { return layout }
+    if case .moveToFocus = kind, result.returnToParent(rawRoot) { return result }
     var movedRoot = transformed(rawRoot)
     var movedChildren: [StatusViewRow] = []
     var seen: Set = [sessionId]
@@ -745,6 +798,8 @@ struct StatusViewHold: Equatable, Sendable {
       for member in source.family where seen.insert(member.id).inserted {
         var flat = transformed(member)
         flat.children = []
+        flat.followsParent = !settles
+        flat.placeholderParentId = nil
         movedChildren.append(flat)
       }
     }
@@ -766,6 +821,14 @@ struct StatusViewHold: Equatable, Sendable {
       break
     }
     return result
+  }
+
+  private static func unfollowed(_ row: StatusViewRow) -> StatusViewRow {
+    var row = row
+    row.tier = .focus
+    row.snoozedUntil = nil
+    row.followsParent = false
+    return row
   }
 
   private func transformed(_ row: StatusViewRow) -> StatusViewRow {

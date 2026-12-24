@@ -48,7 +48,7 @@ final class SessionMoreMenuTests: XCTestCase {
             StatusViewRow(
               id: opener.id,
               tier: .pinned,
-              children: [StatusViewRow(id: carried.id, tier: .pinned, canManage: true, canPrefer: true)],
+              children: [StatusViewRow(id: carried.id, tier: .pinned, canManage: true, canPrefer: true, followsParent: true)],
               canManage: true,
               canPrefer: true
             ),
@@ -80,8 +80,8 @@ final class SessionMoreMenuTests: XCTestCase {
       return XCTFail("Conversation status must be a UIMenu submenu")
     }
     XCTAssertFalse(statusSubmenu.options.contains(.displayInline), "Conversation status must be a secondary submenu, not inline")
-    XCTAssertEqual(statusSubmenu.children.map(\.title), [laterTitle, settleTitle, focusTitle])
-    XCTAssertTrue(statusSubmenu.children[0] is UIMenu, "Later remains a nested submenu inside Conversation status")
+    XCTAssertEqual(statusSubmenu.children.first?.title, settleTitle)
+    XCTAssertFalse(statusSubmenu.children.contains { [laterTitle, focusTitle].contains($0.title) }, "Its parent places it")
   }
 
   func testMoreMenuStatusSubmenuFollowsTierAndHidesWhenUnavailable() {
@@ -107,6 +107,14 @@ final class SessionMoreMenuTests: XCTestCase {
     )
     let settledStatus = settledController.moreMenuElements().first { $0.title == statusTitle } as? UIMenu
     XCTAssertEqual(settledStatus?.children.map(\.title), [laterTitle, focusTitle])
+
+    // A settled conversation its parent places goes back to that parent, never into Later alone.
+    let followed = makeController(
+      session: settledSession,
+      layout: StatusViewLayout(settled: [StatusViewRow(id: settledSession.id, tier: .settled, canManage: true, followsParent: true)])
+    )
+    let followedStatus = followed.moreMenuElements().first { $0.title == statusTitle } as? UIMenu
+    XCTAssertEqual(followedStatus?.children.map(\.title), [focusTitle])
 
     // Archived conversation hides the status submenu.
     let archivedSession = SessionItem(id: "s-archived", title: "Archived", status: "idle", archived: true)

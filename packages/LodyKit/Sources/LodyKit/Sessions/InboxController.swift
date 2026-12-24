@@ -499,7 +499,7 @@ final class InboxController: UIViewController {
     },
     canDrag: { [weak self] id in
       guard let self, self.movable(id), let row = self.shownLayout?.index[id] else { return false }
-      return row.tier == .pinned ? row.canPrefer : row.canManage || row.canPrefer
+      return row.tier == .pinned ? row.canPin : row.canSnooze || row.canPin
     },
     drop: { [weak self] id, sectionId, beforeId in
       guard let layout = self?.shownLayout, let row = layout.index[id], let area = StatusViewArea(sectionId: sectionId) else { return nil }

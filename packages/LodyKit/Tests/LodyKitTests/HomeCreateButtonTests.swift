@@ -762,6 +762,69 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertTrue(pinChild.released(by: moved, catalog: stillPinnedCatalog))
   }
 
+  func testFollowingChildMovesWithItsParentAndHasNoPlaceOfItsOwn() throws {
+    let child = StatusViewRow(id: "child", tier: .focus, canManage: true, canPrefer: true, followsParent: true)
+    let parent = StatusViewRow(id: "parent", tier: .focus, children: [child], canManage: true, canPrefer: true)
+    let done = StatusViewRow(
+      id: "done", tier: .settled, canManage: true, canPrefer: true, followsParent: true, placeholderParentId: "parent"
+    )
+    let base = StatusViewLayout(
+      pinned: [.init(sectionId: "work", name: "Work")],
+      focus: [parent, StatusViewRow(id: "other", tier: .focus, canManage: true, canPrefer: true)],
+      settled: [done]
+    )
+    func held(_ command: StatusViewCommand, on layout: StatusViewLayout, opened: [String] = []) throws -> StatusViewLayout {
+      try XCTUnwrap(StatusViewHold(command, base: layout, openedIds: opened)).apply(to: layout)
+    }
+
+    // Moving the parent to a section keeps the child under it: the reported bug.
+    let sectioned = try held(.move(sessionId: "parent", to: .pinned("work"), beforeId: nil), on: base)
+    XCTAssertEqual(sectioned.rows(in: .pinned("work")).map(\.id), ["parent"])
+    XCTAssertEqual(sectioned.rows(in: .pinned("work")).first?.children.map(\.id), ["child"])
+    XCTAssertEqual(sectioned.index["child"]?.tier, .pinned)
+    XCTAssertEqual(sectioned.focus.map(\.id), ["other"])
+
+    let later = try held(.snooze(sessionId: "parent", until: 9_000, includeOpened: false), on: sectioned)
+    XCTAssertEqual(later.later.first?.children.map(\.id), ["child"])
+    XCTAssertEqual(later.index["child"]?.snoozedUntil, 9_000)
+
+    // A settled parent leaves its open child in Focus.
+    let settled = try held(.settle(sessionId: "parent", includeOpened: false), on: sectioned)
+    XCTAssertEqual(settled.focus.map(\.id), ["child", "other"])
+    XCTAssertEqual(settled.index["child"]?.followsParent, false)
+
+    // A restored settled child returns to its parent, wherever that is.
+    let restoring = try XCTUnwrap(StatusViewHold(.moveToFocus(sessionId: "done", includeOpened: false), base: later))
+    let restored = restoring.apply(to: later)
+    XCTAssertEqual(restored.later.first?.children.map(\.id), ["child", "done"])
+    XCTAssertTrue(restoring.released(by: restored))
+    XCTAssertFalse(restoring.released(by: later))
+
+    for area in [StatusViewArea.focus, .pinned(nil)] {
+      XCTAssertNil(StatusViewPlanning.drop(child, into: area, beforeId: nil))
+      XCTAssertNil(StatusViewPlanning.drop(done, into: area, beforeId: nil))
+    }
+    // Undo of a settled child only takes it out of Settled, even where its parent is in Later or pinned.
+    for source in [later, sectioned] {
+      let row = try XCTUnwrap(source.index["child"])
+      let undo = StatusViewPlanning.undo([row], now: 1_000, pins: ["child": (.pinned("work"), nil)])
+      XCTAssertEqual(undo, [.moveToFocus(sessionId: "child", includeOpened: false)])
+    }
+
+    let catalog = SessionCatalog(sessions: [
+      SessionItem(id: "parent"), SessionItem(id: "child", pinned: true, openedBySessionId: "parent"),
+      SessionItem(id: "done", openedBySessionId: "parent"), SessionItem(id: "other"),
+    ])
+    for grouping in [HomeGrouping.time, .project, .status] {
+      let rows = InboxSections.home(catalog, grouping: grouping, layout: base, settledExpanded: true).flatMap(\.rows)
+      let row = try XCTUnwrap(rows.first { $0.id == "child" })
+      XCTAssertEqual(row.actions.map(\.id), [InboxSections.statusActions.settle])
+      XCTAssertTrue(row.leadingActions.isEmpty)
+      let restorable = try XCTUnwrap(rows.first { $0.id == "done" })
+      XCTAssertEqual(restorable.actions.map(\.id), ["archive", InboxSections.statusActions.focus])
+    }
+  }
+
   func testArchiveHoldOptimisticallyUpdatesCatalogAndLayout() {
     let root = SessionItem(id: "root", title: "Root")
     let tab = SessionItem(id: "tab", title: "Tab", parentSessionId: "root")

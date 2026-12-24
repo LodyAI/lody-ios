@@ -136,7 +136,9 @@ private final class TodaySessionPopoverView: UIView {
       let readKey = resolved.isUnread ? "session.action.read" : "session.action.unread"
       let readSymbol = resolved.isUnread ? "envelope.open" : "envelope.badge"
       statusRow.addArrangedSubview(Self.quickButton(titleKey: readKey, symbol: readSymbol, id: "today-pop-read", action: onToggleRead))
-      statusRow.addArrangedSubview(Self.quickButton(titleKey: "home.status.later", symbol: "clock", id: "today-pop-later", action: onLater))
+      if resolved.statusRow?.followsParent != true {
+        statusRow.addArrangedSubview(Self.quickButton(titleKey: "home.status.later", symbol: "clock", id: "today-pop-later", action: onLater))
+      }
       let isSettled = resolved.statusRow?.tier == .settled
       let settleKey = isSettled ? "home.status.moveToFocus" : "home.status.settle"
       let settleSymbol = isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"

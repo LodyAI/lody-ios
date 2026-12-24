@@ -14,13 +14,14 @@
     {
       "path": "pinned-sections.ts",
       "upstream": "packages/shared/src/pinned-sections.ts",
-      "sha256": "bb16421317f3f79ede294ce4f378b5cbd836a12ff328636f48411010bf4d898f",
+      "sha256": "f4553eb06c719bcf919ddfd48c06117631b527592ad5ec75bd00c7593407fc76",
       "adapt": [
         [
           "from './vendor/loro-fractional-index';",
           "from './vendor/loro-fractional-index.ts';"
         ]
-      ]
+      ],
+      "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
     },
     {
       "path": "vendor/loro-fractional-index.ts",
@@ -70,7 +71,7 @@
     {
       "path": "status-view/layout.ts",
       "upstream": "packages/shared/src/status-view/layout.ts",
-      "sha256": "c7c5354b4e98eacdced3c4dd0c2fd0d925dbc0fdd2f3fd3bcd121c38495c6a0b",
+      "sha256": "269e5818158ad263f5145fa1413d5a52ec5345b11f77bd95343bdfff549da27c",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -85,12 +86,12 @@
           "from './tiers.ts';"
         ]
       ],
-      "source": "LodyAI/Lody@69a4782bfa4b4aad8802a674b88b48348d5c2219"
+      "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
     },
     {
       "path": "status-view/command.ts",
       "upstream": "packages/shared/src/status-view/command.ts",
-      "sha256": "99ad6f5fff7cb72fe9722fb79780c41e130225bf186e62d430c5c459ab9fd29a",
+      "sha256": "9293f50e460045722f7ad175572fb879e76a87d891dbb128a9474ffe2f9b506b",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -109,21 +110,21 @@
           "from './tiers.ts';"
         ]
       ],
-      "source": "LodyAI/Lody@69a4782bfa4b4aad8802a674b88b48348d5c2219"
+      "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
     },
     {
       "path": "status-view/vectors/layout.json",
       "upstream": "packages/shared/src/status-view/vectors/layout.json",
-      "sha256": "b771a41114d5e0604e4af65aa70ab53998b4ebb78ec6d4e421b6c928052a6bdc",
+      "sha256": "d39c454bec7f718bf98f1c34fa3468ffa05cd426d8c1faee917d8b7a5036d21b",
       "adapt": [],
-      "source": "LodyAI/Lody@69a4782bfa4b4aad8802a674b88b48348d5c2219"
+      "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
     },
     {
       "path": "status-view/vectors/commands.json",
       "upstream": "packages/shared/src/status-view/vectors/commands.json",
-      "sha256": "936804fcec4687479d6fe9eae6221edf2022ca169ad6297e4e7255306adb6748",
+      "sha256": "0254c952ea9acd17f2aca8072a706dce12326fa17124e8d033dfac6a41facd4e",
       "adapt": [],
-      "source": "LodyAI/Lody@69a4782bfa4b4aad8802a674b88b48348d5c2219"
+      "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
     }
   ]
 }

@@ -16322,7 +16322,9 @@ extension RuntimeContract {
     public var idle: Bool
     public var canManage: Bool
     public var canPrefer: Bool
-    public init(id: String, tier: StatusViewTier, children: [StatusViewRow], activityAt: Double, unread: Bool, snoozedUntil: Double?, woken: Bool, idle: Bool, canManage: Bool, canPrefer: Bool) {
+    public var followsParent: Bool
+    public var placeholderParentId: String?
+    public init(id: String, tier: StatusViewTier, children: [StatusViewRow], activityAt: Double, unread: Bool, snoozedUntil: Double?, woken: Bool, idle: Bool, canManage: Bool, canPrefer: Bool, followsParent: Bool, placeholderParentId: String?) {
       self.id = id
       self.tier = tier
       self.children = children
@@ -16333,6 +16335,8 @@ extension RuntimeContract {
       self.idle = idle
       self.canManage = canManage
       self.canPrefer = canPrefer
+      self.followsParent = followsParent
+      self.placeholderParentId = placeholderParentId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -16346,6 +16350,8 @@ extension RuntimeContract {
       self.idle = try c.decode(Bool.self, forKey: Key("idle"))
       self.canManage = try c.decode(Bool.self, forKey: Key("canManage"))
       self.canPrefer = try c.decode(Bool.self, forKey: Key("canPrefer"))
+      self.followsParent = try c.decode(Bool.self, forKey: Key("followsParent"))
+      self.placeholderParentId = try c.decode(String?.self, forKey: Key("placeholderParentId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -16359,6 +16365,8 @@ extension RuntimeContract {
       try c.encode(self.idle, forKey: Key("idle"))
       try c.encode(self.canManage, forKey: Key("canManage"))
       try c.encode(self.canPrefer, forKey: Key("canPrefer"))
+      try c.encode(self.followsParent, forKey: Key("followsParent"))
+      try c.encode(self.placeholderParentId, forKey: Key("placeholderParentId"))
     }
   }
 
