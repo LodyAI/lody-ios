@@ -1159,9 +1159,10 @@ final class HomeCreateButtonTests: XCTestCase {
       (try cell(id).layer.animation(forKey: ChatListFoldMotion.key) as? CABasicAnimation)?.fromValue as? CGFloat
     }
 
-    // A lone child swaps with the folded line; nothing else moves.
+    // A lone child never folds, even where an earlier version stored it as folded.
     let manyTop = try cell(many).frame.minY
     list.toggleOpener(lone)
+    XCTAssertEqual(try cell("lone-1").frame.minY, try cell(lone).frame.maxY, accuracy: 0.5)
     XCTAssertEqual(try cell(many).frame.minY, manyTop, accuracy: 0.5)
     XCTAssertNil(try slide(many))
     list.toggleOpener(lone)

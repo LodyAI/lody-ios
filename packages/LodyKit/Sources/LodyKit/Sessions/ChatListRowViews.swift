@@ -1034,7 +1034,7 @@ final class ChatListSessionCell: ChatListBaseCell {
     let stackH = titleH + (hasSecond ? LodySpacing.xxs + secondH : 0)
     let minH = nested ? LodySize.controlMd : LodySize.listRow
     let openerH = max(minH, ceil(stackH + vPad * 2))
-    // Exactly a lone child's row and margin, so swapping the two moves nothing.
+    // A child's row and the family's end margin, so the line and the first child share one place.
     let familyH: CGFloat = (expanded == false) ? LodySize.controlMd + LodySpacing.sm : 0
     let bottomMargin: CGFloat = (nested && row.lastChild) ? LodySpacing.sm : 0
     return RowMetrics(

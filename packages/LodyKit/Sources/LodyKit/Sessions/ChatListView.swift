@@ -511,6 +511,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   ) -> [Item] {
     let children = section.rows.contains { !$0.parent }
     var previous: String?
+    // A lone child takes the folded line's height anyway, so it always shows and joins its opener.
+    var lone = Set<String>()
     var items: [Item] = []
     items.reserveCapacity(section.rows.count)
     for row in section.rows {
@@ -523,13 +525,17 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         kind = .link
       } else if row.id.hasPrefix("project:") || row.id.hasPrefix("view:") {
         kind = .more
-      } else if !row.parentId.isEmpty, folds.isOpenerFolded(row.parentId) || row.parentId == liftedFamily {
+      } else if !row.parentId.isEmpty, row.parentId == liftedFamily
+        || (folds.isOpenerFolded(row.parentId) && !lone.contains(row.parentId)) {
         continue
+      } else if row.treeParent, row.childCount == 1 {
+        lone.insert(row.id)
+        kind = .session(.standalone)
       } else if row.treeParent {
         // The parent keeps its own state; hidden children have a separate summary.
         kind = .session(.opener(expanded: !folds.isOpenerFolded(row.id)))
       } else if !row.parentId.isEmpty {
-        kind = .session(.child(isFirst: row.parentId == previous))
+        kind = .session(.child(isFirst: row.parentId == previous && !lone.contains(row.parentId)))
       } else {
         kind = .session(.standalone)
       }
@@ -1640,7 +1646,7 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
     dropFeedback.prepare()
     // Opened children travel with their opener: they leave the list for the drag and return with
     // the next projection, instead of staying behind while the opener moves.
-    if projection.entries[item]?.row.treeParent == true, !folds.isOpenerFolded(item.row) {
+    if let row = projection.entries[item]?.row, row.treeParent, row.childCount == 1 || !folds.isOpenerFolded(row.id) {
       liftedFamily = item.row
       apply(lastSections)
     }
