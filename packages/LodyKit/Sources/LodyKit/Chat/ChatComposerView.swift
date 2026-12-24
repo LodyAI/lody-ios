@@ -1384,8 +1384,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     controls.alignment = .center
     controls.spacing = 0
     for view in [mentionButton, modelButton, permissionButton] { controls.addArrangedSubview(view) }
-    // Above the composer's glass, on the keyboard: not part of the merged glass surface.
-    addSubview(mentionPanel)
+    // The @ panel is the surface's top: the composer grows upward into it, over the prompt.
+    inputSurface.contentView.addSubview(mentionPanel)
     for view in [queueEditBanner, attachmentBar, editorView, hint, suggestionOverlay, accessoryBar, attach, attachmentStack, controls, collapsedMark, switchWarning, usageButton, send, grabber] {
       inputSurface.contentView.addSubview(view)
     }
@@ -1433,15 +1433,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       composer.leadingAnchor.constraint(equalTo: leadingAnchor),
       composer.trailingAnchor.constraint(equalTo: trailingAnchor),
       composer.bottomAnchor.constraint(equalTo: bottomAnchor),
-      grabber.topAnchor.constraint(equalTo: inputSurface.contentView.topAnchor),
+      mentionPanel.topAnchor.constraint(equalTo: inputSurface.contentView.topAnchor),
+      mentionPanel.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
+      mentionPanel.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), mentionHeight,
+      grabber.topAnchor.constraint(equalTo: mentionPanel.bottomAnchor),
       grabber.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
       grabber.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), grabberHeight,
       queueEditBanner.topAnchor.constraint(equalTo: grabber.bottomAnchor),
       queueEditBanner.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
       queueEditBanner.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), queueEditBannerHeight,
-      mentionPanel.leadingAnchor.constraint(equalTo: leadingAnchor),
-      mentionPanel.trailingAnchor.constraint(equalTo: trailingAnchor),
-      mentionPanel.bottomAnchor.constraint(equalTo: bottomAnchor), mentionHeight,
       queueHeight, queueGap,
       actionBar.topAnchor.constraint(equalTo: notice.bottomAnchor), actionBarHeight,
       notice.topAnchor.constraint(equalTo: composer.topAnchor), notice.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 20),
@@ -1806,7 +1806,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
 
   /// One @ category (Agent Roles, prompt shortcuts, skills, conversations) as a pushed page of
-  /// the `+` overlay, listing what the docked @ panel lists for it.
+  /// the `+` overlay, listing what the @ panel lists for it.
   private func presentMentionCategory(_ category: String) {
     let page = OverlayPage(id: "reference:" + category, layout: attachmentMenuLayout(width: 320, maxHeight: 480),
       appearance: attachmentMenuAppearance) { [weak self] in
@@ -2124,7 +2124,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     else { return nil }
     return anchor.frame.maxY - top
   }
-  /// The keyboard or the header moved: fit the docked panel and the input to the new room.
+  /// The keyboard or the header moved: fit the @ panel and the input to the new room.
   func fitPageRoom() {
     guard let room = pageRoom, abs(room - (fittedRoom ?? 0)) > 0.5 else { return }
     // Called from the host's layout pass, which already carries any keyboard animation.
@@ -2547,7 +2547,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       dragProgress = nil
       fullScreenDim.removeFromSuperview()
     }
-    let showsGrabber = editing && allowsFullScreen
+    // The panel takes the surface's top edge, and full screen waits for it to close.
+    let showsGrabber = editing && allowsFullScreen && mentionPanel.panelHeight == 0
     if grabber.isHidden != !showsGrabber { grabber.isHidden = !showsGrabber }
     let nextGrabberHeight: CGFloat = showsGrabber ? ChatComposerGrabber.height : 0
     if grabberHeight.constant != nextGrabberHeight { grabberHeight.constant = nextGrabberHeight }
@@ -2619,7 +2620,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       let clampedHeight = min(suggestionSize.height, 3 * input.font!.lineHeight)
       minimumHeight = max(minimumHeight, topInset + verticalInset + clampedHeight)
     }
-    // Below the page header: the docked panel gives up rows first (its lists scroll), then the
+    // Below the page header: the @ panel gives up rows first (its list scrolls), then the
     // input stops growing and scrolls, down to one line.
     var dock = mentionPanel.panelHeight
     fittedRoom = pageRoom
@@ -2629,15 +2630,18 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     var inlineHeight = expanded ? min(inlineCap, max(minimumHeight, height)) : 48
     if let room = fittedRoom, expanded {
-      if dock > 0 { dock = min(dock, max(ChatMentionPanel.minimumDockHeight, room - others - inlineHeight)) }
+      // A full-screen input yields down to its smallest editing height; an inline one keeps its own.
+      let inputFloor = fullScreen ? min(inlineHeight, minimumHeight) : inlineHeight
+      if dock > 0 { dock = min(dock, max(ChatMentionPanel.minimumDockHeight, room - others - inputFloor)) }
       inlineHeight = min(inlineHeight, max(topInset + verticalInset + input.font!.lineHeight, room - others - dock))
     }
     let dockChanged = mentionHeight.constant != dock
     if dockChanged { mentionHeight.constant = dock }
-    // The prompt (and everything above it) sits on top of the docked panel.
-    (surfaceLayout as? ChatComposerLiquidGlassSurfaceLayout)?.setBottomInset(dock)
     let chrome = others + dock
-    if dock > 0 { fullProgress = 0 }
+    // A full-screen input keeps the composer's top at the header: the panel comes in under it
+    // and the input gives up the panel's height, taking it back when the panel closes. An
+    // inline one keeps its height. Either way nothing is dragged while the panel shows.
+    if dock > 0 { fullProgress = fullScreen ? 1 : 0 }
     // A conversation's card opens with focus (the expansion's own animation carries it).
     // A conversation's card can also stay open across a focus change when a draft keeps it open.
     let cardFocusChanged = cardStyle && !expansionChanged && cardFocused != promptFocused
@@ -2668,9 +2672,17 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     // The card is always "expanded", so its focus change grows the input here: ride along with
     // the keyboard on the same spring rather than jumping.
+    // A shorter input (the panel took its room) keeps the caret in view.
+    let keepsCaret = dockChanged && input.isFirstResponder && input.isScrollEnabled
     if (cardFocusChanged || dockChanged) && !fittingRoom && window != nil && !UIAccessibility.isReduceMotionEnabled {
       UIView.lodySpring(duration: 0.35, bounce: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
         (self.window ?? self.superview ?? self).layoutIfNeeded()
+        if keepsCaret { self.input.scrollRangeToVisible(self.input.selectedRange) }
+      }
+    } else if keepsCaret {
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.input.isFirstResponder, self.input.isScrollEnabled else { return }
+        self.input.scrollRangeToVisible(self.input.selectedRange)
       }
     }
     // Carry the mark between buttons while the controls fade on the expansion's own curve.

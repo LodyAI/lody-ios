@@ -3,9 +3,10 @@ import AnchoredOverlayKit
 import UIKit
 
 /// Pushed second level of the composer `+` overlay: one @ category (Agent Roles, prompt
-/// shortcuts, skills or conversations) in the overlay kit's own rows (icon disc, title and a
-/// secondary line) under a back row. Its rows are the docked @ panel's projection of the same
-/// catalog (`ChatMentionPanel.rows`), and choosing one inserts the same chip at the caret.
+/// shortcuts, skills or conversations) in the overlay kit's own rows (`ChatMentionRowCell`, as
+/// the @ panel: icon disc, title and a secondary line) under a back row. Its rows are the @
+/// panel's projection of the same catalog (`ChatMentionPanel.rows`), and choosing one inserts
+/// the same chip at the caret.
 /// The header's search button swaps the title for a field that filters the rows as the @ query
 /// does; the host moves the panel above the keyboard for it (`OverlayPages.beginEditing`).
 @MainActor
@@ -61,9 +62,13 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
     list.alwaysBounceVertical = false
     list.delegate = self
     list.accessibilityIdentifier = "attachment-reference-list"
-    let registration = UICollectionView.CellRegistration<ChatMentionOverlayCell, String> { [weak self] cell, _, id in
+    // The @ panel's rows, in the menu's proportions.
+    let rowMetrics = ChatMentionRowMetrics(
+      diameter: metrics.diameter, rowHeight: metrics.rowHeight, symbolSize: metrics.symbolSize,
+      symbolBox: metrics.symbolBox, labelGap: metrics.labelGap, sideInset: metrics.menuSideInset)
+    let registration = UICollectionView.CellRegistration<ChatMentionRowCell, String> { [weak self] cell, _, id in
       guard let self, let item = self.rows[id] else { return }
-      cell.configure(item, metrics: self.metrics, enabled: self.enabled)
+      cell.configure(item, metrics: rowMetrics, enabled: self.enabled, identifier: "attachment-reference-item:" + item.path)
     }
     data = UICollectionViewDiffableDataSource(collectionView: list) { collection, indexPath, id in
       collection.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
@@ -275,81 +280,4 @@ final class ChatMentionOverlayList: UIView, OverlayContentSizing, OverlayPageAct
   }
 }
 
-/// One reference row: the kit's icon disc (a Role's emoji, otherwise the kind's symbol), then
-/// the row's title over one secondary line.
-@MainActor
-private final class ChatMentionOverlayCell: UICollectionViewCell {
-  private var disc: ChatOverlayIconDisc?
-  private let title = UILabel()
-  private let detail = UILabel()
-  private let text = UIStackView()
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    isAccessibilityElement = true
-    accessibilityTraits = .button
-    title.font = .preferredFont(forTextStyle: .body)
-    title.adjustsFontForContentSizeCategory = true
-    title.textColor = .label
-    title.lineBreakMode = .byTruncatingMiddle
-    detail.font = .preferredFont(forTextStyle: .footnote)
-    detail.adjustsFontForContentSizeCategory = true
-    detail.textColor = .secondaryLabel
-    detail.lineBreakMode = .byTruncatingTail
-    text.axis = .vertical
-    text.spacing = 2
-    text.addArrangedSubview(title)
-    text.addArrangedSubview(detail)
-    text.isUserInteractionEnabled = false
-    text.translatesAutoresizingMaskIntoConstraints = false
-    contentView.addSubview(text)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  override var isHighlighted: Bool {
-    didSet { contentView.alpha = isHighlighted ? 0.55 : 1 }
-  }
-
-  func configure(_ item: ChatMentionItem, metrics: OverlayControlMetrics, enabled: Bool) {
-    let disc: ChatOverlayIconDisc
-    if let current = self.disc {
-      disc = current
-    } else {
-      disc = ChatOverlayIconDisc(metrics: metrics)
-      contentView.addSubview(disc)
-      let height = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: metrics.rowHeight)
-      height.priority = .required - 1
-      NSLayoutConstraint.activate([
-        height,
-        disc.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: metrics.menuSideInset),
-        disc.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-        text.leadingAnchor.constraint(equalTo: disc.trailingAnchor, constant: metrics.labelGap),
-        text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -metrics.menuSideInset),
-        text.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-        text.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 8),
-        text.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -8),
-      ])
-      self.disc = disc
-    }
-    if item.kind == "role" {
-      disc.setEmoji(item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼")
-    } else {
-      disc.setSymbol(item.glyph)
-    }
-    title.text = item.listTitle
-    detail.text = item.subtitle
-    detail.isHidden = item.subtitle.isEmpty
-    contentView.alpha = enabled ? 1 : 0.55
-    accessibilityLabel = item.listTitle
-    accessibilityValue = item.subtitle.isEmpty ? nil : item.subtitle
-    accessibilityIdentifier = "attachment-reference-item:" + item.path
-    if enabled {
-      accessibilityTraits.remove(.notEnabled)
-    } else {
-      accessibilityTraits.insert(.notEnabled)
-    }
-  }
-}
 #endif
