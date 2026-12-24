@@ -751,8 +751,12 @@ final class ChatListSessionCell: ChatListBaseCell {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  /// Clears the row at once when the folded line takes its slot; the next `configure` restores it.
+  func yieldSlot() { surface.isHidden = true }
+
   override func prepareForReuse() {
     super.prepareForReuse()
+    surface.isHidden = false
     boundRepoString = ""
     boundRepoIconURL = nil
     onToggle = nil
@@ -775,11 +779,13 @@ final class ChatListSessionCell: ChatListBaseCell {
     moveUp: (() -> Void)?,
     moveDown: (() -> Void)?
   ) {
+    let folding = self.row.id == row.id && self.expanded == true && expanded == false
     self.row = row
     self.details = details
     self.owner = owner
     self.muted = muted
     self.expanded = expanded
+    surface.isHidden = false
     self.hasCollapseFamily = collapseFamily != nil
     self.onToggle = onToggle
     self.onCollapseFamily = collapseFamily
@@ -887,6 +893,18 @@ final class ChatListSessionCell: ChatListBaseCell {
       family.count.font = ChatListStyleCache.footnoteMonoFont
       family.count.text = String.localizedStringWithFormat(ChatListStyleCache.treeCountFormat, row.childCount)
       family.attention.apply(Attention(tint: row.collapsedImageTint, unread: row.collapsedUnread))
+      if folding, window != nil, !UIAccessibility.isReduceMotionEnabled {
+        // The line rises from the first child's title, which it replaces.
+        for layer in [family.chevron.layer, family.count.layer, family.attention.layer] {
+          let rise = CABasicAnimation(keyPath: "position.y")
+          rise.isAdditive = true
+          rise.fromValue = ChatListLayout.foldedLineRise
+          rise.toValue = 0
+          rise.duration = 0.3
+          rise.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+          layer.add(rise, forKey: "lody.family.fold")
+        }
+      }
     } else {
       familyToggleButton?.isHidden = true
       familyAttentionView?.apply(nil)
@@ -1081,8 +1099,9 @@ final class ChatListSessionCell: ChatListBaseCell {
     let leadingX = nested ? Self.childIndent : LodyLayout.listEdgeX
     let trailingEdge = width - LodyLayout.listEdgeX
     let familyH = metrics.familyHeight
-    let bottomMargin = metrics.bottomMargin
-    let openerHeight = max(0, totalBounds.height - familyH - bottomMargin)
+    // Never from the bounds: they still carry the old height while a fold animates, and the title
+    // would jump by half the difference and slide back.
+    let openerHeight = metrics.openerHeight
 
     let activeSnippet = (snippetLabel?.isHidden == false) ? snippetLabel : nil
     let hasBranch = branchLabel?.isHidden == false

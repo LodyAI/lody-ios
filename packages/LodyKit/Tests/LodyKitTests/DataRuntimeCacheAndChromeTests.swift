@@ -605,6 +605,36 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(cell.inlinePRView?.isHidden, false)
   }
 
+  func testOpenerStaysPutWhileItsFamilyFoldsAndUnfolds() {
+    var row = LodyListRow()
+    row.id = "opener"
+    row.title = "Opener"
+    row.treeParent = true
+    row.childCount = 2
+    let cell = ChatListSessionCell(frame: CGRect(x: 0, y: 0, width: 375, height: 100))
+    func layout(expanded: Bool, height: CGFloat? = nil) -> CGFloat {
+      cell.configure(
+        row: row, details: [], owner: nil, muted: false, current: false,
+        pressedColor: .clear, expanded: expanded, onToggle: {}, collapseFamily: nil, moveUp: nil, moveDown: nil
+      )
+      cell.frame.size.height = height ?? cell.sizeThatFits(CGSize(width: 375, height: 0)).height
+      cell.setNeedsLayout()
+      cell.layoutIfNeeded()
+      cell.contentView.layoutIfNeeded()
+      return cell.titleLabel.convert(cell.titleLabel.bounds, to: cell).minY
+    }
+
+    let folded = layout(expanded: false)
+    let foldedHeight = cell.frame.height
+    let unfolded = layout(expanded: true)
+    let unfoldedHeight = cell.frame.height
+    XCTAssertGreaterThan(foldedHeight, unfoldedHeight)
+    XCTAssertEqual(folded, unfolded)
+    // The cell keeps its old height when the change starts; the title must not move with it.
+    XCTAssertEqual(layout(expanded: true, height: foldedHeight), unfolded)
+    XCTAssertEqual(layout(expanded: false, height: unfoldedHeight), folded)
+  }
+
   func testInboxProjectIndexScrubAndVoiceOverUpdateSelectionHighlightAndValue() {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
     let scroll = UIScrollView(frame: window.bounds)

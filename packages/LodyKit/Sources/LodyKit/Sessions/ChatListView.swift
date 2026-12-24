@@ -255,6 +255,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private let dropHeaderHighlight = UIView()
   /// The opener whose opened children leave the list while it is dragged, so the family moves as one.
   private var liftedFamily: String?
+  private var listLayout: ChatListLayout?
+  /// The opener being folded or unfolded by a tap, only while its snapshot is applied.
+  private var togglingOpener: String?
   private var resignObserver: NSObjectProtocol?
 
   override init(frame: CGRect) {
@@ -267,7 +270,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     config.headerTopPadding = 0
     config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path, leading: false) }
     config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path, leading: true) }
-    let layout = UICollectionViewCompositionalLayout { [weak self] index, environment in
+    let layout = ChatListLayout { [weak self] index, environment in
       let id: String?
       if let self, index < self.projection.sectionIds.count {
         id = self.projection.sectionIds[index]
@@ -298,6 +301,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       self?.refreshProjectIndex()
     }
     self.collection = collection
+    listLayout = layout
     collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     collection.backgroundColor = .clear
     collection.delegate = self
@@ -556,9 +560,11 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     applyingSections = true
     sectionGeneration += 1
     let generation = sectionGeneration
+    listLayout?.familyFold = animated ? familyFold(to: snapshot) : nil
     dataSource.apply(snapshot, animatingDifferences: animated) { [weak self] in
       guard let self, self.sectionGeneration == generation else { return }
       self.applyingSections = false
+      self.listLayout?.familyFold = nil
       if self.selectingArchive { self.refreshSelection() }
       self.chrome.dirty = true
       self.updateTopFade()
@@ -809,7 +815,31 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private func toggleOpener(_ id: String) {
     folds.toggleOpener(id)
+    togglingOpener = id
     setSections(lastSections)
+    togglingOpener = nil
+  }
+
+  private func familyFold(to snapshot: NSDiffableDataSourceSnapshot<String, Item>) -> ChatListLayout.FamilyFold? {
+    guard let opener = togglingOpener else { return nil }
+    let unfolding = !folds.isOpenerFolded(opener)
+    let shown = unfolding ? snapshot : dataSource.snapshot()
+    let family = Set(lastSections.flatMap(\.rows).filter { $0.parentId == opener }.map(\.id))
+    var children: [IndexPath: IndexPath] = [:]
+    for (section, id) in shown.sectionIdentifiers.enumerated() {
+      let items = shown.itemIdentifiers(inSection: id)
+      guard let index = items.firstIndex(where: { $0.row == opener }) else { continue }
+      let openerPath = IndexPath(item: index, section: section)
+      for child in items.indices.dropFirst(index + 1).prefix(while: { family.contains(items[$0].row) }) {
+        let path = IndexPath(item: child, section: section)
+        children[path] = openerPath
+        // The folded line's text replaces the first child's at once, so the two never overlap.
+        if !unfolding, child == index + 1 {
+          (collection.cellForItem(at: path) as? ChatListSessionCell)?.yieldSlot()
+        }
+      }
+    }
+    return .init(children: children, unfolding: unfolding)
   }
 
   /// The label's chevron turns while the group's rows animate out of or into the list.
