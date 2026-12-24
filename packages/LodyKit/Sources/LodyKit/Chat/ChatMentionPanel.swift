@@ -186,8 +186,8 @@ enum ChatMentionLevel: Hashable {
 
 /// The @ panel: the composer's surface grows upward from the prompt into a list of references
 /// in the composer `+` overlay's row style. The prompt stays below it and keeps focus (typing
-/// after the trigger filters the visible level); choosing a category or folder crossfades to its
-/// level under a back row.
+/// after the trigger filters the visible level); choosing a category or folder slides its level
+/// in under a back row.
 final class ChatMentionPanel: UIView, UICollectionViewDelegate {
   /// The least the composer shrinks it to when the conversation runs out of room; the list scrolls.
   static let minimumDockHeight: CGFloat = 120
@@ -237,8 +237,8 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
   /// its body at once; keyed by id and listed revision, and dropped when the panel hides.
   private var shortcutBodies: [String: RuntimeContract.PromptShortcut] = [:]
   private var shortcutWarmup: Task<Void, Never>?
-  /// The height the panel asks for: its rows up to `visibleRows`, or 0 while hidden. The
-  /// composer may give it less when the conversation runs out of room.
+  /// The height the panel asks for: `visibleRows` rows whatever it lists, or 0 while hidden.
+  /// The composer may give it less when the conversation runs out of room.
   private(set) var panelHeight: CGFloat = 0
 
   override init(frame: CGRect) {
@@ -300,7 +300,9 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
     guard showing, bounds.height > 0 else { return }
     UIView.performWithoutAnimation {
       let height = max(0, bounds.height - Self.topInset - Self.bottomInset - Self.hairline)
-      content.frame = CGRect(x: 0, y: Self.topInset, width: bounds.width, height: height)
+      // Bounds and centre, not frame: a level change slides `content` by its transform.
+      content.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+      content.center = CGPoint(x: bounds.width / 2, y: Self.topInset + height / 2)
       let header: CGFloat = levels.isEmpty ? 0 : Self.headerHeight
       backButton.isHidden = levels.isEmpty
       headerLine.isHidden = levels.isEmpty
@@ -539,13 +541,14 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
       backButton.accessibilityValue = levels.last?.title
       setNeedsLayout()
     }
-    let header = levels.isEmpty ? 0 : Self.headerHeight + Self.hairline
-    let rowsHeight = ids.isEmpty ? Self.emptyHeight : min(CGFloat(ids.count), Self.visibleRows) * metrics.rowHeight
-    fittedHeight = ceil(Self.topInset + header + rowsHeight + Self.bottomInset + Self.hairline)
     if showing { panelHeight = fittedHeight }
   }
 
-  private var fittedHeight: CGFloat = 0
+  /// One height for every level and query: filtering and moving between levels never move
+  /// the composer's edge or the prompt (a level's back row takes room from its list).
+  private var fittedHeight: CGFloat {
+    ceil(Self.topInset + Self.visibleRows * metrics.rowHeight + Self.bottomInset + Self.hairline)
+  }
   private static func id(_ item: ChatMentionItem) -> String { item.path + "\n" + item.kind }
 
   /// The rows one level shows for the current query.
@@ -696,28 +699,54 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
   private func push(_ level: ChatMentionLevel, title: String) {
     UISelectionFeedbackGenerator().selectionChanged()
     levels.append((level, title))
-    showLevel()
+    showLevel(forward: true)
   }
 
   private func back() {
     guard !levels.isEmpty else { return }
     levels.removeLast()
-    showLevel()
+    showLevel(forward: false)
   }
 
-  /// One level gives way to the next in place (a crossfade) while the composer's edge moves to
-  /// its height; the prompt keeps the keyboard throughout.
-  private func showLevel() {
-    let change = {
-      self.reload()
-      self.layoutIfNeeded()
-    }
-    if window != nil && !UIAccessibility.isReduceMotionEnabled {
-      UIView.transition(with: content, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
-    } else {
-      change()
-    }
+  /// The outgoing level while the next one slides in.
+  private var leavingLevel: UIView?
+
+  /// The next level slides in from the trailing edge over the one it replaces (as a navigation
+  /// push, inside the panel's clip), and going back reverses it; the panel keeps its height and
+  /// the prompt keeps the keyboard. Reduce Motion swaps in place.
+  private func showLevel(forward: Bool) {
+    let animated = window != nil && showing && !UIAccessibility.isReduceMotionEnabled
+    leavingLevel?.removeFromSuperview()
+    leavingLevel = nil
+    content.layer.removeAllAnimations()
+    content.transform = .identity
+    content.alpha = 1
+    let leaving = animated ? content.snapshotView(afterScreenUpdates: false) : nil
+    reload()
+    setNeedsLayout()
+    layoutIfNeeded()
     onChange?()
+    guard let leaving else { return }
+    leaving.frame = content.frame
+    insertSubview(leaving, belowSubview: content)
+    leavingLevel = leaving
+    let width = bounds.width
+    let direction: CGFloat = traitCollection.layoutDirection == .rightToLeft ? -1 : 1
+    let incoming = (forward ? width : -width * 0.3) * direction
+    let outgoing = (forward ? -width * 0.3 : width) * direction
+    // The level on top is the one moving the full width: the new one going forward, the old one going back.
+    if !forward { bringSubviewToFront(leaving) }
+    content.transform = CGAffineTransform(translationX: incoming, y: 0)
+    content.alpha = forward ? 1 : 0
+    UIView.lodySpring(duration: 0.35, bounce: 0, options: [.allowUserInteraction]) {
+      self.content.transform = .identity
+      self.content.alpha = 1
+      leaving.transform = CGAffineTransform(translationX: outgoing, y: 0)
+      leaving.alpha = forward ? 0 : 1
+    } completion: { _ in
+      leaving.removeFromSuperview()
+      if self.leavingLevel === leaving { self.leavingLevel = nil }
+    }
   }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -766,6 +795,8 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
     setShowing(false, animated: animated)
     // The rows stay as they were while the panel slides away; the next showing lists the root.
     levels = []
+    leavingLevel?.removeFromSuperview()
+    leavingLevel = nil
   }
 
   /// Balanced marked-text teardown for plain `UITextView` hosts (Lexical `ChatComposerInput`
@@ -867,18 +898,21 @@ struct ChatMentionRowMetrics {
   var symbolBox: CGFloat = 20
   var labelGap: CGFloat
   var sideInset: CGFloat
+  /// The overlay's menus sit the icon on a tinted disc; the @ panel draws it bare.
+  var filledDisc = true
+  /// Least room above and below a row's text.
+  var textInset: CGFloat = 8
 
   var symbolConfiguration: UIImage.SymbolConfiguration {
     UIImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium, scale: .medium)
   }
 
-  /// The `+` overlay's rows (`ChatAttachmentMenu.metrics`), their discs centred on the
-  /// composer's `+` button (8 pt in, 44 pt wide) so the panel lines up with the prompt below.
+  /// Compact rows with bare icons, so the panel leaves the conversation in view; the icon
+  /// column is centred on the composer's `+` button (8 pt in, 44 pt wide), lining the panel
+  /// up with the prompt below.
   static var panel: Self {
-    if UIDevice.current.userInterfaceIdiom == .phone {
-      return Self(diameter: 40, rowHeight: 64, symbolSize: 15, labelGap: 17, sideInset: 30 - 20)
-    }
-    return Self(diameter: 44, rowHeight: 58, symbolSize: 18, labelGap: 12, sideInset: 30 - 22)
+    Self(diameter: 28, rowHeight: 52, symbolSize: 16, labelGap: 12, sideInset: 30 - 14,
+         filledDisc: false, textInset: 6)
   }
 }
 
@@ -936,6 +970,7 @@ final class ChatMentionRowCell: UICollectionViewCell {
     guard laidOut == nil else { return }
     laidOut = metrics
     disc.layer.cornerRadius = metrics.diameter / 2
+    disc.backgroundColor = metrics.filledDisc ? .label.withAlphaComponent(0.08) : .clear
     icon.preferredSymbolConfiguration = metrics.symbolConfiguration
     // The overlay's pages size rows by estimate; the panel's are absolute.
     let height = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: metrics.rowHeight)
@@ -953,8 +988,8 @@ final class ChatMentionRowCell: UICollectionViewCell {
       text.leadingAnchor.constraint(equalTo: disc.trailingAnchor, constant: metrics.labelGap),
       text.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -8),
       text.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-      text.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 8),
-      text.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -8),
+      text.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: metrics.textInset),
+      text.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -metrics.textInset),
       chevron.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -max(16, metrics.sideInset)),
       chevron.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
     ])
@@ -967,7 +1002,7 @@ final class ChatMentionRowCell: UICollectionViewCell {
     } else {
       icon.image = UIImage(systemName: item.glyph)
     }
-    icon.tintColor = .label
+    icon.tintColor = metrics.filledDisc ? .label : .secondaryLabel
     title.text = item.listTitle
     title.textColor = .label
     detail.text = item.subtitle
