@@ -6001,6 +6001,8 @@ test('Roost streaming update does not double-read the window or re-read unchange
     const fifthDelta = spied.nextEmit((s) =>
       s.entries.at(-1)?.items?.[0]?.text?.includes(' delta-6'),
     );
+    // Produce the frames first: writing one can take longer than the delay between deltas.
+    const chunks = [];
     for (let k = 2; k <= 6; k += 1) {
       await producer.runWithIdb(async () => {
         await producer.history.append(streamingTurnId, nextSeq, [
@@ -6012,8 +6014,11 @@ test('Roost streaming update does not double-read the window or re-read unchange
         ]);
         nextSeq += 1n;
       });
-      roostServer.appendItems(await producer.pullChunk());
-      if (k < 6) await new Promise((resolve) => setTimeout(resolve, 10));
+      chunks.push(await producer.pullChunk());
+    }
+    for (const chunk of chunks) {
+      roostServer.appendItems(chunk);
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await fifthDelta;
 

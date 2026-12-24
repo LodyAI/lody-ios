@@ -112,7 +112,7 @@ The existing encrypted transport and legacy hosts keep their own read paths.
 
 The session's metadata selects its history backend. A remote plaintext Roost
 session syncs bidirectionally over its Loro Streams session-history stream
-`{workspaceId}:sh:{sessionId}` in bucket `lody` through `@loro-dev/roost@0.4.0`
+`{workspaceId}:sh:{sessionId}` in bucket `lody` through `@loro-dev/roost@0.5.0`
 and Native Effect `@loro-dev/streams-crdt/effect`, reusing the workspace Streams
 grant and pooled `loro-ds-v1` WebSocket (`workspaceSocketPoolKey`). No separate
 `historyToken`, `lody-rh` read-grant, or owner history RPC exists. Each account

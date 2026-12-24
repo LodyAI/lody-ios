@@ -1,5 +1,6 @@
 """Read-only checks against the local mobile-selfhost-server and its real Riverrun database."""
 import base64
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -145,11 +146,16 @@ class Evidence:
             files.append(self.log)
         return files
 
-    def scan(self, state, sid):
+    def scan(self, state, sid, *, roost=False):
         require(state['workspaces']['e2ee'] == self.workspace, 'Wrong encrypted workspace')
         require(self.db.stat().st_size > 0, 'Missing Riverrun database')
         require(self.rows("SELECT 1 FROM streams WHERE bucket_id='lody-ec' AND stream_id=? AND next_offset>0",
                           f'{self.workspace}:s:{sid}'), 'Missing encrypted session stream')
+        if roost:
+            require(self.rows("SELECT 1 FROM streams WHERE bucket_id='lody-ec' AND stream_id=? AND next_offset>0",
+                              f'{self.workspace}:sh:{sid}'), 'Missing encrypted Roost history')
+            require(not self.rows("SELECT 1 FROM streams WHERE bucket_id='lody' AND instr(stream_id, ?) = 1",
+                                  f'{self.workspace}:'), 'Encrypted workspace wrote plaintext streams')
         return check_canaries(state, self._scan_files(), self.needles)
 
     def scan_vault(self, state, workspace_id, day):
@@ -160,7 +166,7 @@ class Evidence:
         return check_canaries(state, self._scan_files(), self.needles)
 
     def rows(self, query, *params):
-        with sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True) as db:
+        with closing(sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True)) as db:
             return list(db.execute(query, params))
 
     def today_offset(self, day):
@@ -201,9 +207,18 @@ class Evidence:
         return dict(sha256=digest, cipherBytes=size + 16)
 
     def acp_event(self, marker, event, **fields):
+        return next(self._acp_events(marker, event, **fields), None)
+
+    def verify_single_prompt(self, marker):
+        # The independent title generator also receives the first turn's marker.
+        modes = [row.get('mode') for row in self._acp_events(marker, 'prompt-start') if row.get('mode') != 'title']
+        require(modes == ['reply'], f'Expected one scripted ACP reply, found {len(modes)} non-title prompts')
+        return len(modes)
+
+    def _acp_events(self, marker, event, **fields):
         if self.acp.is_file():
             for line in self.acp.read_bytes().splitlines():
                 row = json.loads(line)
                 if row.get('event') == event and row.get('marker') == marker and all(
                         row.get(k) == v for k, v in fields.items()):
-                    return row
+                    yield row
