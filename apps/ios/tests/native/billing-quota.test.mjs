@@ -37,23 +37,33 @@ test('Free quota counts user and queued turns, counts archived sessions, and fai
   );
   const free = { effectivePlanTier: 'free', checkoutPending: false };
   assert.equal(billing.quotaReason('turn', free, 29), undefined);
-  assert.equal(
-    billing.quotaReason('turn', free, 30),
-    'free_session_turn_limit_reached',
-  );
+  assert.equal(billing.quotaReason('turn', free, 30), undefined);
+  assert.equal(billing.quotaReason('turn', free, 31), undefined);
   assert.equal(
     billing.quotaReason('turn', { effectivePlanTier: 'plus' }, 30),
     undefined,
   );
   assert.equal(billing.quotaReason('turn', null, 30), undefined);
+  assert.equal(
+    billing.quotaReason(
+      'turn',
+      { effectivePlanTier: 'free', checkoutPending: true },
+      0,
+    ),
+    'workspace_payment_required',
+  );
   assert.equal(billing.quotaReason('session', free, null), undefined);
+  assert.equal(
+    billing.quotaReason('session', free, 200),
+    'free_session_limit_reached',
+  );
   assert.equal(
     billing.quotaReason('session', { checkoutPending: true }, null),
     'workspace_payment_required',
   );
 });
 
-test('a Free session at 30 user turns rejects the next send before a durable write', async () => {
+test('a Free session at 30+ user turns still allows sending turns', async () => {
   const fixture = await openTestSession();
   try {
     const history = fixture.server.getList('history');
@@ -61,7 +71,14 @@ test('a Free session at 30 user turns rejects the next send before a durable wri
       history.push({ id: `existing-${index}`, role: 'user', items: [] });
     fixture.server.commit();
     await fixture.pushUpdate();
-    const before = fixture.appends.length;
+    const quota = fixture.runtime.checkTurnQuota({
+      sessionId: 's1',
+      billingEntitlement: {
+        effectivePlanTier: 'free',
+        checkoutPending: false,
+      },
+    });
+    assert.deepEqual(quota, { state: 'allowed' });
     const result = await fixture.runtime.sendTurn({
       sessionId: 's1',
       machineId: 'm1',
@@ -74,11 +91,18 @@ test('a Free session at 30 user turns rejects the next send before a durable wri
         checkoutPending: false,
       },
     });
-    assert.deepEqual(result, {
-      state: 'not_sent',
-      reason: 'free_session_turn_limit_reached',
+    assert.notEqual(result.reason, 'free_session_turn_limit_reached');
+    const pendingQuota = fixture.runtime.checkTurnQuota({
+      sessionId: 's1',
+      billingEntitlement: {
+        effectivePlanTier: 'free',
+        checkoutPending: true,
+      },
     });
-    assert.equal(fixture.appends.length, before);
+    assert.deepEqual(pendingQuota, {
+      state: 'not_sent',
+      reason: 'workspace_payment_required',
+    });
   } finally {
     fixture.close();
   }

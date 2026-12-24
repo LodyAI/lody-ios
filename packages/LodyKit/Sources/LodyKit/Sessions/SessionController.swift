@@ -72,7 +72,6 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var proposalsLive = false
   /// Debug fixtures without a live computer still show the sign-in action.
   var fixtureSignIn = false
-  var quotaEntry = "pending"
   var rendered: [String: String] = [:]
   var infoBar: SessionInfoBar?
   var githubOperation: String?
