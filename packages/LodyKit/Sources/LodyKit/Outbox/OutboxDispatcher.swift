@@ -942,7 +942,6 @@ final class OutboxDispatcher {
       "mcp_connection_missing": "send.error.mcpConnection",
       "workspace_payment_required": "send.error.workspacePaymentRequired",
       "free_session_limit_reached": "send.error.freeSessionLimit",
-      "free_session_turn_limit_reached": "send.error.freeTurnLimit",
     ]
     if let reason, let key = keys[reason] { return text(key) }
     if let reason, !reason.isEmpty { return reason }

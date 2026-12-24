@@ -3786,20 +3786,7 @@ export function checkTurnQuota(args: {
 }): CheckTurnQuotaResult {
   const state = sessions.get(args.sessionId);
   if (!state || !sessionSendReady(state)) return { state: 'allowed' };
-  let count: number | null;
-  if (state.target?.backend === 'roost') {
-    count = state.roostMetadata
-      ? billableTurnCount({
-          history: state.roostMetadata,
-          mq: state.doc.getMovableList('mq').toJSON(),
-        })
-      : null;
-  } else {
-    count =
-      getHistoryIndex(state.doc).userTurnCount +
-      state.doc.getMovableList('mq').length;
-  }
-  const reason = quotaReason('turn', args.billingEntitlement, count);
+  const reason = quotaReason('turn', args.billingEntitlement, null);
   return reason ? { state: 'not_sent', reason } : { state: 'allowed' };
 }
 

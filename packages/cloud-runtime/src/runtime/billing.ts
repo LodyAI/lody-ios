@@ -1,12 +1,6 @@
-import {
-  FREE_SESSION_LIMIT_PER_WORKSPACE,
-  FREE_SESSION_TURN_LIMIT,
-} from '../models/billing';
+import { FREE_SESSION_LIMIT_PER_WORKSPACE } from '../models/billing';
 
-export {
-  FREE_SESSION_LIMIT_PER_WORKSPACE,
-  FREE_SESSION_TURN_LIMIT,
-} from '../models/billing';
+export { FREE_SESSION_LIMIT_PER_WORKSPACE } from '../models/billing';
 
 export type BillingEntitlement = {
   effectivePlanTier?: string;
@@ -14,9 +8,7 @@ export type BillingEntitlement = {
 };
 
 export type BillingQuotaReason =
-  | 'workspace_payment_required'
-  | 'free_session_limit_reached'
-  | 'free_session_turn_limit_reached';
+  'workspace_payment_required' | 'free_session_limit_reached';
 
 export function quotaReason(
   kind: 'session' | 'turn',
@@ -30,8 +22,6 @@ export function quotaReason(
     return undefined;
   if (kind === 'session' && current >= FREE_SESSION_LIMIT_PER_WORKSPACE)
     return 'free_session_limit_reached';
-  if (kind === 'turn' && current >= FREE_SESSION_TURN_LIMIT)
-    return 'free_session_turn_limit_reached';
   return undefined;
 }
 

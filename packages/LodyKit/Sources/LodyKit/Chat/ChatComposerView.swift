@@ -33,7 +33,6 @@ private struct ChatComposerState: Decodable {
   var interruptTurnID: String?
   var queuedMessageBehavior: String?
   var notice = ""
-  var quotaNotice: String?
   var connection: String?
   var placeholder = String(localized: "native.chat.composer.placeholder", bundle: .lody)
   var promptSuggestion: String?
@@ -849,7 +848,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   lazy var input = editorView.textView as! ChatComposerInput
   private let hint = UILabel()
   private let notice = UIButton(type: .system)
-  private let quotaNotice = UILabel()
   private let send = UIButton(type: .system)
   private let sendVisual = ChatComposerActionVisual()
   private lazy var dictator = ComposerDictator(input: input) { [weak self] in
@@ -940,8 +938,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private var currentVisiblePromptSuggestion: String?
   private var hadMarkedTextForSuggestion = false
   private var noticeHeight: NSLayoutConstraint!
-  private var quotaNoticeHeight: NSLayoutConstraint!
-  private var quotaGap: NSLayoutConstraint!
   private var attachmentHeight: NSLayoutConstraint!
   private var attachmentTop: NSLayoutConstraint!
   /// Docked between the prompt and the keyboard (Notion-style); the prompt rises above it.
@@ -1177,7 +1173,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     suggestionLabel.font = input.font
     applyPromptSuggestionButtonStyle(compatibleWith: traitCollection)
     notice.titleLabel?.font = .dynamic(of: 13, compatibleWith: traitCollection)
-    quotaNotice.font = .dynamic(of: 13, compatibleWith: traitCollection)
     updateComposer()
   }
 
@@ -1304,10 +1299,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     notice.titleLabel?.font = .dynamic(of: 13)
     notice.titleLabel?.numberOfLines = 0
     notice.addTarget(self, action: #selector(restoreFailedDraft), for: .touchUpInside)
-    quotaNotice.font = .dynamic(of: 13)
-    quotaNotice.textColor = .secondaryLabel
-    quotaNotice.numberOfLines = 0
-    quotaNotice.accessibilityIdentifier = "session-free-turn-notice"
     mentionButton.setImage(UIImage(systemName: "at", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)), for: .normal)
     mentionButton.tintColor = .label
     mentionButton.accessibilityLabel = String(localized: "native.chat.mention.open", bundle: .lody)
@@ -1347,7 +1338,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     addSubview(actionBar)
     actionBar.onAction = { [weak self] in self?.onPreview?("bar:" + $0) }
     composer.contentView.addSubview(notice)
-    composer.contentView.addSubview(quotaNotice)
     composer.contentView.addSubview(inputSurface)
     inputSurface.contentView.addLayoutGuide(sheetContent)
     sheetContentBottom = sheetContent.bottomAnchor.constraint(equalTo: inputSurface.contentView.bottomAnchor)
@@ -1366,7 +1356,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     for view in [queueEditBanner, attachmentBar, editorView, hint, suggestionOverlay, accessoryBar, attach, attachmentStack, controls, collapsedMark, switchWarning, usageButton, send, grabber] {
       inputSurface.contentView.addSubview(view)
     }
-    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, suggestionOverlay, accessoryBar, send, attach, modelButton, controls, collapsedMark, switchWarning, usageButton, grabber] {
+    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, editorView, hint, suggestionOverlay, accessoryBar, send, attach, modelButton, controls, collapsedMark, switchWarning, usageButton, grabber] {
       view.translatesAutoresizingMaskIntoConstraints = false
     }
     switchWarning.setImage(UIImage(systemName: "exclamationmark.triangle.fill"), for: .normal)
@@ -1392,8 +1382,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     suggestionTrailing = suggestionOverlay.trailingAnchor.constraint(equalTo: editorView.trailingAnchor, constant: -16)
     suggestionTop = suggestionOverlay.topAnchor.constraint(equalTo: editorView.topAnchor, constant: 13)
     noticeHeight = notice.heightAnchor.constraint(equalToConstant: 0)
-    quotaNoticeHeight = quotaNotice.heightAnchor.constraint(equalToConstant: 0)
-    quotaGap = inputSurface.topAnchor.constraint(equalTo: quotaNotice.bottomAnchor)
     queueEditBannerHeight = queueEditBanner.heightAnchor.constraint(equalToConstant: 0)
     attachmentHeight = attachmentBar.heightAnchor.constraint(equalToConstant: 0)
     grabberHeight = grabber.heightAnchor.constraint(equalToConstant: 0)
@@ -1426,10 +1414,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       attachmentTop,
       attachmentBar.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor, constant: 16),
       attachmentBar.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor, constant: -16), attachmentHeight,
-      quotaNotice.topAnchor.constraint(equalTo: queueView.bottomAnchor),
-      quotaNotice.leadingAnchor.constraint(equalTo: inputSurface.leadingAnchor, constant: 16),
-      quotaNotice.trailingAnchor.constraint(equalTo: inputSurface.trailingAnchor, constant: -16), quotaNoticeHeight,
-      quotaGap,
+      inputSurface.topAnchor.constraint(equalTo: queueView.bottomAnchor, constant: 8),
       attach.bottomAnchor.constraint(equalTo: sheetContent.bottomAnchor, constant: -2),
       attach.widthAnchor.constraint(equalToConstant: 44), attach.heightAnchor.constraint(equalToConstant: 44),
       attachmentStack.leadingAnchor.constraint(equalTo: attach.trailingAnchor),
@@ -2095,15 +2080,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     // Share Extension/background sends) must never steal the user's current composer draft.
     if value.mentionItems != state.mentionItems { needsMentionHydration = true }
     state = value
-    suppressesComposer = quotaLocked(json)
     updateComposer()
-  }
-
-  private func quotaLocked(_ json: String) -> Bool {
-    guard let data = json.data(using: .utf8),
-          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { return false }
-    return object["quotaLocked"] as? Bool == true
   }
   func setComposerOptions(_ json: String) {
     guard let value = try? JSONDecoder().decode(ChatComposerOptions.self, from: Data(json.utf8)) else { return }
@@ -2395,20 +2372,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       let noticeSize = notice.sizeThatFits(CGSize(width: max(1, bounds.width - 40), height: .greatestFiniteMagnitude))
       noticeHeight.constant = max(44, noticeSize.height + 12)
     }
-    if quotaNotice.text != state.quotaNotice {
-      quotaNotice.text = state.quotaNotice
-    }
-    quotaNotice.isHidden = state.quotaNotice?.isEmpty != false
-    quotaNotice.isAccessibilityElement = !quotaNotice.isHidden
-    if quotaNotice.isHidden {
-      quotaNoticeHeight.constant = 0
-    } else {
-      let quotaWidth = inputSurface.bounds.width > 32 ? inputSurface.bounds.width - 32 : bounds.width - 96
-      let quotaSize = quotaNotice.sizeThatFits(CGSize(width: max(1, quotaWidth), height: .greatestFiniteMagnitude))
-      quotaNoticeHeight.constant = max(quotaNotice.font.lineHeight, quotaSize.height)
-    }
-    let nextQuotaGap: CGFloat = quotaNotice.isHidden ? 8 : 6
-    if quotaGap.constant != nextQuotaGap { quotaGap.constant = nextQuotaGap }
     if (fullScreen || dragProgress != nil) && (!allowsFullScreen || !editing || !state.editable) {
       fullScreen = false
       dragProgress = nil
@@ -2470,7 +2433,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     let nextApplyCenterY = input.font!.lineHeight / 2
     if suggestionApplyCenterY.constant != nextApplyCenterY { suggestionApplyCenterY.constant = nextApplyCenterY }
     let height = input.sizeThatFits(CGSize(width: max(1, input.bounds.width), height: .greatestFiniteMagnitude)).height
-    let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + noticeHeight.constant + queueEditBannerHeight.constant + attachmentTop.constant + attachmentHeight.constant + quotaNoticeHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
+    let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + noticeHeight.constant + queueEditBannerHeight.constant + attachmentTop.constant + attachmentHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
     // Attached media takes the third line's room so larger previews grow upward
     // without adding an empty writing line. Typed text can still grow naturally.
     var minimumHeight: CGFloat = 132
