@@ -55,7 +55,10 @@ import {
   WorkspaceRepoStorageError,
   type WorkspaceRepoSession,
 } from './workspace-repo.ts';
-import { isSessionLimitError } from './workspace-repo-errors.ts';
+import {
+  isNonRetryableRepoInternalError,
+  isSessionLimitError,
+} from './workspace-repo-errors.ts';
 import {
   bindMetaClient,
   bumpFlockGeneration,
@@ -2398,7 +2401,12 @@ async function prefetchSessionOnce(
     });
     if (signal.aborted || !isCurrent()) return 'skipped';
     if (result.ok) return 'synced';
-    if (isSessionLimitError(result.error)) return 'skipped';
+    if (
+      isSessionLimitError(result.error) ||
+      isNonRetryableRepoInternalError(result.error)
+    ) {
+      return 'skipped';
+    }
     if (isStreamNotFoundError(result.error)) return 'not_found';
     if (isWorkspaceRepoStorageError(result.error)) {
       enterWorkspaceRepoCooldown();
@@ -2406,7 +2414,9 @@ async function prefetchSessionOnce(
     return 'failed';
   } catch (error) {
     if (signal.aborted || !isCurrent()) return 'skipped';
-    if (isSessionLimitError(error)) return 'skipped';
+    if (isSessionLimitError(error) || isNonRetryableRepoInternalError(error)) {
+      return 'skipped';
+    }
     if (isStreamNotFoundError(error)) return 'not_found';
     if (isWorkspaceRepoStorageError(error)) {
       enterWorkspaceRepoCooldown();

@@ -73,6 +73,25 @@ export function isSessionLimitError(error: unknown): boolean {
   return record.cause ? isSessionLimitError(record.cause) : false;
 }
 
+export function isNonRetryableRepoInternalError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (isWorkspaceRepoStorageError(error)) return false;
+  const record = error as {
+    streamsCode?: unknown;
+    code?: unknown;
+    retryable?: unknown;
+    cause?: unknown;
+  };
+  if (
+    record.retryable === false &&
+    (record.streamsCode === 'internal_error' ||
+      record.code === 'internal_error')
+  ) {
+    return true;
+  }
+  return record.cause ? isNonRetryableRepoInternalError(record.cause) : false;
+}
+
 export class WorkspaceRepoStorageError extends Error {
   readonly code?: string;
   constructor(message: string, cause?: unknown, code?: string) {
