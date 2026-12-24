@@ -26,6 +26,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     return state.catalog.session(parentId) != nil
   }
   var environment: SessionSendEnvironment
+  /// The page as a drop target for dragged conversations (`SessionController+ReferenceDrop`).
+  var referenceDrop: SessionReferenceDropTarget?
   private let feedService: SessionFeedService
   private let findQuery: String
   private lazy var actions = SessionActions(source: source)
@@ -307,6 +309,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     #endif
     wireEvents()
+    installReferenceDrop()
     find(query: findQuery, keyboard: false)
     wireSendEvents()
     wireDecisionEvents()
@@ -667,11 +670,15 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   }
 
   private func tabItems(_ tabs: [SessionItem]) -> [ChatTabItem] {
-    tabs.map { session in
+    let state = source.state
+    return tabs.map { session in
       var viewed = session
       if let at = tabViews[session.id] { viewed.lastViewedMessageAt = max(viewed.lastViewedMessageAt ?? -.infinity, at) }
       if let seen = tabSeenFailures[session.id] { viewed.localSeenFailedUserMsgId = seen }
-      return ChatTabItem(id: session.id, title: session.title, attention: Attention(viewed), current: session.id == sessionId)
+      let current = session.id == sessionId
+      // The current Tab is where a drop lands; a draft Tab is not in the catalog yet.
+      let reference = current ? nil : SessionReferenceDrag(state.catalog.session(session.id), state: state)
+      return ChatTabItem(id: session.id, title: session.title, attention: Attention(viewed), current: current, reference: reference)
     }
   }
 
@@ -715,7 +722,10 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   /// The directory panel grows from its toolbar button; selection, creation and history stay together.
   private func presentTabs(showClosed: Bool = false) {
     let host: UIViewController = parent ?? self
-    if let shown = ChatTabsOverlay.shown(in: host.view) { return shown.close() }
+    if let shown = ChatTabsOverlay.shown(in: host.view) {
+      if shown.isUserInteractionEnabled { return shown.close() }
+      shown.close()
+    }
     guard host.presentedViewController == nil else { return }
     let items = tabItems(directoryTabs)
     let state = ChatTabsState(tabs: items, closed: tabItems(closedDirectoryTabs))
@@ -729,6 +739,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       onClose: { [weak self] in self?.setTabClosed($0, closed: true) },
       onRestore: { [weak self] in self?.setTabClosed($0, closed: false) }
     )
+    // Hide without removing the panel, which holds the drag source, so UIKit keeps the lift alive.
+    state.onReferenceDrag = { overlay?.stepAsideForDrop() }
     overlay = ChatTabsOverlay.present(panel, tabs: items.count, in: host, source: directoryTabs.count > 1 ? tabsButton : chat.tabsAnchorView)
   }
 

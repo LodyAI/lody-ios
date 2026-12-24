@@ -139,6 +139,11 @@ final class InboxController: UIViewController {
       self?.present(sheet, animated: true)
     }
     list.chats.onProjectFoldChanged = { [weak self] in self?.render() }
+    list.chats.referenceDrag = { [weak self] id in
+      guard let state = self?.source.state else { return nil }
+      return SessionReferenceDrag(state.catalog.session(id), state: state)
+    }
+    list.chats.onReferenceDragLeave = { HomeController.current?.uncoverConversationForDrop() }
     list.onboardingDismissed = { [weak self] in self?.render(onlyIfContentChanged: true) }
     view.addSubview(list)
     activeFilterBar.translatesAutoresizingMaskIntoConstraints = false

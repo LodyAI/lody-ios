@@ -236,8 +236,17 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private var detailsObserver: NSObjectProtocol?
   /// Status view hooks; nil leaves rows undraggable and the context menu flat.
   var status: ChatListStatusHooks? {
-    didSet { collection.dragInteractionEnabled = status != nil }
+    didSet { collection.dragInteractionEnabled = status != nil || referenceDrag != nil }
   }
+  /// The payload for dragging a row onto a conversation page to reference it there; nil (or a nil
+  /// payload) leaves the row a status move only.
+  var referenceDrag: (@MainActor (_ rowId: String) -> SessionReferenceDrag?)? {
+    didSet { collection.dragInteractionEnabled = status != nil || referenceDrag != nil }
+  }
+  /// A reference drag left the list past its trailing edge, toward the conversation beside it.
+  var onReferenceDragLeave: (() -> Void)?
+  /// A lifted row that only references (it cannot move here).
+  private var referenceDragging = false
   /// Provides a conversation tail preview view controller for long-press context menus.
   var previewControllerProvider: ((_ row: LodyListRow, _ width: CGFloat) -> UIViewController?)?
   /// The row being dragged; incoming sections wait in `deferredSections` until it lands.
@@ -1315,7 +1324,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   func collectionView(
     _ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint
   ) -> UIContextMenuConfiguration? {
-    guard !selectingArchive, dragging == nil, let path = indexPaths.first, let item = dataSource.itemIdentifier(for: path),
+    guard !selectingArchive, dragging == nil, !referenceDragging, let path = indexPaths.first, let item = dataSource.itemIdentifier(for: path),
       let entry = projection.entries[item], let menu = rowMenu(item)
     else { return nil }
     let row = entry.row
@@ -1589,15 +1598,24 @@ private extension ChatListView {
 
 extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
   func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
-    guard dragging == nil, !selectingArchive, let item = dataSource.itemIdentifier(for: indexPath), draggable(item) else { return [] }
-    let drag = UIDragItem(itemProvider: NSItemProvider(object: "" as NSString))
-    drag.localObject = item.row
-    session.localContext = item
+    guard dragging == nil, !referenceDragging, !selectingArchive, let item = dataSource.itemIdentifier(for: indexPath),
+      projection.entries[item]?.kind.isSession == true else { return [] }
+    let movable = draggable(item)
+    let reference = referenceDrag?(item.row)
+    guard movable || reference != nil else { return [] }
+    // The reference payload rides every lift: dropped in this list the row moves, dropped on a
+    // conversation page it is referenced there. Never text, which the composer would paste.
+    let drag = reference?.dragItem() ?? UIDragItem(itemProvider: NSItemProvider(object: "" as NSString))
+    if reference == nil { drag.localObject = item.row }
+    session.localContext = movable ? item : nil
     return [drag]
   }
 
   func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
-    guard let item = session.localContext as? Item else { return }
+    guard let item = session.localContext as? Item else {
+      referenceDragging = true
+      return
+    }
     // The sticky heading is a sibling covering the collection. Let the collection receive
     // drops there while dropTarget uses the heading's frame to resolve the first slot.
     pinnedHeader.isUserInteractionEnabled = false
@@ -1620,11 +1638,13 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
     guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
     let parameters = UIDragPreviewParameters()
     parameters.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: LodyRadius.md)
-    parameters.backgroundColor = archivedStyle ? LodyUIColor.bgArchived : LodyUIColor.bgBase
+    // Lifted off the page like desktop's row ghost; once lifted a reference flies as its drag card.
+    parameters.backgroundColor = archivedStyle ? LodyUIColor.bgArchived : LodyUIColor.bgRaised
     return parameters
   }
 
   func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+    referenceDragging = false
     pinnedHeader.isUserInteractionEnabled = true
     stopDragScroll()
     hideDropIndicators()
@@ -1641,13 +1661,17 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
   }
 
   func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
-    session.localDragSession != nil && dragging != nil
+    // A reference-only lift is tracked too (refused below), so leaving the list is seen.
+    session.localDragSession != nil && (dragging != nil || referenceDragging)
   }
 
   func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: UIDropSession) {
     stopDragScroll()
     hideDropIndicators()
     lastDropTarget = nil
+    if !SessionReferenceDrag.payloads(in: session).isEmpty, session.location(in: self).x >= bounds.maxX - 1 {
+      onReferenceDragLeave?()
+    }
   }
 
   func collectionView(

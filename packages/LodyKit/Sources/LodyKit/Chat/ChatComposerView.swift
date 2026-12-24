@@ -473,6 +473,19 @@ final class ChatComposerInput: TextView {
     return nodes
   }
 
+  /// What the prompt's chips send (`@session:<id>`, `@role:<id>`, `@path`…).
+  var referenceWireTokens: Set<String> {
+    var tokens: Set<String> = []
+    try? editor.read {
+      func collect(_ node: Node) {
+        if let reference = node as? ChatReferenceNode, let token = reference.referenceToken { tokens.insert(token) }
+        (node as? ElementNode)?.getChildren().forEach(collect)
+      }
+      getRoot().map(collect)
+    }
+    return tokens
+  }
+
   var referenceTokens: [String] {
     var tokens: [String] = []
     try? editor.read {
@@ -493,12 +506,23 @@ final class ChatComposerInput: TextView {
     return super.canPerformAction(action, withSender: sender)
   }
 
+  /// A conversation dragged to be referenced (`SessionReferenceDrag`). The page's drop target
+  /// inserts it as a chip; the prompt's own drop and paste never take it as text or a file.
+  nonisolated static let droppedReferenceType = "ai.lody.session-reference"
+
+  nonisolated static func isDroppedReference(_ provider: NSItemProvider) -> Bool {
+    provider.hasItemConformingToTypeIdentifier(droppedReferenceType)
+  }
+
   override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
-    ChatAttachment.canPaste(itemProviders) || super.canPaste(itemProviders)
+    if itemProviders.contains(where: Self.isDroppedReference) { return false }
+    return ChatAttachment.canPaste(itemProviders) || super.canPaste(itemProviders)
   }
 
   override func paste(itemProviders: [NSItemProvider]) {
-    pasteContent(itemProviders, plainTextOnly: false)
+    let providers = itemProviders.filter { !Self.isDroppedReference($0) }
+    guard !providers.isEmpty else { return }
+    pasteContent(providers, plainTextOnly: false)
   }
 
   override func paste(_ sender: Any?) {
@@ -1492,6 +1516,37 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     input.appendParagraphs(text)
     updateComposer()
     saveDraft()
+  }
+  /// Whether a dragged reference may be dropped into the prompt.
+  var acceptsDroppedReferences: Bool { state.editable && input.isEditable }
+  /// Inserts dropped references as chips (web `insertSessionMention`): at `point` (in the input's
+  /// coordinates) when the drop lands on the prompt, else at the caret while editing, else after
+  /// the prompt. Never raises the keyboard; the draft saves as after any edit.
+  @discardableResult
+  func insertDroppedReferences(_ references: [ChatComposerSegment], at point: CGPoint?) -> Bool {
+    guard acceptsDroppedReferences, !references.isEmpty else { return false }
+    let text = input.text as NSString
+    var location = text.length
+    if let point, input.bounds.contains(point), let position = input.closestPosition(to: point) {
+      location = input.offset(from: input.beginningOfDocument, to: position)
+    } else if input.isFirstResponder {
+      location = NSMaxRange(input.selectedRange)
+    }
+    location = min(max(0, location), text.length)
+    var segments: [ChatComposerSegment] = []
+    if location > 0, let before = Unicode.Scalar(text.character(at: location - 1)),
+       !CharacterSet.whitespacesAndNewlines.contains(before) {
+      segments.append(.plain(" "))
+    }
+    for (index, reference) in references.enumerated() {
+      if index > 0 { segments.append(.plain(" ")) }
+      segments.append(reference)
+    }
+    let added = segments.reduce(1) { $0 + ($1.text as NSString).length }
+    guard text.length + added <= 32000 else { return false }
+    // The programmatic update reports `textViewDidChange`, which lays the card out and saves the draft.
+    input.insertSegments(segments, replacing: NSRange(location: location, length: 0))
+    return true
   }
   func focusDraft() {
     guard state.editable else { return }
