@@ -11,27 +11,18 @@ public enum LodyConversationActivityStatus: String, Codable, Hashable, Sendable 
 }
 
 @available(iOS 16.1, *)
-public enum LodyPermissionResponseState: String, Codable, Hashable, Sendable {
-    case sending
-    case allowed
-    case rejected
-    case failed
-    case timedOut
-}
-
-@available(iOS 16.1, *)
 public struct LodyConversationLiveActivityAttributes: OneSignalLiveActivityAttributes, Sendable {
     /// Two-hour stale horizon stays well below Apple's 8-hour active limit while
     /// avoiding frequent timer-only ActivityKit refreshes during long streaming turns.
     public static let defaultStaleInterval: TimeInterval = 7200
 
+    /// Synthesized `Codable` intentionally ignores legacy lock-screen approval keys
+    /// (`permissionRequestId`, `permissionCommand`, `permissionResponseState`) when
+    /// decoding activities started by older app versions or push payloads.
     public struct ConversationItem: Codable, Hashable, Sendable {
         public var id: String
         public var status: LodyConversationActivityStatus
         public var statusLabel: String
-        public var permissionRequestId: String?
-        public var permissionCommand: String?
-        public var permissionResponseState: LodyPermissionResponseState?
         public var agentLogoKind: String
         public var agentLogoText: String
         public var title: String
@@ -42,9 +33,6 @@ public struct LodyConversationLiveActivityAttributes: OneSignalLiveActivityAttri
             id: String,
             status: LodyConversationActivityStatus,
             statusLabel: String,
-            permissionRequestId: String? = nil,
-            permissionCommand: String? = nil,
-            permissionResponseState: LodyPermissionResponseState? = nil,
             agentLogoKind: String,
             agentLogoText: String,
             title: String,
@@ -54,9 +42,6 @@ public struct LodyConversationLiveActivityAttributes: OneSignalLiveActivityAttri
             self.id = id
             self.status = status
             self.statusLabel = statusLabel
-            self.permissionRequestId = permissionRequestId
-            self.permissionCommand = permissionCommand
-            self.permissionResponseState = permissionResponseState
             self.agentLogoKind = agentLogoKind
             self.agentLogoText = agentLogoText
             self.title = title
@@ -100,13 +85,11 @@ public struct LodyConversationLiveActivityAttributes: OneSignalLiveActivityAttri
             self.onesignal = onesignal
         }
 
-        /// Counts, statuses and agents without session titles or commands.
+        /// Counts, statuses and agents without session titles.
         func hidingContent() -> ContentState {
             var hidden = self
             for index in hidden.items.indices {
                 hidden.items[index].title = "Lody"
-                hidden.items[index].permissionRequestId = nil
-                hidden.items[index].permissionCommand = nil
             }
             return hidden
         }

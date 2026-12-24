@@ -11,7 +11,7 @@ enum ConversationActivityPolicy {
   /// changes while another session stays running, or proactive staleDate renewal).
   static let foregroundCoalesceInterval: TimeInterval = 15
 
-  /// Clock-skew margin when checking whether an existing remote push or AppIntent update
+  /// Clock-skew margin when checking whether an existing remote push update
   /// is fresher than the local catalog's last synced timestamp.
   static let remotePushFreshnessToleranceMs: Double = 5_000
 
@@ -95,9 +95,6 @@ enum ConversationActivityPolicy {
     let agentLogoKind: String
     let agentLogoText: String
     let title: String
-    let permissionRequestId: String?
-    let permissionCommand: String?
-    let permissionResponseState: String?
     let updatedAt: Double
 
     init(
@@ -106,9 +103,6 @@ enum ConversationActivityPolicy {
       agentLogoKind: String,
       agentLogoText: String,
       title: String,
-      permissionRequestId: String? = nil,
-      permissionCommand: String? = nil,
-      permissionResponseState: String? = nil,
       updatedAt: Double = 0
     ) {
       self.id = id
@@ -116,9 +110,6 @@ enum ConversationActivityPolicy {
       self.agentLogoKind = agentLogoKind
       self.agentLogoText = agentLogoText
       self.title = title
-      self.permissionRequestId = permissionRequestId
-      self.permissionCommand = permissionCommand
-      self.permissionResponseState = permissionResponseState
       self.updatedAt = updatedAt
     }
   }
@@ -334,39 +325,8 @@ enum ConversationActivityPolicy {
     return Array(sorted.prefix(limit))
   }
 
-  /// Preserve remote-push / AppIntent permission fields (`permissionRequestId`,
-  /// `permissionCommand`, `permissionResponseState`) while the session remains in
-  /// `permission` status, so host reconciliation never clobbers an interactive permission card.
-  static func preservingPermissionMetadata(
-    into items: [ItemSnapshot],
-    from existingItems: [ItemSnapshot]
-  ) -> [ItemSnapshot] {
-    guard !existingItems.isEmpty else { return items }
-    var existingPermissionById: [String: ItemSnapshot] = [:]
-    for item in existingItems where item.status == "permission" {
-      existingPermissionById[item.id] = item
-    }
-    guard !existingPermissionById.isEmpty else { return items }
-    return items.map { item in
-      guard item.status == "permission", let existing = existingPermissionById[item.id] else {
-        return item
-      }
-      return ItemSnapshot(
-        id: item.id,
-        status: item.status,
-        agentLogoKind: item.agentLogoKind,
-        agentLogoText: item.agentLogoText,
-        title: item.title,
-        permissionRequestId: item.permissionRequestId ?? existing.permissionRequestId,
-        permissionCommand: item.permissionCommand ?? existing.permissionCommand,
-        permissionResponseState: item.permissionResponseState ?? existing.permissionResponseState,
-        updatedAt: item.updatedAt
-      )
-    }
-  }
-
-  /// Avoid reverting a Live Activity that was freshly updated by an `apsd` push or
-  /// interactive AppIntent while the host's local catalog is offline or lagging behind.
+  /// Avoid reverting a Live Activity that was freshly updated by an `apsd` push
+  /// while the host's local catalog is offline or lagging behind.
   static func isCatalogStaleRelativeToExisting(
     existingUpdatedAtMs: Double,
     catalogSyncedAtMs: Double?,
@@ -417,12 +377,7 @@ enum ConversationActivityPolicy {
       return .urgent
     }
     for (old, new) in zip(existingUrgent, nextUrgent) {
-      if old.id != new.id
-        || old.status != new.status
-        || old.permissionRequestId != new.permissionRequestId
-        || old.permissionCommand != new.permissionCommand
-        || old.permissionResponseState != new.permissionResponseState
-      {
+      if old.id != new.id || old.status != new.status {
         return .urgent
       }
     }

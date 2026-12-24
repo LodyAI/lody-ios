@@ -79,16 +79,6 @@ targets:
           - Info.plist
           - Lody.entitlements
           - '**/*.md'
-      - path: ../../packages/LodyKit/Sources/LodyKit
-        group: Shared Extension Sources
-        createIntermediateGroups: false
-        includes:
-          - Notifications/LodyConversationLiveActivityAttributes.swift
-          - Auth/AuthKeychain.swift
-          - Cloud/BackendEnvironment.swift
-      - Extensions/LiveActivity/LodyLiveActivityPermissionResponseIntent.swift
-      - Extensions/LiveActivity/LiveActivity.xcstrings
-      - Extensions/LiveActivity/LodyLiveActivityLocalization.swift
       - path: .generated/Resources
       - Resources/AgentIcons.xcassets
       - path: scripts
@@ -145,8 +135,6 @@ targets:
         includes:
           - Notifications/LodyConversationLiveActivityAttributes.swift
           - Notifications/SealedNotification.swift
-          - Auth/AuthKeychain.swift
-          - Cloud/BackendEnvironment.swift
           - Appearance/LodyAppIconMark.swift
     info:
       path: '.generated/LodyLiveActivityWidget/Info.plist'
