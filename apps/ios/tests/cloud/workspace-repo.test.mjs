@@ -3155,6 +3155,10 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
 });
 
 test('openWorkspaceRepo surfaces SessionLimitError when remote snapshot exceeds MAX_MOBILE_SNAPSHOT_BYTES', async (t) => {
+  // Silence expected loro-repo/streams-crdt join failure logs so data: URI stack
+  // frames from the bundled test module are not dumped to stdout/stderr.
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
   const host = createSqliteRepoHost();
   t.after(() => host.close());
   const mod = await loadWorkspaceRepoModules();
