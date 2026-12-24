@@ -300,7 +300,6 @@ final class WorkspaceEditorController: LodyFormController {
     let editable = !busy && canEditWorkspace
     letter.text = String((trimmed.isEmpty ? target.name : name.text ?? "").prefix(1))
     saveItem.isEnabled = editable && !trimmed.isEmpty && (trimmed != target.name || iconChanged)
-    cancelItem.isEnabled = !busy
     name.isEnabled = editable
     iconButton.isEnabled = editable
     changeLabel.isHidden = !canEditWorkspace

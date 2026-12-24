@@ -180,7 +180,7 @@ class EditMessageController: UIViewController {
 
   private func render() {
     let busy = phase == .loading || phase == .sending || phase == .checking
-    cancelItem.isEnabled = !(busy && draft != nil)
+    cancelItem.isEnabled = phase != .sending
     errorLabel.isHidden = errorLabel.text?.isEmpty != false
     spinner.isHidden = !busy
     if busy { spinner.startAnimating() } else { spinner.stopAnimating() }
