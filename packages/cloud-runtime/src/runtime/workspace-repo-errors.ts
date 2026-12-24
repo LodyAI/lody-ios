@@ -42,6 +42,37 @@ export function workspaceRepoErrorCode(error: unknown): string {
   return 'unknown';
 }
 
+export class SessionLimitError extends Error {
+  readonly code = 'session_limit';
+  constructor(message = 'session_limit', cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = 'SessionLimitError';
+  }
+}
+
+export function isSessionLimitError(error: unknown): boolean {
+  if (error instanceof SessionLimitError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const record = error as {
+    name?: unknown;
+    code?: unknown;
+    streamsCode?: unknown;
+    message?: unknown;
+    cause?: unknown;
+  };
+  if (
+    record.name === 'SessionLimitError' ||
+    record.code === 'session_limit' ||
+    record.code === 'session_too_large' ||
+    record.streamsCode === 'session_limit' ||
+    record.message === 'session_limit' ||
+    record.message === 'session_too_large'
+  ) {
+    return true;
+  }
+  return record.cause ? isSessionLimitError(record.cause) : false;
+}
+
 export class WorkspaceRepoStorageError extends Error {
   readonly code?: string;
   constructor(message: string, cause?: unknown, code?: string) {
@@ -52,6 +83,7 @@ export class WorkspaceRepoStorageError extends Error {
 }
 
 export function isWorkspaceRepoStorageError(error: unknown): boolean {
+  if (isSessionLimitError(error)) return false;
   if (error instanceof WorkspaceRepoStorageError) {
     return true;
   }

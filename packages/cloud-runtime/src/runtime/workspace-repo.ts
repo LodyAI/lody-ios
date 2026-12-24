@@ -44,14 +44,18 @@ import {
   type NativeRepoStorageCall,
 } from './native-sqlite-repo-store.ts';
 import {
+  isSessionLimitError,
   isWorkspaceRepoStorageError,
+  SessionLimitError,
   workspaceRepoErrorCode,
   WorkspaceRepoStorageError,
   type WorkspaceRepoRoomFailure,
 } from './workspace-repo-errors.ts';
 
 export {
+  isSessionLimitError,
   isWorkspaceRepoStorageError,
+  SessionLimitError,
   workspaceRepoErrorCode,
   WorkspaceRepoStorageError,
   type WorkspaceRepoRoomFailure,
@@ -154,10 +158,15 @@ export function getLoroStreamsShardUrls(
   };
 }
 
+export const MAX_MOBILE_SNAPSHOT_BYTES = 32 * 1024 * 1024;
+
 /** Pure-JS Zstd decompression codec for inline WKWebView DataRuntime HTML (no external wasm/worker). */
 export const mobileSnapshotCodec: SnapshotCodec = {
   compress: async (snapshot) => snapshot,
   decompress: async (snapshot) => {
+    if (snapshot.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
+      throw new SessionLimitError('session_limit');
+    }
     if (
       snapshot.byteLength >= 4 &&
       snapshot[0] === ZSTD_MAGIC[0] &&
@@ -165,7 +174,11 @@ export const mobileSnapshotCodec: SnapshotCodec = {
       snapshot[2] === ZSTD_MAGIC[2] &&
       snapshot[3] === ZSTD_MAGIC[3]
     ) {
-      return decompress(snapshot);
+      const decompressed = decompress(snapshot);
+      if (decompressed.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
+        throw new SessionLimitError('session_limit');
+      }
+      return decompressed;
     }
     return snapshot;
   },

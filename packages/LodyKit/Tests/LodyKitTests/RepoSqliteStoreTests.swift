@@ -340,4 +340,41 @@ final class RepoSqliteStoreTests: XCTestCase {
       XCTAssertEqual(cursor.cursorJson, index == 0 ? nil : "{}")
     }
   }
+
+  func testOversizedSessionDocThrowsSessionTooLargeWithoutBlockingOtherDocs() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let file = dir.appendingPathComponent("repo.sqlite")
+    let store = RepoSqliteStore(url: file, maxSessionDocBytes: 128)
+    defer { store.close(); try? FileManager.default.removeItem(at: dir) }
+
+    let hugeSnap = Data(repeating: 0xAA, count: 100).base64EncodedString()
+    let hugeUpd = Data(repeating: 0xBB, count: 40).base64EncodedString()
+    let okSnap = Data(repeating: 0x11, count: 64).base64EncodedString()
+    let nonSessionSnap = Data(repeating: 0x22, count: 200).base64EncodedString()
+
+    _ = try store.execute(.saveMany(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      payloads: [
+        .docSnapshot(.init(docId: "session-huge", data: hugeSnap)),
+        .docUpdate(.init(docId: "session-huge", data: hugeUpd)),
+        .docSnapshot(.init(docId: "session-ok", data: okSnap)),
+        .docSnapshot(.init(docId: "today-u1-2026-12-24", data: nonSessionSnap)),
+      ]
+    )))
+
+    XCTAssertThrowsError(
+      try store.execute(.loadDoc(.init(workspaceId: "w1", accountId: "a1", docId: "session-huge")))
+    ) { error in
+      let sqliteError = error as? RepoSqliteError
+      XCTAssertEqual(sqliteError?.code, "session_too_large")
+      XCTAssertEqual(sqliteError?.retryable, false)
+    }
+
+    let okLoaded = try store.execute(.loadDoc(.init(workspaceId: "w1", accountId: "a1", docId: "session-ok")))
+    XCTAssertEqual(okLoaded.snapshot, okSnap)
+
+    let nonSessionLoaded = try store.execute(.loadDoc(.init(workspaceId: "w1", accountId: "a1", docId: "today-u1-2026-12-24")))
+    XCTAssertEqual(nonSessionLoaded.snapshot, nonSessionSnap)
+  }
 }

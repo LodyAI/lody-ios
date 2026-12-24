@@ -61,7 +61,9 @@ import {
 } from './agent-roles';
 import type { WorkspaceRepoSession } from './workspace-repo.ts';
 import {
+  isSessionLimitError,
   isWorkspaceRepoStorageError,
+  SessionLimitError,
   WorkspaceRepoStorageError,
 } from './workspace-repo-errors.ts';
 import { record, roleRunConfigApplied } from '../protocol/agent-roles';
@@ -2801,6 +2803,7 @@ export async function openSession(
     event('syncing', error instanceof Error ? error.message : 'sync_failed');
   };
   const retryStream = (error: unknown) => {
+    if (isSessionLimitError(error)) throw error;
     if (isWorkspaceRepoStorageError(error)) throw error;
     if (isRoostTerminalError(error)) throw error;
     const haltCode = e2eeHaltCodeForWorkspace(workspace);
@@ -3005,14 +3008,24 @@ export async function openSession(
                     event('syncing', status);
                     if (status === 'disconnected') {
                       const failure = repoSession?.getRoomFailure?.(docRoomKey);
-                      const err =
-                        failure?.kind === 'storage'
-                          ? new WorkspaceRepoStorageError(
-                              'repo_room_disconnected',
-                              failure.error,
-                              failure.code,
-                            )
-                          : new Error('repo_room_disconnected');
+                      let err: Error;
+                      if (
+                        failure?.code === 'session_limit' ||
+                        isSessionLimitError(failure?.error)
+                      ) {
+                        err = new SessionLimitError(
+                          'session_limit',
+                          failure?.error,
+                        );
+                      } else if (failure?.kind === 'storage') {
+                        err = new WorkspaceRepoStorageError(
+                          'repo_room_disconnected',
+                          failure.error,
+                          failure.code,
+                        );
+                      } else {
+                        err = new Error('repo_room_disconnected');
+                      }
                       repoRoomLostError ??= err;
                       rejectLost?.(err);
                     }
@@ -3029,6 +3042,18 @@ export async function openSession(
                           return;
                         const failure =
                           repoSession?.getRoomFailure?.(docRoomKey);
+                        if (
+                          failure?.code === 'session_limit' ||
+                          isSessionLimitError(failure?.error)
+                        ) {
+                          const limitErr = new SessionLimitError(
+                            'session_limit',
+                            failure?.error,
+                          );
+                          repoRoomLostError ??= limitErr;
+                          rejectLost?.(limitErr);
+                          return;
+                        }
                         if (failure?.kind === 'storage') {
                           const storageErr = new WorkspaceRepoStorageError(
                             'repo_room_persistence_error',
@@ -3071,6 +3096,16 @@ export async function openSession(
                 }
                 if (waited.status !== 'complete') {
                   const failure = repoSession?.getRoomFailure?.(docRoomKey);
+                  if (
+                    isSessionLimitError(waited.error) ||
+                    isSessionLimitError(failure?.error) ||
+                    failure?.code === 'session_limit'
+                  ) {
+                    throw new SessionLimitError(
+                      'session_limit',
+                      waited.error ?? failure?.error,
+                    );
+                  }
                   if (failure?.kind === 'storage') {
                     throw new WorkspaceRepoStorageError(
                       `repo_sync_${waited.status}`,
@@ -3654,6 +3689,18 @@ export async function openSession(
       if (controller.signal.aborted || sessions.get(id) !== state) return;
       state.streamReady = false;
       state.ready = false;
+      if (isSessionLimitError(failed)) {
+        state.status = 'offline';
+        state.reason = 'session_limit';
+        trace(state, 'status', { status: 'offline', code: 'session_limit' });
+        state.emit({
+          type: active === state ? 'session' : 'sessionCache',
+          sessionId: state.id,
+          synced: false,
+          session: '{"v":1,"overflow":true}',
+        });
+        return;
+      }
       event('offline', failed.message);
     } finally {
       teardownRepoRoom();
