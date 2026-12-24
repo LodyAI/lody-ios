@@ -751,12 +751,8 @@ final class ChatListSessionCell: ChatListBaseCell {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  /// Clears the row at once when the folded line takes its slot; the next `configure` restores it.
-  func yieldSlot() { surface.isHidden = true }
-
   override func prepareForReuse() {
     super.prepareForReuse()
-    surface.isHidden = false
     boundRepoString = ""
     boundRepoIconURL = nil
     onToggle = nil
@@ -779,13 +775,11 @@ final class ChatListSessionCell: ChatListBaseCell {
     moveUp: (() -> Void)?,
     moveDown: (() -> Void)?
   ) {
-    let folding = self.row.id == row.id && self.expanded == true && expanded == false
     self.row = row
     self.details = details
     self.owner = owner
     self.muted = muted
     self.expanded = expanded
-    surface.isHidden = false
     self.hasCollapseFamily = collapseFamily != nil
     self.onToggle = onToggle
     self.onCollapseFamily = collapseFamily
@@ -893,18 +887,6 @@ final class ChatListSessionCell: ChatListBaseCell {
       family.count.font = ChatListStyleCache.footnoteMonoFont
       family.count.text = String.localizedStringWithFormat(ChatListStyleCache.treeCountFormat, row.childCount)
       family.attention.apply(Attention(tint: row.collapsedImageTint, unread: row.collapsedUnread))
-      if folding, window != nil, !UIAccessibility.isReduceMotionEnabled {
-        // The line rises from the first child's title, which it replaces.
-        for layer in [family.chevron.layer, family.count.layer, family.attention.layer] {
-          let rise = CABasicAnimation(keyPath: "position.y")
-          rise.isAdditive = true
-          rise.fromValue = ChatListLayout.foldedLineRise
-          rise.toValue = 0
-          rise.duration = 0.3
-          rise.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-          layer.add(rise, forKey: "lody.family.fold")
-        }
-      }
     } else {
       familyToggleButton?.isHidden = true
       familyAttentionView?.apply(nil)
@@ -1052,7 +1034,8 @@ final class ChatListSessionCell: ChatListBaseCell {
     let stackH = titleH + (hasSecond ? LodySpacing.xxs + secondH : 0)
     let minH = nested ? LodySize.controlMd : LodySize.listRow
     let openerH = max(minH, ceil(stackH + vPad * 2))
-    let familyH: CGFloat = (expanded == false) ? LodySize.controlMd : 0
+    // Exactly a lone child's row and margin, so swapping the two moves nothing.
+    let familyH: CGFloat = (expanded == false) ? LodySize.controlMd + LodySpacing.sm : 0
     let bottomMargin: CGFloat = (nested && row.lastChild) ? LodySpacing.sm : 0
     return RowMetrics(
       nested: nested,
@@ -1202,18 +1185,18 @@ final class ChatListSessionCell: ChatListBaseCell {
        let countLabel = familyCountLabel,
        let attention = familyAttentionView {
       button.frame = CGRect(x: 0, y: openerHeight, width: width, height: familyH)
-      let chevY = LodySpacing.xs + (ChatListStyleCache.footnoteLineHeight - Self.chevronSize) / 2
-      chevron.frame = CGRect(x: LodyLayout.listEdgeX, y: floor(chevY), width: Self.chevronSize, height: Self.chevronSize)
+      let lineMidY = LodySize.controlMd / 2
+      chevron.frame = CGRect(x: LodyLayout.listEdgeX, y: lineMidY - Self.chevronSize / 2, width: Self.chevronSize, height: Self.chevronSize)
       var familyRight = trailingEdge
       if !attention.isHidden {
         let s = LodyIconSize.md
-        attention.frame = CGRect(x: familyRight - s, y: floor(LodySpacing.xs + (ChatListStyleCache.footnoteLineHeight - s) / 2), width: s, height: s)
+        attention.frame = CGRect(x: familyRight - s, y: floor(lineMidY - s / 2), width: s, height: s)
         familyRight = attention.frame.minX - LodySpacing.sm
       }
       let countX = chevron.frame.maxX + LodySpacing.xs
       countLabel.frame = CGRect(
         x: countX,
-        y: LodySpacing.xs,
+        y: floor(lineMidY - ChatListStyleCache.footnoteLineHeight / 2),
         width: max(0, familyRight - countX),
         height: ChatListStyleCache.footnoteLineHeight
       )

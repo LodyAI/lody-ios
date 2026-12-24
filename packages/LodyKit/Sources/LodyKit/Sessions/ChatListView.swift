@@ -255,9 +255,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private let dropHeaderHighlight = UIView()
   /// The opener whose opened children leave the list while it is dragged, so the family moves as one.
   private var liftedFamily: String?
-  private var listLayout: ChatListLayout?
-  /// The opener being folded or unfolded by a tap, only while its snapshot is applied.
-  private var togglingOpener: String?
+  private lazy var foldMotion = ChatListFoldMotion(collection: collection)
+  /// Set while a fold's snapshot is applied; `foldMotion` animates it.
+  private var foldingFamily = false
   private var resignObserver: NSObjectProtocol?
 
   override init(frame: CGRect) {
@@ -270,7 +270,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     config.headerTopPadding = 0
     config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path, leading: false) }
     config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path, leading: true) }
-    let layout = ChatListLayout { [weak self] index, environment in
+    let layout = UICollectionViewCompositionalLayout { [weak self] index, environment in
       let id: String?
       if let self, index < self.projection.sectionIds.count {
         id = self.projection.sectionIds[index]
@@ -301,7 +301,6 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       self?.refreshProjectIndex()
     }
     self.collection = collection
-    listLayout = layout
     collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     collection.backgroundColor = .clear
     collection.delegate = self
@@ -560,11 +559,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     applyingSections = true
     sectionGeneration += 1
     let generation = sectionGeneration
-    listLayout?.familyFold = animated ? familyFold(to: snapshot) : nil
     dataSource.apply(snapshot, animatingDifferences: animated) { [weak self] in
       guard let self, self.sectionGeneration == generation else { return }
       self.applyingSections = false
-      self.listLayout?.familyFold = nil
       if self.selectingArchive { self.refreshSelection() }
       self.chrome.dirty = true
       self.updateTopFade()
@@ -718,7 +715,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       }
     }
     if !reconfigured.isEmpty { snapshot.reconfigureItems(reconfigured) }
-    let shouldAnimate = !structureUnchanged && window != nil && !UIAccessibility.isReduceMotionEnabled
+    let shouldAnimate = !structureUnchanged && !foldingFamily && window != nil && !UIAccessibility.isReduceMotionEnabled
     applySnapshot(snapshot, animated: shouldAnimate, updateChrome: false)
     if !headersChanged.isEmpty {
       let liveHeaders = headersChanged.intersection(nextSectionIds)
@@ -813,33 +810,41 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     collection.layoutIfNeeded()
   }
 
-  private func toggleOpener(_ id: String) {
+  func toggleOpener(_ id: String) {
+    let start = window != nil && dragging == nil && !UIAccessibility.isReduceMotionEnabled
+      ? family(of: id).flatMap { foldMotion.begin($0, visible: visibleRows()) } : nil
     folds.toggleOpener(id)
-    togglingOpener = id
-    setSections(lastSections)
-    togglingOpener = nil
+    foldingFamily = true
+    UIView.performWithoutAnimation {
+      setSections(lastSections)
+      collection.layoutIfNeeded()
+    }
+    foldingFamily = false
+    if let start, let family = family(of: id) { foldMotion.finish(start, family, visible: visibleRows) }
   }
 
-  private func familyFold(to snapshot: NSDiffableDataSourceSnapshot<String, Item>) -> ChatListLayout.FamilyFold? {
-    guard let opener = togglingOpener else { return nil }
-    let unfolding = !folds.isOpenerFolded(opener)
-    let shown = unfolding ? snapshot : dataSource.snapshot()
-    let family = Set(lastSections.flatMap(\.rows).filter { $0.parentId == opener }.map(\.id))
-    var children: [IndexPath: IndexPath] = [:]
+  private func family(of opener: String) -> ChatListFoldMotion.Family? {
+    let shown = dataSource.snapshot()
+    let children = Set(lastSections.flatMap(\.rows).filter { $0.parentId == opener }.map(\.id))
     for (section, id) in shown.sectionIdentifiers.enumerated() {
       let items = shown.itemIdentifiers(inSection: id)
       guard let index = items.firstIndex(where: { $0.row == opener }) else { continue }
-      let openerPath = IndexPath(item: index, section: section)
-      for child in items.indices.dropFirst(index + 1).prefix(while: { family.contains(items[$0].row) }) {
-        let path = IndexPath(item: child, section: section)
-        children[path] = openerPath
-        // The folded line's text replaces the first child's at once, so the two never overlap.
-        if !unfolding, child == index + 1 {
-          (collection.cellForItem(at: path) as? ChatListSessionCell)?.yieldSlot()
-        }
-      }
+      let count = items.dropFirst(index + 1).prefix { children.contains($0.row) }.count
+      return .init(opener: IndexPath(item: index, section: section),
+        lastChild: count == 0 ? nil : IndexPath(item: index + count, section: section))
     }
-    return .init(children: children, unfolding: unfolding)
+    return nil
+  }
+
+  private func visibleRows() -> [AnyHashable: UIView] {
+    var rows: [AnyHashable: UIView] = [:]
+    for cell in collection.visibleCells {
+      if let path = collection.indexPath(for: cell), let item = dataSource.itemIdentifier(for: path) { rows[item] = cell }
+    }
+    for case let header as ChatSectionHeaderCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader) {
+      rows[header.sectionId] = header
+    }
+    return rows
   }
 
   /// The label's chevron turns while the group's rows animate out of or into the list.

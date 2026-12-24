@@ -1128,6 +1128,71 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(unpinWrites, 1)
   }
 
+  func testFoldingAFamilyMovesOnlyTheRowsBelowIt() throws {
+    let window = makeWindow(size: CGSize(width: 393, height: 852))
+    let list = ChatListView(frame: window.bounds)
+    window.addSubview(list)
+    list.pinsGroupLabels = false
+    func row(_ id: String, parent: String = "", children: Int = 0, last: Bool = false) -> LodyListRow {
+      var row = LodyListRow()
+      row.id = id
+      row.title = id
+      row.parentId = parent
+      row.treeParent = children > 0
+      row.childCount = children
+      row.lastChild = last
+      return row
+    }
+    let lone = "fold-lone-\(UUID().uuidString)", many = "fold-many-\(UUID().uuidString)"
+    UIView.performWithoutAnimation {
+      list.setSections([LodyListSection(id: "focus", header: "Focus", headerValue: "4", rows: [
+        row(lone, children: 1), row("lone-1", parent: lone, last: true),
+        row(many, children: 3), row("many-1", parent: many), row("many-2", parent: many), row("many-3", parent: many, last: true),
+        row("below"),
+      ])])
+      window.layoutIfNeeded()
+    }
+    func cell(_ id: String) throws -> UICollectionViewCell {
+      try XCTUnwrap(list.collection.visibleCells.first { ($0 as? ChatListSessionCell)?.titleLabel.text == id }, id)
+    }
+    func slide(_ id: String) throws -> CGFloat? {
+      (try cell(id).layer.animation(forKey: ChatListFoldMotion.key) as? CABasicAnimation)?.fromValue as? CGFloat
+    }
+
+    // A lone child swaps with the folded line; nothing else moves.
+    let manyTop = try cell(many).frame.minY
+    list.toggleOpener(lone)
+    XCTAssertEqual(try cell(many).frame.minY, manyTop, accuracy: 0.5)
+    XCTAssertNil(try slide(many))
+    list.toggleOpener(lone)
+    XCTAssertEqual(try cell(many).frame.minY, manyTop, accuracy: 0.5)
+
+    // Several children: the opener stays, and the rows below move by exactly the hidden rows.
+    let belowTop = try cell("below").frame.minY
+    list.toggleOpener(many)
+    let folded = try belowTop - cell("below").frame.minY
+    XCTAssertEqual(folded, 80, accuracy: 0.5)
+    XCTAssertEqual(try cell(many).frame.minY, manyTop, accuracy: 0.5)
+    XCTAssertNil(try slide(many))
+    XCTAssertEqual(try XCTUnwrap(slide("below")), folded, accuracy: 0.5)
+
+    // Wait for the fold to land, so the next one starts from rest.
+    let landed = expectation(description: "fold landed")
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { landed.fulfill() }
+    list.layer.add({ let wait = CABasicAnimation(keyPath: "opacity"); wait.fromValue = 1; wait.toValue = 1; wait.duration = 0.5; return wait }(), forKey: "wait")
+    CATransaction.commit()
+    wait(for: [landed], timeout: 10)
+
+    list.toggleOpener(many)
+    XCTAssertEqual(try cell("below").frame.minY, belowTop, accuracy: 0.5)
+    XCTAssertNil(try slide(many))
+    XCTAssertNil(try slide("many-1"))
+    for id in ["many-2", "many-3", "below"] {
+      XCTAssertEqual(try XCTUnwrap(slide(id), id), -folded, accuracy: 0.5, id)
+    }
+  }
+
   func testChatListViewPreservesCellInstancesAcrossHeaderUpdatesAndCrossSectionMoves() throws {
     let window = makeWindow(size: CGSize(width: 393, height: 852))
     let list = ChatListView(frame: window.bounds)
