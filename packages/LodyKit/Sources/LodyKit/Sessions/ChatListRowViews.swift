@@ -1220,6 +1220,10 @@ final class ChatListSessionCell: ChatListBaseCell {
             path.move(to: CGPoint(x: Self.railX, y: turn + Self.chevronSize / 2 + LodySpacing.xs))
             path.addLine(to: CGPoint(x: Self.railX, y: totalBounds.height))
           }
+        } else if !row.lastChild {
+          // Only the last child turns; the others pass one unbroken trunk.
+          path.move(to: CGPoint(x: Self.railX, y: 0))
+          path.addLine(to: CGPoint(x: Self.railX, y: totalBounds.height))
         } else {
           let fork = max(0, turn - LodySpacing.md)
           path.move(to: CGPoint(x: Self.railX, y: 0))
@@ -1229,10 +1233,6 @@ final class ChatListSessionCell: ChatListBaseCell {
             controlPoint1: CGPoint(x: Self.railX, y: turn - LodyRadius.sm),
             controlPoint2: CGPoint(x: Self.railX + LodySpacing.xs, y: turn)
           )
-          if !row.lastChild {
-            path.move(to: CGPoint(x: Self.railX, y: fork))
-            path.addLine(to: CGPoint(x: Self.railX, y: totalBounds.height))
-          }
         }
         rail.frame = totalBounds
         rail.strokeColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
