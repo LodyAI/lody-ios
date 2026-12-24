@@ -413,7 +413,7 @@ enum InboxSections {
       let date = Date(timeIntervalSince1970: until / 1000).formatted(date: .abbreviated, time: .shortened)
       row.accessibilityValue = String.localizedStringWithFormat(String(localized: "home.status.returns", bundle: .lody), date)
     }
-    row.pinned = source.tier == .pinned && !customPin && session.pinned
+    row.pinned = source.tier == .pinned && !customPin && !source.followsParent && session.pinned
     switch source.tier {
     case .focus, .later: row.actions = focusSwipe
     case .settled: row.actions = settledSwipe
@@ -426,11 +426,13 @@ enum InboxSections {
 
   /// Offers only what the layout row permits: pin and unpin need `canPrefer`; status actions and
   /// session management (Settle, Later, Archive, Rename, Delete) need `canManage`, which a read-only
-  /// member or a conversation on a machine the user cannot manage never has. Share and Mark Read stay.
+  /// member or a conversation on a machine the user cannot manage never has. A row its parent places
+  /// has neither Later nor a pin. Share and Mark Read stay.
   static func restrict(_ row: LodyListRow, _ source: StatusViewRow) -> LodyListRow {
     var row = row
-    row.leadingActions = source.canPrefer ? (row.pinned ? unpinSwipe : pinSwipe) : []
-    return restrict(row, canManage: source.canManage, canPrefer: source.canPrefer)
+    row.leadingActions = source.canPin ? (row.pinned ? unpinSwipe : pinSwipe) : []
+    if source.followsParent { row.actions.removeAll { $0.id == statusActions.later } }
+    return restrict(row, canManage: source.canManage, canPrefer: source.canPin)
   }
 
   static func readOnly(_ sections: [LodyListSection]) -> [LodyListSection] {
@@ -505,7 +507,8 @@ enum InboxSections {
       let name: String?
       let repository: String?
       let canManage: Bool?
-      let canPrefer: Bool?
+      let canPin: Bool?
+      let followsParent: Bool
       let idle: Bool
       let ageMinutes: Double?
     }
@@ -536,7 +539,8 @@ enum InboxSections {
           let elapsed = home.now - session.activityAt
           members.append(Member(
             session: session, isRoot: root, attention: attention, name: home.names[session.projectId],
-            repository: home.repositories[session.projectId], canManage: source?.canManage, canPrefer: source?.canPrefer, idle: source?.idle == true,
+            repository: home.repositories[session.projectId], canManage: source?.canManage, canPin: source?.canPin,
+            followsParent: source?.followsParent == true, idle: source?.idle == true,
             ageMinutes: elapsed.isFinite ? floor(elapsed / 60_000) : nil
           ))
         }
@@ -647,6 +651,7 @@ enum InboxSections {
     let names = projectNames(catalog)
     let projectIds = Set(hits.projectIds)
     let snippets = Dictionary(hits.sessions.map { ($0.id, $0.snippet) }, uniquingKeysWith: { first, _ in first })
+    let placed = catalog.statusView?.team.index ?? [:]
     let projects = catalog.projects.filter { projectIds.contains($0.id) }.map { project in
       var row = LodyListRow()
       row.id = "project:\(project.id)"
@@ -668,6 +673,10 @@ enum InboxSections {
         row.subtitle = snippet
         row.subtitleMono = false
         row.wrapSubtitle = true
+      }
+      if placed[session.id]?.followsParent == true {
+        row.leadingActions.removeAll { $0.id == "pin" }
+        row.menuActions.removeAll { $0.id == "pin" }
       }
       return row
     }

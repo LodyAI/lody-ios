@@ -127,9 +127,8 @@ final class ConversationTreeRow: UIView {
       if depth > 0 {
         let x = indent - padding - step + 6
         let fork = max(0, mid - LodySpacing.md)
-        path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: fork))
-        path.addCurve(to: CGPoint(x: indent - padding - LodySpacing.xs, y: mid), controlPoint1: CGPoint(x: x, y: mid - LodyRadius.sm), controlPoint2: CGPoint(x: x + LodySpacing.xs, y: mid))
-        if continues { path.move(to: CGPoint(x: x, y: fork)); path.addLine(to: CGPoint(x: x, y: bounds.height)) }
+        path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: continues ? bounds.height : fork))
+        if !continues { path.addCurve(to: CGPoint(x: indent - padding - LodySpacing.xs, y: mid), controlPoint1: CGPoint(x: x, y: mid - LodyRadius.sm), controlPoint2: CGPoint(x: x + LodySpacing.xs, y: mid)) }
       }
       branch.path = path.cgPath
     }

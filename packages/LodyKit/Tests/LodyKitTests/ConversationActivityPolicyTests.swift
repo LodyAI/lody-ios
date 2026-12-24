@@ -200,6 +200,7 @@ final class ConversationActivityPolicyTests: XCTestCase {
 
   /// Protected assumption: a session waiting for approval still appears as `.permission`
   /// in the Live Activity summary with accurate permission counts.
+  @MainActor
   func testWaitingPermissionSessionStaysInSummary() {
     var session = SessionItem(id: "s-perm")
     session.userId = "user"

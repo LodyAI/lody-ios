@@ -302,11 +302,11 @@ final class LodySessionRowView: UIView, UIContentView {
       let radius: CGFloat = 7
       let turn = mark.midY
       path.move(to: CGPoint(x: x, y: 0))
-      path.addLine(to: CGPoint(x: x, y: turn - radius))
-      path.addQuadCurve(to: CGPoint(x: x + radius, y: turn), controlPoint: CGPoint(x: x, y: turn))
-      path.addLine(to: CGPoint(x: mark.minX - 1, y: turn))
-      if !row.lastChild {
-        path.move(to: CGPoint(x: x, y: turn - radius))
+      if row.lastChild {
+        path.addLine(to: CGPoint(x: x, y: turn - radius))
+        path.addQuadCurve(to: CGPoint(x: x + radius, y: turn), controlPoint: CGPoint(x: x, y: turn))
+        path.addLine(to: CGPoint(x: mark.minX - 1, y: turn))
+      } else {
         path.addLine(to: CGPoint(x: x, y: bounds.height))
       }
     } else if content.treeDown {

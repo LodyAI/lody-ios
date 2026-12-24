@@ -304,7 +304,10 @@ detaches), else `openedBySessionId` (the recorded `openedByRootSessionId` when
 that opener is unknown), Tabs resolving to their owner and archived ancestors
 passed over; an archived conversation nests nowhere. `parents` maps each open
 conversation to that parent row, so hosts build their time and project trees and
-the opened sub-conversation question from the same rule. Only an explicit
+the opened sub-conversation question from the same rule. A sub-conversation is
+placed by that parent unless either is settled (`followsParent`): it has no Later,
+pin, section or order of its own, and the planner refuses to give it one. Settled
+siblings of an unsettled parent stay together (`placeholderParentId`). Only an explicit
 `settledAt` settles; seven quiet days set the display-only `idle` mark. My
 tasks lists each conversation the user owns (`session.userId`, desktop
 `isSessionInMyScope`), not whole families, and counts every Pinned-area row it

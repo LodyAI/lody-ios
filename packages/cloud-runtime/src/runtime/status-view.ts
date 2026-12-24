@@ -14,10 +14,10 @@ import { stageFlockAppend } from './flock-stage.ts';
 import {
   buildSnoozePresets,
   buildStatusViewLayout,
+  flattenStatusViewRows,
   normalizeUnreadMessageAt,
   planStatusViewCommand,
   resolveStatusViewParentRowId,
-  statusViewPinnedIds,
   type StatusViewCommand,
   type StatusViewLayoutInput,
   type StatusViewSession,
@@ -258,11 +258,19 @@ function statusViewStateFromShared(
       (s) => !!userId && listed.get(s.id)!.userId === userId,
     );
     const shown = new Set(visible.map((s) => s.id));
-    const placed = statusViewPinnedIds(active, sources);
-    for (const session of active) {
-      if (shown.has(session.id) || !placed.has(session.id)) continue;
-      const key = session.pinSectionId ?? '';
-      scopeHiddenCounts[key] = (scopeHiddenCounts[key] ?? 0) + 1;
+    // A row sits in the section of the conversation it follows, not its own.
+    const { pinned } = buildStatusViewLayout({
+      sessions: active,
+      sections: sources.sections,
+      sectionsLoaded: sources.sectionsLoaded,
+      canManageSections: false,
+      nowMs,
+    });
+    for (const section of pinned) {
+      const hidden = flattenStatusViewRows(section.rows).filter(
+        (row) => !shown.has(row.id),
+      ).length;
+      if (hidden) scopeHiddenCounts[section.sectionId ?? ''] = hidden;
     }
   }
   const shown = new Set(visible.map((s) => s.id));
