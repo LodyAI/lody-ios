@@ -2613,11 +2613,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       if promptFocused { lines = showsAttachmentRow ? 2 : 3 }
       minimumHeight = topInset + verticalInset + lines * input.font!.lineHeight
     }
-    // With the @ panel open an inline input wraps its text (down to one line), so the panel
-    // sits low, near the keyboard; a full-screen one keeps its room (below).
-    if mentionPanel.panelHeight > 0 && !fullScreen {
-      minimumHeight = topInset + verticalInset + input.font!.lineHeight
-    }
     if expanded, visibleSuggestion != nil {
       let applyWidth = suggestionApplyButton.intrinsicContentSize.width
       let textWidth = max(1, input.bounds.width - suggestionLeading.constant + suggestionTrailing.constant - applyWidth - 8)
