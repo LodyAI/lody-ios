@@ -968,8 +968,11 @@ private final class ChatMentionLevelView: UIView, UICollectionViewDelegate {
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     collectionView.deselectItem(at: indexPath, animated: false)
     guard let id = data.itemIdentifier(for: indexPath) else { return }
-    if id == Self.folderRow, case .directory(let path) = level { return onChooseDirectory?(path) }
-    if let item = listed[id] { onChoose?(item) }
+    if id == Self.folderRow, case .directory(let path) = level {
+      onChooseDirectory?(path)
+    } else if let item = listed[id] {
+      onChoose?(item)
+    }
   }
 }
 
