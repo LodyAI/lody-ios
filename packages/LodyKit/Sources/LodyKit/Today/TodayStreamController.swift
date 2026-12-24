@@ -462,8 +462,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     activeEditor.onSelectionMentionChanged = { [weak self] mention in
       guard let self else { return }
       let isSession = mention?.kind == "session"
-      let canFold = self.editingTarget.flatMap { self.rowModel(date: $0.date, nodeId: $0.nodeId)?.hasChildren } ?? false
-      self.keyboardToolbar.update(selectedSessionMention: isSession, canFold: canFold)
+      self.syncToolbarState(selectedSessionMention: isSession)
     }
     activeEditor.onMentionTriggerChanged = { [weak self] query, range in
       guard let self else { return }
@@ -612,6 +611,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
     backToTodayButton.isHidden = store.isAnchoredAtToday || editingTarget != nil || !selectedNodeIds.isEmpty
     updateNavigationItems()
+    syncToolbarState()
     let targetDates: Set<String>? = change.structureChanged || change.sessionsChanged ? nil : change.changedDates
     applySnapshot(animating: false, changedDates: targetDates)
   }
@@ -871,7 +871,13 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     store.pinDate(date, pinned: true)
     let textWidth = TodayRowCell.textWidth(forCellWidth: collectionView.bounds.width, depth: row.depth, hasTodo: row.effectiveTodo != nil)
     activeEditor.mount(date: date, row: row, maxWidth: textWidth, caretOffset: caretOffset, toEnd: toEnd, becomeFirstResponder: true)
-    keyboardToolbar.update(selectedSessionMention: false, canFold: row.hasChildren, canFocus: true)
+    keyboardToolbar.update(
+      selectedSessionMention: false,
+      canFold: row.hasChildren,
+      canFocus: true,
+      todoState: Self.toolbarTodoState(row.todo),
+      isCollapsed: row.collapsed
+    )
     reconfigureVisibleRows()
     updateNavigationItems()
     backToTodayButton.isHidden = true
@@ -971,6 +977,27 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   }
 
   // MARK: - Toolbar & Mentions
+
+  private static func toolbarTodoState(_ todo: TodayTodo?) -> TodayKeyboardToolbar.TodoState {
+    switch todo {
+    case .none: return .none
+    case .todo: return .open
+    case .done: return .done
+    }
+  }
+
+  private func syncToolbarState(selectedSessionMention: Bool? = nil) {
+    guard let target = editingTarget else { return }
+    let row = rowModel(date: target.date, nodeId: target.nodeId)
+    let isSession = selectedSessionMention ?? (activeEditor.selectedMention?.kind == "session")
+    keyboardToolbar.update(
+      selectedSessionMention: isSession,
+      canFold: row?.hasChildren ?? false,
+      canFocus: true,
+      todoState: Self.toolbarTodoState(row?.todo),
+      isCollapsed: row?.collapsed ?? false
+    )
+  }
 
   private func handleToolbarAction(_ action: TodayKeyboardToolbar.Action) {
     switch action {

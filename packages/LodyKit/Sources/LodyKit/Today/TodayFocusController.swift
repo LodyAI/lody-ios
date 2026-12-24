@@ -398,8 +398,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     }
     activeEditor.onSelectionMentionChanged = { [weak self] mention in
       guard let self else { return }
-      let canFold = self.editingNodeId.flatMap { id in self.visibleRows().first { $0.id == id }?.hasChildren } ?? false
-      self.keyboardToolbar.update(selectedSessionMention: mention?.kind == "session", canFold: canFold)
+      self.syncToolbarState(selectedSessionMention: mention?.kind == "session")
     }
     activeEditor.onMentionTriggerChanged = { [weak self] query, range in
       guard let self else { return }
@@ -494,6 +493,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     collectionView.isHidden = false
 
     updateNavigationItems()
+    syncToolbarState()
     var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
     snapshot.appendSections([0])
     var items: [Item] = [.breadcrumbs, .heroTitle]
@@ -767,7 +767,13 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     editingNodeId = row.id
     let width = max(120, collectionView.bounds.width - 32)
     activeEditor.mount(date: date, row: row, maxWidth: width, caretOffset: caretOffset, font: .dynamic(of: 22, weight: .bold), becomeFirstResponder: true)
-    keyboardToolbar.update(selectedSessionMention: false, canFold: false, canFocus: false)
+    keyboardToolbar.update(
+      selectedSessionMention: false,
+      canFold: false,
+      canFocus: false,
+      todoState: Self.toolbarTodoState(row.todo),
+      isCollapsed: false
+    )
     updateNavigationItems()
     collectionView.reloadData()
   }
@@ -778,7 +784,13 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     editingNodeId = row.id
     let textWidth = TodayRowCell.textWidth(forCellWidth: collectionView.bounds.width, depth: row.depth, hasTodo: row.effectiveTodo != nil)
     activeEditor.mount(date: date, row: row, maxWidth: textWidth, caretOffset: caretOffset, toEnd: toEnd, becomeFirstResponder: true)
-    keyboardToolbar.update(selectedSessionMention: false, canFold: row.hasChildren, canFocus: true)
+    keyboardToolbar.update(
+      selectedSessionMention: false,
+      canFold: row.hasChildren,
+      canFocus: true,
+      todoState: Self.toolbarTodoState(row.todo),
+      isCollapsed: row.collapsed
+    )
     updateNavigationItems()
     collectionView.reloadData()
   }
@@ -855,6 +867,27 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       _ = await self.store.runCommand(date: self.date, command: .setCollapsed(.init(nodeId: row.id, collapsed: !row.collapsed)))
       self.refreshSubtree()
     }
+  }
+
+  private static func toolbarTodoState(_ todo: TodayTodo?) -> TodayKeyboardToolbar.TodoState {
+    switch todo {
+    case .none: return .none
+    case .todo: return .open
+    case .done: return .done
+    }
+  }
+
+  private func syncToolbarState(selectedSessionMention: Bool? = nil) {
+    guard let id = editingNodeId else { return }
+    let row = editingHeroTitle ? subtree?.root : visibleRows().first { $0.id == id }
+    let isSession = selectedSessionMention ?? (activeEditor.selectedMention?.kind == "session")
+    keyboardToolbar.update(
+      selectedSessionMention: isSession,
+      canFold: !editingHeroTitle && (row?.hasChildren ?? false),
+      canFocus: !editingHeroTitle,
+      todoState: Self.toolbarTodoState(row?.todo),
+      isCollapsed: !editingHeroTitle && (row?.collapsed ?? false)
+    )
   }
 
   private func handleToolbarAction(_ action: TodayKeyboardToolbar.Action) {
