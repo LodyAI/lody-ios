@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Store } from '@loro-dev/roost';
+import { ExplicitSync, logicalWorkScope } from '@loro-dev/roost/sync';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import {
   E2EE_ROOST_STREAMS_PROTOCOL_VERSION,
@@ -20,6 +21,7 @@ import {
   createMockRoostStreamsServer,
   createRoostFrameProducer,
   encodeRoostStreamItems,
+  streamOffset,
 } from '../helpers.mjs';
 
 const LSCE_UPDATE_BATCH_PREFIX = new Uint8Array([
@@ -653,27 +655,37 @@ test(
 );
 
 test(
-  'reads history an older app version skipped, ignoring the progress that version saved',
+  'fills the hole Roost 0.4.0 left in a cached stream, and does so once',
   withTestBrowserGlobals(async () => {
     const workspaceId = 'ws-progress';
     const sessionId = 'sess-progress';
     const streamId = `${workspaceId}:sh:${sessionId}`;
+    const dbName = 'progress-upgrade';
     const server = createMockRoostStreamsServer();
     const producer = await createRoostFrameProducer(workspaceId, sessionId, 41);
-    const expected = ['skipped-00', 'skipped-01', 'skipped-02'];
-    for (const [index, id] of expected.entries()) {
-      const items = await producer.acceptTurn({
-        id,
-        role: 'user',
-        timestamp: `2026-12-11T00:00:0${index}.000Z`,
-        items: [{ type: 'text', text: id }],
-      });
+    const expected = [];
+    const batches = [];
+    for (const size of [5, 40, 3, 1]) {
+      const items = [];
+      for (let k = 0; k < size; k += 1) {
+        const n = String(expected.length).padStart(2, '0');
+        expected.push(`turn-${n}`);
+        items.push(
+          ...(await producer.acceptTurn({
+            id: `turn-${n}`,
+            role: 'user',
+            timestamp: `2026-12-11T00:00:${n}.000Z`,
+            items: [{ type: 'text', text: n }],
+          })),
+        );
+      }
+      batches.push(items);
       server.appendItems(items, { broadcast: false });
     }
     await producer.close();
 
-    const readAll = async (dbName) => {
-      const replica = createRoostHistoryReplica({
+    const open = () =>
+      createRoostHistoryReplica({
         accountId: 'acct-progress',
         workspaceId,
         sessionId,
@@ -686,57 +698,79 @@ test(
         deviceSeed: new Uint8Array(32).fill(42),
         disableWebLocks: true,
       });
+    const readAll = async () => {
+      const replica = open();
       try {
         await replica.prepareLatestWindow();
-        return (await replica.readPublishedSnapshot()).map((turn) => turn.id);
+        const page = await replica.history.readLatestDirectoryPage(40);
+        const turns = await replica.readPublishedSnapshot();
+        return {
+          window: page.rows.map((row) => row.turnId).toSorted(),
+          all: turns.map((turn) => turn.id).toSorted(),
+        };
       } finally {
         await replica.close();
       }
     };
-    const withStream = async (dbName, run) => {
-      const storage = await IndexedDbStorage.open(dbName);
-      const store = new Store(storage, () => true, {
-        clock: () => BigInt(Date.now()),
-        randomBytes: () => crypto.getRandomValues(new Uint8Array(16)),
-      });
-      try {
-        return await run(store.stream(streamId));
-      } finally {
-        await store.close();
-        await storage.close();
-      }
-    };
 
-    assert.deepEqual(await readAll('progress-complete'), expected);
-    const tables = [
-      'lody_streams_explicit_cursor_v1',
-      'lody_roost_replica_backward_v1',
-    ];
-    const saved = await withStream('progress-complete', async (stream) => {
-      const rows = [];
-      for (const table of tables) {
-        const [row] = await stream.scanIndex(table, new Uint8Array(0), 1);
-        assert.ok(row, `${table} records the finished download`);
-        rows.push({ table, key: row.key, value: row.value });
-      }
-      return rows;
+    // 0.4.0 cached the window from batch 1, skipped batch 2, applied batch 3 and moved its
+    // cursor to the end of the stream.
+    const remoteId = new Uint8Array(
+      await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(
+          `lody-streams-explicit-v1\0${LORO_STREAMS_BUCKET_ID}\0${streamId}`,
+        ),
+      ),
+      0,
+      16,
+    );
+    const streamUrl = `https://streams.example.test/ds/${LORO_STREAMS_BUCKET_ID}/${encodeURIComponent(streamId)}`;
+    const storage = await IndexedDbStorage.open(dbName);
+    const store = new Store(storage, () => true, {
+      clock: () => BigInt(Date.now()),
+      randomBytes: () => crypto.getRandomValues(new Uint8Array(16)),
     });
+    const stream = store.stream(streamId);
+    const sync = new ExplicitSync(storage);
+    const scope = logicalWorkScope(remoteId, streamId);
+    for (const index of [1, 3]) {
+      await sync.importRemoteBatch(stream, scope, batches[index], true);
+    }
+    const saved = Object.entries({
+      lody_streams_explicit_cursor_v1: {
+        version: 1,
+        streamUrl,
+        nextOffset: streamOffset(server.chunks[3].endOffset),
+        updatedAtMs: 1,
+      },
+      lody_roost_replica_backward_v1: {
+        version: 1,
+        streamUrl,
+        initialized: true,
+        reachedStart: false,
+        beforeOffset: streamOffset(server.chunks[1].startOffset),
+      },
+    }).map(([table, row]) => ({
+      table,
+      key: remoteId,
+      value: new TextEncoder().encode(JSON.stringify(row)),
+    }));
+    const absent = saved.map((row) => ({ ...row, value: null }));
+    assert.equal(await stream.compareAndWriteIndex(absent, saved), true);
+    await store.close();
+    await storage.close();
 
-    // Roost 0.4.0 dropped every frame it could not read but recorded the stream as read.
-    await withStream('progress-skipped', async (stream) => {
-      const rows = saved.map(({ table, key, value }) => {
-        const progress = JSON.parse(new TextDecoder().decode(value));
-        const older = JSON.stringify({ ...progress, version: 1 });
-        return { table, key, value: new TextEncoder().encode(older) };
-      });
-      const absent = rows.map(({ table, key }) => ({
-        table,
-        key,
-        value: null,
-      }));
-      assert.equal(await stream.compareAndWriteIndex(absent, rows), true);
-    });
-    assert.deepEqual(await readAll('progress-skipped'), expected);
+    const readsFromStart = () =>
+      server.requestedUrls.filter(
+        ({ method, url }) =>
+          method === 'GET' && new URL(url).searchParams.get('offset') === '-1',
+      ).length;
+    const complete = { window: expected.slice(-40), all: expected };
+    assert.deepEqual(await readAll(), complete);
+    assert.equal(readsFromStart(), 1);
+    assert.deepEqual(await readAll(), complete);
+    assert.equal(readsFromStart(), 1, 'a finished recovery is not repeated');
     server.closeSse();
   }),
 );
