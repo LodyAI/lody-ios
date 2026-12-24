@@ -6,7 +6,6 @@ final class RemoteSettingEditorController: LodyFormController {
   private let item: RemoteSetting
   private let workspaceId: String
   private let service: RemoteSettingsService
-  private var busy = false
   private lazy var name = LodyFormField(id: "setting-name", label: text("name"), text: item.name, limit: 200)
   private lazy var prompt = LodyFormTextView(
     id: "setting-prompt", label: text("prompt"), text: item.prompt ?? "", limit: 32000, minHeight: 176
@@ -78,14 +77,11 @@ final class RemoteSettingEditorController: LodyFormController {
 
   private func render() {
     guard isViewLoaded else { return }
-    name.isEnabled = !busy
-    prompt.isEditable = !busy
-    cancelItem.isEnabled = !busy
-    saveItem.isEnabled = !busy && !name.trimmed.isEmpty
+    saveItem.isEnabled = !name.trimmed.isEmpty
   }
 
   private func save() {
-    guard !busy, !item.locked, !name.trimmed.isEmpty else { return }
+    guard !item.locked, !name.trimmed.isEmpty else { return }
     let edit = RemoteSettingEdit(
       item: item, name: name.text ?? "", prompt: item.kind == "agent" ? prompt.text : nil
     )
@@ -93,25 +89,11 @@ final class RemoteSettingEditorController: LodyFormController {
   }
 
   private func run(_ request: RemoteSettingsRequest) {
-    busy = true
-    render()
-    Task { [weak self, service] in
-      let message: String?
-      do {
-        _ = try await service(request)
-        message = nil
-      } catch {
-        message = (error as? SettingsError)?.description ?? String(localized: "settings.remote.saveFailed", bundle: .lody)
-      }
-      guard let self else { return }
-      self.busy = false
-      if let message {
-        LodyToastOverlay.shared.show(message: message, kind: .error)
-        self.render()
-      } else {
-        self.saved?()
-        self.closeForm()
-      }
+    closeAndWrite(failure: { error in
+      (error as? SettingsError)?.description ?? String(localized: "settings.remote.saveFailed", bundle: .lody)
+    }) { [self] in
+      _ = try await service(request)
+      saved?()
     }
   }
 

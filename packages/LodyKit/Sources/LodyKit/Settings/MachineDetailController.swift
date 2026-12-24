@@ -283,12 +283,12 @@ final class MachineDetailController: UIViewController {
       userId: snapshot.userId,
       workspaceId: snapshot.workspaceId,
       service: service,
-      onSaved: { [weak self] newName in
+      onRenamed: { [weak self] name in
         guard let self else { return }
-        self.machine.item.name = newName
+        self.machine.item.name = name
         self.render()
-        self.onMutated()
-      }
+      },
+      onSaved: { [onMutated] in onMutated() }
     )
     LodyShell.shared.presentNative(editor, title: MachinesProjection.text("rename"))
   }

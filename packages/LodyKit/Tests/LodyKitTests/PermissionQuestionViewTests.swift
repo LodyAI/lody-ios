@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 import UIKit
 import XCTest
 @testable import LodyKit
@@ -57,6 +58,19 @@ final class PermissionQuestionViewTests: XCTestCase {
     window.makeKeyAndVisible()
     window.layoutIfNeeded()
     return (window, questionView)
+  }
+
+  func testRestoredAnswersCanBeSentAgainUnchanged() throws {
+    let meta = try makeQuestions()
+    let typed: [PermissionQuestionView.Draft] = [.init(labels: ["Developer mode only"]), .init(text: "Settings")]
+    let view = PermissionQuestionView(meta: meta, drafts: typed)
+    var sent: [String: RuntimeContract.JSONValue]?
+    view.onSubmit = { sent = $0 }
+    actionButton(in: view)?.sendActions(for: .touchUpInside)
+    actionButton(in: view)?.sendActions(for: .touchUpInside)
+    XCTAssertEqual(sent, [
+      meta.key(at: 0): .string("Developer mode only"), meta.key(at: 1): .string("Settings"),
+    ])
   }
 
   private func actionButton(in view: UIView) -> UIButton? {

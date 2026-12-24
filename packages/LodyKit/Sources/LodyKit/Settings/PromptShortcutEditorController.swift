@@ -13,7 +13,6 @@ final class PromptShortcutEditorController: LodyFormController {
   private var value: PromptShortcutValue?
   private let service: PromptShortcutService
   private var readOnly: Bool
-  private var busy = false
   private var attempt: PromptShortcutRequest?
   private lazy var name = LodyFormField(
     id: "shortcut-name", label: String(localized: "settings.remote.name", bundle: .lody), text: value?.name ?? entry?.name, limit: 60
@@ -84,41 +83,33 @@ final class PromptShortcutEditorController: LodyFormController {
 
   private func render() {
     guard isViewLoaded else { return }
-    let editable = !readOnly && !busy && !pending && attempt == nil
+    let editable = !readOnly && !pending && attempt == nil
     for field in [name, slug] { field.isEnabled = editable }
     prompt.isEditable = editable
     hintGroup.footer = hints
     promptGroup.footer = pending ? String(localized: "common.loading", bundle: .lody) : attempt == nil ? nil : text("uncertain")
     let trailing = readOnly ? [] : [saveItem]
     if header?.rightBarButtonItems ?? [] != trailing { header?.rightBarButtonItems = trailing }
-    cancelItem.isEnabled = !busy
     saveItem.accessibilityLabel = String(localized: String.LocalizationValue(attempt == nil ? "common.save" : "common.retry"), bundle: .lody)
-    saveItem.isEnabled = !busy && valid
+    saveItem.isEnabled = valid
   }
 
   // A held attempt is replayed unchanged after a lost response, so a retry can
   // repair publication without a second body or silently replacing the save.
   private func save() {
-    guard !busy, !readOnly, valid else { return }
+    guard !writing, !readOnly, valid else { return }
     let request = attempt ?? makeRequest()
     attempt = request
-    busy = true
-    render()
     if case .save(_, let value, let bodyDocId) = request {
       willSave?(Self.entry(value, bodyDocId: bodyDocId))
     }
-    Task { [weak self, service] in
-      let result = try? await service(request)
-      guard let self else { return }
-      self.busy = false
-      if case .save(let saved)? = result {
-        self.saved?(saved.entry)
-        self.closeForm()
-      } else {
-        self.failed?()
-        LodyToastOverlay.shared.show(message: self.text("saveFailed"), kind: .error)
-        self.render()
+    closeAndWrite(failure: { [self] _ in text("saveFailed") }) { [self] in
+      guard case .save(let result)? = try? await service(request) else {
+        failed?()
+        render()
+        throw CocoaError(.fileWriteUnknown)
       }
+      saved?(result.entry)
     }
   }
 

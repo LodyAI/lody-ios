@@ -59,6 +59,15 @@ final class LodyShell {
     return page
   }
 
+  /// Presents a closed form again as the sheet it was; a form that had been pushed opens as a sheet.
+  func reopen(_ content: UIViewController, from page: LodyPageController?) {
+    let spec = page?.spec
+    presentNative(
+      content, title: page?.title ?? content.title ?? "", detents: spec?.detents ?? [1], grabber: spec?.grabber ?? false,
+      dismissible: spec?.dismissible ?? true, style: spec?.style == "fullScreen" ? "fullScreen" : "formSheet"
+    )
+  }
+
   func openPage(_ id: String, params: String = "{}", options: [String: Any] = [:], from source: UIViewController?) {
     guard let content = LodyNativePages.make(id, params: params) else {
       preconditionFailure("Unknown native page: \(id)")

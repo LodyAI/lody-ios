@@ -88,7 +88,8 @@ class EditMessageController: UIViewController {
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
-    if SettingsPage.leaving(self) { phase = .closed; task?.cancel() }
+    // A sent edit keeps running after its page closes.
+    if SettingsPage.leaving(self), phase != .sending { phase = .closed; task?.cancel() }
   }
 
   private func prepare() {
@@ -130,15 +131,17 @@ class EditMessageController: UIViewController {
     errorLabel.text = nil
     render()
     let originals = Set(draft!.attachments.map(\.id))
-    task = Task { [weak self, service, scope] in
+    let page = parent as? LodyPageController
+    view.endEditing(true)
+    dismiss(animated: true)
+    task = Task { [self] in
       let result: RuntimeContract.EditSessionResult
       do { result = try await service.send(scope, value, originals) }
       catch {
-        self?.record(error, action: "send_failed")
+        record(error, action: "send_failed")
         result = .unknown(.init())
       }
-      guard let self, !Task.isCancelled, phase != .closed else { return }
-      if case .accepted(let accepted) = result { finish(accepted.id); return }
+      if case .accepted(let accepted) = result { phase = .closed; onFinish?(accepted.id); return }
       restoreToken += 1
       composer.restoreDraft(token: restoreToken)
       switch result {
@@ -147,6 +150,12 @@ class EditMessageController: UIViewController {
       case .ready, .accepted: preconditionFailure("Unexpected edit send result")
       }
       render()
+      LodyToastOverlay.shared.show(
+        message: errorLabel.text ?? "", kind: .error, actionTitle: String(localized: "common.edit", bundle: .lody)
+      ) { [self] in
+        guard viewIfLoaded?.window == nil else { return }
+        LodyShell.shared.reopen(self, from: page)
+      }
     }
   }
 

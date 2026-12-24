@@ -405,20 +405,14 @@ final class SessionAutomationDetailController: UITableViewController {
       guard !store.busy else { return }
       switch actionRows[indexPath.row] {
       case .resumeSession:
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          if await self.store.resumeCollaboration() { self.dismiss(animated: true) }
-        }
+        dismiss(animated: true)
+        Task { @MainActor [store] in _ = await store.resumeCollaboration() }
       case .turnOffAutoDelivery, .dismissAutoDelivery:
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          if await self.store.setAutoDeliver(nil) { self.dismiss(animated: true) }
-        }
+        dismiss(animated: true)
+        Task { @MainActor [store] in _ = await store.setAutoDeliver(nil) }
       case .cancelWait(let id):
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          if await self.store.cancelWait(id: id) { self.dismiss(animated: true) }
-        }
+        dismiss(animated: true)
+        Task { @MainActor [store] in _ = await store.cancelWait(id: id) }
       case .openSettings:
         dismiss(animated: true) { [onOpenSettings] in onOpenSettings?() }
       }
@@ -485,7 +479,7 @@ final class SessionAutomationSettingsController: UITableViewController {
 
   override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let settings = store.settings
-    let disabled = !canMutate || store.busy || store.settingsUnavailable || settings == nil
+    let disabled = !canMutate || store.settingsUnavailable || settings == nil
 
     if indexPath.section == 0 {
       let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
@@ -552,7 +546,7 @@ final class SessionAutomationSettingsController: UITableViewController {
     tableView.deselectRow(at: indexPath, animated: true)
     guard indexPath.section == 1,
           indexPath.row == AutoDeliverOptionsSection.Row.mergeMethod.rawValue,
-          canMutate, !store.busy,
+          canMutate,
           let opts = store.settings?.autoDeliver else { return }
     AutoDeliverOptionsSection.presentMergeMethodPicker(from: self, sourceView: tableView.cellForRow(at: indexPath)) { [weak self] method in
       var next = opts
@@ -601,7 +595,7 @@ final class SessionAutoDeliveryStartController: UITableViewController {
   private let openPullRequests: [PullRequestOption]
   private var options = SessionAutomationPresentation.defaultAutoDeliverOptions
   private var selectedPrUrls: Set<String>
-  private var submitting = false
+  private var submitted = false
 
   init(store: SessionAutomationStore, openPullRequests: [PullRequestOption]) {
     self.store = store
@@ -614,7 +608,7 @@ final class SessionAutoDeliveryStartController: UITableViewController {
   required init?(coder: NSCoder) { fatalError() }
 
   private var multiPr: Bool { openPullRequests.count > 1 }
-  private var canStart: Bool { !submitting && !store.busy && (!multiPr || !selectedPrUrls.isEmpty) }
+  private var canStart: Bool { !submitted && (!multiPr || !selectedPrUrls.isEmpty) }
 
   private enum SectionKind {
     case options
@@ -658,7 +652,7 @@ final class SessionAutoDeliveryStartController: UITableViewController {
   }
 
   override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let disabled = submitting || store.busy
+    let disabled = submitted
     switch sections[indexPath.section] {
     case .options:
       return AutoDeliverOptionsSection.makeCell(row: indexPath.row, options: options, disabled: disabled) { [weak self] row, isOn in
@@ -693,7 +687,7 @@ final class SessionAutoDeliveryStartController: UITableViewController {
 
   override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: true)
-    let disabled = submitting || store.busy
+    let disabled = submitted
     guard !disabled else { return }
     switch sections[indexPath.section] {
     case .options:
@@ -712,23 +706,14 @@ final class SessionAutoDeliveryStartController: UITableViewController {
       tableView.reloadData()
     case .start:
       guard canStart else { return }
-      submitting = true
-      tableView.reloadData()
       var payload = options
       if multiPr {
         let ordered = openPullRequests.map(\.url).filter { selectedPrUrls.contains($0) }
         payload.prUrls = ordered.count < openPullRequests.count ? ordered : nil
       }
-      Task { @MainActor [weak self] in
-        guard let self else { return }
-        let ok = await self.store.setAutoDeliver(payload)
-        self.submitting = false
-        if ok {
-          self.dismiss(animated: true)
-        } else {
-          self.tableView.reloadData()
-        }
-      }
+      submitted = true
+      dismiss(animated: true)
+      Task { @MainActor [store] in _ = await store.setAutoDeliver(payload) }
     }
   }
 }
