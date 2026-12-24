@@ -117,7 +117,6 @@ final class WorkspaceEditorController: LodyFormController {
     case idle
     case pickingIcon
     case uploadingIcon
-    case saving
     case deleting
   }
 
@@ -301,7 +300,6 @@ final class WorkspaceEditorController: LodyFormController {
     let editable = !busy && canEditWorkspace
     letter.text = String((trimmed.isEmpty ? target.name : name.text ?? "").prefix(1))
     saveItem.isEnabled = editable && !trimmed.isEmpty && (trimmed != target.name || iconChanged)
-    cancelItem.isEnabled = !busy
     name.isEnabled = editable
     iconButton.isEnabled = editable
     changeLabel.isHidden = !canEditWorkspace
@@ -315,18 +313,8 @@ final class WorkspaceEditorController: LodyFormController {
     let trimmed = name.trimmed
     let renamed = trimmed != target.name
     guard activity == .idle, canEditWorkspace, !trimmed.isEmpty, renamed || iconChanged else { return }
-    activity = .saving
-    render()
-    Task {
-      do {
-        if renamed { try await service.rename(target.workspaceId, trimmed) }
-        LodyShell.shared.finish(from: self, value: nil)
-        closeForm()
-      } catch {
-        LodyToastOverlay.shared.show(message: error.localizedDescription, kind: .error)
-      }
-      activity = .idle
-      render()
+    closeAndWrite(failure: { $0.localizedDescription }) { [self] in
+      if renamed { try await service.rename(target.workspaceId, trimmed) }
     }
   }
 
@@ -381,12 +369,8 @@ final class WorkspaceEditorController: LodyFormController {
         onConfirm: { [service] in
           try await service.delete(workspaceId, encrypted)
         },
-        onDeleted: { [weak self] in
-          guard let self else { return }
-          LodyToastOverlay.shared.show(message: self.deleteText("success"), kind: .neutral)
-          LodyShell.shared.finish(from: self, value: nil)
-          self.activity = .idle
-          self.closeForm()
+        onConfirmed: { [weak self] in
+          self?.closeForm()
         },
         onCancelled: { [weak self] in
           guard let self, self.activity == .deleting else { return }
@@ -434,11 +418,9 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
   private let encrypted: Bool
   private let cancelScheduledEnd: Date?
   private let onConfirm: @MainActor () async throws -> Void
-  private let onDeleted: @MainActor () -> Void
+  private let onConfirmed: @MainActor () -> Void
   private let onCancelled: @MainActor () -> Void
-  private var deleting = false
   private var completed = false
-  private var errorMessage: String?
 
   private lazy var confirmField = LodyFormField(
     id: "workspace-delete-confirm-field",
@@ -446,10 +428,8 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
     text: nil,
     limit: 160
   )
-  private let errorLabel = LodyFormGroup.caption(color: .systemRed, size: 13)
   private let confirmButton = UIButton(type: .system)
   private lazy var cancelItem = Self.barButton(symbol: "xmark", label: String(localized: "common.cancel", bundle: .lody)) { [weak self] in
-    guard self?.deleting != true else { return }
     self?.closeForm()
   }
 
@@ -458,14 +438,14 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
     encrypted: Bool,
     cancelScheduledEnd: Date?,
     onConfirm: @escaping @MainActor () async throws -> Void,
-    onDeleted: @escaping @MainActor () -> Void,
+    onConfirmed: @escaping @MainActor () -> Void,
     onCancelled: @escaping @MainActor () -> Void = {}
   ) {
     self.workspaceName = workspaceName
     self.encrypted = encrypted
     self.cancelScheduledEnd = cancelScheduledEnd
     self.onConfirm = onConfirm
-    self.onDeleted = onDeleted
+    self.onConfirmed = onConfirmed
     self.onCancelled = onCancelled
     super.init(nibName: nil, bundle: nil)
     title = text("confirmTitle")
@@ -508,16 +488,11 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
     confirmField.returnKeyType = .done
     confirmField.placeholder = text("inputPlaceholder")
     confirmField.changed = { [weak self] in
-      self?.errorMessage = nil
       self?.render()
     }
     confirmField.addAction(UIAction { [weak self] _ in self?.submit() }, for: .editingDidEndOnExit)
     let prompt = String.localizedStringWithFormat(text("typeToConfirm"), workspaceName)
     stack.addArrangedSubview(LodyFormGroup(header: prompt, confirmField))
-
-    errorLabel.isHidden = true
-    errorLabel.accessibilityIdentifier = "workspace-delete-error"
-    stack.addArrangedSubview(LodyFormGroup.inset(errorLabel))
 
     var config = UIButton.Configuration.filled()
     config.baseBackgroundColor = .systemRed
@@ -545,38 +520,22 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
   }
 
   private func render() {
-    isModalInPresentation = deleting
-    navigationController?.isModalInPresentation = deleting
-    cancelItem.isEnabled = !deleting
-    confirmField.isEnabled = !deleting
-    confirmButton.isEnabled = !deleting && matchesName
-    var config = confirmButton.configuration ?? UIButton.Configuration.filled()
-    config.title = deleting ? text("deleting") : text("confirmButton")
-    config.showsActivityIndicator = deleting
-    confirmButton.configuration = config
-    errorLabel.text = errorMessage
-    errorLabel.isHidden = errorMessage == nil
+    confirmButton.isEnabled = matchesName
+    confirmButton.configuration?.title = text("confirmButton")
   }
 
   private func submit() {
-    guard !deleting, matchesName else { return }
-    deleting = true
-    errorMessage = nil
+    guard !completed, matchesName else { return }
+    completed = true
     view.endEditing(true)
-    render()
-    Task { @MainActor [weak self, onConfirm, onDeleted] in
+    dismiss(animated: true) { [onConfirmed] in onConfirmed() }
+    // Deleting cannot be undone, so a failure is only reported; it must be confirmed again.
+    Task { @MainActor [onConfirm, success = text("success")] in
       do {
         try await onConfirm()
-        guard let self else { return }
-        self.completed = true
-        self.dismiss(animated: true) {
-          onDeleted()
-        }
+        LodyToastOverlay.shared.show(message: success, kind: .neutral)
       } catch {
-        guard let self else { return }
-        self.deleting = false
-        self.errorMessage = Self.mapError(error)
-        self.render()
+        LodyToastOverlay.shared.show(message: Self.mapError(error), kind: .error)
       }
     }
   }

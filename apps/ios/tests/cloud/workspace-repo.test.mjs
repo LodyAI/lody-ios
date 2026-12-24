@@ -3153,3 +3153,91 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
     hydrated.free();
   }
 });
+
+test('openWorkspaceRepo surfaces SessionLimitError when remote snapshot exceeds MAX_MOBILE_SNAPSHOT_BYTES', async (t) => {
+  // Silence expected loro-repo/streams-crdt join failure logs so data: URI stack
+  // frames from the bundled test module are not dumped to stdout/stderr.
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+  const mod = await loadWorkspaceRepoModules();
+  const oversized = Buffer.alloc(mod.MAX_MOBILE_SNAPSHOT_BYTES + 1, 0x61);
+  const boundary = 'oversized-boundary';
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const tail = decodeURIComponent(
+      parsed.pathname.split('/ds/lody/')[1] ?? '',
+    );
+    if (tail === 'w1:s:s-huge/bootstrap') {
+      res.writeHead(200, {
+        Connection: 'close',
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '00000000000000000001',
+        'Stream-Next-Offset': '00000000000000000001',
+        'Stream-Up-To-Date': 'true',
+      });
+      res.write(
+        `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      );
+      res.write(oversized);
+      res.end(`\r\n--${boundary}--\r\n`);
+      return;
+    }
+    if (tail === 'w1:s:s-huge' && req.method === 'HEAD') {
+      res.writeHead(200, {
+        Connection: 'close',
+        'Stream-Snapshot-Offset': '00000000000000000001',
+        'Stream-Next-Offset': '00000000000000000001',
+      });
+      res.end();
+      return;
+    }
+    res.writeHead(404, { Connection: 'close' });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-oversized',
+    workspaceId: 'w1',
+    getGrant: async () => ({
+      token: 'tok-oversized',
+      gatewayBaseUrl: baseUrl,
+      expiresIn: 3600,
+    }),
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+  t.after(() => repo.destroy());
+
+  // 1. Live joinSessionDoc records SessionLimitError on the room even though
+  // streams-crdt classifies snapshotCodec.decompress throws as internal_error.
+  const joined = await repo.joinSessionDoc('s-huge');
+  try {
+    const waited = await joined.subscription.waitFor({ phase: 'caught-up' });
+    assert.notEqual(waited.status, 'complete');
+    const failure = repo.getRoomFailure('doc:session-s-huge');
+    assert.ok(failure, 'oversized snapshot records a room failure');
+    assert.equal(
+      mod.isSessionLimitError(failure.error),
+      true,
+      'room failure preserves SessionLimitError even though streams-crdt classifies codec throws as internal_error',
+    );
+  } finally {
+    joined.subscription.unsubscribe();
+    await repo.unloadSessionDoc('s-huge');
+  }
+
+  // 2. One-shot prefetch syncSessionDocOnce surfaces SessionLimitError directly.
+  await assert.rejects(
+    () => repo.syncSessionDocOnce('s-huge'),
+    (error) =>
+      mod.isSessionLimitError(error) && !mod.isWorkspaceRepoStorageError(error),
+  );
+});

@@ -42,6 +42,7 @@ final class CreateWorkspaceModel: ObservableObject {
 
   var onStepChanged: (@MainActor (Step) -> Void)?
   var onSubmittingChanged: (@MainActor (Bool) -> Void)?
+  var onStandardFailed: (@MainActor (String) -> Void)?
 
   private let checkAvailability: @MainActor () async -> WorkspaceCreationAvailability?
   private let createStandardAction: @MainActor (String) async throws -> AuthWorkspace
@@ -147,6 +148,7 @@ final class CreateWorkspaceModel: ObservableObject {
           } else {
             errorMessage = String(localized: "workspace.create.failed", bundle: .lody)
           }
+          if let errorMessage { onStandardFailed?(errorMessage) }
         }
       }
       return
@@ -674,6 +676,8 @@ final class CreateWorkspaceController: UIViewController {
         self?.presentRecoveryExport(json: json, fileName: fileName, completion: completion)
       },
       onStandardComplete: { [weak self] created in
+        // Closed while it was being created: the workspace is listed, but the user has moved on.
+        guard self?.viewIfLoaded?.window != nil else { return }
         if !isPreview && !isHomeFixture {
           if let initial = self?.initialAccountId,
              AuthSession.shared.snapshot.account?.user.id == initial {
@@ -698,6 +702,10 @@ final class CreateWorkspaceController: UIViewController {
     )
     model.onStepChanged = { [weak self] _ in
       self?.syncNavigationChrome()
+    }
+    model.onStandardFailed = { [weak self] message in
+      guard self?.viewIfLoaded?.window == nil else { return }
+      LodyToastOverlay.shared.show(message: message, kind: .error)
     }
     model.onSubmittingChanged = { [weak self] _ in
       self?.syncNavigationChrome()
@@ -756,7 +764,9 @@ final class CreateWorkspaceController: UIViewController {
     } else {
       lockedInRecovery = false
     }
-    let locked = lockedInRecovery || (model?.isSubmitting == true)
+    // Creating an encrypted workspace answers with a recovery file that exists nowhere else.
+    let creatingEncrypted = model?.isSubmitting == true && model?.kind == .encrypted
+    let locked = lockedInRecovery || creatingEncrypted
     isModalInPresentation = locked
     parent?.isModalInPresentation = locked
     navigationController?.isModalInPresentation = locked

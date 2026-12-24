@@ -44,6 +44,7 @@ import {
   type NativeRepoStorageCall,
 } from './native-sqlite-repo-store.ts';
 import {
+  isNonRetryableRepoInternalError,
   isSessionLimitError,
   isWorkspaceRepoStorageError,
   SessionLimitError,
@@ -53,6 +54,7 @@ import {
 } from './workspace-repo-errors.ts';
 
 export {
+  isNonRetryableRepoInternalError,
   isSessionLimitError,
   isWorkspaceRepoStorageError,
   SessionLimitError,
@@ -160,29 +162,35 @@ export function getLoroStreamsShardUrls(
 
 export const MAX_MOBILE_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 
-/** Pure-JS Zstd decompression codec for inline WKWebView DataRuntime HTML (no external wasm/worker). */
-export const mobileSnapshotCodec: SnapshotCodec = {
-  compress: async (snapshot) => snapshot,
-  decompress: async (snapshot) => {
-    if (snapshot.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
-      throw new SessionLimitError('session_limit');
-    }
-    if (
-      snapshot.byteLength >= 4 &&
-      snapshot[0] === ZSTD_MAGIC[0] &&
-      snapshot[1] === ZSTD_MAGIC[1] &&
-      snapshot[2] === ZSTD_MAGIC[2] &&
-      snapshot[3] === ZSTD_MAGIC[3]
-    ) {
-      const decompressed = decompress(snapshot);
-      if (decompressed.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
+function createMobileSnapshotCodec(onLimit?: () => void): SnapshotCodec {
+  return {
+    compress: async (snapshot) => snapshot,
+    decompress: async (snapshot) => {
+      if (snapshot.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
+        onLimit?.();
         throw new SessionLimitError('session_limit');
       }
-      return decompressed;
-    }
-    return snapshot;
-  },
-};
+      if (
+        snapshot.byteLength >= 4 &&
+        snapshot[0] === ZSTD_MAGIC[0] &&
+        snapshot[1] === ZSTD_MAGIC[1] &&
+        snapshot[2] === ZSTD_MAGIC[2] &&
+        snapshot[3] === ZSTD_MAGIC[3]
+      ) {
+        const decompressed = decompress(snapshot);
+        if (decompressed.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
+          onLimit?.();
+          throw new SessionLimitError('session_limit');
+        }
+        return decompressed;
+      }
+      return snapshot;
+    },
+  };
+}
+
+/** Pure-JS Zstd decompression codec for inline WKWebView DataRuntime HTML (no external wasm/worker). */
+export const mobileSnapshotCodec: SnapshotCodec = createMobileSnapshotCodec();
 
 export function createWorkspaceRepoStorage(
   dbName: string,
@@ -1274,6 +1282,24 @@ export async function openWorkspaceRepo(options: {
     return `doc:${docId}`;
   };
 
+  let pendingSnapshotLimits = 0;
+  let pendingSnapshotLimitExpiresAt = 0;
+  const noteSnapshotLimit = () => {
+    const now = Date.now();
+    if (now > pendingSnapshotLimitExpiresAt) pendingSnapshotLimits = 0;
+    pendingSnapshotLimits += 1;
+    pendingSnapshotLimitExpiresAt = now + 10_000;
+  };
+  const consumeSnapshotLimit = (): boolean => {
+    if (pendingSnapshotLimits <= 0) return false;
+    if (Date.now() > pendingSnapshotLimitExpiresAt) {
+      pendingSnapshotLimits = 0;
+      return false;
+    }
+    pendingSnapshotLimits -= 1;
+    return true;
+  };
+
   const {
     adapter: transport,
     flushRoom,
@@ -1304,7 +1330,7 @@ export async function openWorkspaceRepo(options: {
         auth,
         baseUrl: gatewayBaseUrl,
         shardUrls,
-        snapshotCodec: mobileSnapshotCodec,
+        snapshotCodec: createMobileSnapshotCodec(noteSnapshotLimit),
         snapshotUpload: { canUpload: async () => false },
         createStreamIfMissing: false,
         incompleteRecoveryScope,
@@ -1322,10 +1348,29 @@ export async function openWorkspaceRepo(options: {
             roomKey = `flock:${event.roomId}`;
           }
           const err = event.error as {
+            code?: unknown;
+            streamsCode?: unknown;
             failureKind?: unknown;
             context?: { source?: unknown };
             streamsContext?: { source?: unknown };
           };
+          const rawCode = err.streamsCode ?? err.code;
+          const existingFailure = roomFailures.get(roomKey);
+          if (
+            roomKey.startsWith('doc:session-') &&
+            (isSessionLimitError(event.error) ||
+              ((rawCode === 'internal_error' || rawCode === 'internal') &&
+                (consumeSnapshotLimit() ||
+                  existingFailure?.code === 'session_limit' ||
+                  isSessionLimitError(existingFailure?.error))))
+          ) {
+            recordRoomFailure(
+              roomKey,
+              'transport',
+              new SessionLimitError('session_limit', event.error),
+            );
+            return;
+          }
           const source = err.streamsContext?.source ?? err.context?.source;
           const isStorage =
             err.failureKind === 'local-storage' ||
@@ -1546,12 +1591,27 @@ export async function openWorkspaceRepo(options: {
           throw syncSignal?.reason ?? new Error('aborted');
         }
         const versionBefore = handle.doc.oplogVersion().encode();
+        const docRoomKey = `doc:${docId}`;
+        clearRoomFailure(docRoomKey);
         const result = await transport.syncDoc(docId, handle.doc, {
           signal: syncSignal,
           ...(syncOptions?.timeoutMs !== undefined
             ? { timeout: syncOptions.timeoutMs }
             : {}),
         });
+        if (!result.ok) {
+          const failure = roomFailures.get(docRoomKey);
+          if (
+            isSessionLimitError(result.error) ||
+            isSessionLimitError(failure?.error) ||
+            failure?.code === 'session_limit'
+          ) {
+            throw new SessionLimitError(
+              'session_limit',
+              result.error ?? failure?.error,
+            );
+          }
+        }
         if (
           result.ok &&
           !syncSignal?.aborted &&

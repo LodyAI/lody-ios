@@ -129,7 +129,6 @@ final class SessionShareController: UIViewController {
     Task {
       do {
         let next = try await service.request(params(action, selection: selected))
-        guard alive else { return }
         if action == .publish, next?.entry?.status != .active { throw SettingsError("share_not_published") }
         data = next
         if let next { selected = next.selected }
@@ -144,8 +143,10 @@ final class SessionShareController: UIViewController {
         case .revoke: notice = String(localized: "share.revoked", bundle: .lody)
         default: break
         }
+        if !alive, !notice.isEmpty { LodyToastOverlay.shared.show(message: notice, kind: .success) }
       } catch {
         if alive { self.error = true }
+        else if action != .read { LodyToastOverlay.shared.show(message: String(localized: "share.failed", bundle: .lody), kind: .error) }
         // A failed response may follow a successful commit, so query before offering a retry.
         if action != .read, let next = try? await service.request(params(.read, selection: selected)), alive {
           data = next
@@ -224,8 +225,6 @@ final class SessionShareController: UIViewController {
       strings: strings
     )
     hosting.rootView = SessionShareForm(configuration: configuration) { [weak self] name, value in self?.handle(name, value) }
-    doneItem.isEnabled = !(busy && data != nil)
-    parent?.navigationController?.isModalInPresentation = busy && data != nil
   }
 
   private static let keys = [

@@ -61,6 +61,7 @@ import {
 } from './agent-roles';
 import type { WorkspaceRepoSession } from './workspace-repo.ts';
 import {
+  isNonRetryableRepoInternalError,
   isSessionLimitError,
   isWorkspaceRepoStorageError,
   SessionLimitError,
@@ -329,6 +330,17 @@ function isDeterministicNonExecutionCode(code: string): boolean {
     'bad_request',
     'payload_too_large',
   ].includes(code);
+}
+
+const BOOTSTRAP_INTERNAL_ERROR_LIMIT = 2;
+
+class SessionBootstrapTerminalError extends Error {
+  readonly code: string;
+  constructor(code: string, cause?: unknown) {
+    super(code, cause !== undefined ? { cause } : undefined);
+    this.name = 'SessionBootstrapTerminalError';
+    this.code = code;
+  }
 }
 
 function streamErrorFrom(result: { code: string; retryAfterMs?: number }) {
@@ -2803,7 +2815,11 @@ export async function openSession(
     event('syncing', error instanceof Error ? error.message : 'sync_failed');
   };
   const retryStream = (error: unknown) => {
-    if (isSessionLimitError(error)) throw error;
+    if (
+      isSessionLimitError(error) ||
+      error instanceof SessionBootstrapTerminalError
+    )
+      throw error;
     if (isWorkspaceRepoStorageError(error)) throw error;
     if (isRoostTerminalError(error)) throw error;
     const haltCode = e2eeHaltCodeForWorkspace(workspace);
@@ -2947,6 +2963,7 @@ export async function openSession(
       let repoRoomLost: Promise<never> | undefined;
       let repoRoomLostError: Error | undefined;
       const attachRepoRoom = async (stage: 'bootstrap' | 'poll') => {
+        let bootstrapInternalErrors = 0;
         await retrySessionRead(
           controller.signal,
           () =>
@@ -3117,10 +3134,31 @@ export async function openSession(
                     | {
                         streamsCode?: string;
                         code?: string;
+                        retryable?: boolean;
                         retryAfterMs?: number;
                         message?: string;
                       }
                     | undefined;
+                  if (
+                    rawErr?.streamsCode === 'payload_too_large' ||
+                    rawErr?.code === 'payload_too_large'
+                  ) {
+                    throw new SessionLimitError('session_limit', waited.error);
+                  }
+                  if (
+                    stage === 'bootstrap' &&
+                    isNonRetryableRepoInternalError(waited.error)
+                  ) {
+                    bootstrapInternalErrors += 1;
+                    if (
+                      bootstrapInternalErrors >= BOOTSTRAP_INTERNAL_ERROR_LIMIT
+                    ) {
+                      throw new SessionBootstrapTerminalError(
+                        'internal_error',
+                        waited.error,
+                      );
+                    }
+                  }
                   throw streamErrorFrom({
                     code:
                       rawErr?.streamsCode ??
@@ -3689,10 +3727,17 @@ export async function openSession(
       if (controller.signal.aborted || sessions.get(id) !== state) return;
       state.streamReady = false;
       state.ready = false;
-      if (isSessionLimitError(failed)) {
+      if (
+        isSessionLimitError(failed) ||
+        failed instanceof SessionBootstrapTerminalError
+      ) {
+        const reason =
+          failed instanceof SessionBootstrapTerminalError
+            ? failed.code
+            : 'session_limit';
         state.status = 'offline';
-        state.reason = 'session_limit';
-        trace(state, 'status', { status: 'offline', code: 'session_limit' });
+        state.reason = reason;
+        trace(state, 'status', { status: 'offline', code: reason });
         state.emit({
           type: active === state ? 'session' : 'sessionCache',
           sessionId: state.id,
