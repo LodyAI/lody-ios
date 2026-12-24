@@ -6916,3 +6916,137 @@ test('oversized Loro session stops with overflow marker without retrying or fall
   const goodSnapshot = await goodLive.promise;
   assert.equal(goodSnapshot.status, 'live');
 });
+
+test('repeated non-retryable bootstrap internal_error stops retrying that session while keeping transient glitches recoverable', async (t) => {
+  const runtime = await loadRuntime();
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) =>
+    realSetTimeout(fn, typeof ms === 'number' && ms >= 500 ? 1 : ms, ...args),
+  );
+  const attemptsBySession = new Map();
+  globalThis.__sessionClient = class {
+    constructor() {}
+    bootstrap() {
+      throw new Error('unexpected_http_bootstrap');
+    }
+  };
+  runtime.setSessionWorkspaceRepo(async () => ({
+    workspaceId: 'w1',
+    destroyed: () => false,
+    async joinSessionDoc(sessionId) {
+      const attempt = (attemptsBySession.get(sessionId) ?? 0) + 1;
+      attemptsBySession.set(sessionId, attempt);
+      const doc = new LoroDoc();
+      return {
+        doc,
+        subscription: {
+          onStatusChange: () => () => {},
+          waitFor: async () => {
+            if (sessionId === 's-broken') {
+              return {
+                status: 'error',
+                error: Object.assign(
+                  new Error('Streams sync failed: internal_error'),
+                  {
+                    streamsCode: 'internal_error',
+                    retryable: false,
+                  },
+                ),
+              };
+            }
+            if (sessionId === 's-payload') {
+              return {
+                status: 'error',
+                error: Object.assign(
+                  new Error('Streams sync failed: payload_too_large'),
+                  {
+                    streamsCode: 'payload_too_large',
+                    retryable: false,
+                  },
+                ),
+              };
+            }
+            if (sessionId === 's-transient' && attempt === 1) {
+              return {
+                status: 'error',
+                error: Object.assign(
+                  new Error('Streams sync failed: internal_error'),
+                  {
+                    streamsCode: 'internal_error',
+                    retryable: false,
+                  },
+                ),
+              };
+            }
+            return { status: 'complete' };
+          },
+          unsubscribe: () => {},
+        },
+      };
+    },
+    unloadSessionDoc: async () => {},
+  }));
+  t.after(() => {
+    runtime.setSessionWorkspaceRepo(undefined);
+    runtime.stopSessions();
+    delete globalThis.__sessionClient;
+  });
+
+  const brokenOverflow = Promise.withResolvers();
+  const brokenEvents = [];
+  await runtime.openSession(
+    's-broken',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      brokenEvents.push(ev);
+      if (ev.session && JSON.parse(ev.session).overflow === true) {
+        brokenOverflow.resolve();
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  await brokenOverflow.promise;
+  assert.equal(attemptsBySession.get('s-broken'), 2);
+  assert.deepEqual(JSON.parse(brokenEvents.at(-1).session), {
+    v: 1,
+    overflow: true,
+  });
+  assert.equal(brokenEvents.at(-1).synced, false);
+
+  const payloadOverflow = Promise.withResolvers();
+  await runtime.openSession(
+    's-payload',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      if (ev.session && JSON.parse(ev.session).overflow === true) {
+        payloadOverflow.resolve();
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  await payloadOverflow.promise;
+  assert.equal(attemptsBySession.get('s-payload'), 1);
+
+  const transientLive = Promise.withResolvers();
+  await runtime.openSession(
+    's-transient',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      if (ev.session && JSON.parse(ev.session).status === 'live') {
+        transientLive.resolve(JSON.parse(ev.session));
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  assert.equal((await transientLive.promise).status, 'live');
+  assert.equal(attemptsBySession.get('s-transient'), 2);
+});
