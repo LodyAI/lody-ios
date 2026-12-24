@@ -188,32 +188,28 @@ enum ChatMentionLevel: Hashable {
 /// in the composer `+` overlay's row style. The prompt stays below it and keeps focus (typing
 /// after the trigger filters the visible level); choosing a category or folder slides its level
 /// in under a back row.
-final class ChatMentionPanel: UIView, UICollectionViewDelegate {
+final class ChatMentionPanel: UIView {
   /// The least the composer shrinks it to when the conversation runs out of room; the list scrolls.
   static let minimumDockHeight: CGFloat = 120
   /// Rows the panel shows before its list scrolls.
   private static var visibleRows: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 4.5 : 5.5 }
   private static let topInset: CGFloat = 6
   private static let bottomInset: CGFloat = 4
-  private static let headerHeight: CGFloat = 44
-  private static let emptyHeight: CGFloat = 56
-  private static let folderRow = "\u{0}folder"
   private static var hairline: CGFloat { 1 / UIScreen.main.scale }
   private let metrics = ChatMentionRowMetrics.panel
-  /// Pushed levels above the root, with their titles.
-  private var levels: [(level: ChatMentionLevel, title: String)] = []
-  private var level: ChatMentionLevel { levels.last?.level ?? .root }
-  private let content = UIView()
-  private let backButton = UIButton(type: .custom)
-  private let backTitle = UILabel()
-  private let headerLine = UIView()
+  /// The root, then each opened category or folder; covered levels stay alive (hidden), so
+  /// going back finds one where it was left.
+  private var stack: [ChatMentionLevelView] = []
+  private var current: ChatMentionLevelView { stack[stack.count - 1] }
+  private var level: ChatMentionLevel { current.level }
+  /// A level going back off the stack while it slides away.
+  private var leaving: ChatMentionLevelView?
+  /// Counts slides, so one cut short does not finish over the next.
+  private var slideGeneration = 0
+  /// Set when the panel hides: the next showing starts at the root (the rows stay as they were
+  /// while the panel slides away).
+  private var returnsToRoot = false
   private let separator = UIView()
-  private let empty = UILabel()
-  private var list: UICollectionView!
-  private var data: UICollectionViewDiffableDataSource<Int, String>!
-  private var listed: [String: ChatMentionItem] = [:]
-  private var listedIDs: [String] = []
-  private var listedLevel: ChatMentionLevel?
   private var catalog: [ChatMentionItem] = []
   private(set) var activeMention: ActiveMention?
   var query: String { activeMention?.query ?? "" }
@@ -247,41 +243,19 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
     isHidden = true
     alpha = 0
     clipsToBounds = true
-    configureBackButton()
-    headerLine.backgroundColor = .separator.withAlphaComponent(0.35)
     separator.backgroundColor = .separator.withAlphaComponent(0.35)
-    for line in [headerLine, separator] { line.isUserInteractionEnabled = false }
-
-    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(metrics.rowHeight))
-    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
-    list = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group)))
-    list.backgroundColor = .clear
-    list.keyboardDismissMode = .none
-    list.contentInsetAdjustmentBehavior = .never
-    list.alwaysBounceVertical = false
-    list.delegate = self
-    list.accessibilityIdentifier = "mention-list"
-    let registration = UICollectionView.CellRegistration<ChatMentionRowCell, String> { [weak self] cell, _, id in
-      guard let self else { return }
-      if id == Self.folderRow, case .directory(let path) = self.level {
-        cell.configureFolder((path as NSString).lastPathComponent, metrics: self.metrics)
-      } else if let item = self.listed[id] {
-        cell.configure(item, metrics: self.metrics, identifier: "mention-item:" + item.path)
-      }
-    }
-    data = UICollectionViewDiffableDataSource(collectionView: list) { collection, indexPath, id in
-      collection.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
-    }
-
-    empty.text = String(localized: "native.chat.mention.empty", bundle: .lody)
-    empty.font = .preferredFont(forTextStyle: .subheadline)
-    empty.adjustsFontForContentSizeCategory = true
-    empty.textColor = .secondaryLabel
-    empty.textAlignment = .center
-    empty.isHidden = true
-    for view in [backButton, headerLine, list!, empty] { content.addSubview(view) }
-    addSubview(content)
+    separator.isUserInteractionEnabled = false
     addSubview(separator)
+    stack = [makeLevel(.root, title: nil)]
+  }
+
+  private func makeLevel(_ level: ChatMentionLevel, title: String?) -> ChatMentionLevelView {
+    let view = ChatMentionLevelView(level: level, title: title, metrics: metrics)
+    view.onBack = { [weak self] in self?.back() }
+    view.onChoose = { [weak self] in self?.choose($0) }
+    view.onChooseDirectory = { [weak self] in self?.chooseDirectory($0) }
+    insertSubview(view, belowSubview: separator)
+    return view
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -300,47 +274,13 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
     guard showing, bounds.height > 0 else { return }
     UIView.performWithoutAnimation {
       let height = max(0, bounds.height - Self.topInset - Self.bottomInset - Self.hairline)
-      // Bounds and centre, not frame: a level change slides `content` by its transform.
-      content.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: height)
-      content.center = CGPoint(x: bounds.width / 2, y: Self.topInset + height / 2)
-      let header: CGFloat = levels.isEmpty ? 0 : Self.headerHeight
-      backButton.isHidden = levels.isEmpty
-      headerLine.isHidden = levels.isEmpty
-      backButton.frame = CGRect(x: 0, y: 0, width: bounds.width, height: header)
-      headerLine.frame = CGRect(x: 0, y: header, width: bounds.width, height: levels.isEmpty ? 0 : Self.hairline)
-      let top = headerLine.frame.maxY
-      list.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, height - top))
-      empty.frame = CGRect(x: metrics.sideInset, y: top, width: max(0, bounds.width - 2 * metrics.sideInset), height: Self.emptyHeight)
-      content.layoutIfNeeded()
+      // Bounds and centre, not frame: a level change slides the levels by their transforms.
+      for view in stack + [leaving].compactMap({ $0 }) {
+        view.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        view.center = CGPoint(x: bounds.width / 2, y: Self.topInset + height / 2)
+        view.layoutIfNeeded()
+      }
     }
-  }
-
-  private func configureBackButton() {
-    backButton.accessibilityLabel = String(localized: "native.chat.mention.back", bundle: .lody)
-    backButton.accessibilityIdentifier = "mention-back"
-    backButton.configurationUpdateHandler = { button in button.alpha = button.isHighlighted ? 0.55 : 1 }
-    backButton.addAction(UIAction { [weak self] _ in self?.back() }, for: .touchUpInside)
-    let chevron = UIImageView(image: UIImage(systemName: "chevron.left"))
-    chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-    chevron.tintColor = .secondaryLabel
-    chevron.contentMode = .center
-    backTitle.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium)
-    backTitle.adjustsFontForContentSizeCategory = true
-    backTitle.textColor = .label
-    backTitle.lineBreakMode = .byTruncatingMiddle
-    for view in [chevron, backTitle] {
-      view.translatesAutoresizingMaskIntoConstraints = false
-      view.isUserInteractionEnabled = false
-      backButton.addSubview(view)
-    }
-    // The chevron sits in the rows' disc column, the title on their text.
-    NSLayoutConstraint.activate([
-      chevron.centerXAnchor.constraint(equalTo: backButton.leadingAnchor, constant: metrics.sideInset + metrics.diameter / 2),
-      chevron.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
-      backTitle.leadingAnchor.constraint(equalTo: backButton.leadingAnchor, constant: metrics.sideInset + metrics.diameter + metrics.labelGap),
-      backTitle.trailingAnchor.constraint(lessThanOrEqualTo: backButton.trailingAnchor, constant: -metrics.sideInset),
-      backTitle.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
-    ])
   }
 
   enum MentionTrigger: Equatable {
@@ -507,8 +447,9 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
       return
     }
     activeMention = detected
+    if returnsToRoot { popToRoot() }
     // At the root nothing to offer closes the panel; a pushed level shows its own empty state.
-    if levels.isEmpty && rows(for: .root).isEmpty {
+    if stack.count == 1 && rows(for: .root).isEmpty {
       reset(animated: true)
       return
     }
@@ -517,30 +458,9 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
     warmShortcuts()
   }
 
-  /// Lists the visible level for the current query (unchanged rows are left alone, since the
-  /// composer updates on every keystroke) and sizes the panel to it.
+  /// Lists the visible level for the current query.
   private func reload() {
-    let items = rows(for: level)
-    var seen = Set<String>()
-    // Diffable identifiers must be unique; the catalog can repeat a path.
-    var ids = items.map(Self.id).filter { seen.insert($0).inserted }
-    if case .directory = level, query.isEmpty { ids.insert(Self.folderRow, at: 0) }
-    let next = Dictionary(items.map { (Self.id($0), $0) }, uniquingKeysWith: { first, _ in first })
-    if ids != listedIDs || next != listed || listedLevel != level {
-      if listedLevel != level { list.setContentOffset(.zero, animated: false) }
-      listed = next
-      listedIDs = ids
-      listedLevel = level
-      var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-      snapshot.appendSections([0])
-      snapshot.appendItems(ids)
-      snapshot.reconfigureItems(ids)
-      data.apply(snapshot, animatingDifferences: false)
-      empty.isHidden = !ids.isEmpty
-      backTitle.text = levels.last?.title
-      backButton.accessibilityValue = levels.last?.title
-      setNeedsLayout()
-    }
+    current.show(rows(for: level), query: query)
     if showing { panelHeight = fittedHeight }
   }
 
@@ -549,7 +469,6 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
   private var fittedHeight: CGFloat {
     ceil(Self.topInset + Self.visibleRows * metrics.rowHeight + Self.bottomInset + Self.hairline)
   }
-  private static func id(_ item: ChatMentionItem) -> String { item.path + "\n" + item.kind }
 
   /// The rows one level shows for the current query.
   func rows(for level: ChatMentionLevel) -> [ChatMentionItem] {
@@ -698,62 +617,92 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
 
   private func push(_ level: ChatMentionLevel, title: String) {
     UISelectionFeedbackGenerator().selectionChanged()
-    levels.append((level, title))
-    showLevel(forward: true)
+    let from = current
+    stack.append(makeLevel(level, title: title))
+    slide(from: from, to: current, forward: true)
   }
 
   private func back() {
-    guard !levels.isEmpty else { return }
-    levels.removeLast()
-    showLevel(forward: false)
+    guard stack.count > 1 else { return }
+    let from = stack.removeLast()
+    slide(from: from, to: current, forward: false)
   }
 
-  /// The outgoing level while the next one slides in.
-  private var leavingLevel: UIView?
-
-  /// The next level slides in from the trailing edge over the one it replaces (as a navigation
-  /// push, inside the panel's clip), and going back reverses it; the panel keeps its height and
-  /// the prompt keeps the keyboard. Reduce Motion swaps in place.
-  private func showLevel(forward: Bool) {
-    let animated = window != nil && showing && !UIAccessibility.isReduceMotionEnabled
-    leavingLevel?.removeFromSuperview()
-    leavingLevel = nil
-    content.layer.removeAllAnimations()
-    content.transform = .identity
-    content.alpha = 1
-    let leaving = animated ? content.snapshotView(afterScreenUpdates: false) : nil
+  /// The next level slides in from the trailing edge over the one it covers (a navigation push
+  /// inside the panel's clip) and going back reverses it; both levels are live views, the panel
+  /// keeps its height and the prompt keeps the keyboard. Reduce Motion swaps in place.
+  private func slide(from: ChatMentionLevelView, to: ChatMentionLevelView, forward: Bool) {
+    settleSlide()
+    if !forward { leaving = from }
+    // Both levels show for the slide; the covered one hides once it is over.
+    from.isHidden = false
+    to.isHidden = false
     reload()
     setNeedsLayout()
     layoutIfNeeded()
     onChange?()
-    guard let leaving else { return }
-    leaving.frame = content.frame
-    insertSubview(leaving, belowSubview: content)
-    leavingLevel = leaving
+    let finish = {
+      if forward {
+        if from !== self.current { from.isHidden = true }
+      } else {
+        from.removeFromSuperview()
+        if self.leaving === from { self.leaving = nil }
+      }
+    }
+    guard window != nil && showing && !UIAccessibility.isReduceMotionEnabled else { return finish() }
+    slideGeneration += 1
+    let generation = slideGeneration
     let width = bounds.width
     let direction: CGFloat = traitCollection.layoutDirection == .rightToLeft ? -1 : 1
-    let incoming = (forward ? width : -width * 0.3) * direction
-    let outgoing = (forward ? -width * 0.3 : width) * direction
-    // The level on top is the one moving the full width: the new one going forward, the old one going back.
-    if !forward { bringSubviewToFront(leaving) }
-    content.transform = CGAffineTransform(translationX: incoming, y: 0)
-    content.alpha = forward ? 1 : 0
+    // The level on top moves the full width (the new one going forward, the old one going
+    // back); the one beneath it shifts a little and fades.
+    let top = forward ? to : from
+    let beneath = forward ? from : to
+    bringSubviewToFront(top)
+    bringSubviewToFront(separator)
+    let covered = CGAffineTransform(translationX: -width * 0.3 * direction, y: 0)
+    let offscreen = CGAffineTransform(translationX: width * direction, y: 0)
+    if forward {
+      to.transform = offscreen
+    } else {
+      to.transform = covered
+      to.alpha = 0
+    }
     UIView.lodySpring(duration: 0.35, bounce: 0, options: [.allowUserInteraction]) {
-      self.content.transform = .identity
-      self.content.alpha = 1
-      leaving.transform = CGAffineTransform(translationX: outgoing, y: 0)
-      leaving.alpha = forward ? 0 : 1
+      top.transform = forward ? .identity : offscreen
+      beneath.transform = forward ? covered : .identity
+      beneath.alpha = forward ? 0 : 1
     } completion: { _ in
-      leaving.removeFromSuperview()
-      if self.leavingLevel === leaving { self.leavingLevel = nil }
+      // A slide cut short was already settled by the next one.
+      guard generation == self.slideGeneration else { return }
+      finish()
+      from.transform = .identity
+      from.alpha = 1
     }
   }
 
-  func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-    collectionView.deselectItem(at: indexPath, animated: false)
-    guard let id = data.itemIdentifier(for: indexPath) else { return }
-    if id == Self.folderRow, case .directory(let path) = level { return chooseDirectory(path) }
-    if let item = listed[id] { choose(item) }
+  /// Ends a slide still running, leaving each level where it lands.
+  private func settleSlide() {
+    slideGeneration += 1
+    for view in stack + [leaving].compactMap({ $0 }) {
+      view.layer.removeAllAnimations()
+      view.transform = .identity
+      view.alpha = 1
+      view.isHidden = view !== current
+    }
+    leaving?.removeFromSuperview()
+    leaving = nil
+  }
+
+  /// Back to the root without motion (the panel is hidden or about to show).
+  private func popToRoot() {
+    returnsToRoot = false
+    leaving?.removeFromSuperview()
+    leaving = nil
+    for view in stack.dropFirst() { view.removeFromSuperview() }
+    stack.removeLast(stack.count - 1)
+    settleSlide()
+    current.scrollToTop()
   }
 
   private func insert(_ item: ChatMentionItem) {
@@ -793,10 +742,7 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
     shortcutWarmup = nil
     shortcutBodies = [:]
     setShowing(false, animated: animated)
-    // The rows stay as they were while the panel slides away; the next showing lists the root.
-    levels = []
-    leavingLevel?.removeFromSuperview()
-    leavingLevel = nil
+    returnsToRoot = true
   }
 
   /// Balanced marked-text teardown for plain `UITextView` hosts (Lexical `ChatComposerInput`
@@ -885,6 +831,145 @@ final class ChatMentionPanel: UIView, UICollectionViewDelegate {
     } else {
       insert(item, into: input, range: range, prefix: prefix)
     }
+  }
+}
+
+/// One level of the @ panel: a back row (below the root) over its list. Each opened level is its
+/// own live view, so moving between levels slides real rows rather than snapshots, which come
+/// out blank inside the composer's glass.
+private final class ChatMentionLevelView: UIView, UICollectionViewDelegate {
+  let level: ChatMentionLevel
+  var onBack: (() -> Void)?
+  var onChoose: ((ChatMentionItem) -> Void)?
+  var onChooseDirectory: ((String) -> Void)?
+  private static let headerHeight: CGFloat = 44
+  private static let emptyHeight: CGFloat = 56
+  private static let folderRow = "\u{0}folder"
+  private let metrics: ChatMentionRowMetrics
+  private let backButton = UIButton(type: .custom)
+  private let headerLine = UIView()
+  private let empty = UILabel()
+  private var list: UICollectionView!
+  private var data: UICollectionViewDiffableDataSource<Int, String>!
+  private var listed: [String: ChatMentionItem] = [:]
+  private var listedIDs: [String]?
+
+  init(level: ChatMentionLevel, title: String?, metrics: ChatMentionRowMetrics) {
+    self.level = level
+    self.metrics = metrics
+    super.init(frame: .zero)
+    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(metrics.rowHeight))
+    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+    list = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group)))
+    list.backgroundColor = .clear
+    list.keyboardDismissMode = .none
+    list.contentInsetAdjustmentBehavior = .never
+    list.alwaysBounceVertical = false
+    list.delegate = self
+    list.accessibilityIdentifier = "mention-list"
+    let registration = UICollectionView.CellRegistration<ChatMentionRowCell, String> { [weak self] cell, _, id in
+      guard let self else { return }
+      if id == Self.folderRow, case .directory(let path) = self.level {
+        cell.configureFolder((path as NSString).lastPathComponent, metrics: self.metrics)
+      } else if let item = self.listed[id] {
+        cell.configure(item, metrics: self.metrics, identifier: "mention-item:" + item.path)
+      }
+    }
+    data = UICollectionViewDiffableDataSource(collectionView: list) { collection, indexPath, id in
+      collection.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
+    }
+    empty.text = String(localized: "native.chat.mention.empty", bundle: .lody)
+    empty.font = .preferredFont(forTextStyle: .subheadline)
+    empty.adjustsFontForContentSizeCategory = true
+    empty.textColor = .secondaryLabel
+    empty.textAlignment = .center
+    empty.isHidden = true
+    headerLine.backgroundColor = .separator.withAlphaComponent(0.35)
+    headerLine.isUserInteractionEnabled = false
+    let hasHeader = level != .root
+    backButton.isHidden = !hasHeader
+    headerLine.isHidden = !hasHeader
+    if hasHeader { configureBackButton(title: title ?? "") }
+    for view in [backButton, headerLine, list!, empty] { addSubview(view) }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let header: CGFloat = level == .root ? 0 : Self.headerHeight
+    let line: CGFloat = level == .root ? 0 : 1 / UIScreen.main.scale
+    backButton.frame = CGRect(x: 0, y: 0, width: bounds.width, height: header)
+    headerLine.frame = CGRect(x: 0, y: header, width: bounds.width, height: line)
+    let top = header + line
+    list.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+    // Rows in place before a slide's first frame.
+    list.layoutIfNeeded()
+    empty.frame = CGRect(x: metrics.sideInset, y: top, width: max(0, bounds.width - 2 * metrics.sideInset), height: Self.emptyHeight)
+  }
+
+  /// The chevron sits in the rows' icon column, the title on their text.
+  private func configureBackButton(title: String) {
+    backButton.accessibilityLabel = String(localized: "native.chat.mention.back", bundle: .lody)
+    backButton.accessibilityValue = title
+    backButton.accessibilityIdentifier = "mention-back"
+    backButton.configurationUpdateHandler = { button in button.alpha = button.isHighlighted ? 0.55 : 1 }
+    backButton.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .touchUpInside)
+    let chevron = UIImageView(image: UIImage(systemName: "chevron.left"))
+    chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+    chevron.tintColor = .secondaryLabel
+    chevron.contentMode = .center
+    let label = UILabel()
+    label.text = title
+    label.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium)
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = .label
+    label.lineBreakMode = .byTruncatingMiddle
+    for view in [chevron, label] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      view.isUserInteractionEnabled = false
+      backButton.addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      chevron.centerXAnchor.constraint(equalTo: backButton.leadingAnchor, constant: metrics.sideInset + metrics.diameter / 2),
+      chevron.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
+      label.leadingAnchor.constraint(equalTo: backButton.leadingAnchor, constant: metrics.sideInset + metrics.diameter + metrics.labelGap),
+      label.trailingAnchor.constraint(lessThanOrEqualTo: backButton.trailingAnchor, constant: -metrics.sideInset),
+      label.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
+    ])
+  }
+
+  /// Lists `items` (a folder level leads with its own row while unfiltered); unchanged rows are
+  /// left alone, since the composer updates on every keystroke.
+  func show(_ items: [ChatMentionItem], query: String) {
+    var seen = Set<String>()
+    // Diffable identifiers must be unique; the catalog can repeat a path.
+    var ids = items.map(Self.id).filter { seen.insert($0).inserted }
+    if case .directory = level, query.isEmpty { ids.insert(Self.folderRow, at: 0) }
+    let next = Dictionary(items.map { (Self.id($0), $0) }, uniquingKeysWith: { first, _ in first })
+    guard ids != listedIDs || next != listed else { return }
+    listed = next
+    listedIDs = ids
+    var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+    snapshot.appendSections([0])
+    snapshot.appendItems(ids)
+    snapshot.reconfigureItems(ids)
+    data.apply(snapshot, animatingDifferences: false)
+    empty.isHidden = !ids.isEmpty
+  }
+
+  func scrollToTop() {
+    list.setContentOffset(.zero, animated: false)
+  }
+
+  private static func id(_ item: ChatMentionItem) -> String { item.path + "\n" + item.kind }
+
+  func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+    collectionView.deselectItem(at: indexPath, animated: false)
+    guard let id = data.itemIdentifier(for: indexPath) else { return }
+    if id == Self.folderRow, case .directory(let path) = level { return onChooseDirectory?(path) }
+    if let item = listed[id] { onChoose?(item) }
   }
 }
 
