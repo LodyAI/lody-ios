@@ -17,6 +17,7 @@ import type {
   RepoStorageResult,
   RepoStorageWriteItem,
 } from '../contract/repo-storage.ts';
+import { SessionLimitError } from './workspace-repo-errors.ts';
 
 export type NativeRepoStorageCall = (
   params: RepoStorageParams,
@@ -359,6 +360,9 @@ function extractHostErrorCode(error: unknown): string {
 
 function wrapStorageError(operation: string, error: unknown): never {
   const code = extractHostErrorCode(error);
+  if (code === 'session_too_large' || code === 'session_limit') {
+    throw new SessionLimitError('session_limit', error);
+  }
   if (code === 'stale_checkpoint') {
     throw new Error('Checkpoint belongs to a deleted Flock replica', {
       cause: error,

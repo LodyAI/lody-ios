@@ -6794,3 +6794,125 @@ test('Roost readOnly inspection preserves pendingRoostDispatches so resumeSessio
     await producer.close();
   }
 });
+
+test('oversized Loro session stops with overflow marker without retrying or falling back to HTTP', async (t) => {
+  const runtime = await loadRuntime();
+  const {
+    SessionLimitError,
+    isSessionLimitError,
+    isWorkspaceRepoStorageError,
+  } =
+    await import('../../../../packages/cloud-runtime/src/runtime/workspace-repo-errors.ts');
+  const { mobileSnapshotCodec, MAX_MOBILE_SNAPSHOT_BYTES } =
+    await import('../../../../packages/cloud-runtime/src/runtime/workspace-repo.ts');
+
+  const limitErr = new SessionLimitError('session_limit');
+  assert.equal(isSessionLimitError(limitErr), true);
+  assert.equal(isWorkspaceRepoStorageError(limitErr), false);
+
+  await assert.rejects(
+    () =>
+      mobileSnapshotCodec.decompress(
+        new Uint8Array(MAX_MOBILE_SNAPSHOT_BYTES + 1),
+      ),
+    (err) => isSessionLimitError(err) && !isWorkspaceRepoStorageError(err),
+  );
+
+  let httpBootstrapCalls = 0;
+  let joinCalls = 0;
+  globalThis.__sessionClient = class {
+    async bootstrap() {
+      httpBootstrapCalls += 1;
+      return {
+        ok: true,
+        result: {
+          snapshotOffset: '1',
+          nextOffset: '1',
+          upToDate: true,
+          snapshot: { body: new LoroDoc().export({ mode: 'snapshot' }) },
+          updates: [],
+        },
+      };
+    }
+    readOnce({ signal }) {
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    }
+  };
+  runtime.setSessionWorkspaceRepo(async () => ({
+    workspaceId: 'w1',
+    destroyed: () => false,
+    async joinSessionDoc(sessionId) {
+      if (sessionId === 's-huge') {
+        joinCalls += 1;
+        throw new SessionLimitError('session_limit');
+      }
+      const doc = new LoroDoc();
+      return {
+        doc,
+        subscription: {
+          onStatusChange: () => () => {},
+          waitFor: async () => ({ status: 'complete' }),
+          unsubscribe: () => {},
+        },
+      };
+    },
+    unloadSessionDoc: async () => {},
+  }));
+  t.after(() => {
+    runtime.setSessionWorkspaceRepo(undefined);
+    runtime.stopSessions();
+    delete globalThis.__sessionClient;
+  });
+
+  const hugeEvents = [];
+  const hugeOverflow = Promise.withResolvers();
+  await runtime.openSession(
+    's-huge',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      hugeEvents.push(ev);
+      if (ev.session && JSON.parse(ev.session).overflow === true) {
+        hugeOverflow.resolve();
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  await hugeOverflow.promise;
+
+  assert.equal(joinCalls, 1, 'session_limit must not retry joinSessionDoc');
+  assert.equal(
+    httpBootstrapCalls,
+    0,
+    'session_limit must not fall back to standalone HTTP bootstrap',
+  );
+  assert.deepEqual(JSON.parse(hugeEvents.at(-1).session), {
+    v: 1,
+    overflow: true,
+  });
+  assert.equal(hugeEvents.at(-1).synced, false);
+
+  // Other sessions in the same runtime continue opening normally.
+  const goodLive = Promise.withResolvers();
+  await runtime.openSession(
+    's-good',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      if (ev.session && JSON.parse(ev.session).status === 'live') {
+        goodLive.resolve(JSON.parse(ev.session));
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  const goodSnapshot = await goodLive.promise;
+  assert.equal(goodSnapshot.status, 'live');
+});

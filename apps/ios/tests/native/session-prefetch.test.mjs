@@ -4,6 +4,7 @@ import 'fake-indexeddb/auto';
 import { LoroDoc } from 'loro-crdt/base64';
 import {
   createLocalStorageHighWaterStore,
+  createLocalStoragePrefetchCrashGuard,
   createSessionPrefetchCoordinator,
   isSessionUnreadForPrefetch,
   MOBILE_SESSION_PREFETCH_POLICY,
@@ -738,4 +739,108 @@ test('Streams diagnostics use the grant origin and discard private device fields
     stop();
     globalThis.fetch = original;
   }
+});
+
+test('prefetch crash guard quarantines a session whose WebContent process terminated mid-prefetch, clears on clean pause/sync, and debounces foreground resume', async () => {
+  const storage = createMemoryStorage();
+  const { clock, scheduler, advance, flushMicrotasks } = createFakeScheduler();
+
+  // 1. First runtime starts prefetching s-huge and dies abruptly without settling.
+  const guard1 = createLocalStoragePrefetchCrashGuard('u1', 'ws1', {
+    storage,
+    suffix: '',
+    quarantineMs: 60_000,
+    clock,
+  });
+  let started1 = [];
+  const coordinator1 = createSessionPrefetchCoordinator({
+    canRun: () => true,
+    isSessionLive: () => false,
+    crashGuard: guard1,
+    prefetch: (sessionId) => {
+      started1.push(sessionId);
+      return new Promise(() => {});
+    },
+    policy: {
+      initialDelayMs: 50,
+      burstDebounceMs: 25,
+      batchCooldownMs: 10,
+      prefetchTimeoutMs: 5_000,
+    },
+    clock,
+    scheduler,
+  });
+  coordinator1.updateSessions([
+    { id: 's-huge', lastMessageAt: 300, lastReadAt: 100 },
+    { id: 's-good', lastMessageAt: 200, lastReadAt: 100 },
+  ]);
+  await advance(50);
+  assert.deepEqual(started1, ['s-huge']);
+
+  // 2. Next runtime boots after process_terminated: leftover inFlight quarantines s-huge and prefetches s-good instead.
+  const guard2 = createLocalStoragePrefetchCrashGuard('u1', 'ws1', {
+    storage,
+    suffix: '',
+    quarantineMs: 60_000,
+    clock,
+  });
+  assert.equal(guard2.isQuarantined('s-huge', clock.now()), true);
+  let canRun = true;
+  const started2 = [];
+  const pendingResolvers = new Map();
+  const coordinator2 = createSessionPrefetchCoordinator({
+    canRun: () => canRun,
+    isSessionLive: () => false,
+    crashGuard: guard2,
+    prefetch: (sessionId, _lastMessageAt, signal) => {
+      started2.push(sessionId);
+      return new Promise((resolve) => {
+        pendingResolvers.set(sessionId, resolve);
+        signal.addEventListener('abort', () => resolve('skipped'), {
+          once: true,
+        });
+      });
+    },
+    policy: {
+      initialDelayMs: 50,
+      burstDebounceMs: 25,
+      batchCooldownMs: 10,
+      prefetchTimeoutMs: 5_000,
+    },
+    clock,
+    scheduler,
+  });
+  coordinator2.updateSessions([
+    { id: 's-huge', lastMessageAt: 300, lastReadAt: 100 },
+    { id: 's-good', lastMessageAt: 200, lastReadAt: 100 },
+  ]);
+  await advance(50);
+  assert.deepEqual(started2, ['s-good']);
+
+  // 3. Normal background pause clears inFlight synchronously (never falsely quarantining s-good),
+  // and returning to foreground waits burstDebounceMs instead of firing at 0ms.
+  canRun = false;
+  coordinator2.refresh();
+  await flushMicrotasks();
+  const guardAfterPause = createLocalStoragePrefetchCrashGuard('u1', 'ws1', {
+    storage,
+    suffix: '',
+    quarantineMs: 60_000,
+    clock,
+  });
+  assert.equal(guardAfterPause.isQuarantined('s-good', clock.now()), false);
+
+  canRun = true;
+  coordinator2.refresh();
+  await advance(10);
+  assert.deepEqual(started2, ['s-good']);
+  await advance(15);
+  assert.deepEqual(started2, ['s-good', 's-good']);
+  pendingResolvers.get('s-good')('synced');
+  await flushMicrotasks();
+
+  // 4. Clean foreground sync clears quarantine for s-huge.
+  coordinator2.recordSynced('s-huge', 300);
+  assert.equal(guard2.isQuarantined('s-huge', clock.now()), false);
+  coordinator2.stop();
 });

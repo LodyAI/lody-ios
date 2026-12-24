@@ -39,6 +39,13 @@ export type SessionPrefetchHighWaterStore = {
   delete?(sessionId: string): void;
 };
 
+export type SessionPrefetchCrashGuard = {
+  markInFlight(sessionId: string): void;
+  clearInFlight(sessionId: string): void;
+  isQuarantined(sessionId: string, now: number): boolean;
+  clearQuarantined(sessionId: string): void;
+};
+
 export type SessionPrefetchScheduler = {
   setTimeout(handler: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -53,6 +60,7 @@ export type SessionPrefetchCoordinatorDeps = {
     signal: AbortSignal,
   ) => Promise<SessionPrefetchOutcome>;
   highWaterStore?: SessionPrefetchHighWaterStore;
+  crashGuard?: SessionPrefetchCrashGuard;
   onOutcome?: (sessionId: string, outcome: SessionPrefetchOutcome) => void;
   policy?: Partial<SessionPrefetchPolicy>;
   clock?: { now(): number };
@@ -73,6 +81,9 @@ export type SessionPrefetchCoordinator = {
 
 const HIGH_WATER_KEY_PREFIX = 'lody:session-prefetch-hwm-v1:';
 const HIGH_WATER_MAX_ENTRIES = 128;
+const CRASH_GUARD_KEY_PREFIX = 'lody:session-prefetch-guard-v1:';
+const CRASH_GUARD_MAX_ENTRIES = 64;
+const CRASH_GUARD_DEFAULT_QUARANTINE_MS = 24 * 60 * 60 * 1000;
 
 function prefetchStorageSuffix(): string {
   return typeof LODY_MOBILE_STORAGE_SUFFIX === 'undefined'
@@ -86,6 +97,157 @@ export function sessionPrefetchHighWaterKey(
   suffix = prefetchStorageSuffix(),
 ): string {
   return `${HIGH_WATER_KEY_PREFIX}${suffix}:${accountId}:${workspaceId}`;
+}
+
+export function sessionPrefetchCrashGuardKey(
+  accountId: string,
+  workspaceId: string,
+  suffix = prefetchStorageSuffix(),
+): string {
+  return `${CRASH_GUARD_KEY_PREFIX}${suffix}:${accountId}:${workspaceId}`;
+}
+
+/**
+ * Bounded localStorage crash guard for background session prefetch.
+ * Persists the currently executing sessionId before starting a prefetch and
+ * clears it on normal completion or cancellation. If the WebContent process is
+ * terminated mid-prefetch, the next runtime instance quarantines that session
+ * from automatic background prefetch until it is synced cleanly or expires.
+ */
+export function createLocalStoragePrefetchCrashGuard(
+  accountId: string,
+  workspaceId: string,
+  options?: {
+    storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+    suffix?: string;
+    maxEntries?: number;
+    quarantineMs?: number;
+    clock?: { now(): number };
+  },
+): SessionPrefetchCrashGuard {
+  const key = sessionPrefetchCrashGuardKey(
+    accountId,
+    workspaceId,
+    options?.suffix,
+  );
+  const maxEntries = Math.max(
+    1,
+    options?.maxEntries ?? CRASH_GUARD_MAX_ENTRIES,
+  );
+  const quarantineMs = Math.max(
+    1,
+    options?.quarantineMs ?? CRASH_GUARD_DEFAULT_QUARANTINE_MS,
+  );
+  const clock = options?.clock ?? { now: () => Date.now() };
+  let storage: Pick<Storage, 'getItem' | 'setItem'> | null | undefined;
+  if (options && 'storage' in options) {
+    storage = options.storage;
+  } else if (typeof globalThis.localStorage !== 'undefined') {
+    storage = globalThis.localStorage;
+  } else {
+    storage = null;
+  }
+
+  let inFlight: string | undefined;
+  const quarantined = new Map<string, number>();
+
+  const persist = () => {
+    if (!storage) return;
+    const now = clock.now();
+    for (const [id, expiresAt] of [...quarantined.entries()]) {
+      if (expiresAt <= now) quarantined.delete(id);
+    }
+    if (quarantined.size > maxEntries) {
+      const newest = [...quarantined.entries()]
+        .sort((left, right) => {
+          if (right[1] !== left[1]) return right[1] - left[1];
+          return left[0].localeCompare(right[0]);
+        })
+        .slice(0, maxEntries);
+      quarantined.clear();
+      for (const [id, expiresAt] of newest) {
+        quarantined.set(id, expiresAt);
+      }
+    }
+    try {
+      storage.setItem(
+        key,
+        JSON.stringify({
+          ...(inFlight ? { inFlight } : {}),
+          quarantined: Object.fromEntries(quarantined),
+        }),
+      );
+    } catch {
+      // Quota or privacy-mode write failure must never break sync.
+    }
+  };
+
+  if (storage) {
+    try {
+      const raw = storage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const record = parsed as {
+            inFlight?: unknown;
+            quarantined?: unknown;
+          };
+          const now = clock.now();
+          if (
+            record.quarantined &&
+            typeof record.quarantined === 'object' &&
+            !Array.isArray(record.quarantined)
+          ) {
+            for (const [id, expiresAt] of Object.entries(record.quarantined)) {
+              if (
+                typeof expiresAt === 'number' &&
+                Number.isFinite(expiresAt) &&
+                expiresAt > now
+              ) {
+                quarantined.set(id, expiresAt);
+              }
+            }
+          }
+          if (
+            typeof record.inFlight === 'string' &&
+            record.inFlight.length > 0
+          ) {
+            quarantined.set(record.inFlight, now + quarantineMs);
+            persist();
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt or unavailable localStorage; prefetch stays functional.
+    }
+  }
+
+  return {
+    markInFlight(sessionId) {
+      if (!sessionId) return;
+      inFlight = sessionId;
+      persist();
+    },
+    clearInFlight(sessionId) {
+      if (inFlight !== sessionId) return;
+      inFlight = undefined;
+      persist();
+    },
+    isQuarantined(sessionId, now) {
+      const expiresAt = quarantined.get(sessionId);
+      if (expiresAt === undefined) return false;
+      if (expiresAt <= now) {
+        quarantined.delete(sessionId);
+        persist();
+        return false;
+      }
+      return true;
+    },
+    clearQuarantined(sessionId) {
+      if (!quarantined.delete(sessionId)) return;
+      persist();
+    },
+  };
 }
 
 /**
@@ -247,6 +409,7 @@ export function createSessionPrefetchCoordinator(
 
   let stopped = false;
   let seeded = false;
+  let paused = false;
   let latestSessions = new Map<string, PrefetchSessionSnapshot>();
   const syncedThrough = new Map<string, number>();
   const lastSyncedAt = new Map<string, number>();
@@ -293,6 +456,11 @@ export function createSessionPrefetchCoordinator(
   const abortActiveRun = () => {
     if (!activeRun) return;
     activeRun.cancelled = true;
+    try {
+      deps.crashGuard?.clearInFlight(activeRun.sessionId);
+    } catch {
+      // Crash guard persistence is best-effort.
+    }
     if (activeRun.timeoutHandle !== undefined) {
       scheduler.clearTimeout(activeRun.timeoutHandle);
       activeRun.timeoutHandle = undefined;
@@ -329,6 +497,7 @@ export function createSessionPrefetchCoordinator(
       const activity = session.lastMessageAt!;
       if (deps.isSessionLive(session.id)) continue;
       if (activeRun?.sessionId === session.id) continue;
+      if (deps.crashGuard?.isQuarantined(session.id, now)) continue;
       const covered = getSyncedThrough(session.id);
       if (covered !== undefined && covered >= activity) continue;
       if (
@@ -419,10 +588,21 @@ export function createSessionPrefetchCoordinator(
       }, policy.prefetchTimeoutMs);
     }
 
+    try {
+      deps.crashGuard?.markInFlight(sessionId);
+    } catch {
+      // Crash guard persistence is best-effort.
+    }
+
     void Promise.resolve()
       .then(() => deps.prefetch(sessionId, lastMessageAt, controller.signal))
       .catch((): SessionPrefetchOutcome => 'failed')
       .then((rawOutcome) => {
+        try {
+          deps.crashGuard?.clearInFlight(sessionId);
+        } catch {
+          // Crash guard persistence is best-effort.
+        }
         if (run.timeoutHandle !== undefined) {
           scheduler.clearTimeout(run.timeoutHandle);
           run.timeoutHandle = undefined;
@@ -516,10 +696,12 @@ export function createSessionPrefetchCoordinator(
         if (!nextMap.has(id)) retryAfter.delete(id);
       }
       if (!deps.canRun()) {
+        paused = true;
         clearDrainTimer();
         abortActiveRun();
         return;
       }
+      paused = false;
       const delay = seeded ? policy.burstDebounceMs : policy.initialDelayMs;
       seeded = true;
       scheduleDrain(delay);
@@ -542,6 +724,7 @@ export function createSessionPrefetchCoordinator(
       retryAfter.delete(sessionId);
       try {
         deps.highWaterStore?.set(sessionId, next);
+        deps.crashGuard?.clearQuarantined(sessionId);
       } catch {
         // High-water persistence is best-effort.
       }
@@ -555,12 +738,21 @@ export function createSessionPrefetchCoordinator(
     refresh() {
       if (stopped) return;
       if (!deps.canRun()) {
+        paused = true;
         clearDrainTimer();
         abortActiveRun();
         return;
       }
+      const wasPaused = paused;
+      paused = false;
       const remainingCooldown = Math.max(0, nextBatchAllowedAt - clock.now());
-      scheduleDrain(seeded ? remainingCooldown : policy.initialDelayMs);
+      let delayMs = policy.initialDelayMs;
+      if (seeded) {
+        delayMs = wasPaused
+          ? Math.max(remainingCooldown, policy.burstDebounceMs)
+          : remainingCooldown;
+      }
+      scheduleDrain(delayMs);
     },
     stop() {
       if (stopped) return;
@@ -575,6 +767,7 @@ export function createSessionPrefetchCoordinator(
         .filter((session) => {
           const activity = session.lastMessageAt!;
           if (deps.isSessionLive(session.id)) return false;
+          if (deps.crashGuard?.isQuarantined(session.id, now)) return false;
           const covered = getSyncedThrough(session.id);
           if (covered !== undefined && covered >= activity) return false;
           if (

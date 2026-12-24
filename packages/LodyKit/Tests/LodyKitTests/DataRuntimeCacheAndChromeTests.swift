@@ -982,4 +982,61 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(DirectoryTabs.closed(current: tabNested, all: all), projection.closed)
     XCTAssertEqual(DirectoryTabs.root(cycleA, all: all), "ca")
   }
+
+  func testProcessTerminatedQuarantinesCrashingSessionAndKeepsRuntimeAvailable() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws = "ws-quarantine-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+
+    let runtime = DataRuntime(localStore: store, preferredBackend: .webview)
+    runtime.backgroundProbe = true
+    runtime.start(workspace: ws, owner: "owner-1", userId: "user-1")
+    defer { runtime.stop() }
+
+    var emittedOverflowSessions: [String] = []
+    let token = NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: runtime, queue: .main) { note in
+      guard let sid = note.userInfo?["sessionId"] as? String,
+            let payload = note.userInfo?["session"] as? String,
+            payload == #"{"v":1,"overflow":true}"# else { return }
+      MainActor.assumeIsolated { emittedOverflowSessions.append(sid) }
+    }
+    defer { NotificationCenter.default.removeObserver(token) }
+
+    // Open s-huge; first crash allows one retry without quarantining.
+    runtime.openSession("s-huge")
+    runtime.recover("process_terminated")
+    XCTAssertFalse(runtime.quarantinedSessions.contains("s-huge"))
+    XCTAssertEqual(runtime.phase, "starting")
+    XCTAssertTrue(runtime.retainedSessions.isEmpty)
+
+    // Second consecutive crash before s-huge reaches live quarantines only s-huge and rebuilds cleanly.
+    runtime.recover("process_terminated")
+    XCTAssertTrue(runtime.quarantinedSessions.contains("s-huge"))
+    XCTAssertEqual(runtime.phase, "starting")
+    XCTAssertEqual(emittedOverflowSessions, ["s-huge"])
+
+    // ensureSession rejects quarantined session immediately with non-retryable session_limit.
+    do {
+      try await runtime.ensureSession("s-huge")
+      XCTFail("Expected quarantined session to reject ensureSession")
+    } catch let failure as RuntimeFailure {
+      XCTAssertEqual(failure.code, "session_limit")
+      XCTAssertFalse(failure.retryable)
+    }
+
+    // Re-opening quarantined s-huge emits overflow without crashing; closing clears sessionId.
+    runtime.closeSession("s-huge")
+    runtime.openSession("s-huge")
+    XCTAssertEqual(emittedOverflowSessions, ["s-huge", "s-huge"])
+    runtime.closeSession("s-huge")
+
+    // A healthy session that reached live is NOT blamed when an unrelated process_terminated occurs.
+    runtime.openSession("s-good")
+    runtime.receiveSession("s-good", session: #"{"v":1,"status":"live","entries":[]}"#, synced: true, work: nil, active: true)
+    runtime.recover("process_terminated")
+    runtime.recover("process_terminated")
+    XCTAssertFalse(runtime.quarantinedSessions.contains("s-good"))
+  }
 }

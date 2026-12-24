@@ -20,17 +20,24 @@ final class RepoSqliteStore: @unchecked Sendable {
   private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
   private static let emptyBlobByte: UInt8 = 0
 
+  /// Persisted byte ceiling for a single `session-*` Loro doc before Base64/JSON/WASM
+  /// expansion inside WKWebView risks an iOS Jetsam kill of the shared WebContent process.
+  static let defaultMaxSessionDocBytes = 16 * 1024 * 1024
+
   private var db: OpaquePointer?
   private let url: URL
+  private let maxSessionDocBytes: Int
   private(set) var snapshotBlobWriteCount = 0
   private(set) var cursorWriteCount = 0
 
   init(
     url: URL = FileManager.default
       .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("Lody\(BackendEnvironment.storageSuffix)/repo.sqlite")
+      .appendingPathComponent("Lody\(BackendEnvironment.storageSuffix)/repo.sqlite"),
+    maxSessionDocBytes: Int = RepoSqliteStore.defaultMaxSessionDocBytes
   ) {
     self.url = url
+    self.maxSessionDocBytes = maxSessionDocBytes
   }
 
   deinit {
@@ -296,6 +303,21 @@ final class RepoSqliteStore: @unchecked Sendable {
 
   private func loadDoc(scope: String, docId: String) throws -> RuntimeContract.RepoStorageResult {
     try transaction(immediate: false) {
+      if docId.hasPrefix("session-"), maxSessionDocBytes > 0 {
+        let totalBytes = try queryOne(
+          """
+          SELECT
+            COALESCE((SELECT LENGTH(snapshot) FROM docs WHERE scope = ? AND doc_id = ?), 0)
+            + COALESCE((SELECT SUM(LENGTH(update_data)) FROM doc_updates WHERE scope = ? AND doc_id = ?), 0)
+          """,
+          [.text(scope), .text(docId), .text(scope), .text(docId)]
+        ) { stmt in
+          sqlite3_column_int64(stmt, 0)
+        } ?? 0
+        if totalBytes > Int64(maxSessionDocBytes) {
+          throw RepoSqliteError(code: "session_too_large", sqliteCode: SQLITE_TOOBIG, retryable: false)
+        }
+      }
       let snapshotRow = try queryOne(
         "SELECT snapshot, snapshot_digest FROM docs WHERE scope = ? AND doc_id = ?",
         [.text(scope), .text(docId)]
