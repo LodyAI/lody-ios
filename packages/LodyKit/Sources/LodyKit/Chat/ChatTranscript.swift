@@ -1635,7 +1635,7 @@ extension ChatPendingSend {
   }
 
   func rows(entries: [ChatEntry], now: Double = Date().timeIntervalSince1970 * 1000) -> [ChatRow] {
-    let recoverable = ["unknown", "uploaded"].contains(phase ?? "") && guide != true
+    let recoverable = isRecoverable
     let hasQueuedEntry = entries.contains { $0.id == id && $0.isQueued }
     let acknowledged = isOptimisticallyWorking(now: now)
     guard queue != true || failed == true || recoverable else { return [] }

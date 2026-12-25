@@ -512,6 +512,175 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     XCTAssertTrue(attach.isEnabled)
     XCTAssertTrue(sendButton.isEnabled)
   }
+
+  func testUncreatedUnknownPendingSendShowsForgetHintInsteadOfCheckAndContinue() async throws {
+    let baseNow: Double = 1_700_000_000_000
+    let uncreatedRecord = record(
+      sessionId: "s-ghost",
+      sendId: "turn-ghost",
+      startedAt: baseNow,
+      phase: .unknown,
+      creation: #"{"sessionId":"s-ghost"}"#
+    )
+    let uncreatedStore = await memoryStore(initial: [uncreatedRecord])
+    let uncreatedSender = SessionSender(
+      sessionId: "s-ghost",
+      store: uncreatedStore,
+      services: makeServices(now: baseNow),
+      inflight: OutboxInflight()
+    )
+    let uncreatedPending = try JSONDecoder().decode(ChatPendingSend.self, from: Data(uncreatedSender.pendingSendJSON.utf8))
+    XCTAssertEqual(uncreatedPending.creating, true)
+    XCTAssertFalse(uncreatedPending.isRecoverable)
+
+    let uncreatedRows = uncreatedPending.rows(entries: [], now: baseNow)
+    let uncreatedDelivery = try XCTUnwrap(uncreatedRows.first { $0.kind == "delivery" })
+    let expectedForget = String(localized: "send.recover.title", bundle: .lody) + " · " + String(localized: "send.forget.hint", bundle: .lody)
+    let expectedRecover = String(localized: "send.recover.title", bundle: .lody) + " · " + String(localized: "send.recover.action", bundle: .lody)
+    XCTAssertEqual(uncreatedDelivery.text, expectedForget)
+    XCTAssertNotEqual(uncreatedDelivery.text, expectedRecover)
+    XCTAssertTrue(uncreatedDelivery.actionable)
+    XCTAssertTrue(uncreatedDelivery.attention)
+
+    // Contrast with an already-created session's unknown pending turn, which remains recoverable.
+    let createdRecord = record(
+      sessionId: "s-created",
+      sendId: "turn-created",
+      startedAt: baseNow,
+      phase: .unknown,
+      creation: nil
+    )
+    let createdStore = await memoryStore(initial: [createdRecord])
+    let createdSender = SessionSender(
+      sessionId: "s-created",
+      store: createdStore,
+      services: makeServices(now: baseNow),
+      inflight: OutboxInflight()
+    )
+    let createdPending = try JSONDecoder().decode(ChatPendingSend.self, from: Data(createdSender.pendingSendJSON.utf8))
+    XCTAssertEqual(createdPending.creating, false)
+    XCTAssertTrue(createdPending.isRecoverable)
+    let createdDelivery = try XCTUnwrap(createdPending.rows(entries: [], now: baseNow).first { $0.kind == "delivery" })
+    XCTAssertEqual(createdDelivery.text, expectedRecover)
+  }
+
+  func testForgetPendingInputRemovesUncreatedUnknownWithoutCallingForgetInputOrStartingFeed() async {
+    let baseNow: Double = 1_700_000_000_000
+    let ghostRecord = record(
+      sessionId: "s-ghost",
+      sendId: "turn-ghost",
+      startedAt: baseNow,
+      phase: .unknown,
+      creation: #"{"sessionId":"s-ghost"}"#
+    )
+    let store = await memoryStore(initial: [ghostRecord])
+    let inflight = OutboxInflight()
+    var forgetCalls = 0
+    var feedWatchCalls = 0
+
+    let source = SessionSource(
+      changes: [],
+      read: {
+        let sessions: [SessionItem] = store.snapshot.records.contains { $0.sessionId == "s-ghost" }
+          ? [SessionItem.markedPending(SessionItem(id: "s-ghost", title: "Ghost", status: "idle", machineId: "m1"))]
+          : []
+        return SessionListState(
+          userId: "u1",
+          workspaceId: "w1",
+          workspaces: [AuthWorkspace(id: "w1", name: "Workspace", slug: "ws", image: nil)],
+          catalog: SessionCatalog(sessions: sessions)
+        )
+      },
+      write: { _, _, _ in }
+    )
+    var env = SessionSendEnvironment(
+      store: { _, _ in store },
+      services: { self.makeServices(now: baseNow) },
+      inflight: inflight,
+      serverCreated: { _ in false },
+      foreground: { _, _ in },
+      control: { _ in "{}" },
+      composer: SessionComposerService(
+        options: { _, _ in CreationOptions(sessionId: "s-ghost", agents: [], capabilities: []) },
+        tier: { _, _ in nil }
+      )
+    )
+    env.forgetInput = { _, _, _, _ in
+      forgetCalls += 1
+      throw DataRuntime.notReady
+    }
+    let controller = SessionController(
+      sessionId: "s-ghost",
+      source: source,
+      feed: SessionFeedService(
+        watch: { _, _ in
+          feedWatchCalls += 1
+          return {}
+        },
+        reconnect: { _, _ in },
+        cached: { _, _, _ in nil }
+      ),
+      environment: env,
+      previewCache: SessionPreviewCache(observeMemoryWarning: false)
+    )
+    controller.loadViewIfNeeded()
+    XCTAssertEqual(feedWatchCalls, 0, "Uncreated session must not start SessionFeed")
+    XCTAssertEqual(store.snapshot.records.count, 1)
+
+    await controller.performForgetPendingInput("turn-ghost", workspace: "w1", user: "u1")
+
+    XCTAssertEqual(forgetCalls, 0, "Uncreated session removal must bypass runtime forgetInput")
+    XCTAssertTrue(store.snapshot.records.isEmpty, "Uncreated unknown Outbox record must be removed locally")
+    XCTAssertEqual(feedWatchCalls, 0, "Removing uncreated session must not spuriously start SessionFeed")
+
+    // Created (creation == nil) unknown records still invoke forgetInput and abort removal if it fails.
+    let createdRecord = record(
+      sessionId: "s-created",
+      sendId: "turn-created",
+      startedAt: baseNow,
+      phase: .unknown,
+      creation: nil
+    )
+    let createdStore = await memoryStore(initial: [createdRecord])
+    var createdForgetCalls = 0
+    var shouldFailForget = true
+    let createdSource = SessionSource(
+      changes: [],
+      read: {
+        SessionListState(
+          userId: "u1",
+          workspaceId: "w1",
+          workspaces: [AuthWorkspace(id: "w1", name: "Workspace", slug: "ws", image: nil)],
+          catalog: SessionCatalog(sessions: [SessionItem(id: "s-created", title: "Created", status: "idle", machineId: "m1")])
+        )
+      },
+      write: { _, _, _ in }
+    )
+    var createdEnv = env
+    createdEnv.store = { _, _ in createdStore }
+    createdEnv.serverCreated = { _ in true }
+    createdEnv.forgetInput = { _, _, _, _ in
+      createdForgetCalls += 1
+      if shouldFailForget { throw DataRuntime.notReady }
+    }
+    let createdController = SessionController(
+      sessionId: "s-created",
+      source: createdSource,
+      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _, _ in }, cached: { _, _, _ in nil }),
+      environment: createdEnv,
+      previewCache: SessionPreviewCache(observeMemoryWarning: false)
+    )
+    createdController.loadViewIfNeeded()
+
+    await createdController.performForgetPendingInput("turn-created", workspace: "w1", user: "u1")
+    XCTAssertEqual(createdForgetCalls, 1)
+    XCTAssertEqual(createdStore.snapshot.records.count, 1, "Failed runtime forgetInput on a created session must keep the record")
+
+    shouldFailForget = false
+    await createdController.performForgetPendingInput("turn-created", workspace: "w1", user: "u1")
+    XCTAssertEqual(createdForgetCalls, 2)
+    XCTAssertTrue(createdStore.snapshot.records.isEmpty, "Successful runtime forgetInput on a created session must remove the record")
+  }
 }
 
 @MainActor

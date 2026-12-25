@@ -1285,19 +1285,21 @@ export async function actOnPendingInput(
   options?: { readOnly?: boolean },
 ): Promise<RetryPendingInputResult> {
   const state = sessions.get(sessionId);
+  if (action === 'forget') {
+    if (state && targetIsCurrent(state)) {
+      if (state.recovery?.inputId === inputId) {
+        state.recovery.controller.abort();
+        state.recovery = undefined;
+      }
+      state.uncertainIds.delete(inputId);
+    }
+    // The caller removes its native Outbox record; this never claims to cancel remote work.
+    return { state: 'pending' as const };
+  }
   if (!state || !targetIsCurrent(state)) throw new Error('workspace_changed');
   const backend = state.target?.backend;
   if (backend !== 'loro' && backend !== 'roost') {
     throw new Error('session_not_ready');
-  }
-  if (action === 'forget') {
-    if (state.recovery?.inputId === inputId) {
-      state.recovery.controller.abort();
-      state.recovery = undefined;
-    }
-    state.uncertainIds.delete(inputId);
-    // The caller removes its native Outbox record; this never claims to cancel remote work.
-    return { state: 'pending' as const };
   }
   if (!recoveryTarget) throw new Error('session_not_ready');
   const readOnly = Boolean(options?.readOnly);

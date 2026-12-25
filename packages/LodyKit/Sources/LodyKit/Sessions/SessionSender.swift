@@ -97,6 +97,7 @@ final class SessionSender {
     send["reconnect"] = .bool(phase == .waiting && !live)
     send["failed"] = .bool(phase == .failed)
     send["reconciling"] = .bool(inflight.isReconciling(sessionId))
+    send["creating"] = .bool(record.creation != nil)
     return Self.encode(.object(send))
   }
 

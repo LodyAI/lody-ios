@@ -106,8 +106,7 @@ extension LodyChatView {
       return
     }
     if let pendingSend, ["unknown", "uploaded"].contains(pendingSend.phase ?? ""), id == pendingSend.id + ":delivery" {
-      let recoverable = pendingSend.guide != true
-      onRetrySend([recoverable ? "pendingActions" : "forget": true, "id": pendingSend.id])
+      onRetrySend([pendingSend.isRecoverable ? "pendingActions" : "forget": true, "id": pendingSend.id])
       return
     }
     if let pendingSend, pendingSend.failed == true, id == pendingSend.id + ":pending" {

@@ -40,6 +40,7 @@ struct ChatPendingSend: Decodable {
   var queue: Bool? = nil
   var guide: Bool? = nil
   var phase: String? = nil
+  var creating: Bool? = nil
   var rpcAccepted: Bool? = nil
   var reconciling: Bool? = nil
   var uploadProgress: [String: ChatAttachmentUploadProgress]? = nil
@@ -76,6 +77,13 @@ struct ChatPendingSend: Decodable {
 
   var releasesComposer: Bool {
     Self.releasesComposer(phase: phase, guide: guide)
+  }
+
+  /// True when an uncertain pending send can be reconciled against an existing server session.
+  /// Uncreated sessions (`creating == true`) and guide steers cannot use `retryPendingInput` and
+  /// instead expose direct local removal.
+  var isRecoverable: Bool {
+    ["unknown", "uploaded"].contains(phase ?? "") && guide != true && creating != true
   }
 
   func isOptimisticallyWorking(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
