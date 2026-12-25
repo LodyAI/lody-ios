@@ -267,6 +267,7 @@ extension LodyChatView {
             || (textItems.count > 1 && textContainsQuote(textItems.joined(separator: "\n\n"), role: "assistant", snapshot: snapshot))
           if matched {
             expandedWork.insert(entry.id)
+            deferredRows.removeValue(forKey: entry.id)
             followsBottom = false
             applyRows()
             targetRowID = findQuoteSourceRowID(snapshot, beforeRowID: fromRowID)
