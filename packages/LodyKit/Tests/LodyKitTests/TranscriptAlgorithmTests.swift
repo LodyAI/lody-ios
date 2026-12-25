@@ -100,4 +100,28 @@ final class ChatStreamTests: XCTestCase {
     XCTAssertEqual(projected, [frozen, action])
     XCTAssertEqual(ChatStream.deferringMarkdown([latest], previous: projected), [frozen])
   }
+
+  func testDeferredMarkdownDropsCollapsedThoughtsAndPreservesOrder() {
+    let summaryOpen = ChatRow(
+      id: "a1:process", entryID: "a1", kind: "summary", text: "Ran 2 commands",
+      processStartID: "__thought__", actionable: true, disclosed: true
+    )
+    var summaryClosed = summaryOpen
+    summaryClosed.disclosed = false
+    let thought1 = ChatRow(id: "a1:th1", entryID: "a1", kind: "thought", text: "First thought")
+    let tool1 = ChatRow(id: "a1:tc1", entryID: "a1", kind: "tool_call", text: "git status")
+    let thought2 = ChatRow(id: "a1:th2", entryID: "a1", kind: "thought", text: "Streaming thought", streaming: true)
+    let frozen = [summaryOpen, thought1, tool1, thought2]
+
+    // Collapsing the disclosure removes thoughts alongside tool calls rather than leaving zombie thoughts.
+    XCTAssertEqual(ChatStream.deferringMarkdown([summaryClosed], previous: frozen), [summaryClosed])
+
+    // Newly inserted non-markdown rows stay in projected order rather than appending at the tail.
+    let tool2 = ChatRow(id: "a1:tc2", entryID: "a1", kind: "tool_call", text: "rg pattern")
+    let latestThought2 = ChatRow(id: "a1:th2", entryID: "a1", kind: "thought", text: "Streaming thought grew", streaming: true)
+    XCTAssertEqual(
+      ChatStream.deferringMarkdown([summaryOpen, thought1, tool1, tool2, latestThought2], previous: frozen),
+      [summaryOpen, thought1, tool1, tool2, thought2]
+    )
+  }
 }

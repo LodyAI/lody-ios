@@ -14,13 +14,13 @@ struct ChatStream {
 
   /// Keep offscreen Markdown geometry, but never hide permission/error/tool updates.
   static func deferringMarkdown(_ projected: [ChatRow], previous: [ChatRow]) -> [ChatRow] {
-    let latest = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-    let ids = Set(previous.map(\.id))
-    let retained = previous.compactMap { row -> ChatRow? in
-      if row.kind == "text" || row.kind == "thought" { return row }
-      return latest[row.id]
+    let frozenByID = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    return projected.compactMap { row -> ChatRow? in
+      if row.kind == "text" || row.kind == "thought" {
+        return frozenByID[row.id]
+      }
+      return row
     }
-    return retained + projected.filter { !ids.contains($0.id) && $0.kind != "text" && $0.kind != "thought" }
   }
 
   static func commitInterval(tailLength: Int) -> Double {

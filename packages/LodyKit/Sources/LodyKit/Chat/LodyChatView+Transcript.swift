@@ -180,7 +180,9 @@ extension LodyChatView {
         self.snapshotEntries.formUnion(snapshots)
         self.applyRows()
         self.rendering = false
-        self.updateDeferredStreams()
+        if !self.needsApply {
+          self.updateDeferredStreams()
+        }
         if self.framePending || self.stream.hasPending {
           self.framePending = false
           self.startFrameTimer()
@@ -355,11 +357,23 @@ extension LodyChatView {
     }
     if !deferredRows.isEmpty {
       let byEntry = Dictionary(grouping: projected, by: \.entryID)
-      var deferredInserted = Set<String>()
-      projected = projected.flatMap { row -> [ChatRow] in
-        guard let frozen = deferredRows[row.entryID] else { return [row] }
-        guard deferredInserted.insert(row.entryID).inserted else { return [] }
-        return ChatStream.deferringMarkdown(byEntry[row.entryID] ?? [], previous: frozen)
+      for (entryID, frozen) in deferredRows {
+        let projectedIDs = Set((byEntry[entryID] ?? []).map(\.id))
+        let retainsStreamingRow = frozen.contains {
+          $0.streaming && ($0.kind == "text" || $0.kind == "thought") && projectedIDs.contains($0.id)
+        }
+        if !retainsStreamingRow {
+          deferredRows.removeValue(forKey: entryID)
+          catchingUpEntries.insert(entryID)
+        }
+      }
+      if !deferredRows.isEmpty {
+        var deferredInserted = Set<String>()
+        projected = projected.flatMap { row -> [ChatRow] in
+          guard let frozen = deferredRows[row.entryID] else { return [row] }
+          guard deferredInserted.insert(row.entryID).inserted else { return [] }
+          return ChatStream.deferringMarkdown(byEntry[row.entryID] ?? [], previous: frozen)
+        }
       }
     }
     projected = ChatOperationPresentation.visible(projected, expanded: expandedOperations, titles: operationTitles)
@@ -760,7 +774,9 @@ extension LodyChatView {
         self.scrollToEditedMessage()
         self.catchingUpEntries.removeAll()
         self.store.nonAnimatedRows.removeAll()
-        self.updateDeferredStreams()
+        if !self.needsApply {
+          self.updateDeferredStreams()
+        }
         self.refreshFind()
         self.updateHistoryHeader()
         self.syncShareSelectionToolbar()
