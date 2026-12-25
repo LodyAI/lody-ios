@@ -126,12 +126,30 @@ final class TodayTests: XCTestCase {
     let e2eeViews = descendants(window)
     XCTAssertTrue(e2eeViews.contains { $0.accessibilityIdentifier == "today-e2ee-lock" })
 
-    // Regular-width InboxPadBar fits all 5 tabs + create within the 320pt sidebar column without overlap.
+    // Regular-width InboxPadBar defaults to [Chats, Settings, More] + create and also fits all 5 pinned + More + create without overlap.
+    HomeBarPreferences.reset()
+    defer { HomeBarPreferences.reset() }
     let padBar = InboxPadBar(frame: CGRect(x: 0, y: 0, width: 320, height: InboxPadBar.height))
     padBar.layoutIfNeeded()
-    let buttons = descendants(padBar).compactMap { $0 as? UIButton }
-    let orderedIds = ["home-tab-chats", "home-tab-today", "home-tab-pullRequests", "home-tab-schedules", "home-tab-settings", "home-create"]
-    let frames = orderedIds.compactMap { id in buttons.first(where: { $0.accessibilityIdentifier == id })?.convert(buttons.first(where: { $0.accessibilityIdentifier == id })!.bounds, to: padBar) }
+    let defaultControls = descendants(padBar).compactMap { $0 as? UIControl }
+    let defaultIds = ["home-tab-chats", "home-tab-settings", "home-tab-more", "home-create"]
+    let defaultFrames = defaultIds.compactMap { id in
+      defaultControls.first(where: { $0.accessibilityIdentifier == id }).map { $0.convert($0.bounds, to: padBar) }
+    }
+    XCTAssertEqual(defaultFrames.count, defaultIds.count)
+    for idx in 0..<(defaultFrames.count - 1) {
+      XCTAssertLessThanOrEqual(defaultFrames[idx].maxX, defaultFrames[idx + 1].minX + 0.5)
+    }
+    XCTAssertLessThanOrEqual(defaultFrames.last?.maxX ?? 999, 320)
+
+    HomeBarPreferences.store(HomeBarLayout(pinned: HomeTab.allCases, collapsed: []))
+    padBar.bar.barLayout = HomeBarPreferences.load()
+    padBar.layoutIfNeeded()
+    let allControls = descendants(padBar).compactMap { $0 as? UIControl }
+    let orderedIds = ["home-tab-chats", "home-tab-today", "home-tab-pullRequests", "home-tab-schedules", "home-tab-settings", "home-tab-more", "home-create"]
+    let frames = orderedIds.compactMap { id in
+      allControls.first(where: { $0.accessibilityIdentifier == id }).map { $0.convert($0.bounds, to: padBar) }
+    }
     XCTAssertEqual(frames.count, orderedIds.count)
     for idx in 0..<(frames.count - 1) {
       XCTAssertLessThanOrEqual(frames[idx].maxX, frames[idx + 1].minX + 0.5)
@@ -140,6 +158,8 @@ final class TodayTests: XCTestCase {
   }
 
   func testHomeBottomBarTabsAreIconOnlyWithVoiceOverLabels() {
+    HomeBarPreferences.reset()
+    defer { HomeBarPreferences.reset() }
     let source = SessionSource(changes: [], read: { SessionListState() }, write: { _, _, _ in })
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
     let home = HomeController(source: source)
@@ -153,36 +173,36 @@ final class TodayTests: XCTestCase {
       }
       return nil
     }
+    func descendants(_ view: UIView) -> [UIView] {
+      [view] + view.subviews.flatMap(descendants)
+    }
     guard let tabsHost = findTabs(in: home) else {
       return XCTFail("Missing HomeTabsController")
     }
 
-    if #available(iOS 18.0, *) {
-      for destination in HomeTab.allCases {
-        let id = "home-tab-\(destination)"
-        guard let tab = tabsHost.tab(forIdentifier: id) else {
-          XCTFail("Missing UITab \(id)")
-          continue
-        }
-        XCTAssertEqual(tab.title, "", "Bottom tab \(id) must not show visible text")
-        XCTAssertNotNil(tab.image, "Bottom tab \(id) must keep its icon")
-        XCTAssertEqual(tab.accessibilityIdentifier, id)
-        XCTAssertEqual(tab.accessibilityLabel, destination.title, "Bottom tab \(id) must keep its VoiceOver label")
+    // Default layout pins Chats + Settings and collapses Today, Pull Requests and Schedules into More.
+    XCTAssertEqual(tabsHost.bottomBar.barLayout.pinned, [.chats, .settings])
+    XCTAssertEqual(tabsHost.bottomBar.barLayout.collapsed, [.today, .pullRequests, .schedules])
+    let barControls = descendants(tabsHost.bottomBar).compactMap { $0 as? UIControl }
+    for destination in [HomeTab.chats, .settings] {
+      let id = "home-tab-\(destination)"
+      guard let control = barControls.first(where: { $0.accessibilityIdentifier == id }) else {
+        XCTFail("Missing pinned control \(id)")
+        continue
       }
-      for destination in [HomeTab.today, .pullRequests, .schedules, .settings, .chats] {
-        home.selectTab(destination)
-        XCTAssertEqual(tabsHost.selectedTab?.identifier, "home-tab-\(destination)")
-      }
-    } else {
-      let controllers = tabsHost.viewControllers ?? []
-      XCTAssertEqual(controllers.count, HomeTab.allCases.count)
-      for (index, destination) in HomeTab.allCases.enumerated() {
-        let item = controllers[index].tabBarItem
-        XCTAssertEqual(item?.title, "", "Classic tab \(destination) must not show visible text")
-        XCTAssertNotNil(item?.image, "Classic tab \(destination) must keep its icon")
-        XCTAssertEqual(item?.accessibilityIdentifier, "home-tab-\(destination)")
-        XCTAssertEqual(item?.accessibilityLabel, destination.title, "Classic tab \(destination) must keep its VoiceOver label")
-      }
+      XCTAssertEqual(control.accessibilityLabel, destination.title, "Pinned tab \(id) must keep its VoiceOver label")
+    }
+    for collapsed in [HomeTab.today, .pullRequests, .schedules] {
+      XCTAssertNil(
+        barControls.first(where: { $0.accessibilityIdentifier == "home-tab-\(collapsed)" }),
+        "\(collapsed) should be collapsed by default"
+      )
+    }
+    XCTAssertNotNil(barControls.first(where: { $0.accessibilityIdentifier == "home-tab-more" }))
+
+    for destination in [HomeTab.today, .pullRequests, .schedules, .settings, .chats] {
+      home.selectTab(destination)
+      XCTAssertEqual(tabsHost.selectedTab, destination)
     }
   }
 

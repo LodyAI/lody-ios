@@ -128,6 +128,7 @@ final class InboxChrome {
   func attach(to host: UIViewController, content: UIViewController, scrollView: UIScrollView) {
     self.host = host
     self.content = content
+    padBar.presenter = host
     header = LodyNavigationHeader.of(host.navigationItem)
     padBar.attachScrollEdge(to: scrollView)
   }
@@ -155,6 +156,7 @@ final class InboxChrome {
       avatar.image = model.selected?.image ?? ""
       workspace.setAvatar(avatar)
       workspace.setLabel(name)
+      padBar.workspaceHeader = HomeMenuWorkspace(name: name, image: model.selected?.image ?? "")
       // The capsule keeps to logo + name; connection state floats in the centre pill instead.
       updateSync(model.connection)
       workspace.setAccountEmail(model.accountEmail)

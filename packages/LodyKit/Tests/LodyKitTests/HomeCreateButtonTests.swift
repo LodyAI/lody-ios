@@ -59,31 +59,12 @@ final class HomeCreateButtonTests: XCTestCase {
     LodyShell.shared.start(in: window, content: home)
     window.layoutIfNeeded()
 
-    // When fewer than 5 destination tabs exist on iOS 27+, the create action is the prominent UITab;
-    // otherwise (all 5 compact tab slots occupied, or iOS < 27) it stays the floating UIButton so
-    // compact UITabBar never overflows trailing destinations into a system More tab.
     func assertCreateEnabled(_ context: String) {
-      if #available(iOS 18.0, *), let tabController = Self.findTabBarController(in: home) {
-        XCTAssertLessThanOrEqual(
-          tabController.tabs.count,
-          5,
-          "Compact tab bar must never exceed 5 tabs (would trigger More overflow): \(context)"
-        )
+      guard let button = compactCreateButton(in: home) else {
+        XCTFail("Missing compact bottom bar create button: \(context)")
+        return
       }
-      if HomeTabsController.usesProminentCreateTab, #available(iOS 27.0, *) {
-        if let tabController = Self.findTabBarController(in: home) {
-          let createTab = tabController.tab(forIdentifier: "home-new-session")
-          XCTAssertEqual(createTab?.isEnabled, true, "iOS 27 create tab must stay enabled: \(context)")
-        } else {
-          XCTFail("Missing HomeTabsController: \(context)")
-        }
-      } else {
-        guard let button = compactCreateButton(in: home) else {
-          XCTFail("Missing floating create button: \(context)")
-          return
-        }
-        XCTAssertTrue(button.isEnabled, "Floating create button must stay enabled (not gray): \(context)")
-      }
+      XCTAssertTrue(button.isEnabled, "Compact bottom bar create button must stay enabled (not gray): \(context)")
     }
 
     // 1. Cold start / pre-hydration: signed out / workspace nil.
@@ -1295,10 +1276,10 @@ final class HomeCreateButtonTests: XCTestCase {
     return nil
   }
 
-  private static func findTabBarController(in controller: UIViewController) -> UITabBarController? {
-    if let tab = controller as? UITabBarController { return tab }
+  private static func findTabsController(in controller: UIViewController) -> HomeTabsController? {
+    if let tabs = controller as? HomeTabsController { return tabs }
     for child in controller.children {
-      if let found = findTabBarController(in: child) { return found }
+      if let found = findTabsController(in: child) { return found }
     }
     return nil
   }
