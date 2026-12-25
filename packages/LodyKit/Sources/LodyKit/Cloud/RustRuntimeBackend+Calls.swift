@@ -8,11 +8,16 @@ extension RustRuntimeBackend {
     _ call: C.Type, _ params: C.Params, timeout: Double? = nil, e2ee: Bool = false
   ) async throws -> C.Result {
     // UniFFI owns its deadlines. Pairing and recovery may run before a workspace is attached.
+    if activeClient == nil, isStartingRoute {
+      await awaitRouteStartupIfNeeded()
+    }
     if e2ee { prepareLockedClientIfNeeded() }
     guard let client = activeClient else { throw DataRuntime.notReady }
     if !e2ee {
       guard callsReady, let workspace, modePins.allowsRuntime(workspace) else { throw DataRuntime.notReady }
     }
+    beginInFlightCall()
+    defer { endInFlightCall() }
     if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params, client: client) {
       return todayResult
     }

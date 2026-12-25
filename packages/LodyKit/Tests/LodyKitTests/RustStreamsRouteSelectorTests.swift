@@ -60,14 +60,12 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
   }
 
   func testChooseHysteresisAndThreeRouteColdRace() {
-    // 3-route cold race: fastest wins even without 20%/50ms margin.
     let closeScores = RustStreamsRouteScores(direct: 120, tokyo: 110, gcp: 105)
     XCTAssertEqual(
       RustStreamsRouteSelector.choose(current: nil, scores: closeScores, threeRouteMode: true),
       .gcp
     )
 
-    // Tokyo-only cold race requires candidate + 50 < current * 0.8.
     XCTAssertEqual(
       RustStreamsRouteSelector.choose(
         current: nil,
@@ -85,7 +83,6 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       .tokyo
     )
 
-    // Warm re-race keeps current unless another route is clearly faster.
     XCTAssertEqual(
       RustStreamsRouteSelector.choose(current: .tokyo, scores: closeScores, threeRouteMode: true),
       .tokyo
@@ -99,7 +96,6 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       .gcp
     )
 
-    // All routes unreachable falls back to direct.
     XCTAssertEqual(
       RustStreamsRouteSelector.choose(current: .tokyo, scores: RustStreamsRouteScores(), threeRouteMode: true),
       .direct
@@ -140,7 +136,7 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
         probed.withLock { _ = $0.insert(url) }
         if url == RustStreamsRouteSelector.tokyoOrigin { return 85 }
         if url == RustStreamsRouteSelector.gcpOrigin { return 140 }
-        return .infinity // direct blocked/unreachable
+        return .infinity
       },
       grantFetcher: { _, _ in
         RustStreamsGrantInfo(
@@ -151,6 +147,7 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       },
       defaults: defaults
     )
+    defer { selector.reset() }
 
     let resolved = await selector.resolveForStartup(workspaceId: "ws-1", userId: "u-1", encrypted: false)
     XCTAssertEqual(resolved, RustStreamsRouteSelector.tokyoOrigin)
@@ -180,6 +177,7 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       },
       defaults: defaults
     )
+    defer { selector.reset() }
 
     let resolved = await selector.resolveForStartup(workspaceId: "ws-1", userId: "u-1", encrypted: false)
     XCTAssertEqual(resolved, "https://api.streams-api-x.loro.dev")
@@ -203,6 +201,7 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       },
       defaults: defaults
     )
+    defer { selector.reset() }
 
     let resolved = await selector.resolveForStartup(workspaceId: "ws-e2ee", userId: "u-1", encrypted: true)
     XCTAssertFalse(grantCalled.withLock { $0 })
@@ -217,11 +216,9 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
       probe: { url, _ in
         if url == RustStreamsRouteSelector.gcpOrigin {
-          try? await Task.sleep(for: .milliseconds(15))
           return 95
         }
-        // direct and tokyo hang beyond startup budget
-        try? await Task.sleep(for: .milliseconds(400))
+        try? await Task.sleep(for: .seconds(2))
         return .infinity
       },
       grantFetcher: { _, _ in
@@ -232,21 +229,53 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
         )
       },
       defaults: defaults,
-      startupBudget: 0.08
+      startupBudget: 0.2
     )
+    defer { selector.reset() }
 
     let started = ContinuousClock.now
     let resolved = await selector.resolveForStartup(workspaceId: "ws-budget", userId: "u-1", encrypted: false)
     let elapsed = started.duration(to: .now)
     XCTAssertEqual(resolved, RustStreamsRouteSelector.gcpOrigin)
-    XCTAssertLessThan(elapsed, .milliseconds(300))
+    XCTAssertLessThan(elapsed, .seconds(1))
   }
 
-  func testRememberedRouteStartsImmediatelyAfterOwnProbePasses() async throws {
+  func testSlowGrantFetchBoundedInsideStartupBudgetAndSwitchesOnceReady() async throws {
+    let (defaults, _) = makeDefaults()
+    var switchedTo: [String] = []
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        url == RustStreamsRouteSelector.tokyoOrigin ? 60 : .infinity
+      },
+      grantFetcher: { _, _ in
+        try? await Task.sleep(for: .milliseconds(350))
+        return RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: ["tokyo", "gcp"],
+          expiresIn: 3600
+        )
+      },
+      defaults: defaults,
+      startupBudget: 0.08
+    )
+    defer { selector.reset() }
+    selector.onRouteChanged = { switchedTo.append($0) }
+
+    let started = ContinuousClock.now
+    let resolved = await selector.resolveForStartup(workspaceId: "ws-slow-grant", userId: "u-1", encrypted: false)
+    let elapsed = started.duration(to: .now)
+    XCTAssertEqual(resolved, BackendEnvironment.defaultOfficialStreamsSync)
+    XCTAssertLessThan(elapsed, .milliseconds(280))
+
+    try await waitUntil { switchedTo == [RustStreamsRouteSelector.tokyoOrigin] }
+  }
+
+  func testRememberedRouteStartsImmediatelyAfterOwnProbePassesAndHandlesDelayedInitialPath() async throws {
     let (defaults, _) = makeDefaults()
     let wallNow: TimeInterval = 1_700_000_000
 
-    // First cold run remembers .tokyo.
     let first = RustStreamsRouteSelector(
       isOfficialCloud: true,
       defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
@@ -264,21 +293,21 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       defaults: defaults,
       startupBudget: 0.2
     )
+    first.networkChanged(.init(available: true, constrained: false, expensive: false, transport: .wifi))
     let firstURL = await first.resolveForStartup(workspaceId: "ws-mem", userId: "u-1", encrypted: false)
     XCTAssertEqual(firstURL, RustStreamsRouteSelector.tokyoOrigin)
-    // Wait for background race to persist memory.
     try await Task.sleep(for: .milliseconds(50))
+    first.reset()
 
-    // Second startup: direct & gcp hang, tokyo responds quickly -> returns immediately without waiting for budget.
+    // Second startup: initial wifi NWPath arrives after 15 ms, direct & gcp hang -> remembers tokyo under wifi key.
     let second = RustStreamsRouteSelector(
       isOfficialCloud: true,
       defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
       probe: { url, _ in
         if url == RustStreamsRouteSelector.tokyoOrigin {
-          try? await Task.sleep(for: .milliseconds(10))
           return 75
         }
-        try? await Task.sleep(for: .milliseconds(500))
+        try? await Task.sleep(for: .seconds(2))
         return 400
       },
       grantFetcher: { _, _ in
@@ -290,19 +319,236 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       },
       wallClock: { wallNow + 60 },
       defaults: defaults,
-      startupBudget: 0.4
+      startupBudget: 0.6,
+      initialPathWait: 0.12
     )
+    defer { second.reset() }
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(15))
+      second.networkChanged(.init(available: true, constrained: false, expensive: false, transport: .wifi))
+    }
+
     let started = ContinuousClock.now
-    let secondURL = await second.resolveForStartup(workspaceId: "ws-mem", userId: "u-1", encrypted: false)
+    let secondURL = await second.resolveForStartup(
+      workspaceId: "ws-mem", userId: "u-1", encrypted: false, waitForInitialPath: true
+    )
     let elapsed = started.duration(to: .now)
     XCTAssertEqual(secondURL, RustStreamsRouteSelector.tokyoOrigin)
-    XCTAssertLessThan(elapsed, .milliseconds(250))
-    second.reset()
+    XCTAssertLessThan(elapsed, .seconds(1))
   }
 
-  // MARK: - RustRuntimeBackend Integration (Startup, Fallback, In-Flight Deferral)
+  // MARK: - Review Regression Coverage (H1, H2, H3, H5, M7, M9)
 
-  func testRustRuntimeBackendStartsOnFastestRouteAndFallsBackOnSyncError() async throws {
+  func testStaleFailureImmediatelyReProbesAndRecoversFromBlockedDirect() async throws {
+    let (defaults, _) = makeDefaults()
+    let clock = OSAllocatedUnfairLock(initialState: TimeInterval(1_700_000_000))
+    let tokyoDown = OSAllocatedUnfairLock(initialState: false)
+    var switches: [String] = []
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        if url == RustStreamsRouteSelector.tokyoOrigin {
+          return tokyoDown.withLock { $0 } ? .infinity : 70
+        }
+        if url == RustStreamsRouteSelector.gcpOrigin { return 120 }
+        return .infinity
+      },
+      grantFetcher: { _, _ in
+        RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: ["tokyo", "gcp"],
+          expiresIn: 7200
+        )
+      },
+      wallClock: { clock.withLock { $0 } },
+      defaults: defaults,
+      startupBudget: 0.2
+    )
+    defer { selector.reset() }
+    selector.onRouteChanged = { switches.append($0) }
+
+    let initial = await selector.resolveForStartup(workspaceId: "ws-stale", userId: "u-1", encrypted: false)
+    XCTAssertEqual(initial, RustStreamsRouteSelector.tokyoOrigin)
+    try await Task.sleep(for: .milliseconds(40))
+
+    // Advance past 10-minute routine interval so cached scores are stale, and take Tokyo down.
+    clock.withLock { $0 += 700 }
+    tokyoDown.withLock { $0 = true }
+
+    selector.observeFailure(for: RustStreamsRouteSelector.tokyoOrigin)
+    // Must re-probe immediately instead of being stranded on blocked direct.
+    try await waitUntil { switches.last == RustStreamsRouteSelector.gcpOrigin }
+    XCTAssertEqual(selector.selectedRoute, .gcp)
+  }
+
+  func testNetworkHandoffWhereDirectWinsNotifiesLiveClientPreviouslyOnTokyo() async throws {
+    let (defaults, _) = makeDefaults()
+    let directFast = OSAllocatedUnfairLock(initialState: false)
+    var switches: [String] = []
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        if directFast.withLock({ $0 }) {
+          return url == BackendEnvironment.defaultOfficialStreamsSync ? 40 : 250
+        }
+        return url == RustStreamsRouteSelector.tokyoOrigin ? 60 : 300
+      },
+      grantFetcher: { _, _ in
+        RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: ["tokyo", "gcp"],
+          expiresIn: 3600
+        )
+      },
+      defaults: defaults,
+      startupBudget: 0.2,
+      settleDelay: 0.02
+    )
+    defer { selector.reset() }
+    selector.onRouteChanged = { switches.append($0) }
+
+    selector.networkChanged(.init(available: true, constrained: false, expensive: false, transport: .wifi))
+    let initial = await selector.resolveForStartup(workspaceId: "ws-handoff", userId: "u-1", encrypted: false)
+    XCTAssertEqual(initial, RustStreamsRouteSelector.tokyoOrigin)
+    try await Task.sleep(for: .milliseconds(40))
+
+    // Switch to cellular where direct is now fastest: must notify so client leaves Tokyo.
+    directFast.withLock { $0 = true }
+    selector.networkChanged(.init(available: true, constrained: false, expensive: true, transport: .cellular))
+    try await waitUntil { switches == [BackendEnvironment.defaultOfficialStreamsSync] }
+    XCTAssertEqual(selector.selectedRoute, .direct)
+  }
+
+  func testBackgroundPathChangeFollowedByResumeStillProbesAndSwitches() async throws {
+    let (defaults, _) = makeDefaults()
+    let gcpFast = OSAllocatedUnfairLock(initialState: false)
+    var switches: [String] = []
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        if gcpFast.withLock({ $0 }) {
+          return url == RustStreamsRouteSelector.gcpOrigin ? 40 : 300
+        }
+        return url == RustStreamsRouteSelector.tokyoOrigin ? 60 : 300
+      },
+      grantFetcher: { _, _ in
+        RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: ["tokyo", "gcp"],
+          expiresIn: 3600
+        )
+      },
+      defaults: defaults,
+      startupBudget: 0.2,
+      settleDelay: 0.02
+    )
+    defer { selector.reset() }
+    selector.onRouteChanged = { switches.append($0) }
+
+    selector.networkChanged(.init(available: true, constrained: false, expensive: false, transport: .wifi))
+    _ = await selector.resolveForStartup(workspaceId: "ws-bg", userId: "u-1", encrypted: false)
+    try await Task.sleep(for: .milliseconds(40))
+
+    // Background, change network in background, then foreground.
+    selector.setForeground(false)
+    gcpFast.withLock { $0 = true }
+    selector.networkChanged(.init(available: true, constrained: false, expensive: true, transport: .cellular))
+    XCTAssertTrue(switches.isEmpty)
+
+    selector.setForeground(true)
+    try await waitUntil { switches == [RustStreamsRouteSelector.gcpOrigin] }
+  }
+
+  func testGrantExpiryRefreshesGrantAndWithdrawsRouteWhenServerDisablesIt() async throws {
+    let (defaults, _) = makeDefaults()
+    let clock = OSAllocatedUnfairLock(initialState: TimeInterval(1_700_000_000))
+    let grantCalls = OSAllocatedUnfairLock(initialState: 0)
+    var switches: [String] = []
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        url == RustStreamsRouteSelector.tokyoOrigin ? 50 : 300
+      },
+      grantFetcher: { _, _ in
+        let call = grantCalls.withLock { count -> Int in
+          count += 1
+          return count
+        }
+        if call == 1 {
+          return RustStreamsGrantInfo(
+            gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+            routeCandidates: ["tokyo", "gcp"],
+            expiresIn: 90
+          )
+        }
+        // Server disabled routeCandidates on renewal.
+        return RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: nil,
+          expiresIn: 3600
+        )
+      },
+      wallClock: { clock.withLock { $0 } },
+      defaults: defaults,
+      startupBudget: 0.2
+    )
+    defer { selector.reset() }
+    selector.onRouteChanged = { switches.append($0) }
+
+    let initial = await selector.resolveForStartup(workspaceId: "ws-exp", userId: "u-1", encrypted: false)
+    XCTAssertEqual(initial, RustStreamsRouteSelector.tokyoOrigin)
+    try await Task.sleep(for: .milliseconds(40))
+
+    // Advance past grant expiry and report failure -> refreshes grant and returns to direct.
+    clock.withLock { $0 += 120 }
+    selector.observeFailure(for: RustStreamsRouteSelector.tokyoOrigin)
+    try await waitUntil { switches == [BackendEnvironment.defaultOfficialStreamsSync] }
+    XCTAssertEqual(grantCalls.withLock { $0 }, 2)
+  }
+
+  func testGrantFailureClearsPriorWorkspaceSelectionAndCancelledResolveCannotOverwriteNewer() async throws {
+    let (defaults, _) = makeDefaults()
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        url == RustStreamsRouteSelector.tokyoOrigin ? 50 : 300
+      },
+      grantFetcher: { ws, _ in
+        if ws == "ws-a" {
+          return RustStreamsGrantInfo(
+            gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+            routeCandidates: ["tokyo", "gcp"],
+            expiresIn: 3600
+          )
+        }
+        return nil
+      },
+      defaults: defaults,
+      startupBudget: 0.2
+    )
+    defer { selector.reset() }
+
+    let urlA = await selector.resolveForStartup(workspaceId: "ws-a", userId: "u-1", encrypted: false)
+    XCTAssertEqual(urlA, RustStreamsRouteSelector.tokyoOrigin)
+
+    // Switching to ws-b whose grant fetch fails must clear ws-a's selection.
+    let urlB = await selector.resolveForStartup(workspaceId: "ws-b", userId: "u-1", encrypted: false)
+    XCTAssertEqual(urlB, BackendEnvironment.defaultOfficialStreamsSync)
+    XCTAssertEqual(selector.currentURL, BackendEnvironment.defaultOfficialStreamsSync)
+  }
+
+  // MARK: - RustRuntimeBackend Integration (Startup, Fallback, Deferral, Suspend/Resume, E2EE Call Await)
+
+  func testRustRuntimeBackendStartsOnFastestRouteDefersOnlyForActualWritesAndNotAcceptedTurns() async throws {
     let dir = makeTempDirectory()
     let (defaults, _) = makeDefaults()
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
@@ -328,8 +574,7 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
     )
 
     var capturedConfigs: [MobileClientConfig] = []
-    var clients: [RuntimeClientProbe] = []
-    var sendsInFlight = false
+    var uploadInFlight = false
     let backend = RustRuntimeBackend(
       rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
       kekCustody: KeychainKekCustody(
@@ -340,12 +585,10 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       modePins: pins,
       clientFactory: { config in
         capturedConfigs.append(config)
-        let probe = RuntimeClientProbe()
-        clients.append(probe)
-        return probe
+        return RuntimeClientProbe()
       },
       streamsRouteSelector: selector,
-      hasInFlightSends: { sendsInFlight },
+      hasInFlightUploads: { uploadInFlight },
       authTokenProvider: { _ in "tok" }
     )
     defer { backend.stop(owner: nil) }
@@ -353,19 +596,74 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
     backend.start(workspace: "ws-route", owner: "o1", userId: "u1", genesisHash: nil)
     try await waitUntil { capturedConfigs.count == 1 }
     XCTAssertEqual(capturedConfigs[0].streamsSyncUrl, RustStreamsRouteSelector.tokyoOrigin)
-
-    // Allow background race to finish recording fresh scores [direct: ∞, tokyo: 80, gcp: 110].
     try await Task.sleep(for: .milliseconds(50))
 
-    // Simulate a send in flight when tokyo fails: route switch must defer until idle.
-    sendsInFlight = true
+    // Simulate an active SessionBackgroundTasks turn waiting on the dead route: must NOT deadlock failover,
+    // while an actual in-flight upload DOES defer until cleared.
+    _ = SessionBackgroundTasks.shared.begin(owner: "o1")
+    defer { SessionBackgroundTasks.shared.finishAll(owner: "o1") }
+
+    uploadInFlight = true
     backend.handleSyncError(.networkOrAuth)
     XCTAssertEqual(capturedConfigs.count, 1)
 
-    // Once the send finishes, backend switches cleanly to gcp.
-    sendsInFlight = false
+    // Suspend while switch is pending, then resume: pending switch must survive suspend and apply on resume!
+    backend.suspend(drainTimeoutMs: 0)
+    uploadInFlight = false
     backend.applyPendingRouteSwitchIfIdle()
+    XCTAssertEqual(capturedConfigs.count, 1)
+
+    backend.resume()
     try await waitUntil { capturedConfigs.count == 2 }
     XCTAssertEqual(capturedConfigs[1].streamsSyncUrl, RustStreamsRouteSelector.gcpOrigin)
+  }
+
+  func testE2EECallDuringStartupProbeAwaitsStartupInsteadOfThrowingNotReady() async throws {
+    let dir = makeTempDirectory()
+    let (defaults, _) = makeDefaults()
+    let hash = String(repeating: "a", count: 64)
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws-e2ee-wait", mode: .e2ee, genesis: hash)
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        try? await Task.sleep(for: .milliseconds(40))
+        return url == RustStreamsRouteSelector.gcpOrigin ? 50 : 200
+      },
+      defaults: defaults,
+      startupBudget: 0.2
+    )
+
+    let probe = RuntimeClientProbe()
+    probe.runtimeReplies[RuntimeContract.Calls.E2eeRefresh.method] =
+      #"{"workspaceId":"ws-e2ee-wait","state":"unlocked"}"#
+    let backend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      kekCustody: KeychainKekCustody(
+        service: "ai.lody.test.e2ee-wait.\(UUID().uuidString)",
+        installationIdURL: dir.appendingPathComponent("installation_id"),
+        backend: MemoryKekBackend()
+      ),
+      modePins: pins,
+      clientFactory: { _ in probe },
+      streamsRouteSelector: selector,
+      authTokenProvider: { _ in "tok" }
+    )
+    defer { backend.stop(owner: nil) }
+
+    backend.start(workspace: "ws-e2ee-wait", owner: "o1", userId: "u1", genesisHash: hash)
+    XCTAssertTrue(backend.isStartingRoute)
+    XCTAssertFalse(backend.isStarted)
+
+    // Calling E2eeRefresh while routeStartupTask is running awaits startup cleanly.
+    _ = try await backend.performRuntimeCall(
+      RuntimeContract.Calls.E2eeRefresh.self,
+      .init(workspaceId: "ws-e2ee-wait"),
+      e2ee: true
+    )
+    XCTAssertTrue(backend.isStarted)
+    XCTAssertEqual(backend.activeStreamsSyncURL, RustStreamsRouteSelector.gcpOrigin)
   }
 }

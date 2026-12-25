@@ -32,7 +32,6 @@ struct RustStreamsNetworkPath: Equatable, Sendable {
   let constrained: Bool
   let expensive: Bool
   let transport: RustStreamsTransport
-  let foreground: Bool
 }
 
 struct RustStreamsGrantInfo: Equatable, Sendable {
@@ -64,13 +63,16 @@ struct RustStreamsRouteScores: Equatable, Sendable {
   }
 }
 
-/// Native multi-route Loro Streams selector for the Rust engine, aligned with
-/// `packages/cloud-runtime/src/runtime/streams-routes.ts` (LodyAI/lody-ios#480)
-/// and `LodyAI/Lody/scripts/streams-pilot`.
+/// Native multi-route Loro Streams selector for the Rust engine, aligned with the
+/// probing, startup budget, 24 h memory, history ranking, hysteresis, and failure
+/// fallback rules in `packages/cloud-runtime/src/runtime/streams-routes.ts`
+/// (LodyAI/lody-ios#480) and `LodyAI/Lody/scripts/streams-pilot`.
 ///
-/// Only active on official Lody Cloud production builds; self-hosted builds bypass
-/// probing and keep their configured `CF_WORKER_URL` origin. Probes are strictly
-/// anonymous (`GET /readyz` + `WSS /ds/ws`, no tokens, no cookies, no redirects).
+/// Write-ACK `StreamsQuality` penalties remain in the JS SDK layer because the pinned
+/// UniFFI binary does not surface per-write ACK latencies. Only active on official
+/// Lody Cloud production builds; self-hosted builds bypass probing and keep their
+/// configured origin. Probes are strictly anonymous (`GET /readyz` + `WSS /ds/ws`,
+/// no tokens, no cookies, no redirects).
 @MainActor
 final class RustStreamsRouteSelector {
   nonisolated static let tokyoOrigin = "https://tokyo-streams.lody.ai"
@@ -82,6 +84,7 @@ final class RustStreamsRouteSelector {
   nonisolated static let retryIntervalSeconds: TimeInterval = 60
   nonisolated static let rememberedForSeconds: TimeInterval = 24 * 60 * 60
   nonisolated static let settleDelaySeconds: TimeInterval = 0.4
+  nonisolated static let initialPathWaitSeconds: TimeInterval = 0.05
 
   typealias RouteProbe = @Sendable (_ baseURL: String, _ timeoutSeconds: TimeInterval) async -> Double
   typealias GrantFetcher = @Sendable (_ workspaceId: String, _ userId: String) async -> RustStreamsGrantInfo?
@@ -93,11 +96,18 @@ final class RustStreamsRouteSelector {
     let scores: RustStreamsRouteScores
   }
 
+  private struct ActiveWorkspace: Equatable {
+    let workspaceId: String
+    let userId: String
+    let encrypted: Bool
+  }
+
   private struct Selection {
     let direct: String
     let offersTokyo: Bool
     let threeRouteMode: Bool
-    var expiresAt: TimeInterval
+    /// Wall-clock expiry (`nil` for encrypted workspaces until UniFFI exposes E2EE grant candidates).
+    var expiresAt: TimeInterval?
     var selected: RustStreamsRoute
     var warm: RustStreamsRoute?
     var samples: [Sample]
@@ -118,7 +128,6 @@ final class RustStreamsRouteSelector {
   private let defaultDirectOrigin: String
   private let probe: RouteProbe
   private let grantFetcher: GrantFetcher
-  private let now: Clock
   private let wallClock: Clock
   private let sleep: SleepFn
   private let defaults: UserDefaults
@@ -126,14 +135,24 @@ final class RustStreamsRouteSelector {
   private let startupBudget: TimeInterval
   private let probeTimeout: TimeInterval
   private let settleDelay: TimeInterval
+  private let initialPathWait: TimeInterval
+  private let routineInterval: TimeInterval
+  private let retryInterval: TimeInterval
   private let recordDiagnostic: (_ route: RustStreamsRoute, _ transport: RustStreamsTransport, _ event: String, _ ms: Int) -> Void
 
+  private var activeWorkspace: ActiveWorkspace?
   private var selection: Selection?
   private var network: RustStreamsNetworkPath?
+  private var initialPathWaiters: [CheckedContinuation<Void, Never>] = []
   private var foreground = true
+  private var grantDiscoveryPending = false
+  private var grantRetryAt: TimeInterval = 0
+  private var startupRequestId: UInt64 = 0
+  private var raceGeneration: UInt64 = 0
   private var raceTask: Task<Void, Never>?
   private var settleTask: Task<Void, Never>?
-  private var raceGeneration: UInt64 = 0
+  private var scheduledRaceTask: Task<Void, Never>?
+  private var grantRecoveryTask: Task<Void, Never>?
 
   var onRouteChanged: (@MainActor (_ url: String) -> Void)?
 
@@ -142,7 +161,6 @@ final class RustStreamsRouteSelector {
     defaultDirectOrigin: String = BackendEnvironment.streamsSync,
     probe: @escaping RouteProbe = RustStreamsRouteSelector.liveProbe,
     grantFetcher: @escaping GrantFetcher = RustStreamsRouteSelector.livePlaintextGrantFetcher,
-    now: @escaping Clock = { ProcessInfo.processInfo.systemUptime },
     wallClock: @escaping Clock = { Date().timeIntervalSince1970 },
     sleep: @escaping SleepFn = { seconds in
       let ns = UInt64(max(0, seconds) * 1_000_000_000)
@@ -153,6 +171,9 @@ final class RustStreamsRouteSelector {
     startupBudget: TimeInterval = RustStreamsRouteSelector.startupBudgetSeconds,
     probeTimeout: TimeInterval = RustStreamsRouteSelector.probeTimeoutSeconds,
     settleDelay: TimeInterval = RustStreamsRouteSelector.settleDelaySeconds,
+    initialPathWait: TimeInterval = RustStreamsRouteSelector.initialPathWaitSeconds,
+    routineInterval: TimeInterval = RustStreamsRouteSelector.routineIntervalSeconds,
+    retryInterval: TimeInterval = RustStreamsRouteSelector.retryIntervalSeconds,
     recordDiagnostic: @escaping (_ route: RustStreamsRoute, _ transport: RustStreamsTransport, _ event: String, _ ms: Int) -> Void = { route, transport, event, ms in
       let bounded = min(600_000, max(0, ms))
       DiagnosticsStore.shared.recordStreamsQuality(
@@ -165,7 +186,6 @@ final class RustStreamsRouteSelector {
     self.defaultDirectOrigin = defaultDirectOrigin
     self.probe = probe
     self.grantFetcher = grantFetcher
-    self.now = now
     self.wallClock = wallClock
     self.sleep = sleep
     self.defaults = defaults
@@ -173,6 +193,9 @@ final class RustStreamsRouteSelector {
     self.startupBudget = startupBudget
     self.probeTimeout = probeTimeout
     self.settleDelay = settleDelay
+    self.initialPathWait = initialPathWait
+    self.routineInterval = routineInterval
+    self.retryInterval = retryInterval
     self.recordDiagnostic = recordDiagnostic
   }
 
@@ -310,110 +333,144 @@ final class RustStreamsRouteSelector {
 
   // MARK: - Startup & Lifecycle
 
-  /// Resolves the fastest verified Streams URL for workspace startup within the 900 ms budget,
-  /// keeping the full probe race running in the background if the budget elapses early.
+  /// Resolves the fastest verified Streams URL for workspace startup within the 900 ms total
+  /// budget (including any uncached plaintext grant lookup), keeping the full probe race
+  /// running in the background if the budget elapses early.
   func resolveForStartup(
     workspaceId: String,
     userId: String,
-    encrypted: Bool
+    encrypted: Bool,
+    waitForInitialPath: Bool = false
   ) async -> String {
-    guard isOfficialCloud else { return defaultDirectOrigin }
+    startupRequestId &+= 1
+    let reqId = startupRequestId
 
-    let currentNow = now()
-    let direct: String
-    let offersTokyo: Bool
-    let offersGcp: Bool
-    let expiresAt: TimeInterval
+    guard isOfficialCloud else {
+      reset()
+      return defaultDirectOrigin
+    }
 
+    let nextWorkspace = ActiveWorkspace(workspaceId: workspaceId, userId: userId, encrypted: encrypted)
+    if activeWorkspace != nextWorkspace {
+      cancelTasks()
+      selection = nil
+      grantDiscoveryPending = false
+      grantRetryAt = 0
+    }
+    activeWorkspace = nextWorkspace
+
+    let startupStarted = wallClock()
+
+    // Wait briefly for NWPathMonitor's initial snapshot so route memory uses the real transport key.
+    if waitForInitialPath, network == nil, initialPathWait > 0 {
+      await waitForInitialNetworkPath(timeout: min(initialPathWait, startupBudget))
+      guard !Task.isCancelled, startupRequestId == reqId else { return currentURL }
+    }
+
+    let resolvedOffer: (direct: String, offersTokyo: Bool, offersGcp: Bool, expiresAt: TimeInterval?)?
     if encrypted {
       // Plaintext /api/loro-streams/token must never be called for encrypted workspaces.
       // Until UniFFI exposes routeCandidates from e2eeContent:contentStreamsToken,
       // race the managed official cloud routes (matching LodyAI/Lody streams-pilot).
-      direct = defaultDirectOrigin
+      let direct = defaultDirectOrigin
       let isManaged = Self.managedGatewayFor(direct) == direct
-      offersTokyo = Self.isSupportedDirectGateway(direct)
-      offersGcp = isManaged
-      expiresAt = currentNow + 3600
-    } else if let grant = await grantFetcher(workspaceId, userId) {
-      let rawOrigin = Self.normalizedOrigin(grant.gatewayBaseUrl) ?? defaultDirectOrigin
-      direct = Self.managedGatewayFor(rawOrigin) ?? rawOrigin
-      let candidates = Set(grant.routeCandidates ?? [])
-      let supported = Self.isSupportedDirectGateway(direct)
-      offersTokyo = supported && candidates.contains("tokyo")
-      offersGcp = supported && candidates.contains("gcp") && Self.managedGatewayFor(direct) == direct
-      expiresAt = currentNow + max(1, grant.expiresIn - 30)
+      resolvedOffer = (direct, Self.isSupportedDirectGateway(direct), isManaged, nil)
+      grantDiscoveryPending = false
     } else {
-      // Offline or transient grant failure: do not block local startup.
-      return defaultDirectOrigin
+      let elapsed = max(0, wallClock() - startupStarted)
+      let grantBudget = max(0, startupBudget - elapsed)
+      let fetcher = grantFetcher
+      let grantTask = Task<RustStreamsGrantInfo?, Never> {
+        await fetcher(workspaceId, userId)
+      }
+      let raced = await Self.raceWithBudget(budget: grantBudget, sleep: sleep) {
+        await grantTask.value
+      }
+      guard !Task.isCancelled, startupRequestId == reqId else {
+        grantTask.cancel()
+        return currentURL
+      }
+      guard let grantResult = raced else {
+        // Grant fetch exceeded the startup budget: open local client on default direct now,
+        // and let the grant fetch finish in the background to start probing once ready.
+        cancelTasks()
+        selection = nil
+        grantDiscoveryPending = true
+        grantRecoveryTask = Task<Void, Never> { @MainActor [weak self] in
+          let grant = await withTaskCancellationHandler {
+            await grantTask.value
+          } onCancel: {
+            grantTask.cancel()
+          }
+          guard !Task.isCancelled, let self, self.startupRequestId == reqId else { return }
+          self.grantRecoveryTask = nil
+          self.applyGrantInBackground(grant, notifyOnChange: true)
+        }
+        return defaultDirectOrigin
+      }
+      if let grant = grantResult {
+        grantDiscoveryPending = false
+        resolvedOffer = Self.offer(from: grant, fallbackDirect: defaultDirectOrigin, now: wallClock())
+      } else {
+        // Offline or transient grant failure: clear any prior workspace's selection and retry later.
+        cancelTasks()
+        selection = nil
+        grantDiscoveryPending = true
+        grantRetryAt = wallClock() + retryInterval
+        scheduleNextRaceTimer()
+        return defaultDirectOrigin
+      }
     }
 
-    guard offersTokyo || offersGcp else {
-      reset()
-      return direct
-    }
-
-    let previous = selection
-    let offerChanged = previous == nil
-      || previous?.direct != direct
-      || previous?.offersTokyo != offersTokyo
-      || previous?.threeRouteMode != offersGcp
-      || (previous?.expiresAt ?? 0) <= currentNow
-
-    if offerChanged {
+    guard let offer = resolvedOffer, offer.offersTokyo || offer.offersGcp else {
       cancelTasks()
-      let warm = recall(direct: direct, offersTokyo: offersTokyo, threeRouteMode: offersGcp)
-      selection = Selection(
-        direct: direct,
-        offersTokyo: offersTokyo,
-        threeRouteMode: offersGcp,
-        expiresAt: expiresAt,
-        selected: .direct,
-        warm: warm,
-        samples: [],
-        latestScores: nil,
-        nextRaceAt: 0,
-        generation: raceGeneration &+ 1
-      )
-    } else {
-      selection?.expiresAt = expiresAt
+      selection = nil
+      grantDiscoveryPending = false
+      return resolvedOffer?.direct ?? defaultDirectOrigin
     }
 
-    guard canProbe, let current = selection else {
+    let currentNow = wallClock()
+    configureSelection(
+      direct: offer.direct,
+      offersTokyo: offer.offersTokyo,
+      offersGcp: offer.offersGcp,
+      expiresAt: offer.expiresAt,
+      now: currentNow
+    )
+
+    guard canProbe, var current = selection else {
       return currentURL
     }
-    // Reuse a fresh in-memory selection on the same network within TTL.
+    // Preserve cold startup semantics if suspended before any race completed.
+    if current.samples.isEmpty {
+      current.nextRaceAt = 0
+      selection = current
+    }
     if current.nextRaceAt > currentNow {
+      scheduleNextRaceTimer()
       return Self.url(for: current.selected, direct: current.direct)
     }
 
-    return await runStartupRace()
+    let elapsed = max(0, wallClock() - startupStarted)
+    let remainingBudget = max(0, startupBudget - elapsed)
+    return await runStartupRace(requestId: reqId, budget: remainingBudget)
   }
 
   func networkChanged(_ path: RustStreamsNetworkPath) {
     let previous = network
     network = path
-    foreground = path.foreground
+    resumeInitialPathWaiters()
 
     if let previous,
        previous.transport == path.transport,
-       previous.foreground == path.foreground,
        previous.available == path.available,
        previous.constrained == path.constrained,
        previous.expensive == path.expensive,
-       (settleTask != nil || raceTask != nil || now() < (selection?.nextRaceAt ?? 0)) {
+       (settleTask != nil || raceTask != nil || wallClock() < (selection?.nextRaceAt ?? 0)) {
       return
     }
 
-    if previous == nil && path.foreground && path.available {
-      return
-    }
-
-    if let previous,
-       previous.transport == path.transport,
-       previous.available == path.available,
-       previous.constrained == path.constrained,
-       previous.expensive == path.expensive {
-      setForeground(path.foreground)
+    if previous == nil && path.available {
       return
     }
 
@@ -432,13 +489,27 @@ final class RustStreamsRouteSelector {
 
   /// Records a transport/sync failure on `failedURL` and falls back to the best healthy alternate.
   func observeFailure(for failedURL: String) {
-    guard var state = selection, canProbe, now() < state.expiresAt else { return }
-    let activeURL = Self.url(for: state.selected, direct: state.direct)
-    guard activeURL == failedURL else { return }
+    guard canProbe else { return }
+    let currentNow = wallClock()
 
-    let failedRoute = state.selected
-    let currentNow = now()
-    let fresh = raceTask == nil && currentNow < state.nextRaceAt
+    if grantDiscoveryPending && selection == nil {
+      if currentNow >= grantRetryAt && grantRecoveryTask == nil {
+        refreshGrantAndRace()
+      }
+      return
+    }
+
+    guard var state = selection else { return }
+    guard let failedRoute = Self.route(for: failedURL, direct: state.direct) else { return }
+
+    // If the grant has expired, refresh it instead of silently stopping route management.
+    if let expiresAt = state.expiresAt, currentNow >= expiresAt {
+      refreshGrantAndRace()
+      return
+    }
+
+    let raceRunning = (raceTask != nil)
+    let fresh = !raceRunning && currentNow < state.nextRaceAt && state.latestScores != nil
     var scores = fresh ? state.latestScores : nil
     scores?[failedRoute] = .infinity
 
@@ -449,22 +520,44 @@ final class RustStreamsRouteSelector {
       if min(tokyoScore, gcpScore).isFinite {
         fallback = tokyoScore <= gcpScore ? .tokyo : .gcp
       } else if failedRoute == .direct {
-        // Already on direct with no known healthy alternate; schedule a re-race.
-        state.nextRaceAt = min(fresh ? state.nextRaceAt : .infinity, currentNow + Self.retryIntervalSeconds)
-        selection = state
-        if !fresh && raceTask == nil && settleTask == nil {
-          startBackgroundRace(notifyOnChange: true)
+        // Already on direct with no known healthy alternate.
+        if !raceRunning {
+          if !fresh {
+            startBackgroundRace(force: true, coldTrial: true, notifyOnChange: true)
+          } else {
+            state.nextRaceAt = min(state.nextRaceAt, currentNow + retryInterval)
+            selection = state
+            scheduleNextRaceTimer()
+          }
         }
         return
       }
     }
 
-    cancelTasks()
+    if raceRunning {
+      // Do not cancel the in-flight race; immediately switch to fallback and let the running
+      // race finish to update scores and pick the verified fastest route.
+      state.selected = fallback
+      selection = state
+      remember(state)
+      recordDiagnostic(fallback, currentTransport, "fallback", 0)
+      Self.logger.notice("RustStreamsRouteSelector fallback=\(fallback.rawValue, privacy: .public)")
+      let nextURL = Self.url(for: fallback, direct: state.direct)
+      if nextURL != failedURL {
+        onRouteChanged?(nextURL)
+      }
+      return
+    }
+
+    settleTask?.cancel()
+    settleTask = nil
+    scheduledRaceTask?.cancel()
+    scheduledRaceTask = nil
     raceGeneration &+= 1
     state.generation = raceGeneration
     state.selected = fallback
     state.latestScores = scores
-    state.nextRaceAt = min(fresh ? state.nextRaceAt : .infinity, currentNow + Self.retryIntervalSeconds)
+    state.nextRaceAt = min(fresh ? state.nextRaceAt : .infinity, currentNow + retryInterval)
     selection = state
     remember(state)
     recordDiagnostic(fallback, currentTransport, "fallback", 0)
@@ -474,28 +567,140 @@ final class RustStreamsRouteSelector {
     if nextURL != failedURL {
       onRouteChanged?(nextURL)
     }
+
     if !fresh {
-      startBackgroundRace(notifyOnChange: true)
+      startBackgroundRace(force: true, coldTrial: true, notifyOnChange: true)
+    } else {
+      scheduleNextRaceTimer()
     }
   }
 
   func reset() {
+    startupRequestId &+= 1
     cancelTasks()
+    resumeInitialPathWaiters()
     selection = nil
+    activeWorkspace = nil
+    grantDiscoveryPending = false
+    grantRetryAt = 0
   }
 
   // MARK: - Private Race Orchestration
 
   private var canProbe: Bool {
     guard foreground else { return false }
-    if let network {
-      return network.available && network.foreground
-    }
-    return true
+    return network?.available ?? true
   }
 
   private var currentTransport: RustStreamsTransport {
     network?.transport ?? .other
+  }
+
+  private static func offer(
+    from grant: RustStreamsGrantInfo,
+    fallbackDirect: String,
+    now: TimeInterval
+  ) -> (direct: String, offersTokyo: Bool, offersGcp: Bool, expiresAt: TimeInterval?) {
+    let rawOrigin = normalizedOrigin(grant.gatewayBaseUrl) ?? fallbackDirect
+    let direct = managedGatewayFor(rawOrigin) ?? rawOrigin
+    let candidates = Set(grant.routeCandidates ?? [])
+    let supported = isSupportedDirectGateway(direct)
+    let offersTokyo = supported && candidates.contains("tokyo")
+    let offersGcp = supported && candidates.contains("gcp") && managedGatewayFor(direct) == direct
+    let expiresAt = now + max(1, grant.expiresIn - 30)
+    return (direct, offersTokyo, offersGcp, expiresAt)
+  }
+
+  private static func route(for url: String, direct: String) -> RustStreamsRoute? {
+    if url == direct { return .direct }
+    if url == tokyoOrigin { return .tokyo }
+    if url == gcpOrigin { return .gcp }
+    return nil
+  }
+
+  private func configureSelection(
+    direct: String,
+    offersTokyo: Bool,
+    offersGcp: Bool,
+    expiresAt: TimeInterval?,
+    now: TimeInterval
+  ) {
+    let previous = selection
+    let expired: Bool
+    if let prevExpiry = previous?.expiresAt {
+      expired = prevExpiry <= now
+    } else {
+      expired = false
+    }
+    let offerChanged = previous == nil
+      || previous?.direct != direct
+      || previous?.offersTokyo != offersTokyo
+      || previous?.threeRouteMode != offersGcp
+      || expired
+
+    if offerChanged {
+      cancelTasks()
+      raceGeneration &+= 1
+      let warm = recall(direct: direct, offersTokyo: offersTokyo, threeRouteMode: offersGcp)
+      selection = Selection(
+        direct: direct,
+        offersTokyo: offersTokyo,
+        threeRouteMode: offersGcp,
+        expiresAt: expiresAt,
+        selected: previous?.selected ?? .direct,
+        warm: warm,
+        samples: [],
+        latestScores: nil,
+        nextRaceAt: 0,
+        generation: raceGeneration
+      )
+      // If the previously selected route is no longer offered, reset selection to direct.
+      if let sel = selection {
+        let stillOffered: Bool
+        switch sel.selected {
+        case .direct: stillOffered = true
+        case .tokyo: stillOffered = offersTokyo
+        case .gcp: stillOffered = offersGcp
+        }
+        if !stillOffered {
+          selection?.selected = .direct
+        }
+      }
+    } else {
+      selection?.expiresAt = expiresAt
+    }
+  }
+
+  private func waitForInitialNetworkPath(timeout: TimeInterval) async {
+    guard network == nil else { return }
+    let sleepFn = sleep
+    let timerTask = Task<Void, Never> { @MainActor [weak self] in
+      try? await sleepFn(timeout)
+      self?.resumeInitialPathWaiters()
+    }
+    defer { timerTask.cancel() }
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        if network != nil {
+          continuation.resume()
+        } else {
+          initialPathWaiters.append(continuation)
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.resumeInitialPathWaiters()
+      }
+    }
+  }
+
+  private func resumeInitialPathWaiters() {
+    guard !initialPathWaiters.isEmpty else { return }
+    let waiters = initialPathWaiters
+    initialPathWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume()
+    }
   }
 
   private func pause() {
@@ -507,11 +712,23 @@ final class RustStreamsRouteSelector {
   }
 
   private func resume() {
-    guard settleTask == nil, var state = selection, canProbe else { return }
-    // Keep the current selection and re-race in the background with switching hysteresis.
-    state.nextRaceAt = 1
-    selection = state
-    scheduleSettledRace()
+    guard settleTask == nil, canProbe else { return }
+    if grantDiscoveryPending && selection == nil {
+      scheduleSettledAction { [weak self] in
+        self?.refreshGrantAndRace()
+      }
+      return
+    }
+    guard var state = selection else { return }
+    // Keep the current selection and re-race in the background with switching hysteresis
+    // (or fresh cold race if no samples were ever collected before suspending).
+    if !state.samples.isEmpty {
+      state.nextRaceAt = 1
+      selection = state
+    }
+    scheduleSettledAction { [weak self] in
+      self?.runScheduledTick(forceRace: true)
+    }
   }
 
   private func scheduleNetworkChange() {
@@ -519,18 +736,28 @@ final class RustStreamsRouteSelector {
     if var state = selection {
       raceGeneration &+= 1
       state.generation = raceGeneration
-      state.selected = .direct
+      // Keep `state.selected` reflecting the live client's route so `finishRace` notifies
+      // if `.direct` wins on the new network; invalidate only samples/scores and force a cold race.
       state.warm = nil
       state.samples = []
       state.latestScores = nil
       state.nextRaceAt = 0
       selection = state
     }
-    guard selection != nil, canProbe else { return }
-    scheduleSettledRace()
+    guard canProbe else { return }
+    if grantDiscoveryPending && selection == nil {
+      scheduleSettledAction { [weak self] in
+        self?.refreshGrantAndRace()
+      }
+      return
+    }
+    guard selection != nil else { return }
+    scheduleSettledAction { [weak self] in
+      self?.runScheduledTick(forceRace: true, forceCold: true)
+    }
   }
 
-  private func scheduleSettledRace() {
+  private func scheduleSettledAction(_ action: @escaping @MainActor () -> Void) {
     settleTask?.cancel()
     let delay = settleDelay
     let sleepFn = sleep
@@ -544,8 +771,108 @@ final class RustStreamsRouteSelector {
       }
       guard !Task.isCancelled, let self else { return }
       self.settleTask = nil
-      self.startBackgroundRace(notifyOnChange: true)
+      action()
     }
+  }
+
+  private func scheduleNextRaceTimer() {
+    scheduledRaceTask?.cancel()
+    scheduledRaceTask = nil
+    guard canProbe else { return }
+
+    let targetAt: TimeInterval?
+    if grantDiscoveryPending && selection == nil {
+      targetAt = grantRetryAt > 0 ? grantRetryAt : nil
+    } else if let state = selection {
+      if let expiresAt = state.expiresAt, state.nextRaceAt > 0 {
+        targetAt = min(state.nextRaceAt, expiresAt)
+      } else if state.nextRaceAt > 0 {
+        targetAt = state.nextRaceAt
+      } else {
+        targetAt = state.expiresAt
+      }
+    } else {
+      targetAt = nil
+    }
+
+    guard let targetAt else { return }
+    let delay = max(0, targetAt - wallClock())
+    let sleepFn = sleep
+    scheduledRaceTask = Task { @MainActor [weak self] in
+      do {
+        try await sleepFn(delay)
+      } catch {
+        return
+      }
+      guard !Task.isCancelled, let self else { return }
+      self.scheduledRaceTask = nil
+      self.runScheduledTick(forceRace: false)
+    }
+  }
+
+  private func runScheduledTick(forceRace: Bool, forceCold: Bool = false) {
+    guard canProbe else { return }
+    if grantDiscoveryPending && selection == nil {
+      refreshGrantAndRace()
+      return
+    }
+    guard let state = selection else { return }
+    if let expiresAt = state.expiresAt, wallClock() >= expiresAt {
+      refreshGrantAndRace()
+      return
+    }
+    let cold = forceCold || (state.samples.isEmpty && state.threeRouteMode)
+    startBackgroundRace(force: forceRace, coldTrial: cold, notifyOnChange: true)
+  }
+
+  private func refreshGrantAndRace() {
+    guard canProbe, let active = activeWorkspace, !active.encrypted, grantRecoveryTask == nil else { return }
+    let reqId = startupRequestId
+    let fetcher = grantFetcher
+    grantRecoveryTask = Task<Void, Never> { @MainActor [weak self] in
+      let grant = await fetcher(active.workspaceId, active.userId)
+      guard !Task.isCancelled, let self, self.startupRequestId == reqId else { return }
+      self.grantRecoveryTask = nil
+      self.applyGrantInBackground(grant, notifyOnChange: true)
+    }
+  }
+
+  private func applyGrantInBackground(_ grant: RustStreamsGrantInfo?, notifyOnChange: Bool) {
+    guard let active = activeWorkspace, !active.encrypted else { return }
+    let currentNow = wallClock()
+    guard let grant else {
+      grantDiscoveryPending = (selection == nil)
+      grantRetryAt = currentNow + retryInterval
+      if var state = selection {
+        state.nextRaceAt = currentNow + retryInterval
+        selection = state
+      }
+      scheduleNextRaceTimer()
+      return
+    }
+    grantDiscoveryPending = false
+    let offer = Self.offer(from: grant, fallbackDirect: defaultDirectOrigin, now: currentNow)
+    guard offer.offersTokyo || offer.offersGcp else {
+      let previousURL = currentURL
+      cancelTasks()
+      selection = nil
+      if notifyOnChange && previousURL != offer.direct {
+        onRouteChanged?(offer.direct)
+      }
+      return
+    }
+    let previousURL = currentURL
+    configureSelection(
+      direct: offer.direct,
+      offersTokyo: offer.offersTokyo,
+      offersGcp: offer.offersGcp,
+      expiresAt: offer.expiresAt,
+      now: currentNow
+    )
+    if notifyOnChange && currentURL != previousURL {
+      onRouteChanged?(currentURL)
+    }
+    startBackgroundRace(force: true, coldTrial: selection?.samples.isEmpty == true, notifyOnChange: notifyOnChange)
   }
 
   private func cancelTasks() {
@@ -553,17 +880,23 @@ final class RustStreamsRouteSelector {
     settleTask = nil
     raceTask?.cancel()
     raceTask = nil
+    scheduledRaceTask?.cancel()
+    scheduledRaceTask = nil
+    grantRecoveryTask?.cancel()
+    grantRecoveryTask = nil
   }
 
-  private func runStartupRace() async -> String {
-    guard let state = selection, canProbe, now() < state.expiresAt else {
+  private func runStartupRace(requestId: UInt64, budget: TimeInterval) async -> String {
+    guard let state = selection, canProbe else {
+      return currentURL
+    }
+    if let expiresAt = state.expiresAt, wallClock() >= expiresAt {
       return currentURL
     }
     let direct = state.direct
     let offersTokyo = state.offersTokyo
     let threeRouteMode = state.threeRouteMode
     let warm = state.warm
-    let budget = startupBudget
     let timeout = probeTimeout
     let probeFn = probe
     let sleepFn = sleep
@@ -612,7 +945,7 @@ final class RustStreamsRouteSelector {
     }
     raceTask = fullRace
 
-    // Wait up to startupBudget (900 ms) for either the remembered route's probe or the cold race.
+    // Wait up to remaining startup budget for either the remembered route's probe or the cold race.
     if let warm, warm != .direct {
       let targetTask = warm == .tokyo ? tokyoTask : gcpTask
       if let targetTask {
@@ -620,7 +953,16 @@ final class RustStreamsRouteSelector {
           let ms = await targetTask.value
           return ms.isFinite
         } ?? false
-        if passed, selection?.generation == gen, now() < (selection?.expiresAt ?? 0), (selection?.nextRaceAt ?? 0) == 0 {
+        guard !Task.isCancelled, startupRequestId == requestId, let live = selection, live.generation == gen else {
+          startupState.markReturned()
+          return currentURL
+        }
+        // If fullRace already completed before we resumed, return its winning route directly.
+        if live.nextRaceAt > 0 {
+          startupState.markReturned()
+          return Self.url(for: live.selected, direct: live.direct)
+        }
+        if passed {
           selection?.selected = warm
           startupState.markReturned()
           recordDiagnostic(warm, currentTransport, "selected", 0)
@@ -628,11 +970,12 @@ final class RustStreamsRouteSelector {
           return Self.url(for: warm, direct: direct)
         }
       }
+      selection?.selected = .direct
       startupState.markReturned()
       return direct
     }
 
-    // Cold start: wait up to 900 ms for the primary probes (or full race in 2-route mode).
+    // Cold start: wait up to budget for the primary probes (or full race in 2-route mode).
     let finishedEarly = await Self.raceWithBudget(budget: budget, sleep: sleepFn) {
       let d = await directTask.value
       let t = await (tokyoTask?.value ?? .infinity)
@@ -646,9 +989,14 @@ final class RustStreamsRouteSelector {
       return true
     } != nil
 
-    guard selection?.generation == gen, now() < (selection?.expiresAt ?? 0) else {
+    guard !Task.isCancelled, startupRequestId == requestId, let live = selection, live.generation == gen else {
       startupState.markReturned()
       return currentURL
+    }
+
+    if live.nextRaceAt > 0 {
+      startupState.markReturned()
+      return Self.url(for: live.selected, direct: live.direct)
     }
 
     if !finishedEarly {
@@ -660,11 +1008,8 @@ final class RustStreamsRouteSelector {
         let directFloor = min(budget * 1000.0, verified.direct)
         earlyChoice = Self.isFaster(verified.tokyo, than: directFloor) ? .tokyo : .direct
       }
-      if (selection?.nextRaceAt ?? 0) == 0 {
-        selection?.selected = earlyChoice
-      }
-    } else if (selection?.nextRaceAt ?? 0) == 0 {
-      // Primary finished before fullRace's MainActor hop: compute immediate choice from completed tasks.
+      selection?.selected = earlyChoice
+    } else {
       let verified = partial.snapshot()
       let immediate = Self.choose(current: nil, scores: verified, threeRouteMode: threeRouteMode)
       selection?.selected = immediate
@@ -677,17 +1022,26 @@ final class RustStreamsRouteSelector {
     return Self.url(for: chosen, direct: direct)
   }
 
-  private func startBackgroundRace(notifyOnChange: Bool) {
-    guard let state = selection, settleTask == nil, canProbe, now() < state.expiresAt else { return }
-    guard raceTask == nil, now() >= state.nextRaceAt else { return }
+  private func startBackgroundRace(force: Bool, coldTrial: Bool, notifyOnChange: Bool) {
+    guard let state = selection, settleTask == nil, canProbe else { return }
+    if let expiresAt = state.expiresAt, wallClock() >= expiresAt {
+      refreshGrantAndRace()
+      return
+    }
+    guard raceTask == nil else { return }
+    if !force && wallClock() < state.nextRaceAt {
+      scheduleNextRaceTimer()
+      return
+    }
 
     let direct = state.direct
     let offersTokyo = state.offersTokyo
     let threeRouteMode = state.threeRouteMode
-    let coldTrial = threeRouteMode && state.nextRaceAt == 0
     let timeout = probeTimeout
     let probeFn = probe
 
+    scheduledRaceTask?.cancel()
+    scheduledRaceTask = nil
     raceGeneration &+= 1
     let gen = raceGeneration
     selection?.generation = gen
@@ -708,10 +1062,15 @@ final class RustStreamsRouteSelector {
     coldTrial: Bool,
     notifyOnChange: Bool
   ) {
-    guard var state = selection, state.generation == generation, now() < state.expiresAt else { return }
+    guard var state = selection, state.generation == generation else { return }
     raceTask = nil
-    let currentNow = now()
-    let retentionCutoff = currentNow - 5 * Self.routineIntervalSeconds
+    let currentNow = wallClock()
+    if let expiresAt = state.expiresAt, currentNow >= expiresAt {
+      refreshGrantAndRace()
+      return
+    }
+
+    let retentionCutoff = currentNow - 5 * routineInterval
     state.samples = Array(state.samples.filter { $0.at >= retentionCutoff }.suffix(4))
     state.samples.append(Sample(at: currentNow, scores: raw))
     state.latestScores = raw
@@ -733,12 +1092,21 @@ final class RustStreamsRouteSelector {
       scores: ranked,
       threeRouteMode: state.threeRouteMode
     )
-    let wait = (network?.constrained == true) ? 3 * Self.routineIntervalSeconds : Self.routineIntervalSeconds
+    let allFailed = !raw.direct.isFinite && !raw.tokyo.isFinite && !raw.gcp.isFinite
+    let wait: TimeInterval
+    if allFailed {
+      wait = retryInterval
+    } else if network?.constrained == true {
+      wait = 3 * routineInterval
+    } else {
+      wait = routineInterval
+    }
     state.nextRaceAt = currentNow + wait
     state.selected = nextChoice
     state.warm = nil
     selection = state
     remember(state)
+    scheduleNextRaceTimer()
 
     if nextChoice != previous {
       recordDiagnostic(nextChoice, currentTransport, "selected", 0)
@@ -870,7 +1238,7 @@ final class RustStreamsRouteSelector {
           task.cancel(with: .goingAway, reason: nil)
           delegate.finish(protocolName: nil)
         }
-        delegate.onFinish = {
+        delegate.setOnFinish {
           timeoutTask.cancel()
         }
       }
@@ -907,8 +1275,11 @@ final class RustStreamsRouteSelector {
   // MARK: - Live Plaintext Grant Fetcher (reuses StreamsGrantKeychain)
 
   static func livePlaintextGrantFetcher(workspaceId: String, userId: String) async -> RustStreamsGrantInfo? {
-    guard !workspaceId.isEmpty, !userId.isEmpty,
-          let authToken = try? AuthKeychain.read(), !authToken.isEmpty else {
+    guard !workspaceId.isEmpty, !userId.isEmpty else { return nil }
+    let allowedBefore = await MainActor.run {
+      WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId)
+    }
+    guard allowedBefore, let authToken = try? AuthKeychain.read(), !authToken.isEmpty else {
       return nil
     }
     if let cached = StreamsGrantKeychain.read(workspaceId: workspaceId, userId: userId, authToken: authToken) {
@@ -934,6 +1305,7 @@ final class RustStreamsRouteSelector {
 
     do {
       let (data, response) = try await session.data(for: request)
+      guard !Task.isCancelled else { return nil }
       guard (response as? HTTPURLResponse)?.statusCode == 200,
             let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let token = value["token"] as? String, !token.isEmpty,
@@ -943,22 +1315,27 @@ final class RustStreamsRouteSelector {
             let expiry = value["expiresIn"] as? Double, expiry > 0 else {
         return nil
       }
+      // Recheck plaintext pin and active credential after await before writing Keychain.
+      let allowedAfter = await MainActor.run {
+        WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId)
+      }
+      guard !Task.isCancelled, allowedAfter, (try? AuthKeychain.read()) == authToken else {
+        return nil
+      }
       let candidates = value["routeCandidates"] as? [String]
       let shardHostSuffix = value["shardHostSuffix"] as? String
-      if (try? AuthKeychain.read()) == authToken {
-        StreamsGrantKeychain.save(
-          .init(
-            token: token,
-            gatewayBaseUrl: address,
-            expiresIn: expiry,
-            shardHostSuffix: shardHostSuffix,
-            routeCandidates: candidates
-          ),
-          workspaceId: workspaceId,
-          userId: userId,
-          authToken: authToken
-        )
-      }
+      StreamsGrantKeychain.save(
+        .init(
+          token: token,
+          gatewayBaseUrl: address,
+          expiresIn: expiry,
+          shardHostSuffix: shardHostSuffix,
+          routeCandidates: candidates
+        ),
+        workspaceId: workspaceId,
+        userId: userId,
+        authToken: authToken
+      )
       return RustStreamsGrantInfo(
         gatewayBaseUrl: address,
         routeCandidates: candidates,
@@ -1054,7 +1431,7 @@ private final class WebSocketProbeDelegate: NSObject, URLSessionWebSocketDelegat
   private let lock = NSLock()
   private var continuation: CheckedContinuation<String?, Never>?
   private var completed = false
-  var onFinish: (@Sendable () -> Void)?
+  private var onFinish: (@Sendable () -> Void)?
 
   func start(continuation: CheckedContinuation<String?, Never>) {
     lock.withLock {
@@ -1063,6 +1440,17 @@ private final class WebSocketProbeDelegate: NSObject, URLSessionWebSocketDelegat
       } else {
         self.continuation = continuation
       }
+    }
+  }
+
+  func setOnFinish(_ handler: @escaping @Sendable () -> Void) {
+    let alreadyDone: Bool = lock.withLock {
+      if completed { return true }
+      onFinish = handler
+      return false
+    }
+    if alreadyDone {
+      handler()
     }
   }
 

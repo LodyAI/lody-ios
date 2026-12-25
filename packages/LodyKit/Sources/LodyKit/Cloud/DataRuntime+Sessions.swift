@@ -338,6 +338,9 @@ extension DataRuntime {
         if attachmentAttempts[target] == attempt {
           attachmentTasks[target] = nil
           attachmentAttempts[target] = nil
+          DispatchQueue.main.async { [weak self] in
+            (self?.activeBackend as? RustRuntimeBackend)?.applyPendingRouteSwitchIfIdle()
+          }
         }
       }
       do { blocks = try await task.value }

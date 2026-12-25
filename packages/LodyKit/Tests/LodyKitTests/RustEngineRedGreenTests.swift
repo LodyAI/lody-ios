@@ -581,13 +581,23 @@ final class RustEngineRedGreenTests: XCTestCase {
       BackendEnvironment.resolvedStreamsSync(worker: "https://selfhost.example", site: "https://selfhost.example"),
       "https://selfhost.example"
     )
+    // Self-hosted build that only overrides Convex URLs leaves CF_WORKER_URL at production default:
+    // resolve to empty so MobileClientConfig passes nil and Rust uses the server's grant sync_url.
+    let selfhostDefaultWorker = BackendEnvironment.resolvedStreamsSync(
+      worker: "https://api.lody.ai",
+      site: "https://selfhost.example"
+    )
+    XCTAssertEqual(selfhostDefaultWorker, "")
+    XCTAssertNil(
+      MobileClientConfig(
+        serverId: "",
+        baseDataDir: "/tmp/lody-rust-test",
+        streamsSyncUrl: selfhostDefaultWorker
+      ).streamsSyncUrl
+    )
     XCTAssertEqual(
-      BackendEnvironment.resolvedStreamsSync(
-        explicit: "https://custom-streams.example",
-        worker: "https://api.lody.ai",
-        site: "https://backend.lody.ai"
-      ),
-      "https://custom-streams.example"
+      BackendEnvironment.resolvedStreamsSync(worker: "", site: "https://selfhost.example"),
+      ""
     )
 
     let defaultConfig = MobileClientConfig(serverId: "", baseDataDir: "/tmp/lody-rust-test")

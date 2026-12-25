@@ -30,10 +30,16 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   let modePins: WorkspaceModePins
   private let clientFactory: ClientFactory
   private let routeSelector: RustStreamsRouteSelector?
-  private let hasInFlightSends: @MainActor () -> Bool
+  private let hasInFlightUploads: @MainActor () -> Bool
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String) -> Void
   private let onRuntimeEvent: (RuntimeContract.Event) -> Void
+
+  private struct PendingRouteSwitch: Equatable {
+    let userId: String
+    let workspace: String
+    let url: String
+  }
 
   private var client: (any MobileLodyClientProtocol)?
   private var routeStartupTask: Task<Void, Never>?
@@ -52,11 +58,12 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
   private var eventListener: HostEventListener?
+  private var inFlightCallCount = 0
 
   private(set) var workspace: String?
   private var genesisHash: String?
   private(set) var activeStreamsSyncURL: String?
-  private var pendingRouteSwitchURL: String?
+  private var pendingRouteSwitch: PendingRouteSwitch?
   private(set) var owner = ""
   private(set) var userId = ""
   private(set) var generation = 0
@@ -158,7 +165,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     modePins: WorkspaceModePins = .shared,
     clientFactory: ClientFactory? = nil,
     streamsRouteSelector: RustStreamsRouteSelector? = nil,
-    hasInFlightSends: @escaping @MainActor () -> Bool = { SessionBackgroundTasks.shared.debugCount > 0 },
+    hasInFlightUploads: @escaping @MainActor () -> Bool = { false },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
     replaceKeys: @escaping (String, String, [(epoch: UInt32, key: Data)]) throws -> Void = SealedNotificationKeys.replace,
     removeKeys: @escaping (String) -> Void = SealedNotificationKeys.remove,
@@ -179,7 +186,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     } else {
       self.routeSelector = nil
     }
-    self.hasInFlightSends = hasInFlightSends
+    self.hasInFlightUploads = hasInFlightUploads
     self.authTokenProvider = authTokenProvider
     self.replaceKeys = replaceKeys
     self.removeKeys = removeKeys
@@ -194,6 +201,26 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   var activeClient: (any MobileLodyClientProtocol)? { client }
   var isStarted: Bool { client != nil }
+  var isStartingRoute: Bool { routeStartupTask != nil }
+
+  func awaitRouteStartupIfNeeded() async {
+    await routeStartupTask?.value
+  }
+
+  func beginInFlightCall() {
+    inFlightCallCount += 1
+  }
+
+  func endInFlightCall() {
+    inFlightCallCount = max(0, inFlightCallCount - 1)
+    if inFlightCallCount == 0 {
+      applyPendingRouteSwitchIfIdle()
+    }
+  }
+
+  private var hasInFlightWriteWork: Bool {
+    inFlightCallCount > 0 || hasInFlightUploads()
+  }
 
   nonisolated func runClientBlocking<T: Sendable>(
     _ work: @escaping @Sendable () throws -> T
@@ -217,6 +244,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
     lastLockTarget = nil
+    pendingRouteSwitch = nil
     startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash, activate: true)
   }
 
@@ -288,12 +316,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     if activate { publish(.starting, reason: "rust_start") }
 
     if activate, preferredStreamsSyncURL == nil, let routeSelector {
-      startRouteMonitoring(routeSelector)
+      let startedMonitorNow = startRouteMonitoring(routeSelector)
       routeStartupTask = Task { @MainActor [weak self] in
         let resolvedURL = await routeSelector.resolveForStartup(
           workspaceId: workspace,
           userId: userId,
-          encrypted: genesis != nil
+          encrypted: genesis != nil,
+          waitForInitialPath: startedMonitorNow
         )
         guard !Task.isCancelled, let self, self.generation == scope,
               self.workspace == workspace, self.userId == userId else { return }
@@ -313,7 +342,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
 
     if activate, let routeSelector {
-      startRouteMonitoring(routeSelector)
+      _ = startRouteMonitoring(routeSelector)
     }
     let streamsURL = preferredStreamsSyncURL ?? routeSelector?.currentURL ?? BackendEnvironment.streamsSync
     openAndStartClient(
@@ -421,57 +450,60 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
   }
 
-  private func startRouteMonitoring(_ selector: RustStreamsRouteSelector) {
+  @discardableResult
+  private func startRouteMonitoring(_ selector: RustStreamsRouteSelector) -> Bool {
     selector.onRouteChanged = { [weak self] url in
       self?.handleRouteChanged(to: url)
     }
     selector.setForeground(true)
-    guard pathMonitor == nil else { return }
+    guard pathMonitor == nil else { return false }
     let monitor = NWPathMonitor()
     pathMonitor = monitor
     monitor.pathUpdateHandler = { [weak self, weak selector] path in
       MainActor.assumeIsolated {
         guard let self, let selector, self.pathMonitor === monitor, self.lastNetworkPath != path else { return }
         self.lastNetworkPath = path
-        let isForeground: Bool
-        if case .suspended = self.state {
-          isForeground = false
-        } else {
-          isForeground = true
-        }
         selector.networkChanged(RustStreamsNetworkPath(
           available: path.status == .satisfied,
           constrained: path.isConstrained,
           expensive: path.isExpensive,
-          transport: RustStreamsTransport(path: path),
-          foreground: isForeground
+          transport: RustStreamsTransport(path: path)
         ))
       }
     }
     monitor.start(queue: .main)
+    return true
   }
 
   private func stopRouteMonitoring() {
     pathMonitor?.cancel()
     pathMonitor = nil
     lastNetworkPath = nil
-    pendingRouteSwitchURL = nil
+    pendingRouteSwitch = nil
     routeSelector?.onRouteChanged = nil
+    routeSelector?.reset()
   }
 
   private func handleRouteChanged(to newURL: String) {
-    guard let workspace, !userId.isEmpty, newURL != activeStreamsSyncURL else { return }
+    guard let workspace, !userId.isEmpty else { return }
+    if newURL == activeStreamsSyncURL {
+      pendingRouteSwitch = nil
+      return
+    }
     switch state {
-    case .stopped, .suspended, .lockedForPairing, .securityBlocked:
+    case .stopped, .securityBlocked:
+      return
+    case .suspended, .lockedForPairing:
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
       return
     case .starting, .activating, .verified, .active, .offline, .failed:
       break
     }
-    if hasInFlightSends() {
-      pendingRouteSwitchURL = newURL
+    if hasInFlightWriteWork {
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
       return
     }
-    pendingRouteSwitchURL = nil
+    pendingRouteSwitch = nil
     Self.logger.notice("RustRuntimeBackend switching route generation=\(self.generation)")
     startClient(
       workspace: workspace,
@@ -484,13 +516,35 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func applyPendingRouteSwitchIfIdle() {
-    guard let pending = pendingRouteSwitchURL, !hasInFlightSends() else { return }
-    pendingRouteSwitchURL = nil
-    handleRouteChanged(to: pending)
+    guard let pending = pendingRouteSwitch else { return }
+    guard pending.userId == userId, pending.workspace == workspace else {
+      pendingRouteSwitch = nil
+      return
+    }
+    guard pending.url != activeStreamsSyncURL else {
+      pendingRouteSwitch = nil
+      return
+    }
+    switch state {
+    case .stopped, .securityBlocked:
+      pendingRouteSwitch = nil
+      return
+    case .suspended, .lockedForPairing:
+      return
+    case .starting, .activating, .verified, .active, .offline, .failed:
+      break
+    }
+    guard !hasInFlightWriteWork else { return }
+    pendingRouteSwitch = nil
+    handleRouteChanged(to: pending.url)
   }
 
   func handleSyncError(_ reason: RuntimeContract.SyncErrorEventReason) {
     guard reason == .networkOrAuth else { return }
+    // Avoid churning routes when signed out.
+    guard let token = try? authTokenProvider(""), !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return
+    }
     reportRouteFailure()
   }
 
@@ -689,6 +743,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       guard state.genesisHash == nil || state.genesisHash == modePins.genesisHash(id) else { return }
       if case .lockedForPairing = self.state {
         self.state = .activating(.checking)
+        let currentClient = self.client
+        applyPendingRouteSwitchIfIdle()
+        if self.client !== currentClient { return }
         activateWorkspace()
       }
       exportKeys(id, epoch: state.epoch)
@@ -739,11 +796,19 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   func resume() {
     if client == nil {
       if case .suspended(.starting) = state, let workspace, !userId.isEmpty {
+        let pendingURL: String?
+        if let pending = pendingRouteSwitch, pending.userId == userId, pending.workspace == workspace {
+          pendingURL = pending.url
+          pendingRouteSwitch = nil
+        } else {
+          pendingURL = nil
+        }
         startClient(
           workspace: workspace,
           owner: owner,
           userId: userId,
           genesisHash: genesisHash,
+          preferredStreamsSyncURL: pendingURL,
           activate: true
         )
       }
@@ -758,6 +823,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         if case .active(let ledger) = previous, !client.isActive() {
           publish(.offline(ledger), reason: "rust_inactive")
           routeSelector?.setForeground(true)
+          applyPendingRouteSwitchIfIdle()
           return
         }
         publish(previous, reason: "rust_resumed")
@@ -1050,7 +1116,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         let code = DiagnosticsStore.syncCode(reason) ?? "rust_degraded"
         recordBackendError(operation: "status", error: MobileClientError.failed(code: code, message: reason))
         publish(.offline(ledger), reason: code)
-        reportRouteFailure()
+        if code == "rust_degraded" || RuntimeError.isConnectionFailure(code) {
+          reportRouteFailure()
+        }
       }
     case .e2ee(let value, let pendingWipe):
       guard !value.workspaceId.isEmpty,

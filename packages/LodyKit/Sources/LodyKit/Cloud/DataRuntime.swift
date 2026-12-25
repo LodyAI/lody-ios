@@ -219,7 +219,6 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private let observers = NotificationObservers()
   private let hasCustomBackend: Bool
   private let rustClientFactory: RustRuntimeBackend.ClientFactory?
-  private var hasInFlightSendsProvider: (@MainActor () -> Bool)!
   private let backendKindResolver: @MainActor () -> DataRuntimeBackendKind
   private let isBackgroundedProvider: @MainActor () -> Bool
   private var pendingEngineSwitchReopen = false
@@ -282,7 +281,6 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let inFlightSends: @MainActor () -> Bool = hasInFlightSends ?? { [weak self] in
       SessionBackgroundTasks.shared.debugCount > 0 || !(self?.attachmentTasks.isEmpty ?? true)
     }
-    self.hasInFlightSendsProvider = inFlightSends
     if let backend {
       self.activeBackend = backend
     } else {
@@ -358,10 +356,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return RustRuntimeBackend(
         modePins: modePins,
         clientFactory: rustClientFactory,
-        hasInFlightSends: hasInFlightSendsProvider,
+        hasInFlightUploads: { [weak self] in !(self?.attachmentTasks.isEmpty ?? true) },
         onStatePublish: { [weak self] state, reason in
           guard let self else { return }
           if state == "starting" {
+            self.resetCatalogDecoder()
             self.health.started(at: self.now)
             self.contractReady = false
           } else if state == "live" {
@@ -581,7 +580,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
     if let rust = activeBackend as? RustRuntimeBackend {
-      if !rust.isStarted, rust.lastLockTarget == nil {
+      if !rust.isStarted, !rust.isStartingRoute, rust.lastLockTarget == nil {
         rust.start(workspace: wsId, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
       }
       _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
