@@ -271,6 +271,15 @@ enum SessionRows {
     sessions.filter { $0.id == id || $0.parentSessionId == id }
   }
 
+  /// Web `canPermanentlyDeleteSession`: the conversation's owner or a workspace owner/admin. A Tab or side
+  /// chat follows the conversation it belongs to; without a recorded owner only a workspace owner/admin may.
+  static func canPermanentlyDelete(_ sessions: [SessionItem], id: String, userId: String, role: WorkspaceRole?) -> Bool {
+    if role?.canEditWorkspace == true { return true }
+    guard !userId.isEmpty, let session = sessions.first(where: { $0.id == id }) else { return false }
+    let parent = session.parentSessionId.flatMap { parent in sessions.first { $0.id == parent } }
+    return (parent ?? session).userId == userId
+  }
+
   static func deletionBlocked(_ sessions: [SessionItem]) -> Bool {
     sessions.contains { !$0.archived && !["idle", "pending", "completed", "error"].contains($0.status) }
   }

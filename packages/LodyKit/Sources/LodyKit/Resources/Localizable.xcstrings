@@ -1173,49 +1173,102 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Delete the selected conversations (%@) and their tabs? This can’t be undone."
+            "value": "Delete the selected conversations (%@) and their tabs? These conversations will disappear from all devices and cannot be restored. Images in them are not removed."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除选中的 %@ 个对话及其标签页？此操作无法撤销。"
+            "value": "删除选中的 %@ 个对话及其标签页？这些对话将从所有设备上消失且无法恢复，其中的图片不会被删除。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "刪除選取的 %@ 個對話及其分頁？此操作無法復原。"
+            "value": "刪除選取的 %@ 個對話及其分頁？這些對話將從所有裝置上消失且無法還原，其中的圖片不會被刪除。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "選択した会話（%@件）とそのタブを削除しますか？取り消せません。"
+            "value": "選択した会話（%@件）とそのタブを削除しますか？これらの会話はすべてのデバイスから消え、復元できません。会話内の画像は削除されません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "선택한 대화 %@개와 해당 탭을 삭제할까요? 되돌릴 수 없습니다."
+            "value": "선택한 대화 %@개와 해당 탭을 삭제할까요? 이 대화들은 모든 기기에서 사라지며 복원할 수 없습니다. 대화에 포함된 이미지는 삭제되지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Eliminar las conversaciones seleccionadas (%@) y sus pestañas? No se puede deshacer."
+            "value": "¿Eliminar las conversaciones seleccionadas (%@) y sus pestañas? Estas conversaciones desaparecerán de todos los dispositivos y no podrán restaurarse. Las imágenes que contienen no se eliminan."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Supprimer les conversations sélectionnées (%@) et leurs onglets ? Cette action est irréversible."
+            "value": "Supprimer les conversations sélectionnées (%@) et leurs onglets ? Ces conversations disparaîtront de tous les appareils et ne pourront pas être restaurées. Les images qu'elles contiennent ne sont pas supprimées."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удалить выбранные чаты (%@) и их вкладки? Отменить это действие нельзя."
+            "value": "Удалить выбранные чаты (%@) и их вкладки? Эти диалоги исчезнут со всех устройств, и их нельзя будет восстановить. Изображения в них не удаляются."
+          }
+        }
+      }
+    },
+    "home.batch.denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some selected conversations can only be permanently deleted by their owner or a workspace admin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选内容中包含仅对话所有者或工作区管理员才能永久删除的对话。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所選項目中包含僅對話擁有者或工作區管理員才能永久刪除的對話。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した会話の中に、所有者またはワークスペース管理者のみが完全に削除できるものが含まれています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 대화 중 소유자 또는 워크스페이스 관리자만 영구 삭제할 수 있는 항목이 포함되어 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Algunas conversaciones seleccionadas solo pueden ser eliminadas permanentemente por su propietario o un administrador del espacio de trabajo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Certaines conversations sélectionnées ne peuvent être supprimées définitivement que par leur propriétaire ou un administrateur de l'espace de travail."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Среди выбранных есть диалоги, которые безвозвратно удалить может только их владелец или администратор рабочего пространства."
           }
         }
       }
@@ -12262,49 +12315,49 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除「%1$@」并将其从会话列表中移除？删除后将无法在 Lody 中查看这段对话，且无法在应用内撤销。"
+            "value": "删除「%1$@」并将其从会话列表中移除？该对话将从所有设备上消失且无法恢复，对话中的图片不会被删除。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Delete “%1$@” and remove it from your session list? Its conversation will no longer be available in Lody. This cannot be undone in the app."
+            "value": "Delete “%1$@” and remove it from your session list? This conversation will disappear from all devices and cannot be restored. Images in it are not removed."
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "要刪除「%1$@」並將它從工作階段列表中移除嗎？刪除後將無法再於 Lody 中查看這段對話，且無法在 App 內復原。"
+            "value": "要刪除「%1$@」並將它從工作階段列表中移除嗎？此對話將從所有裝置上消失且無法還原，對話中的圖片不會被刪除。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "「%1$@」を削除してセッション一覧から取り除きますか？この会話はLodyで利用できなくなります。アプリ内では元に戻せません。"
+            "value": "「%1$@」を削除してセッション一覧から取り除きますか？この会話はすべてのデバイスから消え、復元できません。会話内の画像は削除されません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "“%1$@”을(를) 삭제하고 세션 목록에서 제거할까요? Lody에서 대화 내용을 더 이상 볼 수 없으며, 앱에서 되돌릴 수 없습니다."
+            "value": "“%1$@”을(를) 삭제하고 세션 목록에서 제거할까요? 이 대화는 모든 기기에서 사라지며 복원할 수 없습니다. 대화에 포함된 이미지는 삭제되지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Eliminar “%1$@” y quitarla de tu lista de sesiones? Su conversación dejará de estar disponible en Lody. Esto no se puede deshacer en la app."
+            "value": "¿Eliminar “%1$@” y quitarla de tu lista de sesiones? Esta conversación desaparecerá de todos los dispositivos y no podrá restaurarse. Las imágenes que contiene no se eliminan."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Supprimer « %1$@ » et la retirer de votre liste de sessions ? Sa conversation ne sera plus disponible dans Lody. Cette action est irréversible dans l’app."
+            "value": "Supprimer « %1$@ » et la retirer de votre liste de sessions ? Cette conversation disparaîtra de tous les appareils et ne pourra pas être restaurée. Les images qu'elle contient ne sont pas supprimées."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удалить «%1$@» и убрать из списка сессий? Переписка больше не будет доступна в Lody. Это действие нельзя отменить в приложении."
+            "value": "Удалить «%1$@» и убрать из списка сессий? Этот диалог исчезнет со всех устройств и его нельзя будет восстановить. Изображения в нём не удаляются."
           }
         }
       },
@@ -12316,49 +12369,49 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除「%2$@」及其 %1$@ 个子标签页？删除后将无法在 Lody 中查看这些对话，且无法在应用内撤销。另行开启的独立会话会保留。"
+            "value": "删除「%2$@」及其 %1$@ 个子标签页？这些对话将从所有设备上消失且无法恢复，其中的图片不会被删除。另行开启的独立会话会保留。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Delete “%2$@” and its %1$@ child tabs? Their conversations will no longer be available in Lody. Separately opened sessions are kept. This cannot be undone in the app."
+            "value": "Delete “%2$@” and its %1$@ child tabs? These conversations will disappear from all devices and cannot be restored. Images in them are not removed. Separately opened sessions are kept."
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "要刪除「%2$@」及其 %1$@ 個子分頁嗎？刪除後將無法再於 Lody 中查看這些對話，但另行開啟的工作階段將會保留。此操作無法在 App 內復原。"
+            "value": "要刪除「%2$@」及其 %1$@ 個子分頁嗎？這些對話將從所有裝置上消失且無法還原，其中的圖片不會被刪除。另行開啟的工作階段將會保留。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "「%2$@」とその%1$@個の子タブを削除しますか？これらの会話はLodyで利用できなくなります。個別に開いたセッションは保持されます。アプリ内では元に戻せません。"
+            "value": "「%2$@」とその%1$@個の子タブを削除しますか？これらの会話はすべてのデバイスから消え、復元できません。会話内の画像は削除されません。個別に開いたセッションは保持されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "“%2$@”과(와) 하위 탭 %1$@개를 삭제할까요? Lody에서 해당 대화 내용을 더 이상 볼 수 없습니다. 별도로 연 세션은 유지됩니다. 앱에서 되돌릴 수 없습니다."
+            "value": "“%2$@”과(와) 하위 탭 %1$@개를 삭제할까요? 이 대화들은 모든 기기에서 사라지며 복원할 수 없습니다. 대화에 포함된 이미지는 삭제되지 않습니다. 별도로 연 세션은 유지됩니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Eliminar “%2$@” y sus %1$@ pestañas secundarias? Sus conversaciones dejarán de estar disponibles en Lody. Las sesiones abiertas por separado se conservan. Esto no se puede deshacer en la app."
+            "value": "¿Eliminar “%2$@” y sus %1$@ pestañas secundarias? Estas conversaciones desaparecerán de todos los dispositivos y no podrán restaurarse. Las imágenes que contienen no se eliminan. Las sesiones abiertas por separado se conservan."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Supprimer « %2$@ » et ses %1$@ onglets enfants ? Leurs conversations ne seront plus disponibles dans Lody. Les sessions ouvertes séparément sont conservées. Cette action est irréversible dans l’app."
+            "value": "Supprimer « %2$@ » et ses %1$@ onglets enfants ? Ces conversations disparaîtront de tous les appareils et ne pourront pas être restaurées. Les images qu'elles contiennent ne sont pas supprimées. Les sessions ouvertes séparément sont conservées."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удалить «%2$@» и её дочерние вкладки (%1$@)? Их переписки больше не будут доступны в Lody. Отдельно открытые сессии сохранятся. Это действие нельзя отменить в приложении."
+            "value": "Удалить «%2$@» и её дочерние вкладки (%1$@)? Эти диалоги исчезнут со всех устройств, и их нельзя будет восстановить. Изображения в них не удаляются. Отдельно открытые сессии сохранятся."
           }
         }
       },
@@ -12625,6 +12678,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось удалить. Проверьте подключение, убедитесь, что сессия остановлена, и попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "session.delete.denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅对话所有者或工作区管理员可以永久删除此对话。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the conversation owner or a workspace admin can permanently delete this conversation."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅對話擁有者或工作區管理員可以永久刪除此對話。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この会話を完全に削除できるのは、会話の所有者またはワークスペース管理者のみです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대화 소유자 또는 워크스페이스 관리자만 이 대화를 영구 삭제할 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo el propietario de la conversación o un administrador del espacio de trabajo puede eliminar permanentemente esta conversación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seul le propriétaire de la conversation ou un administrateur de l'espace de travail peut supprimer définitivement cette conversation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Безвозвратно удалить этот диалог может только его владелец или администратор рабочего пространства."
           }
         }
       }

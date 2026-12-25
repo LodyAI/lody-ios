@@ -460,6 +460,10 @@ enum NativeHomeFixture {
       if let url = URL(string: photo), let data = URL(string: source) { LodyListPhoto.prime(url, from: data) }
     }
     selected = "ui-home"; rejectedDelete = false
+    for id in ["ui-home", "ui-states"] {
+      WorkspaceMembers.learn(["ui-home": WorkspaceMember(id: "ui-home", name: "UI Preview", image: nil, role: "owner")],
+        userId: "ui-home", workspaceId: id)
+    }
     syncPreview = LodyUIVerify.has("--ui-verify-home-syncing")
     connectedPreview = true
     extraWorkspaces = []

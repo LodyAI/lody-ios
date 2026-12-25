@@ -14,11 +14,18 @@ import Foundation
     roles[key(userId: userId, workspaceId: workspaceId)]
   }
 
+  /// The signed-in user's workspace role, as last read from the member list; nil until one has been read.
+  static func role(userId: String, workspaceId: String) -> WorkspaceRole? {
+    memberRoles[key(userId: userId, workspaceId: workspaceId)]
+  }
+
   private static var roles: [String: Bool] = [:]
+  private static var memberRoles: [String: WorkspaceRole] = [:]
 
   static func learn(_ members: [String: WorkspaceMember], userId: String, workspaceId: String) {
-    guard let me = members[userId], me.role != nil else { return }
+    guard let me = members[userId], let role = me.role else { return }
     let scope = key(userId: userId, workspaceId: workspaceId)
+    memberRoles[scope] = WorkspaceRole(rawRole: role)
     guard roles[scope] != me.readOnly else { return }
     roles[scope] = me.readOnly
     NotificationCenter.default.post(name: .lodyWorkspaceRoleDidChange, object: nil)
