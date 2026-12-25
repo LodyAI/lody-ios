@@ -76,6 +76,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   required init?(coder: NSCoder) { fatalError() }
 
   isolated deinit {
+    store.unregisterSurface(self)
     store.dispose()
   }
 
@@ -95,6 +96,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       vc.heightCache.removeAll()
       vc.applySnapshot(animating: false, changedDates: nil)
     }
+    store.setSurfaceVisible(view.window != nil, owner: self)
     store.start()
   }
 
@@ -117,6 +119,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     isViewVisible = true
+    store.setSurfaceVisible(true, owner: self)
     updateNavigationItems()
     if !pendingChange.isEmpty {
       let change = pendingChange
@@ -160,6 +163,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     isViewVisible = false
+    store.setSurfaceVisible(false, owner: self)
   }
 
   override func didMove(toParent parent: UIViewController?) {

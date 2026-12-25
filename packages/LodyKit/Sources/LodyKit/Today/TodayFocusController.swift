@@ -72,6 +72,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
 
   isolated deinit {
     observers.forEach(NotificationCenter.default.removeObserver)
+    store.unregisterSurface(self)
     store.pinDate(date, pinned: false)
   }
 
@@ -102,11 +103,17 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    store.setSurfaceVisible(true, owner: self)
     updateNavigationItems()
     if hasAppearedOnce {
       refreshSubtree()
     }
     hasAppearedOnce = true
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    store.setSurfaceVisible(false, owner: self)
   }
 
   // MARK: - Setup

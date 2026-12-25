@@ -2,7 +2,9 @@ import UIKit
 
 final class LodyToastPillView: UIView {
   let message: String
-  let hasAction: Bool
+  let kind: LodyToastKind
+  let actionTitle: String?
+  var hasAction: Bool { actionTitle != nil }
   private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
   private let glyph = UIImageView()
   private let label = UILabel()
@@ -21,9 +23,12 @@ final class LodyToastPillView: UIView {
     }
   }
 
-  init(message: String, symbol: String, tint: UIColor, actionTitle: String? = nil) {
+  init(message: String, kind: LodyToastKind, actionTitle: String? = nil) {
     self.message = message
-    hasAction = actionTitle != nil
+    self.kind = kind
+    self.actionTitle = actionTitle
+    let symbol = kind.symbol
+    let tint = kind.tint
     drawsCheckmark = symbol == "checkmark"
     if let actionTitle {
       let action = UIButton(type: .system)
