@@ -103,7 +103,11 @@ final class HomeCompactPlaceholderTests: XCTestCase {
     let sessionVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
 
     update([])
-    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    // The animated pop settles in 0.7-0.85 s on CI, so wait for the detach instead of a fixed time.
+    let deadline = Date().addingTimeInterval(5)
+    while sessionVC.navigationController != nil, Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
     window.layoutIfNeeded()
     assertReturnedToTabs(in: window, home: home, releasedSession: sessionVC)
     XCTAssertNil(sessionVC.navigationController, "Cleared SessionController should be detached from secondary")
