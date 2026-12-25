@@ -31,6 +31,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private let clientFactory: ClientFactory
   private let routeSelector: RustStreamsRouteSelector?
   private let hasInFlightUploads: @MainActor () -> Bool
+  private let isBackgrounded: @MainActor () -> Bool
+  private let finishBackgroundTasks: @MainActor (String) -> Void
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String) -> Void
   private let onRuntimeEvent: (RuntimeContract.Event) -> Void
@@ -166,6 +168,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     clientFactory: ClientFactory? = nil,
     streamsRouteSelector: RustStreamsRouteSelector? = nil,
     hasInFlightUploads: @escaping @MainActor () -> Bool = { false },
+    isBackgrounded: @escaping @MainActor () -> Bool = { false },
+    finishBackgroundTasks: @escaping @MainActor (String) -> Void = { SessionBackgroundTasks.shared.finishAll(owner: $0) },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
     replaceKeys: @escaping (String, String, [(epoch: UInt32, key: Data)]) throws -> Void = SealedNotificationKeys.replace,
     removeKeys: @escaping (String) -> Void = SealedNotificationKeys.remove,
@@ -187,6 +191,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       self.routeSelector = nil
     }
     self.hasInFlightUploads = hasInFlightUploads
+    self.isBackgrounded = isBackgrounded
+    self.finishBackgroundTasks = finishBackgroundTasks
     self.authTokenProvider = authTokenProvider
     self.replaceKeys = replaceKeys
     self.removeKeys = removeKeys
@@ -504,13 +510,30 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     case .starting, .activating, .verified, .active, .offline, .failed:
       break
     }
-    if hasInFlightWriteWork {
+    if isBackgrounded() || hasInFlightWriteWork {
       pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
       return
     }
     pendingRouteSwitch = nil
+    let scope = generation
     if !owner.isEmpty {
-      SessionBackgroundTasks.shared.finishAll(owner: owner)
+      finishBackgroundTasks(owner)
+    }
+    // Recheck after finishBackgroundTasks: ending the last background entry synchronously
+    // runs notifySendFinished -> suspend() during background drain. Never reopen SQLite after suspend.
+    guard generation == scope, self.workspace == workspace, self.userId == userId else { return }
+    if isBackgrounded() {
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
+      return
+    }
+    switch state {
+    case .stopped, .securityBlocked:
+      return
+    case .suspended, .lockedForPairing:
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
+      return
+    case .starting, .activating, .verified, .active, .offline, .failed:
+      break
     }
     Self.logger.notice("RustRuntimeBackend switching route generation=\(self.generation)")
     startClient(
@@ -542,7 +565,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     case .starting, .activating, .verified, .active, .offline, .failed:
       break
     }
-    guard !hasInFlightWriteWork else { return }
+    guard !isBackgrounded(), !hasInFlightWriteWork else { return }
     pendingRouteSwitch = nil
     handleRouteChanged(to: pending.url)
   }

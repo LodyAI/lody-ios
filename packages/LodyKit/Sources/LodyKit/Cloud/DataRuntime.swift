@@ -357,6 +357,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         modePins: modePins,
         clientFactory: rustClientFactory,
         hasInFlightUploads: { [weak self] in !(self?.attachmentTasks.isEmpty ?? true) },
+        isBackgrounded: { [weak self] in self?.backgrounded ?? false },
         onStatePublish: { [weak self] state, reason in
           guard let self else { return }
           if state == "starting" {

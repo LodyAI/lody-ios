@@ -707,6 +707,7 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
       },
       defaults: defaults,
       startupBudget: 0.2,
+      settleDelay: 0.01,
       routineInterval: 600,
       retryInterval: 60
     )
@@ -727,6 +728,17 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
     let backoffSleeps = recordedSleeps.withLock { $0.filter { $0 >= 60 } }
     XCTAssertFalse(backoffSleeps.isEmpty)
     XCTAssertTrue(backoffSleeps.allSatisfy { $0 >= 60 })
+
+    // Foregrounding during grant backoff clears old backoff for one prompt retry, then backs off
+    // cleanly without spinning on nextRaceAt = 1 (Round 3 B2).
+    selector.setForeground(false)
+    selector.setForeground(true)
+    try await waitUntil { grantCalls.withLock { $0 } == 3 }
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(grantCalls.withLock { $0 }, 3)
+    let allSleeps = recordedSleeps.withLock { $0 }
+    XCTAssertLessThan(allSleeps.count, 10)
+    XCTAssertTrue(allSleeps.filter { $0 == 0 }.isEmpty)
   }
 
   func testGrantRenewalWithUnchangedOfferPreservesHysteresisAndAvoidsRestart() async throws {
@@ -999,5 +1011,82 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
     _ = await writeTask.value
     try await waitUntil { capturedConfigs.count == 3 }
     XCTAssertEqual(capturedConfigs[2].streamsSyncUrl, BackendEnvironment.defaultOfficialStreamsSync)
+  }
+
+  func testRouteSwitchDuringBackgroundDrainOrReentrantSuspendNeverReopensUntilResume() async throws {
+    let dir = makeTempDirectory()
+    let (defaults, _) = makeDefaults()
+    let hash = String(repeating: "d", count: 64)
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws-bg-drain", mode: .e2ee, genesis: hash)
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        if url == RustStreamsRouteSelector.tokyoOrigin { return 60 }
+        if url == RustStreamsRouteSelector.gcpOrigin { return 110 }
+        return 200
+      },
+      defaults: defaults,
+      startupBudget: 0.2
+    )
+    defer { selector.reset() }
+
+    var capturedConfigs: [MobileClientConfig] = []
+    var appBackgrounded = false
+    var triggerReentrantSuspend = false
+    weak var weakBackend: RustRuntimeBackend?
+
+    let backend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      kekCustody: KeychainKekCustody(
+        service: "ai.lody.test.bg-drain.\(UUID().uuidString)",
+        installationIdURL: dir.appendingPathComponent("installation_id"),
+        backend: MemoryKekBackend()
+      ),
+      modePins: pins,
+      clientFactory: { config in
+        capturedConfigs.append(config)
+        return RuntimeClientProbe()
+      },
+      streamsRouteSelector: selector,
+      isBackgrounded: { appBackgrounded },
+      finishBackgroundTasks: { _ in
+        if triggerReentrantSuspend {
+          // Simulates SessionBackgroundTasks.finishAll -> notifySendFinished -> backend.suspend()
+          weakBackend?.suspend(drainTimeoutMs: 0)
+        }
+      },
+      authTokenProvider: { _ in "tok" }
+    )
+    weakBackend = backend
+    defer { backend.stop(owner: nil) }
+
+    backend.start(workspace: "ws-bg-drain", owner: "o-drain", userId: "u1", genesisHash: hash)
+    try await waitUntil { capturedConfigs.count == 1 }
+    XCTAssertEqual(capturedConfigs[0].streamsSyncUrl, RustStreamsRouteSelector.tokyoOrigin)
+
+    // Path 1: app is backgrounding/draining -> route change must defer, not open a new client.
+    appBackgrounded = true
+    selector.onRouteChanged?(RustStreamsRouteSelector.gcpOrigin)
+    XCTAssertEqual(capturedConfigs.count, 1)
+
+    // Path 2: simulate re-entrant suspend inside finishBackgroundTasks -> must NEVER reopen SQLite
+    // after suspend; pending route switch must apply only once resume() runs.
+    appBackgrounded = false
+    triggerReentrantSuspend = true
+    selector.onRouteChanged?(RustStreamsRouteSelector.gcpOrigin)
+    XCTAssertEqual(capturedConfigs.count, 1)
+    if case .suspended = backend.state {
+      // expected
+    } else {
+      XCTFail("Expected backend to remain suspended after re-entrant finishBackgroundTasks")
+    }
+
+    triggerReentrantSuspend = false
+    backend.resume()
+    try await waitUntil { capturedConfigs.count == 2 }
+    XCTAssertEqual(capturedConfigs[1].streamsSyncUrl, RustStreamsRouteSelector.gcpOrigin)
   }
 }

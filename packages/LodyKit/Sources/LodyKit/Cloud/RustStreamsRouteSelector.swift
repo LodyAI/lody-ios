@@ -525,9 +525,11 @@ final class RustStreamsRouteSelector {
     recordSyncFailurePenalty(for: failedRoute, now: currentNow)
 
     // If every offered route has failed live sync inside the penalty window (e.g. expired auth
-    // or Streams error behind healthy /readyz), stop churning routes and back off.
+    // or Streams error behind healthy /readyz), stop churning routes and back off without
+    // pushing an already-scheduled earlier retry further out.
     if allOfferedRoutesPenalized(state, now: currentNow) {
-      state.nextRaceAt = max(state.nextRaceAt, currentNow + retryInterval)
+      let existing = state.nextRaceAt > currentNow ? state.nextRaceAt : .infinity
+      state.nextRaceAt = min(existing, currentNow + retryInterval)
       selection = state
       scheduleNextRaceTimer()
       return
@@ -745,6 +747,9 @@ final class RustStreamsRouteSelector {
 
   private func resume() {
     guard settleTask == nil, canProbe else { return }
+    // Foregrounding clears stale background/offline grant retry backoff so renewal runs promptly.
+    grantRetryAt = 0
+    grantRetryCount = 0
     if grantDiscoveryPending && selection == nil {
       scheduleSettledAction { [weak self] in
         self?.refreshGrantAndRace()
@@ -820,19 +825,15 @@ final class RustStreamsRouteSelector {
     if grantDiscoveryPending && selection == nil {
       targetAt = grantRetryAt > 0 ? grantRetryAt : nil
     } else if let state = selection {
-      let effectiveExpiry: TimeInterval?
-      if let expiresAt = state.expiresAt {
-        if expiresAt <= currentNow {
-          effectiveExpiry = grantRetryAt > currentNow ? grantRetryAt : (currentNow + retryInterval)
-        } else {
-          effectiveExpiry = expiresAt
-        }
+      if let expiresAt = state.expiresAt, expiresAt <= currentNow {
+        // While the grant is expired, runScheduledTick only refreshes the grant; ignore
+        // nextRaceAt (e.g. nextRaceAt = 1 from resume()) so we never spin with a 0 s delay.
+        targetAt = grantRetryAt > currentNow ? grantRetryAt : (currentNow + retryInterval)
       } else {
-        effectiveExpiry = nil
+        let nextRace: TimeInterval? = state.nextRaceAt > 0 ? state.nextRaceAt : nil
+        let candidates = [nextRace, state.expiresAt].compactMap { $0 }
+        targetAt = candidates.min()
       }
-      let nextRace: TimeInterval? = state.nextRaceAt > 0 ? state.nextRaceAt : nil
-      let candidates = [nextRace, effectiveExpiry].compactMap { $0 }
-      targetAt = candidates.min()
     } else {
       targetAt = nil
     }
@@ -1171,7 +1172,10 @@ final class RustStreamsRouteSelector {
 
     let previous = state.selected
     let nextChoice: RustStreamsRoute
-    if allOfferedRoutesPenalized(state, now: currentNow) {
+    // Hold the current route when all routes are penalized ONLY if the current route's own
+    // latest probe succeeded; if the current route is actually unreachable (e.g. blocked direct),
+    // still switch to whichever route just probed healthy.
+    if allOfferedRoutesPenalized(state, now: currentNow) && raw[previous].isFinite {
       nextChoice = previous
     } else {
       nextChoice = Self.choose(
