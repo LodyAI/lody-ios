@@ -1,6 +1,7 @@
 import Foundation
 import LodyCore
 import LodyRuntime
+import Network
 import os
 
 extension RuntimeError {
@@ -28,16 +29,29 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private let legacyKeychain: E2EEKeychain
   let modePins: WorkspaceModePins
   private let clientFactory: ClientFactory
+  private let routeSelector: RustStreamsRouteSelector?
+  private let hasInFlightUploads: @MainActor () -> Bool
+  private let isBackgrounded: @MainActor () -> Bool
+  private let finishBackgroundTasks: @MainActor (String) -> Void
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String) -> Void
   private let onRuntimeEvent: (RuntimeContract.Event) -> Void
 
+  private struct PendingRouteSwitch: Equatable {
+    let userId: String
+    let workspace: String
+    let url: String
+  }
+
   private var client: (any MobileLodyClientProtocol)?
+  private var routeStartupTask: Task<Void, Never>?
   private var activation: Task<Void, Never>?
   private var keyExport: Task<Void, Never>?
   private var exportedEpoch: Int?
   private var keyExportToken: UInt64 = 0
   nonisolated(unsafe) private var roleObserver: NSObjectProtocol?
+  private var pathMonitor: NWPathMonitor?
+  private var lastNetworkPath: NWPath?
   private var requestedWipes = Set<String>()
   private let replaceKeys: (String, String, [(epoch: UInt32, key: Data)]) throws -> Void
   private let removeKeys: (String) -> Void
@@ -46,8 +60,12 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
   private var eventListener: HostEventListener?
+  private var inFlightWriteCallsByGeneration: [Int: Int] = [:]
 
   private(set) var workspace: String?
+  private var genesisHash: String?
+  private(set) var activeStreamsSyncURL: String?
+  private var pendingRouteSwitch: PendingRouteSwitch?
   private(set) var owner = ""
   private(set) var userId = ""
   private(set) var generation = 0
@@ -147,7 +165,11 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     kekCustody: KeychainKekCustody = .shared,
     legacyKeychain: E2EEKeychain = .shared,
     modePins: WorkspaceModePins = .shared,
-    clientFactory: @escaping ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
+    clientFactory: ClientFactory? = nil,
+    streamsRouteSelector: RustStreamsRouteSelector? = nil,
+    hasInFlightUploads: @escaping @MainActor () -> Bool = { false },
+    isBackgrounded: @escaping @MainActor () -> Bool = { false },
+    finishBackgroundTasks: @escaping @MainActor (String) -> Void = { SessionBackgroundTasks.shared.finishAll(owner: $0) },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
     replaceKeys: @escaping (String, String, [(epoch: UInt32, key: Data)]) throws -> Void = SealedNotificationKeys.replace,
     removeKeys: @escaping (String) -> Void = SealedNotificationKeys.remove,
@@ -159,7 +181,18 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.kekCustody = kekCustody
     self.legacyKeychain = legacyKeychain
     self.modePins = modePins
-    self.clientFactory = clientFactory
+    let usesDefaultFactory = (clientFactory == nil)
+    self.clientFactory = clientFactory ?? { try MobileLodyClientFactory.makeClient(config: $0) }
+    if let streamsRouteSelector {
+      self.routeSelector = streamsRouteSelector
+    } else if usesDefaultFactory && BackendEnvironment.isOfficialCloud {
+      self.routeSelector = .shared
+    } else {
+      self.routeSelector = nil
+    }
+    self.hasInFlightUploads = hasInFlightUploads
+    self.isBackgrounded = isBackgrounded
+    self.finishBackgroundTasks = finishBackgroundTasks
     self.authTokenProvider = authTokenProvider
     self.replaceKeys = replaceKeys
     self.removeKeys = removeKeys
@@ -169,10 +202,36 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   isolated deinit {
     if let roleObserver { NotificationCenter.default.removeObserver(roleObserver) }
+    pathMonitor?.cancel()
   }
 
   var activeClient: (any MobileLodyClientProtocol)? { client }
   var isStarted: Bool { client != nil }
+  var isStartingRoute: Bool { routeStartupTask != nil }
+
+  func awaitRouteStartupIfNeeded() async {
+    await routeStartupTask?.value
+  }
+
+  func beginInFlightWriteCall(generation scope: Int) {
+    inFlightWriteCallsByGeneration[scope, default: 0] += 1
+  }
+
+  func endInFlightWriteCall(generation scope: Int) {
+    let remaining = max(0, (inFlightWriteCallsByGeneration[scope] ?? 0) - 1)
+    if remaining == 0 {
+      inFlightWriteCallsByGeneration.removeValue(forKey: scope)
+    } else {
+      inFlightWriteCallsByGeneration[scope] = remaining
+    }
+    if scope == generation && remaining == 0 {
+      applyPendingRouteSwitchIfIdle()
+    }
+  }
+
+  private var hasInFlightWriteWork: Bool {
+    (inFlightWriteCallsByGeneration[generation] ?? 0) > 0 || hasInFlightUploads()
+  }
 
   nonisolated func runClientBlocking<T: Sendable>(
     _ work: @escaping @Sendable () throws -> T
@@ -196,6 +255,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
     lastLockTarget = nil
+    pendingRouteSwitch = nil
     startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash, activate: true)
   }
 
@@ -208,7 +268,14 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: nil, activate: false)
   }
 
-  private func startClient(workspace: String, owner: String, userId: String, genesisHash: String?, activate: Bool) {
+  private func startClient(
+    workspace: String,
+    owner: String,
+    userId: String,
+    genesisHash: String?,
+    preferredStreamsSyncURL: String? = nil,
+    activate: Bool
+  ) {
     releaseClient(entering: activate ? .starting : .lockedForPairing)
     let mode = modePins.mode(workspace)
     guard mode != .unknown else {
@@ -231,9 +298,86 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
 
     self.workspace = workspace
+    self.genesisHash = genesisHash
     self.owner = owner
     self.userId = userId
 
+    let scope = generation
+    let genesis: String?
+    do {
+      let supplied = genesisHash.flatMap { $0.isEmpty ? nil : $0 }
+      let pinned = modePins.genesisHash(workspace)
+      if let supplied, let pinned, supplied != pinned {
+        throw MobileClientError.failed(code: "genesis_mismatch", message: "Workspace genesis changed")
+      }
+      genesis = supplied ?? pinned
+      if mode == .e2ee && genesis == nil {
+        throw MobileClientError.failed(code: "genesis_missing", message: "Missing encrypted workspace genesis")
+      }
+      if let supplied, pinned == nil {
+        try modePins.observe(workspace, mode: .e2ee, genesis: supplied)
+      }
+    } catch {
+      releaseClient(entering: .failed)
+      recordBackendError(operation: "start", error: error)
+      publish(.failed, reason: lastErrorCode ?? "rust_start_failed")
+      return
+    }
+
+    if activate { publish(.starting, reason: "rust_start") }
+
+    if activate, preferredStreamsSyncURL == nil, let routeSelector {
+      let startedMonitorNow = startRouteMonitoring(routeSelector)
+      routeStartupTask = Task { @MainActor [weak self] in
+        let resolvedURL = await routeSelector.resolveForStartup(
+          workspaceId: workspace,
+          userId: userId,
+          encrypted: genesis != nil,
+          waitForInitialPath: startedMonitorNow
+        )
+        guard !Task.isCancelled, let self, self.generation == scope,
+              self.workspace == workspace, self.userId == userId else { return }
+        self.routeStartupTask = nil
+        self.openAndStartClient(
+          workspace: workspace,
+          userId: userId,
+          accountRepoURL: accountRepoURL,
+          mode: mode,
+          genesis: genesis,
+          streamsSyncURL: resolvedURL,
+          activate: true,
+          scope: scope
+        )
+      }
+      return
+    }
+
+    if activate, let routeSelector {
+      _ = startRouteMonitoring(routeSelector)
+    }
+    let streamsURL = preferredStreamsSyncURL ?? routeSelector?.currentURL ?? BackendEnvironment.streamsSync
+    openAndStartClient(
+      workspace: workspace,
+      userId: userId,
+      accountRepoURL: accountRepoURL,
+      mode: mode,
+      genesis: genesis,
+      streamsSyncURL: streamsURL,
+      activate: activate,
+      scope: scope
+    )
+  }
+
+  private func openAndStartClient(
+    workspace: String,
+    userId: String,
+    accountRepoURL: URL,
+    mode: WorkspaceContentMode,
+    genesis: String?,
+    streamsSyncURL: String,
+    activate: Bool,
+    scope: Int
+  ) {
     let config = MobileClientConfig(
       // UniFFI maps empty to ServerId::official_cloud() ("lody-cloud"). Preserve existing custody and pins.
       serverId: "",
@@ -241,25 +385,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       // A persisted mode can cause start() to attach immediately. Activate only after pinning.
       initialWorkspaceId: nil,
       readOnlyOffline: false,
+      streamsSyncUrl: streamsSyncURL,
       userId: userId
     )
-    let scope = generation
-    if activate { publish(.starting, reason: "rust_start") }
     do {
-      let supplied = genesisHash.flatMap { $0.isEmpty ? nil : $0 }
-      let pinned = modePins.genesisHash(workspace)
-      if let supplied, let pinned, supplied != pinned {
-        throw MobileClientError.failed(code: "genesis_mismatch", message: "Workspace genesis changed")
-      }
-      let genesis = supplied ?? pinned
-      if mode == .e2ee && genesis == nil {
-        throw MobileClientError.failed(code: "genesis_missing", message: "Missing encrypted workspace genesis")
-      }
-      if let supplied, pinned == nil {
-        try modePins.observe(workspace, mode: .e2ee, genesis: supplied)
-      }
       let nextClient = try clientFactory(config)
       self.client = nextClient
+      self.activeStreamsSyncURL = config.streamsSyncUrl
       let auth = HostAuthBridge(tokenProvider: authTokenProvider)
       let kek = HostKekCustodyBridge(accountId: userId, custody: kekCustody)
       let passkey = HostPasskeyBridge()
@@ -329,10 +461,135 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
   }
 
+  @discardableResult
+  private func startRouteMonitoring(_ selector: RustStreamsRouteSelector) -> Bool {
+    selector.onRouteChanged = { [weak self] url in
+      self?.handleRouteChanged(to: url)
+    }
+    selector.setForeground(true)
+    guard pathMonitor == nil else { return false }
+    let monitor = NWPathMonitor()
+    pathMonitor = monitor
+    monitor.pathUpdateHandler = { [weak self, weak selector] path in
+      MainActor.assumeIsolated {
+        guard let self, let selector, self.pathMonitor === monitor, self.lastNetworkPath != path else { return }
+        self.lastNetworkPath = path
+        selector.networkChanged(RustStreamsNetworkPath(
+          available: path.status == .satisfied,
+          constrained: path.isConstrained,
+          expensive: path.isExpensive,
+          transport: RustStreamsTransport(path: path)
+        ))
+      }
+    }
+    monitor.start(queue: .main)
+    return true
+  }
+
+  private func stopRouteMonitoring() {
+    pathMonitor?.cancel()
+    pathMonitor = nil
+    lastNetworkPath = nil
+    pendingRouteSwitch = nil
+    routeSelector?.onRouteChanged = nil
+    routeSelector?.reset()
+  }
+
+  private func handleRouteChanged(to newURL: String) {
+    guard let workspace, !userId.isEmpty else { return }
+    if newURL == activeStreamsSyncURL {
+      pendingRouteSwitch = nil
+      return
+    }
+    switch state {
+    case .stopped, .securityBlocked:
+      return
+    case .suspended, .lockedForPairing:
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
+      return
+    case .starting, .activating, .verified, .active, .offline, .failed:
+      break
+    }
+    if isBackgrounded() || hasInFlightWriteWork {
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
+      return
+    }
+    pendingRouteSwitch = nil
+    let scope = generation
+    if !owner.isEmpty {
+      finishBackgroundTasks(owner)
+    }
+    // Recheck after finishBackgroundTasks: ending the last background entry synchronously
+    // runs notifySendFinished -> suspend() during background drain. Never reopen SQLite after suspend.
+    guard generation == scope, self.workspace == workspace, self.userId == userId else { return }
+    if isBackgrounded() {
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
+      return
+    }
+    switch state {
+    case .stopped, .securityBlocked:
+      return
+    case .suspended, .lockedForPairing:
+      pendingRouteSwitch = PendingRouteSwitch(userId: userId, workspace: workspace, url: newURL)
+      return
+    case .starting, .activating, .verified, .active, .offline, .failed:
+      break
+    }
+    Self.logger.notice("RustRuntimeBackend switching route generation=\(self.generation)")
+    startClient(
+      workspace: workspace,
+      owner: owner,
+      userId: userId,
+      genesisHash: genesisHash,
+      preferredStreamsSyncURL: newURL,
+      activate: true
+    )
+  }
+
+  func applyPendingRouteSwitchIfIdle() {
+    guard let pending = pendingRouteSwitch else { return }
+    guard pending.userId == userId, pending.workspace == workspace else {
+      pendingRouteSwitch = nil
+      return
+    }
+    guard pending.url != activeStreamsSyncURL else {
+      pendingRouteSwitch = nil
+      return
+    }
+    switch state {
+    case .stopped, .securityBlocked:
+      pendingRouteSwitch = nil
+      return
+    case .suspended, .lockedForPairing:
+      return
+    case .starting, .activating, .verified, .active, .offline, .failed:
+      break
+    }
+    guard !isBackgrounded(), !hasInFlightWriteWork else { return }
+    pendingRouteSwitch = nil
+    handleRouteChanged(to: pending.url)
+  }
+
+  func handleSyncError(_ reason: RuntimeContract.SyncErrorEventReason) {
+    guard reason == .networkOrAuth else { return }
+    // Avoid churning routes when signed out.
+    guard let token = try? authTokenProvider(""), !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return
+    }
+    reportRouteFailure()
+  }
+
+  private func reportRouteFailure() {
+    guard let url = activeStreamsSyncURL else { return }
+    routeSelector?.observeFailure(for: url)
+  }
+
   func stop(owner: String?) {
     if let owner, self.owner != owner { return }
+    stopRouteMonitoring()
     releaseClient(entering: .stopped)
     workspace = nil
+    genesisHash = nil
     userId = ""
     publish(.stopped, reason: "unsubscribe")
     self.owner = ""
@@ -340,8 +597,11 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   private func releaseClient(entering next: RustBackendState) {
     generation &+= 1
+    inFlightWriteCallsByGeneration = inFlightWriteCallsByGeneration.filter { $0.key == generation }
     requestedWipes.removeAll()
     state = next
+    routeStartupTask?.cancel()
+    routeStartupTask = nil
     sessionDispatch?.cancel()
     sessionDispatch = nil
     activation?.cancel()
@@ -356,6 +616,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       }
     }
     client = nil
+    activeStreamsSyncURL = nil
     authBridge = nil
     kekBridge = nil
     passkeyBridge = nil
@@ -424,6 +685,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         guard !Task.isCancelled, self.generation == scope else { return }
         self.recordBackendError(operation: "attach", error: error)
         self.publish(.offline(self.state.ledger ?? ledger), reason: self.lastErrorCode ?? "rust_attach_failed")
+        if RuntimeError.isConnectionFailure(error) { self.reportRouteFailure() }
       }
     }
   }
@@ -513,6 +775,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       guard state.genesisHash == nil || state.genesisHash == modePins.genesisHash(id) else { return }
       if case .lockedForPairing = self.state {
         self.state = .activating(.checking)
+        let currentClient = self.client
+        applyPendingRouteSwitchIfIdle()
+        if self.client !== currentClient { return }
         activateWorkspace()
       }
       exportKeys(id, epoch: state.epoch)
@@ -533,19 +798,27 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   /// D3 = 3A: Background/screen-lock only suspends and preserves in-memory E2EE keys.
   func suspend(drainTimeoutMs: UInt64) {
-    guard let client else { return }
-    suspendCallCount += 1
-    lastSuspendDrainTimeoutMs = drainTimeoutMs
-    do {
-      try client.suspend(drainTimeoutMs: drainTimeoutMs)
-    } catch {
-      recordBackendError(operation: "suspend", error: error)
+    routeSelector?.setForeground(false)
+    if let client {
+      suspendCallCount += 1
+      lastSuspendDrainTimeoutMs = drainTimeoutMs
+      do {
+        try client.suspend(drainTimeoutMs: drainTimeoutMs)
+      } catch {
+        recordBackendError(operation: "suspend", error: error)
+      }
+      enterSuspended(reason: "suspended")
+    } else if routeStartupTask != nil {
+      routeStartupTask?.cancel()
+      routeStartupTask = nil
+      enterSuspended(reason: "suspended")
     }
-    enterSuspended(reason: "suspended")
   }
 
   private func enterSuspended(reason: String) {
     if case .suspended = state { return }
+    routeStartupTask?.cancel()
+    routeStartupTask = nil
     activation?.cancel()
     activation = nil
     cancelKeyExport()
@@ -553,6 +826,26 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func resume() {
+    if client == nil {
+      if case .suspended(.starting) = state, let workspace, !userId.isEmpty {
+        let pendingURL: String?
+        if let pending = pendingRouteSwitch, pending.userId == userId, pending.workspace == workspace {
+          pendingURL = pending.url
+          pendingRouteSwitch = nil
+        } else {
+          pendingURL = nil
+        }
+        startClient(
+          workspace: workspace,
+          owner: owner,
+          userId: userId,
+          genesisHash: genesisHash,
+          preferredStreamsSyncURL: pendingURL,
+          activate: true
+        )
+      }
+      return
+    }
     guard let client else { return }
     resumeCallCount += 1
     do {
@@ -561,10 +854,15 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         // A Ready(nil) facade can resume before set_active. Only restore a previously verified attachment.
         if case .active(let ledger) = previous, !client.isActive() {
           publish(.offline(ledger), reason: "rust_inactive")
+          routeSelector?.setForeground(true)
+          applyPendingRouteSwitchIfIdle()
           return
         }
         publish(previous, reason: "rust_resumed")
       }
+      routeSelector?.setForeground(true)
+      applyPendingRouteSwitchIfIdle()
+      guard self.client === client else { return }
       if !state.ready || needsLedgerSync { activateWorkspace() }
       if let workspace, state.ready { exportKeys(workspace, epoch: nil) }
     } catch {
@@ -621,6 +919,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
     // UniFFI caches grants inside the production client and has no per-token
     // eviction API. Retire that client and fence its outstanding callbacks.
+    stopRouteMonitoring()
     releaseClient(entering: .lockedForPairing)
     kekCustody.clearMemoryCache()
     DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": target.reasonCode])
@@ -756,6 +1055,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       } catch {
         guard self.generation == scope, self.isStarted else { return }
         self.recordBackendError(operation: operation ?? (isCatalog ? "request_catalog" : C.method.lowercased()), error: error)
+        if isCatalog, RuntimeError.isConnectionFailure(error) { self.reportRouteFailure() }
       }
     }
     if ordered { sessionDispatch = task }
@@ -848,6 +1148,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         let code = DiagnosticsStore.syncCode(reason) ?? "rust_degraded"
         recordBackendError(operation: "status", error: MobileClientError.failed(code: code, message: reason))
         publish(.offline(ledger), reason: code)
+        if code == "rust_degraded" || RuntimeError.isConnectionFailure(code) {
+          reportRouteFailure()
+        }
       }
     case .e2ee(let value, let pendingWipe):
       guard !value.workspaceId.isEmpty,

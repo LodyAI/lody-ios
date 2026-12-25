@@ -77,7 +77,7 @@ struct MobileClientConfig: Equatable, Sendable {
     self.instanceId = instanceId ?? BackendEnvironment.installationId
     self.controlApiUrl = controlApiUrl ?? BackendEnvironment.convex
     self.authIssuerUrl = authIssuerUrl ?? BackendEnvironment.site
-    let streams = (streamsSyncUrl ?? BackendEnvironment.worker).trimmingCharacters(in: .whitespacesAndNewlines)
+    let streams = (streamsSyncUrl ?? BackendEnvironment.streamsSync).trimmingCharacters(in: .whitespacesAndNewlines)
     self.streamsSyncUrl = streams.isEmpty ? nil : streams
     self.userId = userId
   }

@@ -559,4 +559,56 @@ final class RustEngineRedGreenTests: XCTestCase {
     }
     XCTAssertGreaterThanOrEqual(stackBytes, 4 * 1024 * 1024)
   }
+
+  func testOfficialCloudStreamsSyncUrlAvoidsWorkerOriginAndPreservesSelfhost() {
+    XCTAssertEqual(
+      BackendEnvironment.resolvedStreamsSync(worker: "https://api.lody.ai", site: "https://backend.lody.ai"),
+      BackendEnvironment.defaultOfficialStreamsSync
+    )
+    XCTAssertEqual(
+      BackendEnvironment.resolvedStreamsSync(worker: "https://api.lody.ai/", site: "https://backend.lody.ai/"),
+      BackendEnvironment.defaultOfficialStreamsSync
+    )
+    XCTAssertEqual(
+      BackendEnvironment.resolvedStreamsSync(worker: "", site: "https://backend.lody.ai"),
+      BackendEnvironment.defaultOfficialStreamsSync
+    )
+    XCTAssertEqual(
+      BackendEnvironment.resolvedStreamsSync(worker: "https://127.0.0.1:3233", site: "https://127.0.0.1:3231"),
+      "https://127.0.0.1:3233"
+    )
+    XCTAssertEqual(
+      BackendEnvironment.resolvedStreamsSync(worker: "https://selfhost.example", site: "https://selfhost.example"),
+      "https://selfhost.example"
+    )
+    // Self-hosted build that only overrides Convex URLs leaves CF_WORKER_URL at production default:
+    // resolve to empty so MobileClientConfig passes nil and Rust uses the server's grant sync_url.
+    let selfhostDefaultWorker = BackendEnvironment.resolvedStreamsSync(
+      worker: "https://api.lody.ai",
+      site: "https://selfhost.example"
+    )
+    XCTAssertEqual(selfhostDefaultWorker, "")
+    XCTAssertNil(
+      MobileClientConfig(
+        serverId: "",
+        baseDataDir: "/tmp/lody-rust-test",
+        streamsSyncUrl: selfhostDefaultWorker
+      ).streamsSyncUrl
+    )
+    XCTAssertEqual(
+      BackendEnvironment.resolvedStreamsSync(worker: "", site: "https://selfhost.example"),
+      ""
+    )
+
+    let defaultConfig = MobileClientConfig(serverId: "", baseDataDir: "/tmp/lody-rust-test")
+    XCTAssertEqual(defaultConfig.streamsSyncUrl, BackendEnvironment.streamsSync)
+    XCTAssertNotEqual(defaultConfig.streamsSyncUrl, "https://api.lody.ai")
+
+    let overrideConfig = MobileClientConfig(
+      serverId: "",
+      baseDataDir: "/tmp/lody-rust-test",
+      streamsSyncUrl: "https://streams.custom.example"
+    )
+    XCTAssertEqual(overrideConfig.streamsSyncUrl, "https://streams.custom.example")
+  }
 }

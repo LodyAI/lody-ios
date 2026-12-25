@@ -218,7 +218,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var probeBackgroundUpdates = 0
   private let observers = NotificationObservers()
   private let hasCustomBackend: Bool
-  private let rustClientFactory: RustRuntimeBackend.ClientFactory
+  private let rustClientFactory: RustRuntimeBackend.ClientFactory?
   private let backendKindResolver: @MainActor () -> DataRuntimeBackendKind
   private let isBackgroundedProvider: @MainActor () -> Bool
   private var pendingEngineSwitchReopen = false
@@ -273,11 +273,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
-    self.rustClientFactory = rustClientFactory ?? { try MobileLodyClientFactory.makeClient(config: $0) }
+    self.rustClientFactory = rustClientFactory
     self.backendKindResolver = backendKindResolver ?? { Self.resolvedDefaultBackendKind() }
     self.isBackgroundedProvider = isBackgroundedProvider ?? { UIApplication.shared.applicationState == .background }
     MobileLodyClientFactory.enforceRustLinkedIfRequired()
     super.init()
+    let inFlightSends: @MainActor () -> Bool = hasInFlightSends ?? { [weak self] in
+      SessionBackgroundTasks.shared.debugCount > 0 || !(self?.attachmentTasks.isEmpty ?? true)
+    }
     if let backend {
       self.activeBackend = backend
     } else {
@@ -289,9 +292,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.lifecycleCoordinator = RuntimeLifecycleCoordinator(
       backgroundTaskManager: backgroundTaskManager ?? UIApplicationBackgroundTaskManager.shared,
       sendDrainTimeoutNanoseconds: sendDrainTimeoutNanoseconds,
-      hasInFlightSends: hasInFlightSends ?? { [weak self] in
-        SessionBackgroundTasks.shared.debugCount > 0 || !(self?.attachmentTasks.isEmpty ?? true)
-      },
+      hasInFlightSends: inFlightSends,
       onBeforeSuspend: { [weak self] in
         guard let self else { return }
         self.backgrounded = true
@@ -355,9 +356,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return RustRuntimeBackend(
         modePins: modePins,
         clientFactory: rustClientFactory,
+        hasInFlightUploads: { [weak self] in !(self?.attachmentTasks.isEmpty ?? true) },
+        isBackgrounded: { [weak self] in self?.backgrounded ?? false },
         onStatePublish: { [weak self] state, reason in
           guard let self else { return }
           if state == "starting" {
+            self.resetCatalogDecoder()
             self.health.started(at: self.now)
             self.contractReady = false
           } else if state == "live" {
@@ -386,7 +390,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func notifySendFinished() {
     lifecycleCoordinator.notifyInFlightSendsChanged()
     // A send can finish during teardown. Resolve the latest preference after that stack unwinds.
-    DispatchQueue.main.async { [weak self] in self?.applyBackendPreference() }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.applyBackendPreference()
+      if let rust = self.activeBackend as? RustRuntimeBackend {
+        rust.applyPendingRouteSwitchIfIdle()
+      }
+    }
   }
 
   func handleMemoryWarning() {
@@ -571,7 +581,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
     if let rust = activeBackend as? RustRuntimeBackend {
-      if !rust.isStarted, rust.lastLockTarget == nil {
+      if !rust.isStarted, !rust.isStartingRoute, rust.lastLockTarget == nil {
         rust.start(workspace: wsId, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
       }
       _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
@@ -1346,6 +1356,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       catalogFailureEpoch += 1
       if value.reason == .catalogLimit { resetCatalogDecoder() }
       publish("offline", reason: value.reason.rawValue)
+      if let rust = activeBackend as? RustRuntimeBackend {
+        rust.handleSyncError(value.reason)
+      }
     case .agentProvidersChanged(let value):
       NotificationCenter.default.post(name: .lodyProvidersChanged, object: value, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .agentRolesChanged:
