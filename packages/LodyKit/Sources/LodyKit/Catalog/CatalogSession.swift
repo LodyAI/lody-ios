@@ -114,6 +114,10 @@ final class CatalogSession {
 
   func selectWorkspace(_ id: String) {
     guard let account = AuthSession.shared.catalogScope.account else { return }
+    let switching = snapshot.workspaceId != id && choice.workspace != id
+    if switching {
+      LodyToastOverlay.shared.dismiss()
+    }
     if let selected = account.workspaces.first(where: { $0.id == id }), selected.resolvedMode == .unknown {
       Task { await AuthSession.shared.refreshWorkspaceModes() }
     }
@@ -199,14 +203,14 @@ final class CatalogSession {
     snapshot.loading = true
     snapshot.connected = true
     snapshot.connection = CatalogConnection(state: watch.state, machines: watch.machines, syncedAt: watch.syncedAt)
-    publish()
-    readLocalIfAllowed()
     runtime.start(
       workspace: selected.id,
       owner: watch.owner,
       userId: account.user.id,
       genesisHash: selected.genesisHash
     )
+    publish()
+    readLocalIfAllowed()
   }
 
   private static func allowsCache(_ workspaceId: String, mode: WorkspaceContentMode) -> Bool {

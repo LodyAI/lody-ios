@@ -64,6 +64,19 @@ final class TodayTabController: UIViewController {
   private var pendingTarget: (ownerUserId: String?, anchorDate: String?, focus: String?)?
   private var observers: [NSObjectProtocol] = []
   private var scrollObserver: NSObjectProtocol?
+  private var isViewVisible = false
+
+  private var isVisibleOnScreen: Bool {
+    guard isViewLoaded else { return false }
+    if isViewVisible { return true }
+    guard view.window != nil else { return false }
+    var cursor: UIView? = view
+    while let current = cursor {
+      if current.isHidden { return false }
+      cursor = current.superview
+    }
+    return true
+  }
 
   init(source: SessionSource = .live, service: TodayService = .live) {
     self.source = source
@@ -97,7 +110,13 @@ final class TodayTabController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    isViewVisible = true
     reconcile()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    isViewVisible = false
   }
 
   override func didMove(toParent parent: UIViewController?) {
@@ -136,6 +155,7 @@ final class TodayTabController: UIViewController {
     }
     updateEmptyState(signedIn: true)
     if let activeScope, activeScope.userId == state.userId, activeScope.workspaceId == state.workspaceId, let stream {
+      guard isVisibleOnScreen else { return }
       if !stream.store.isPlaintext,
          E2EESessionStore.shared.allowsWorkspaceContent(state.workspaceId, mode: service.workspaceMode(state.workspaceId)) {
         stream.store.start()
@@ -144,6 +164,7 @@ final class TodayTabController: UIViewController {
       return
     }
     teardownStream()
+    guard isVisibleOnScreen else { return }
     let target = pendingTarget
     pendingTarget = nil
     let owner = (target?.ownerUserId?.isEmpty == false) ? target!.ownerUserId! : state.userId

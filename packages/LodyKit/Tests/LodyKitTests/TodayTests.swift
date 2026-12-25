@@ -1648,4 +1648,228 @@ final class TodayTests: XCTestCase {
     )
     XCTAssertEqual(label, "Review Ship Rich Nodes with @Alice")
   }
+
+  func testHiddenTodayTabDefersWorkspaceReloadUntilVisible() async throws {
+    LodyToastOverlay.shared.dismiss()
+    defer { LodyToastOverlay.shared.dismiss() }
+
+    let suffix = UUID().uuidString
+    let wsA = "ws-hidden-a-\(suffix)"
+    let wsB = "ws-hidden-b-\(suffix)"
+    let changed = Notification.Name("TodayHiddenTabTest.\(suffix)")
+    var state = SessionListState(userId: "u-1", workspaceId: wsA, loading: false, connected: true)
+    let source = SessionSource(changes: [changed], read: { state }, write: { _, _, _ in })
+
+    var listedWorkspaces: [String] = []
+    var openedWorkspaces: [String] = []
+    let service = TodayService(
+      listDates: { ws, _ in
+        listedWorkspaces.append(ws)
+        return ["2026-12-25"]
+      },
+      openPage: { ws, user, date, _ in
+        openedWorkspaces.append(ws)
+        return TodayPageModel(
+          workspaceId: ws, userId: user, date: date, visible: [], isEmpty: true,
+          canUndo: false, canRedo: false, syncState: .live, revision: 1
+        )
+      },
+      closePage: { _, _, _ in },
+      closeAll: {},
+      getSubtree: { _, _, _, _ in fatalError("unused") },
+      runCommand: { _, _, _, _ in fatalError("unused") },
+      extract: { _, _, _, _, _ in fatalError("unused") },
+      appendSession: { _, _, _, _, _ in fatalError("unused") },
+      readLocalSnapshot: { _, _, _, _ in nil },
+      writeLocalSnapshot: { _, _, _, _, _, _ in },
+      listLocalDates: { _, _, _ in [] },
+      workspaceMode: { _ in .plaintext }
+    )
+
+    let tab = TodayTabController(source: source, service: service)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    window.rootViewController = tab
+    window.makeKeyAndVisible()
+    tab.beginAppearanceTransition(true, animated: false)
+    tab.endAppearanceTransition()
+
+    for _ in 0..<50 where !listedWorkspaces.contains(wsA) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertEqual(listedWorkspaces, [wsA])
+    XCTAssertEqual(tab.children.count, 1)
+
+    // Hide the Today tab (simulating switching back to the Chats tab) and switch workspace to wsB.
+    tab.beginAppearanceTransition(false, animated: false)
+    tab.view.removeFromSuperview()
+    window.rootViewController = UIViewController()
+    tab.endAppearanceTransition()
+
+    state.workspaceId = wsB
+    NotificationCenter.default.post(name: changed, object: nil)
+    try await Task.sleep(for: .milliseconds(50))
+
+    XCTAssertTrue(tab.children.isEmpty, "Old workspace TodayStreamController should be torn down immediately on workspace switch")
+    XCTAssertFalse(listedWorkspaces.contains(wsB), "Hidden Today tab must not load the new workspace while offscreen")
+    XCTAssertFalse(openedWorkspaces.contains(wsB), "Hidden Today tab must not open pages for the new workspace while offscreen")
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 0)
+
+    // Returning to Today starts loading wsB once visible again.
+    window.rootViewController = tab
+    tab.beginAppearanceTransition(true, animated: false)
+    tab.endAppearanceTransition()
+
+    for _ in 0..<50 where !openedWorkspaces.contains(wsB) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertTrue(listedWorkspaces.contains(wsB))
+    XCTAssertTrue(openedWorkspaces.contains(wsB))
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 0)
+  }
+
+  func testTodayStoreDefersTransientNotReadyWithoutToastingAndRecoversWhenCatalogReady() async throws {
+    LodyToastOverlay.shared.dismiss()
+    defer { LodyToastOverlay.shared.dismiss() }
+
+    XCTAssertFalse(TodayStore.SaveState.datesFailed(code: "not_ready").shouldShowErrorToast)
+    XCTAssertFalse(TodayStore.SaveState.syncFailed(code: "metadata_not_ready").shouldShowErrorToast)
+    XCTAssertFalse(TodayStore.SaveState.syncFailed(code: "runtime_replaced").shouldShowErrorToast)
+    XCTAssertFalse(TodayStore.SaveState.syncFailed(code: "workspace_blocked").shouldShowErrorToast)
+
+    let date = "2026-12-25"
+    let changed = Notification.Name("TodayTransientNotReady.\(UUID().uuidString)")
+    var state = SessionListState(userId: "u-1", workspaceId: "ws-1", loading: true, connected: true)
+    let source = SessionSource(changes: [changed], read: { state }, write: { _, _, _ in })
+
+    var listAttempts = 0
+    var openAttempts = 0
+    var ready = false
+    let service = TodayService(
+      listDates: { _, _ in
+        listAttempts += 1
+        guard ready else { throw DataRuntime.notReady }
+        return [date]
+      },
+      openPage: { ws, user, d, _ in
+        openAttempts += 1
+        return TodayPageModel(
+          workspaceId: ws, userId: user, date: d, visible: [], isEmpty: true,
+          canUndo: false, canRedo: false, syncState: .live, revision: 1
+        )
+      },
+      closePage: { _, _, _ in },
+      closeAll: {},
+      getSubtree: { _, _, _, _ in fatalError("unused") },
+      runCommand: { _, _, _, _ in fatalError("unused") },
+      extract: { _, _, _, _, _ in fatalError("unused") },
+      appendSession: { _, _, _, _, _ in fatalError("unused") },
+      readLocalSnapshot: { _, _, _, _ in nil },
+      writeLocalSnapshot: { _, _, _, _, _, _ in },
+      listLocalDates: { _, _, _ in [date, "2026-12-24", "2026-12-23"] },
+      workspaceMode: { _ in .plaintext }
+    )
+
+    let store = TodayStore(
+      workspaceId: "ws-1", accountUserId: "u-1", ownerUserId: "u-1", anchorDate: date,
+      source: source, service: service
+    )
+    defer { store.dispose() }
+
+    store.start()
+    for _ in 0..<50 where listAttempts == 0 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try await Task.sleep(for: .milliseconds(30))
+
+    XCTAssertEqual(listAttempts, 1)
+    XCTAssertEqual(openAttempts, 0, "Transient not_ready from listDates must not cascade into failing openPage calls")
+    XCTAssertNil(store.saveState(for: date))
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 0)
+
+    // Once the runtime finishes loading and catalog publishes, TodayStore retries automatically.
+    ready = true
+    state.loading = false
+    NotificationCenter.default.post(name: changed, object: nil)
+
+    for _ in 0..<50 where store.page(for: date) == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertEqual(listAttempts, 2)
+    XCTAssertGreaterThanOrEqual(openAttempts, 1)
+    XCTAssertEqual(store.page(for: date)?.syncState, .live)
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 0)
+  }
+
+  func testTodayStoreSuppressesErrorToastsWhenOffscreenOrWorkspaceChanged() async throws {
+    LodyToastOverlay.shared.dismiss()
+    defer { LodyToastOverlay.shared.dismiss() }
+
+    let date1 = "2026-12-25"
+    let date2 = "2026-12-24"
+    var state = SessionListState(userId: "u-1", workspaceId: "ws-1", loading: false, connected: true)
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+
+    let service = TodayService(
+      listDates: { _, _ in [date1, date2] },
+      openPage: { _, _, _, _ in throw DataRuntime.failure("server_error", "boom") },
+      closePage: { _, _, _ in },
+      closeAll: {},
+      getSubtree: { _, _, _, _ in fatalError("unused") },
+      runCommand: { _, _, _, _ in fatalError("unused") },
+      extract: { _, _, _, _, _ in fatalError("unused") },
+      appendSession: { _, _, _, _, _ in fatalError("unused") },
+      readLocalSnapshot: { _, _, _, _ in nil },
+      writeLocalSnapshot: { _, _, _, _, _, _ in },
+      listLocalDates: { _, _, _ in [] },
+      workspaceMode: { _ in .plaintext }
+    )
+
+    let store = TodayStore(
+      workspaceId: "ws-1", accountUserId: "u-1", ownerUserId: "u-1", anchorDate: date1,
+      source: source, service: service
+    )
+    defer { store.dispose() }
+
+    let surface = NSObject()
+    store.setSurfaceVisible(false, owner: surface)
+    store.ensureDateLoaded(date1)
+    for _ in 0..<50 where store.saveState(for: date1) == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertEqual(store.saveState(for: date1), .syncFailed(code: "server_error"))
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 0, "Offscreen TodayStore must not show global toasts")
+
+    // Becoming visible allows error toasts for the active workspace.
+    store.setSurfaceVisible(true, owner: surface)
+    store.ensureDateLoaded(date2)
+    for _ in 0..<50 where store.saveState(for: date2) == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 1)
+
+    // Switching away from this workspace disables error toasts immediately.
+    state.workspaceId = "ws-2"
+    XCTAssertFalse(store.allowsErrorToasts)
+  }
+
+  func testToastOverlayDeduplicatesMatchingActionToastsAndUpdatesAction() {
+    LodyToastOverlay.shared.dismiss()
+    defer { LodyToastOverlay.shared.dismiss() }
+
+    var triggered = 0
+    LodyToastOverlay.shared.show(message: "Could not sync Today.", kind: .error, actionTitle: "Retry sync") {
+      triggered = 1
+    }
+    LodyToastOverlay.shared.show(message: "Could not sync Today.", kind: .error, actionTitle: "Retry sync") {
+      triggered = 2
+    }
+    LodyToastOverlay.shared.show(message: "Could not sync Today.", kind: .error, actionTitle: "Retry sync") {
+      triggered = 3
+    }
+
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 1, "Repeated identical toasts with actions must not stack")
+    LodyToastOverlay.shared.performFrontAction()
+    XCTAssertEqual(triggered, 3, "Deduplicated toast should invoke the latest action handler")
+    XCTAssertEqual(LodyToastOverlay.shared.pillCount, 0)
+  }
 }

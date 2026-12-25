@@ -104,11 +104,22 @@ final class TodayStore {
     case datesFailed(code: String)
     case retrying
 
+    static func isTransientNotReady(_ code: String) -> Bool {
+      switch code {
+      case "not_ready", "metadata_not_ready", "runtime_replaced", "workspace_blocked":
+        return true
+      default:
+        return false
+      }
+    }
+
     var shouldShowErrorToast: Bool {
       switch self {
       case .retrying: return false
-      case .writeFailed(let code), .syncFailed(let code), .datesFailed(let code):
+      case .writeFailed(let code):
         return !RuntimeError.isConnectionFailure(code)
+      case .syncFailed(let code), .datesFailed(let code):
+        return !RuntimeError.isConnectionFailure(code) && !Self.isTransientNotReady(code)
       }
     }
   }
@@ -190,8 +201,32 @@ final class TodayStore {
   private var streamLimit: Int
   private var pendingLoadDates: [String] = []
   private var loadGeneration: Int = 0
+  private var awaitingRuntimeReady = false
+  private var registeredSurfaces: Set<ObjectIdentifier> = []
+  private var visibleSurfaces: Set<ObjectIdentifier> = []
   private var observers: [NSObjectProtocol] = []
   private var membersTask: Task<Void, Never>?
+
+  func setSurfaceVisible(_ visible: Bool, owner: AnyObject) {
+    let id = ObjectIdentifier(owner)
+    registeredSurfaces.insert(id)
+    if visible {
+      visibleSurfaces.insert(id)
+    } else {
+      visibleSurfaces.remove(id)
+    }
+  }
+
+  func unregisterSurface(_ owner: AnyObject) {
+    let id = ObjectIdentifier(owner)
+    registeredSurfaces.remove(id)
+    visibleSurfaces.remove(id)
+  }
+
+  var allowsErrorToasts: Bool {
+    guard source.state.workspaceId == workspaceId else { return false }
+    return registeredSurfaces.isEmpty || !visibleSurfaces.isEmpty
+  }
 
   private let initialStreamLimit = 3
   private let streamPageStep = 3
@@ -238,6 +273,7 @@ final class TodayStore {
   }
 
   func start() {
+    awaitingRuntimeReady = false
     isPlaintext = E2EESessionStore.shared.allowsWorkspaceContent(workspaceId, mode: service.workspaceMode(workspaceId))
     guard isPlaintext else {
       onChange?(.structure)
@@ -258,6 +294,7 @@ final class TodayStore {
 
   private func closeDates() {
     loadGeneration += 1
+    awaitingRuntimeReady = false
     pendingLoadDates.removeAll()
     let previous = slots
     slots.removeAll()
@@ -457,6 +494,7 @@ final class TodayStore {
   }
 
   private static func failureCode(_ error: Error) -> String {
+    if error is WorkspaceContentError { return "workspace_blocked" }
     if let url = error as? URLError, RuntimeError.isConnectionFailure(url) { return "network_error" }
     let info = (error as NSError).userInfo
     let code = info[DataRuntime.runtimeCodeKey] as? String ?? info[DataRuntime.failureCodeKey] as? String
@@ -473,7 +511,7 @@ final class TodayStore {
     guard slots[date]?.saveState != state else { return }
     if case .writeFailed = slots[date]?.saveState, case .syncFailed = state { return }
     setSaveState(state, date: date)
-    guard state.shouldShowErrorToast else { return }
+    guard state.shouldShowErrorToast, allowsErrorToasts else { return }
     let message: String
     if case .writeFailed = state {
       message = String(localized: "today.toast.editFailed", bundle: .lody)
@@ -583,10 +621,22 @@ final class TodayStore {
       remoteDates = try await service.listDates(workspaceId, targetOwner)
     } catch {
       guard ownerUserId == targetOwner, loadGeneration == generation, !Task.isCancelled else { return }
+      let code = Self.failureCode(error)
+      if error is WorkspaceContentError {
+        return
+      }
+      if SaveState.isTransientNotReady(code) {
+        awaitingRuntimeReady = true
+        setDates(Set(localDates), for: \.registered)
+        rebuildStreamDates()
+        onChange?(.structure)
+        return
+      }
       remoteDates = []
-      reportFailure(.datesFailed(code: Self.failureCode(error)), date: anchorDate)
+      reportFailure(.datesFailed(code: code), date: anchorDate)
     }
     guard ownerUserId == targetOwner, loadGeneration == generation else { return }
+    awaitingRuntimeReady = false
     setDates(Set(localDates).union(remoteDates), for: \.registered)
     rebuildStreamDates()
     onChange?(.structure)
@@ -660,7 +710,13 @@ final class TodayStore {
       } catch {
         guard current() else { return }
         self.slots[date]?.failed = true
-        self.reportFailure(.syncFailed(code: Self.failureCode(error)), date: date)
+        let code = Self.failureCode(error)
+        if error is WorkspaceContentError { return }
+        if SaveState.isTransientNotReady(code) {
+          self.awaitingRuntimeReady = true
+          return
+        }
+        self.reportFailure(.syncFailed(code: code), date: date)
       }
     }
     slots[date, default: .init()].load = task
@@ -835,6 +891,14 @@ final class TodayStore {
         MainActor.assumeIsolated {
           guard let self else { return }
           let state = self.source.state
+          if self.awaitingRuntimeReady, self.isPlaintext,
+             state.workspaceId == self.workspaceId, !state.loading {
+            self.awaitingRuntimeReady = false
+            self.setDates([], for: \.failed)
+            Task { @MainActor [weak self] in
+              await self?.refreshDatesAndOpenInitial()
+            }
+          }
           let readOnly = StatusViewActions.readOnly(state)
           let unchanged = state.catalogRevision != nil
             && state.catalogRevision == self.sessionSnapshot.revision
@@ -853,6 +917,14 @@ final class TodayStore {
 
   private func reopenOpenPagesForLiveBackend() {
     guard isPlaintext else { return }
+    if awaitingRuntimeReady {
+      awaitingRuntimeReady = false
+      setDates([], for: \.failed)
+      Task { @MainActor [weak self] in
+        await self?.refreshDatesAndOpenInitial()
+      }
+      return
+    }
     let datesToReopen = streamDates.filter { slots[$0]?.open == true || slots[$0]?.load != nil }
     guard !datesToReopen.isEmpty else { return }
     for date in datesToReopen {
