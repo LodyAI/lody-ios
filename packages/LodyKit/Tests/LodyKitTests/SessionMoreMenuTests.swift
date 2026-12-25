@@ -36,6 +36,34 @@ final class SessionMoreMenuTests: XCTestCase {
     )
   }
 
+  func testPermanentDeletionNeedsTheConversationOwnerOrAWorkspaceAdmin() {
+    let rows = [
+      SessionItem(id: "mine", userId: "me"),
+      SessionItem(id: "theirs", userId: "other"),
+      SessionItem(id: "unowned"),
+      SessionItem(id: "my-tab", userId: "me", parentSessionId: "theirs"),
+      SessionItem(id: "their-tab", userId: "other", parentSessionId: "mine"),
+      SessionItem(id: "orphan-tab", userId: "me", parentSessionId: "gone")
+    ]
+    let workspace = UUID().uuidString
+    func allowed() -> Set<String> {
+      let role = WorkspaceMembers.role(userId: "me", workspaceId: workspace)
+      return Set(rows.map(\.id).filter { SessionRows.canPermanentlyDelete(rows, id: $0, userId: "me", role: role) })
+    }
+    func learn(_ role: String) {
+      WorkspaceMembers.learn(["me": .init(id: "me", name: "", image: nil, role: role)], userId: "me", workspaceId: workspace)
+    }
+    let owned: Set = ["mine", "their-tab", "orphan-tab"]
+    XCTAssertEqual(allowed(), owned, "An unknown role is not an admin")
+    learn("member")
+    XCTAssertEqual(allowed(), owned)
+    learn("member,admin")
+    XCTAssertEqual(allowed(), Set(rows.map(\.id)), "A promotion must replace the member role")
+    learn("owner")
+    XCTAssertEqual(allowed(), Set(rows.map(\.id)))
+    XCTAssertFalse(SessionRows.canPermanentlyDelete([SessionItem(id: "unowned")], id: "unowned", userId: "", role: .member))
+  }
+
   func testMoreMenuGroupsStatusActionsInSubmenuDirectlyAboveArchive() {
     let opener = SessionItem(id: "opener", title: "Pinned opener", status: "idle", pinned: true)
     let carried = SessionItem(id: "carried", title: "Carried child", status: "idle", pinned: false)
