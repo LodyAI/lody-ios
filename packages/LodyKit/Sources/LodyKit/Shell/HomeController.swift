@@ -205,12 +205,18 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     guard session === controller, !panelOpen else { return }
     clearSession()
   }
+  private enum CollapsedDetailClear {
+    case idle
+    case deferred
+  }
+
+  private var pendingCollapsedClear = false
+  private var collapsedClearRetries = 0
   private var primaryHost: UINavigationController { compactTabsInstalled ? compactNavigation : primary }
   private var isDetailIdle: Bool { session == nil && !panelOpen && detailDestination == nil }
 
   private var hasPresentedModal: Bool {
-    [viewIfLoaded?.window?.rootViewController, self, navigationController, compactNavigation, detailColumn, secondary]
-      .contains { $0?.presentedViewController != nil }
+    [self, compactNavigation, detailColumn, secondary].contains { $0.presentedViewController != nil }
   }
 
   private func isSplitSecondary(_ controller: UIViewController) -> Bool {
@@ -222,8 +228,14 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
 
   private func installPlaceholderIfNeeded() {
-    guard !(secondary.viewControllers.count == 1 && secondary.viewControllers.first is DetailPlaceholderController) else { return }
-    secondary.setViewControllers([DetailPlaceholderController()], animated: false)
+    if !(secondary.viewControllers.count == 1 && secondary.viewControllers.first is DetailPlaceholderController) {
+      secondary.setViewControllers([DetailPlaceholderController()], animated: false)
+    }
+    if compactTabsInstalled, split.isCollapsed,
+       let top = compactNavigation.topViewController, isSplitSecondary(top) {
+      compactNavigation.syncBarVisibility(for: top, animated: false)
+      PageHeaderPopGestureDelegate.install(on: compactNavigation)
+    }
   }
 
   private func clearSession() {
@@ -234,7 +246,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     // which otherwise transitions back to detailColumn and drops the pop to primary.
     if hadPanel { resetInspectorState() }
     let canAnimate = compactTabsInstalled && !hadPanel && viewIfLoaded?.window != nil && !hasPresentedModal
-    if !reconcileCollapsedDetail(animated: canAnimate) {
+    if reconcileCollapsedDetail(animated: canAnimate) == .idle {
       installPlaceholderIfNeeded()
     }
     updateBookSidebar()
@@ -243,42 +255,73 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
 
   /// Ensures collapsed (compact) Home never rests on `.secondary` once no session, panel, or
-  /// regular detail destination is active. Returns `true` when installing the placeholder is
-  /// deferred until an in-flight navigation transition settles.
+  /// regular detail destination is active. Returns `.deferred` when installing the placeholder
+  /// must wait for an in-flight navigation transition to finish.
   @discardableResult
-  private func reconcileCollapsedDetail(animated: Bool) -> Bool {
-    guard split.isCollapsed, isDetailIdle, !updatingTabContainer else { return false }
+  private func reconcileCollapsedDetail(animated: Bool) -> CollapsedDetailClear {
+    guard split.isCollapsed, !folded, isDetailIdle, !updatingTabContainer else { return .idle }
     let host = primaryHost
+    let detailInWindow = detailColumn.viewIfLoaded?.window != nil || detailHost.viewIfLoaded?.window != nil
+
     if let index = host.viewControllers.firstIndex(where: isSplitDetail), index > 0 {
       // Pop directly without pre-checking `host.transitionCoordinator`: UIKit inherits an
       // ancestor's coordinator (e.g. a presented sheet), which would falsely block popping.
       host.popToViewController(host.viewControllers[index - 1], animated: animated)
       let stillShowingDetail = host.viewControllers.contains(where: isSplitDetail)
       if stillShowingDetail || (animated && host.transitionCoordinator != nil) {
-        scheduleCollapsedClear(on: host)
-        return true
+        scheduleCollapsedClear(on: host, retryOnFailure: stillShowingDetail)
+        return .deferred
       }
+      collapsedClearRetries = 0
       if !animated { host.view.layoutIfNeeded() }
-      return false
+      return .idle
     }
-    if detailColumn.viewIfLoaded?.window != nil || detailHost.viewIfLoaded?.window != nil {
+
+    // Detail is out of the stack (mid-animated-pop or interactive swipe-back) while still on
+    // screen: never issue a second `split.show(.primary)` mid-transition; wait for settlement.
+    if detailInWindow {
+      if host.transitionCoordinator != nil {
+        scheduleCollapsedClear(on: host, retryOnFailure: true)
+        return .deferred
+      }
       split.show(.primary)
     }
-    return false
+    collapsedClearRetries = 0
+    return .idle
   }
 
-  private func scheduleCollapsedClear(on host: UINavigationController) {
-    let settle: @MainActor () -> Void = { [weak self] in self?.settleCollapsedClear() }
+  private func scheduleCollapsedClear(on host: UINavigationController, retryOnFailure: Bool) {
+    guard !pendingCollapsedClear else { return }
+    pendingCollapsedClear = true
+    let finish: @MainActor (Bool) -> Void = { [weak self] cancelled in
+      guard let self else { return }
+      self.pendingCollapsedClear = false
+      // When an interactive pop is cancelled, UIKit may restore `viewControllers` right after
+      // the coordinator completion block; re-check one main-queue turn later.
+      if cancelled {
+        DispatchQueue.main.async { [weak self] in self?.settleCollapsedClear() }
+      } else {
+        self.settleCollapsedClear()
+      }
+    }
     if let coordinator = host.transitionCoordinator,
-       coordinator.animate(alongsideTransition: nil, completion: { _ in settle() }) {
+       coordinator.animate(alongsideTransition: nil, completion: { context in finish(context.isCancelled) }) {
       return
     }
-    DispatchQueue.main.async(execute: settle)
+    guard retryOnFailure, collapsedClearRetries < 3 else {
+      pendingCollapsedClear = false
+      return
+    }
+    collapsedClearRetries += 1
+    DispatchQueue.main.async { finish(false) }
   }
 
   private func settleCollapsedClear() {
-    guard isDetailIdle else { return }
-    if !reconcileCollapsedDetail(animated: false) {
+    guard isDetailIdle else {
+      collapsedClearRetries = 0
+      return
+    }
+    if reconcileCollapsedDetail(animated: false) == .idle {
       installPlaceholderIfNeeded()
     }
   }
@@ -302,6 +345,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
 
   private func revealSession(_ next: SessionController? = nil) {
+    collapsedClearRetries = 0
     if let next {
       session = next
       secondary.setViewControllers([page(next, title: "")], animated: false)

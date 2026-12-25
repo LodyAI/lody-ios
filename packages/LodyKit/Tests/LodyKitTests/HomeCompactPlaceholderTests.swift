@@ -7,6 +7,13 @@ import XCTest
 final class HomeCompactPlaceholderTests: XCTestCase {
   private static let changeNotification = Notification.Name("HomeCompactPlaceholderTests.Change")
 
+  override func tearDown() {
+    UIView.performWithoutAnimation {
+      LodyShell.shared.presenter?.presentingViewController?.dismiss(animated: false)
+    }
+    super.tearDown()
+  }
+
   private func makeFixture(sessions: [SessionItem]) throws -> (
     window: UIWindow,
     home: HomeController,
@@ -67,18 +74,48 @@ final class HomeCompactPlaceholderTests: XCTestCase {
   private func assertReturnedToTabs(
     in window: UIWindow,
     home: HomeController,
+    releasedSession: SessionController? = nil,
     file: StaticString = #filePath,
     line: UInt = #line
   ) {
     XCTAssertNil(findView("ipad-detail-placeholder", in: window), file: file, line: line)
     XCTAssertTrue(compactNav(in: home)?.topViewController is HomeTabsController, file: file, line: line)
+    if let releasedSession {
+      XCTAssertFalse(
+        allControllers(from: home).contains { $0 === releasedSession },
+        "Cleared SessionController should be released from secondary stack",
+        file: file,
+        line: line
+      )
+    }
+  }
+
+  /// Normal animated session clear (e.g. archive or remote removal) must return to tabs without
+  /// issuing a conflicting `split.show(.primary)` mid-pop and must release the old session once settled.
+  func testAnimatedSessionRemovalReturnsToTabsAndReleasesSession() throws {
+    let session = SessionItem(id: "s-animated", title: "Session", status: "idle")
+    let (window, home, update) = try makeFixture(sessions: [session])
+
+    UIView.performWithoutAnimation {
+      home.openSession(session.id)
+      window.layoutIfNeeded()
+    }
+    let sessionVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
+
+    update([])
+    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    window.layoutIfNeeded()
+    assertReturnedToTabs(in: window, home: home, releasedSession: sessionVC)
+    XCTAssertNil(sessionVC.navigationController, "Cleared SessionController should be detached from secondary")
   }
 
   /// Clearing a session while an iOS 26+ inspector panel is open must dismiss both columns
   /// cleanly without letting `split.hide(.inspector)` reveal the empty placeholder, and must
   /// keep `UISplitViewController` in sync for subsequent session + inspector opens.
   func testSessionRemovedWhileInspectorOpenRecoversAndAllowsFollowUpOpen() throws {
-    guard #available(iOS 26.0, *) else { return }
+    guard #available(iOS 26.0, *) else {
+      throw XCTSkip("Inspector column is iOS 26+ only")
+    }
     let session = SessionItem(id: "s-inspector", title: "Session", status: "idle")
     let (window, home, update) = try makeFixture(sessions: [session])
 
@@ -98,7 +135,7 @@ final class HomeCompactPlaceholderTests: XCTestCase {
     }
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     window.layoutIfNeeded()
-    assertReturnedToTabs(in: window, home: home)
+    assertReturnedToTabs(in: window, home: home, releasedSession: sessionVC)
 
     let next = SessionItem(id: "s-inspector-next", title: "Next", status: "idle")
     UIView.performWithoutAnimation {
@@ -108,10 +145,14 @@ final class HomeCompactPlaceholderTests: XCTestCase {
     }
     XCTAssertTrue(home.isShowingSession(next.id))
     let nextVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
+    let followUpPanel = UIViewController()
+    followUpPanel.view.accessibilityIdentifier = "follow-up-inspector-panel"
     UIView.performWithoutAnimation {
-      XCTAssertTrue(home.showPanel(UIViewController(), title: "Panel 2", from: nextVC, push: true, detents: [1]))
+      XCTAssertTrue(home.showPanel(followUpPanel, title: "Panel 2", from: nextVC, push: true, detents: [1]))
       window.layoutIfNeeded()
     }
+    let split = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? UISplitViewController }.first)
+    XCTAssertTrue(split.isShowing(.inspector), "Follow-up inspector column should be visible after recovery")
     XCTAssertNil(findView("ipad-detail-placeholder", in: window))
   }
 
@@ -126,6 +167,7 @@ final class HomeCompactPlaceholderTests: XCTestCase {
       home.openSession(session.id)
       window.layoutIfNeeded()
     }
+    let sessionVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
     var modalPage: LodyPageController!
     UIView.performWithoutAnimation {
       modalPage = LodyShell.shared.presentNative(UIViewController(), title: "Error", grabber: true)
@@ -142,7 +184,7 @@ final class HomeCompactPlaceholderTests: XCTestCase {
     }
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     window.layoutIfNeeded()
-    assertReturnedToTabs(in: window, home: home)
+    assertReturnedToTabs(in: window, home: home, releasedSession: sessionVC)
 
     let next = SessionItem(id: "s-modal-next", title: "Next", status: "idle")
     UIView.performWithoutAnimation {
@@ -163,13 +205,17 @@ final class HomeCompactPlaceholderTests: XCTestCase {
       home.openSession(session.id)
       window.layoutIfNeeded()
     }
-    _ = LodyShell.shared.presentNative(UIViewController(), title: "Error", grabber: true)
+    let sessionVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
+    let modalPage = LodyShell.shared.presentNative(UIViewController(), title: "Error", grabber: true)
+    defer {
+      UIView.performWithoutAnimation { LodyShell.shared.close(from: modalPage) }
+    }
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
     update([])
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     window.layoutIfNeeded()
-    assertReturnedToTabs(in: window, home: home)
+    assertReturnedToTabs(in: window, home: home, releasedSession: sessionVC)
   }
 
   /// When a session is opened over a tab subpage (`LodyPageStackHost`), clearing the session
@@ -203,11 +249,16 @@ final class HomeCompactPlaceholderTests: XCTestCase {
   }
 
   /// Defense in depth: if a nested split host ever presents a bare non-`LodyPageController`
-  /// placeholder, `HomeCompactNavigation` must keep its outer bar visible so the user is never trapped.
+  /// placeholder (either on push or swapped in place), `HomeCompactNavigation` keeps its outer bar visible.
   func testCompactNavigationShowsBarForBarePlaceholderInNestedHost() {
     let nav = HomeCompactNavigation()
     let root = HomeTabsController()
-    let inner = UINavigationController(rootViewController: UIViewController())
+    let page = LodyPageController(
+      spec: .init(title: "", style: "push", animation: "none", dismissible: true, headerShown: true, headerVariant: "transparent"),
+      inSheet: false,
+      content: UIViewController()
+    )
+    let inner = UINavigationController(rootViewController: page)
     let host = PinnedTodaySplitController(mainNavigation: inner)
 
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
@@ -219,6 +270,11 @@ final class HomeCompactPlaceholderTests: XCTestCase {
 
     nav.pushViewController(host, animated: false)
     window.layoutIfNeeded()
+    XCTAssertTrue(nav.isNavigationBarHidden)
+
+    // Swapping the inner root to a bare non-page controller and syncing must reveal the outer bar.
+    inner.setViewControllers([UIViewController()], animated: false)
+    nav.syncBarVisibility(for: host, animated: false)
     XCTAssertFalse(nav.isNavigationBarHidden)
   }
 }
