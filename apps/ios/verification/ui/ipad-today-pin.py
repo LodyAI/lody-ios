@@ -40,7 +40,7 @@ try:
     ui.element('ui-design')
 
     # 1. Open Today in detail column (unpinned) and verify the Pin button appears.
-    ui.axe('tap', '--id', 'home-tab-today', '--tap-style', 'physical', '--post-delay', '.9')
+    pad.open_destination(ui, 'today', post_delay='.9')
     ui.element('today-outline-list')
     pin_button = ui.element('today-nav-pin')
     assert pin_button.get('AXLabel') == catalog.text('today.action.pin'), pin_button
@@ -98,8 +98,8 @@ try:
     ui.element('ipad-panel')
     ui.element('ipad-today-pinned')
 
-    # 6. Tapping Today in InboxPadBar while pinned keeps the open conversation intact.
-    ui.axe('tap', '--id', 'home-tab-today', '--tap-style', 'physical', '--post-delay', '.6')
+    # 6. Selecting Today via InboxPadBar while pinned keeps the open conversation intact.
+    pad.open_destination(ui, 'today', post_delay='.6')
     ui.element('session-input')
     ui.element('ipad-today-pinned')
 

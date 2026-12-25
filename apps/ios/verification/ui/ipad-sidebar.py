@@ -63,7 +63,7 @@ ui.element('ui-design')
 rotation.rotate(ui, 'landscape')
 try:
     pad.show_list(ui)
-    ui.axe('tap', '--id', 'home-tab-schedules', '--tap-style', 'physical', '--post-delay', '.8')
+    pad.open_destination(ui, 'schedules', post_delay='.8')
     schedules_list = ui.element('home-schedules-list')['frame']
     panel_frame = ui.element('ipad-panel')['frame']
     assert schedules_list['x'] >= panel_frame['x'] + panel_frame['width'] - 1, ('Schedules fills the detail column', schedules_list, panel_frame)

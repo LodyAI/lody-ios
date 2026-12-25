@@ -174,12 +174,19 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
   private func scopeChanged() {
     let next = source.state
+    updateTabsWorkspaceHeader(from: next)
     guard next.key != scope else {
       if let session, !next.loading, !session.retainsSession(in: next) { clearSession() }
       return
     }
     scope = next.key
     reset()
+  }
+
+  private func updateTabsWorkspaceHeader(from state: SessionListState) {
+    let selected = state.workspaces.first(where: { $0.id == state.workspaceId })
+    let name = selected?.name ?? String(localized: "common.workspace", bundle: .lody)
+    tabsHost.workspaceHeader = HomeMenuWorkspace(name: name, image: selected?.image ?? "")
   }
   func reset() {
     for navigation in Set(tabNavigations.values).union([primary]) { navigation.popToRootViewController(animated: false) }
@@ -396,6 +403,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       compactNavigation.setNavigationBarHidden(true, animated: false)
       split.setViewController(compactNavigation, for: .primary)
     } else {
+      tabsHost.detachAll()
       compactNavigation.setViewControllers([], animated: false)
       moveChatPages(from: compactChats, to: primary)
       split.setViewController(primary, for: .primary)
@@ -407,7 +415,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       setNeedsUpdateOfVerticalBarConfiguration()
     }
     #endif
-    tabPages.values.forEach { $0.additionalSafeAreaInsets.bottom = compact ? Self.tabContentClearance : 0 }
     markListSelection()
     if !compact {
       if todayPinned, !folded {
@@ -625,9 +632,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
 
   func newSchedule() { schedules?.newSchedule() }
 
-  // The tab bar's bottom scroll edge blurs past its own top; the last row ends above that blur.
-  private static let tabContentClearance = LodySpacing.xxl
-
   private func tabPage(_ tab: HomeTab) -> LodyPageController {
     if let page = tabPages[tab] { return page }
     let (content, title): (UIViewController, String) = switch tab {
@@ -640,7 +644,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     }
     let next = page(content, title: title)
     next.hidesBottomBarWhenPushed = false
-    next.additionalSafeAreaInsets.bottom = compactTabsInstalled ? Self.tabContentClearance : 0
     tabPages[tab] = next
     return next
   }

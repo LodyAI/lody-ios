@@ -1,15 +1,16 @@
 import LodyDesignSystem
 import UIKit
 
-// Regular width has no tab bar, so the list column carries its counterpart: a glass capsule
-// with Chats, Today, Pull Requests, Schedules and Settings (leading) and the create action (trailing).
+// Regular width has no compact tab host, so the list column carries the same customizable
+// Linear-style floating Liquid Glass bar (`HomeBottomBar` in `.pad` style): pinned destinations
+// plus the expandable `↕` menu leading, and the circular create action trailing.
 // Chats keeps the list column; Today, Pull Requests and Schedules fill the detail column; Settings
 // opens its sheet (long-press opens Debug).
 // Search lives in the navigation bar, as on iPhone. UIKit retires the primary column's
 // toolbar while the split hides or shows it, so this row lives inside the column and slides with it.
 @MainActor
 final class InboxPadBar: UIView {
-  static let height: CGFloat = 44
+  static let height: CGFloat = HomeBottomBar.Style.pad.height
   static let bottomSpacing: CGFloat = LodySpacing.sm
   static let minimumBottomInset: CGFloat = LodySpacing.lg
   static let contentGap: CGFloat = 10
@@ -18,60 +19,55 @@ final class InboxPadBar: UIView {
   var openSettings: (() -> Void)?
   var openDebug: (() -> Void)?
   var create: (() -> Void)?
+  weak var presenter: UIViewController?
+  var workspaceHeader: HomeMenuWorkspace = .fallback
   /// The page this bar belongs to: its tab reads as selected and the create action follows it.
-  var destination: HomeTab = .chats { didSet { if destination != oldValue { apply() } } }
-  private let tabsGlass = UIVisualEffectView(effect: LodyGlass.effect())
-  private let tabs = UIStackView()
-  private var buttons: [HomeTab: UIButton] = [:]
-  private let createButton = UIButton(configuration: .lodyGlass())
+  var destination: HomeTab = .chats {
+    didSet {
+      if destination != oldValue { bar.selectedDestination = destination }
+    }
+  }
+
+  let bar = HomeBottomBar(style: .pad)
+  private var layoutObserver: NSObjectProtocol?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    tabsGlass.lodySetCorners(.capsule())
-    tabs.axis = .horizontal
-    tabs.distribution = .fillEqually
-    for tab in HomeTab.allCases {
-      let button = UIButton(configuration: .plain())
-      button.accessibilityIdentifier = "home-tab-\(tab)"
-      button.accessibilityLabel = tab.title
-      button.addAction(UIAction { [weak self] _ in self?.pressed(tab) }, for: .primaryActionTriggered)
-      if tab == .settings {
-        button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held(_:))))
-      }
-      buttons[tab] = button
-      tabs.addArrangedSubview(button)
-    }
-    createButton.accessibilityIdentifier = "home-create"
-    createButton.addAction(UIAction { [weak self] _ in self?.create?() }, for: .primaryActionTriggered)
-    addSubview(tabsGlass)
-    tabsGlass.contentView.addSubview(tabs)
-    addSubview(createButton)
-    for view in [tabsGlass, tabs, createButton] { view.translatesAutoresizingMaskIntoConstraints = false }
+    bar.translatesAutoresizingMaskIntoConstraints = false
+    bar.onSelect = { [weak self] tab in self?.pressed(tab) }
+    bar.onOpenMenu = { [weak self] in self?.openNavigationMenu() }
+    bar.onCreate = { [weak self] in self?.create?() }
+    bar.onDebug = { [weak self] in self?.openDebug?() }
+    addSubview(bar)
     NSLayoutConstraint.activate([
       heightAnchor.constraint(equalToConstant: Self.height),
-      tabsGlass.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      tabsGlass.topAnchor.constraint(equalTo: topAnchor),
-      tabsGlass.bottomAnchor.constraint(equalTo: bottomAnchor),
-      tabs.leadingAnchor.constraint(equalTo: tabsGlass.contentView.leadingAnchor, constant: 4),
-      tabs.trailingAnchor.constraint(equalTo: tabsGlass.contentView.trailingAnchor, constant: -4),
-      tabs.topAnchor.constraint(equalTo: tabsGlass.contentView.topAnchor),
-      tabs.bottomAnchor.constraint(equalTo: tabsGlass.contentView.bottomAnchor),
-      tabs.widthAnchor.constraint(equalToConstant: Self.height * CGFloat(HomeTab.allCases.count)),
-      createButton.leadingAnchor.constraint(greaterThanOrEqualTo: tabsGlass.trailingAnchor, constant: 12),
-      createButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      createButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-      createButton.widthAnchor.constraint(equalToConstant: Self.height),
-      createButton.heightAnchor.constraint(equalToConstant: Self.height),
+      bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+      bar.topAnchor.constraint(equalTo: topAnchor),
+      bar.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
-    apply()
+
+    layoutObserver = NotificationCenter.default.addObserver(
+      forName: .lodyHomeBarLayoutDidChange,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.bar.barLayout = HomeBarPreferences.load()
+      }
+    }
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  isolated deinit {
+    if let layoutObserver { NotificationCenter.default.removeObserver(layoutObserver) }
+  }
+
   // Only the controls take touches; the list stays scrollable between them.
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    tabsGlass.frame.contains(point) || createButton.frame.contains(point)
+    bar.point(inside: bar.convert(point, from: self), with: event)
   }
 
   func attachScrollEdge(to scrollView: UIScrollView) {
@@ -79,31 +75,42 @@ final class InboxPadBar: UIView {
     LodyScrollEdges.shape(self, around: scrollView, edge: .bottom)
   }
 
-  private func apply() {
-    for (tab, button) in buttons {
-      var configuration = UIButton.Configuration.plain()
-      configuration.image = tab.icon.uiImage?.withRenderingMode(.alwaysTemplate)
-      let selected = tab == destination
-      configuration.baseForegroundColor = selected ? LodyUIColor.accentFg : LodyUIColor.iconSecondary
-      button.configuration = configuration
-      button.accessibilityTraits = selected ? [.button, .selected] : .button
-    }
-    // As the iPhone create action: compose glyph, adding a schedule on Schedules and a chat elsewhere.
-    var create = UIButton.Configuration.lodyGlass()
-    create.image = LodyIcon.compose.uiImage?.withRenderingMode(.alwaysTemplate)
-    create.baseForegroundColor = LodyUIColor.accentFg
-    createButton.configuration = create
-    createButton.accessibilityLabel = String(
-      localized: String.LocalizationValue(destination == .schedules ? "schedules.new" : "tabs.newSession"), bundle: .lody
+  func openNavigationMenu() {
+    guard let host = presenter ?? findPresentingController(), host.presentedViewController == nil else { return }
+    let panel = HomeNavigationMenuPanel(
+      workspace: workspaceHeader,
+      layout: bar.barLayout,
+      selected: destination,
+      onSelect: { [weak self] tab in
+        self?.pressed(tab)
+      },
+      onCustomize: { [weak host] in
+        guard let host else { return }
+        HomeBarCustomizeController.present(from: host)
+      },
+      onDebug: { [weak self] in
+        self?.openDebug?()
+      }
     )
+    panel.configureAnchoredPresentation(
+      from: bar.pillAnchorView,
+      avoiding: bar.createAnchorView
+    ) { [weak self] expanded, animated in
+      self?.bar.setMenuExpanded(expanded, animated: animated)
+    }
+    host.present(panel, animated: true)
   }
 
   private func pressed(_ tab: HomeTab) {
     if tab == .settings { openSettings?() } else { select?(tab) }
   }
 
-  @objc private func held(_ recognizer: UILongPressGestureRecognizer) {
-    guard recognizer.state == .began else { return }
-    openDebug?()
+  private func findPresentingController() -> UIViewController? {
+    var responder: UIResponder? = next
+    while let current = responder {
+      if let controller = current as? UIViewController { return controller }
+      responder = current.next
+    }
+    return nil
   }
 }

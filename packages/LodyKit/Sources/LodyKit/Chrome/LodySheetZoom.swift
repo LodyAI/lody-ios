@@ -63,6 +63,9 @@ enum LodySheetZoom {
     if let navigation = controller as? UINavigationController {
       return navigation.topViewController.flatMap { findSource(label: label, from: $0) }
     }
+    if let tabs = controller as? HomeTabsController {
+      return tabs.selectedViewController.flatMap { findSource(label: label, from: $0) }
+    }
     if let tabs = controller as? UITabBarController {
       return tabs.selectedViewController.flatMap { findSource(label: label, from: $0) }
     }
