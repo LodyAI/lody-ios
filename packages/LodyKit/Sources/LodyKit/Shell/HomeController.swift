@@ -72,7 +72,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     if #available(iOS 26.0, *) { split.setViewController(controller, for: .inspector) }
   }
   private func showInspector(_ visible: Bool) {
-    guard #available(iOS 26.0, *) else { return }
+    guard #available(iOS 26.0, *), split.isShowing(.inspector) != visible else { return }
     if visible { split.show(.inspector) } else { split.hide(.inspector) }
   }
 
@@ -121,7 +121,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       split.maximumInspectorColumnWidth = .greatestFiniteMagnitude
     }
     primary.setViewControllers([tabPage(.chats)], animated: false)
-    secondary.setViewControllers([placeholder()], animated: false)
+    secondary.setViewControllers([DetailPlaceholderController()], animated: false)
     primary.view.accessibilityIdentifier = "ipad-panel"
     secondary.view.accessibilityIdentifier = "ipad-detail"
     inspector.view.accessibilityIdentifier = "ipad-inspector"
@@ -151,6 +151,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     invalidateLayout()
+    _ = reconcileCollapsedDetail(animated: false)
   }
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
@@ -204,26 +205,111 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     guard session === controller, !panelOpen else { return }
     clearSession()
   }
+  private var primaryHost: UINavigationController { compactTabsInstalled ? compactNavigation : primary }
+  private var isDetailIdle: Bool { session == nil && !panelOpen && detailDestination == nil }
+
+  private var hasPresentedModal: Bool {
+    [viewIfLoaded?.window?.rootViewController, self, navigationController, compactNavigation, detailColumn, secondary]
+      .contains { $0?.presentedViewController != nil }
+  }
+
+  private func isSplitSecondary(_ controller: UIViewController) -> Bool {
+    controller === detailColumn || controller === detailHost || controller === secondary
+  }
+
+  private func isSplitDetail(_ controller: UIViewController) -> Bool {
+    isSplitSecondary(controller) || controller === inspector
+  }
+
+  private func installPlaceholderIfNeeded() {
+    guard !(secondary.viewControllers.count == 1 && secondary.viewControllers.first is DetailPlaceholderController) else { return }
+    secondary.setViewControllers([DetailPlaceholderController()], animated: false)
+  }
+
   private func clearSession() {
+    let hadPanel = panelOpen
     leaveDetailDestination()
     session = nil
-    closePanel()
-    secondary.setViewControllers([placeholder()], animated: false)
+    // Clear inspector state before layoutColumns() runs split.hide(.inspector),
+    // which otherwise transitions back to detailColumn and drops the pop to primary.
+    if hadPanel { resetInspectorState() }
+    let canAnimate = compactTabsInstalled && !hadPanel && viewIfLoaded?.window != nil && !hasPresentedModal
+    if !reconcileCollapsedDetail(animated: canAnimate) {
+      installPlaceholderIfNeeded()
+    }
     updateBookSidebar()
     markListSelection()
     layoutColumns()
-    if split.isCollapsed && !(compactTabsInstalled && compactNavigation.topViewController === tabsHost) {
+  }
+
+  /// Ensures collapsed (compact) Home never rests on `.secondary` once no session, panel, or
+  /// regular detail destination is active. Returns `true` when installing the placeholder is
+  /// deferred until an in-flight navigation transition settles.
+  @discardableResult
+  private func reconcileCollapsedDetail(animated: Bool) -> Bool {
+    guard split.isCollapsed, isDetailIdle, !updatingTabContainer else { return false }
+    let host = primaryHost
+    if let index = host.viewControllers.firstIndex(where: isSplitDetail), index > 0 {
+      // Pop directly without pre-checking `host.transitionCoordinator`: UIKit inherits an
+      // ancestor's coordinator (e.g. a presented sheet), which would falsely block popping.
+      host.popToViewController(host.viewControllers[index - 1], animated: animated)
+      let stillShowingDetail = host.viewControllers.contains(where: isSplitDetail)
+      if stillShowingDetail || (animated && host.transitionCoordinator != nil) {
+        scheduleCollapsedClear(on: host)
+        return true
+      }
+      if !animated { host.view.layoutIfNeeded() }
+      return false
+    }
+    if detailColumn.viewIfLoaded?.window != nil || detailHost.viewIfLoaded?.window != nil {
       split.show(.primary)
     }
+    return false
   }
+
+  private func scheduleCollapsedClear(on host: UINavigationController) {
+    let settle: @MainActor () -> Void = { [weak self] in self?.settleCollapsedClear() }
+    if let coordinator = host.transitionCoordinator,
+       coordinator.animate(alongsideTransition: nil, completion: { _ in settle() }) {
+      return
+    }
+    DispatchQueue.main.async(execute: settle)
+  }
+
+  private func settleCollapsedClear() {
+    guard isDetailIdle else { return }
+    if !reconcileCollapsedDetail(animated: false) {
+      installPlaceholderIfNeeded()
+    }
+  }
+
   func isShowingSession(_ id: String) -> Bool {
     guard session?.sessionId == id, detailDestination == nil, !listInPopover, !panelOpen,
           secondary.viewControllers.count == 1 else { return false }
     if split.isCollapsed {
-      let top = compactTabsInstalled ? compactNavigation.topViewController : primary.topViewController
-      return top === detailColumn || top === detailHost || top === secondary
+      return primaryHost.topViewController.map(isSplitSecondary) == true
     }
     return true
+  }
+
+  private func showSecondaryColumn() {
+    if split.isCollapsed, !primaryHost.viewControllers.contains(where: isSplitSecondary) {
+      // Resync UISplitViewController if primaryHost was popped directly behind a modal or
+      // inspector; otherwise UIKit can treat `.secondary` as already shown and drop the push.
+      UIView.performWithoutAnimation { split.show(.primary) }
+    }
+    split.show(.secondary)
+  }
+
+  private func revealSession(_ next: SessionController? = nil) {
+    if let next {
+      session = next
+      secondary.setViewControllers([page(next, title: "")], animated: false)
+      updateBookSidebar()
+    }
+    markListSelection()
+    layoutColumns()
+    if !folded, !panelOpen, session != nil { showSecondaryColumn() }
   }
 
   func openSession(_ id: String, query: String = "", choice: ModelChoice? = nil) {
@@ -235,14 +321,11 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     leaveDetailDestination()
     if session?.sessionId != id {
       closePanel()
-      let next = SessionController(sessionId: id, findQuery: query, choice: choice, source: source)
-      session = next
-      secondary.setViewControllers([page(next, title: "")], animated: false)
-      updateBookSidebar()
-    } else if !query.isEmpty { session?.find(query: query, keyboard: false) }
-    markListSelection()
-    layoutColumns()
-    if !folded, !panelOpen { split.show(.secondary) }
+      revealSession(SessionController(sessionId: id, findQuery: query, choice: choice, source: source))
+    } else {
+      if !query.isEmpty { session?.find(query: query, keyboard: false) }
+      revealSession()
+    }
   }
   /// Opens a local draft Tab (Web draftTabs): no remote write until the first message is sent.
   func openDraftTab(_ draft: SessionItem, choice: ModelChoice? = nil) {
@@ -256,13 +339,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       leaveDetailDestination()
       closePanel()
     }
-    let next = SessionController(sessionId: draft.id, choice: choice, source: source, draftTab: draft)
-    session = next
-    secondary.setViewControllers([page(next, title: "")], animated: false)
-    updateBookSidebar()
-    markListSelection()
-    layoutColumns()
-    if !folded, !panelOpen { split.show(.secondary) }
+    revealSession(SessionController(sessionId: draft.id, choice: choice, source: source, draftTab: draft))
   }
   /// Only a list shown beside its conversation (iPad and unfolded iPhone Duo split) marks the open row.
   /// Compact Home pushes the conversation over the list, so returning must not leave a highlighted row.
@@ -303,10 +380,13 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     else { closePanel() }
     return true
   }
-  private func closePanel() {
+  private func resetInspectorState() {
     panelOpen = false
     if !inspectorInSheet { clearInspector() }
     invalidateLayout()
+  }
+  private func closePanel() {
+    resetInspectorState()
     layoutColumns()
   }
   private func clearInspector() {
@@ -314,7 +394,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     inspector.setViewControllers([], animated: false)
   }
   func splitViewController(_ svc: UISplitViewController, topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column) -> UISplitViewController.Column {
-    if #available(iOS 26.0, *), panelOpen { return .inspector }
+    if #available(iOS 26.0, *), panelOpen, session != nil { return .inspector }
     return session == nil ? .primary : .secondary
   }
   func splitViewController(_ svc: UISplitViewController, willChangeTo displayMode: UISplitViewController.DisplayMode) {
@@ -340,24 +420,17 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   func popoverPresentationControllerDidDismissPopover(_ popoverPresentationController: UIPopoverPresentationController) {
     restoreBookList()
   }
-  private func placeholder() -> UIViewController {
-    let controller = UIViewController()
-    controller.view.backgroundColor = .lodyBackground
-    controller.view.accessibilityIdentifier = "ipad-detail-placeholder"
-    var configuration = LodyEmptyConfiguration()
-    configuration.image = UIImage(systemName: "bubble.left.and.bubble.right")
-    configuration.text = String(localized: "ipad.detail.title", bundle: .lody)
-    configuration.secondaryText = String(localized: "ipad.detail.message", bundle: .lody)
-    controller.lodyContentUnavailable = configuration
-    return controller
-  }
   private func configureTabs() {
     // The split retains its secondary stack after a compact pop. Release the page's
-    // feed only once UIKit commits the return, including an interactive swipe.
-    compactNavigation.onReturnToTabs = { [weak self] in
-      guard let self, self.compactTabsInstalled, self.split.isCollapsed, !self.updatingTabContainer,
-            !self.panelOpen, let session = self.session, !session.isDraftTab else { return }
-      self.clearSession()
+    // feed only once UIKit commits the return, including an interactive swipe, and
+    // dismiss any stray detail column if UIKit settles back onto an idle placeholder.
+    compactNavigation.onDidShow = { [weak self] controller in
+      guard let self, self.compactTabsInstalled, self.split.isCollapsed, !self.updatingTabContainer else { return }
+      if controller is HomeTabsController {
+        if !self.panelOpen, let session = self.session, !session.isDraftTab { self.clearSession() }
+      } else if self.isSplitDetail(controller), self.isDetailIdle {
+        self.settleCollapsedClear()
+      }
     }
     tabsHost.onSelect = { [weak self] in self?.selectedTab = $0 }
     tabsHost.onCreate = { [weak self] in
@@ -392,7 +465,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
         today?.inDetailColumn = false
         schedules?.inDetailColumn = false
         pullRequests?.inDetailColumn = false
-        secondary.setViewControllers([placeholder()], animated: false)
+        installPlaceholderIfNeeded()
       }
       tabsHost.install { [weak self] destination in
         guard let self else { return UINavigationController() }
@@ -438,9 +511,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   private func moveChatPages(from source: UINavigationController, to destination: UINavigationController) {
     // During collapse UIKit may already have appended its detail columns to the
     // primary stack. Those remain split-owned, not pages of the Chats tab.
-    let pages = source.viewControllers.filter {
-      $0 !== detailColumn && $0 !== detailHost && $0 !== secondary && $0 !== inspector
-    }
+    let pages = source.viewControllers.filter { !isSplitDetail($0) }
     let hosted = pages.compactMap { $0 as? LodyPageController }
     hosted.forEach { $0.isTransferringNavigation = true }
     source.setViewControllers([], animated: false)
@@ -549,7 +620,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     if secondary.viewControllers.first === root {
       leaveDetailDestination()
       root.isTransferringNavigation = true
-      secondary.setViewControllers([placeholder()], animated: false)
+      secondary.setViewControllers([DetailPlaceholderController()], animated: false)
       root.isTransferringNavigation = false
     }
     detailHost.setTodayRoot(root)
@@ -673,6 +744,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
   private func layoutColumns() {
     guard isViewLoaded, !interactivelyResizing, !adaptingInspector, !updatingLayout, !updatingTabContainer else { return }
+    _ = reconcileCollapsedDetail(animated: false)
     let mode = layout
     let key = "\(mode):\(panelOpen):\(split.isCollapsed):\(inspectorInSheet):\(todayPinned)"
     guard key != layoutKey else { return }
@@ -939,5 +1011,20 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   private func release(_ controller: UIViewController) {
     guard controller.parent != nil else { return }
     controller.willMove(toParent: nil); controller.view.removeFromSuperview(); controller.removeFromParent()
+  }
+}
+
+/// Regular-width empty detail state ("Select a session"). Compact layouts never rest on this controller.
+@MainActor
+private final class DetailPlaceholderController: UIViewController {
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .lodyBackground
+    view.accessibilityIdentifier = "ipad-detail-placeholder"
+    var configuration = LodyEmptyConfiguration()
+    configuration.image = UIImage(systemName: "bubble.left.and.bubble.right")
+    configuration.text = String(localized: "ipad.detail.title", bundle: .lody)
+    configuration.secondaryText = String(localized: "ipad.detail.message", bundle: .lody)
+    lodyContentUnavailable = configuration
   }
 }

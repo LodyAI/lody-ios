@@ -274,7 +274,7 @@ final class HomeTabsController: UIViewController {
 /// The tabs already own navigation bars; hide the outer bar whenever they return.
 @MainActor
 final class HomeCompactNavigation: UINavigationController, UINavigationControllerDelegate {
-  var onReturnToTabs: (() -> Void)?
+  var onDidShow: ((UIViewController) -> Void)?
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -283,7 +283,7 @@ final class HomeCompactNavigation: UINavigationController, UINavigationControlle
   }
 
   func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
-    if viewController is HomeTabsController { onReturnToTabs?() }
+    onDidShow?(viewController)
     PageHeaderPopGestureDelegate.install(on: self)
     navigationController.setNeedsStatusBarAppearanceUpdate()
     #if compiler(>=6.4)
@@ -294,21 +294,11 @@ final class HomeCompactNavigation: UINavigationController, UINavigationControlle
   }
 
   func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
-    var current: UIViewController? = viewController
-    var hostsNestedNavigation = false
-    while let candidate = current {
-      if let host = candidate as? LodyNestedNavigationHost {
-        hostsNestedNavigation = true
-        current = host.hostedNavigation.topViewController
-      } else if let nav = candidate as? UINavigationController {
-        current = nav.topViewController
-      } else {
-        break
-      }
-    }
-    let hideBar = viewController is HomeTabsController
-      || hostsNestedNavigation
-      || (current as? LodyPageController)?.ownsHeader == true
+    let top = NestedNavigationTop.resolve(from: viewController)
+    // Only hide the outer bar for a nested split host when it carries a real page or pushed stack;
+    // a bare non-page placeholder must keep the outer bar visible so compact Home cannot be trapped.
+    let hidesForNested = top.hasNestedHost && (top.page != nil || top.depth > 1)
+    let hideBar = viewController is HomeTabsController || hidesForNested || top.page?.ownsHeader == true
     setNavigationBarHidden(hideBar, animated: animated)
     navigationController.setNeedsStatusBarAppearanceUpdate()
     #if compiler(>=6.4)
