@@ -3229,6 +3229,13 @@ test('openWorkspaceRepo surfaces SessionLimitError when remote snapshot exceeds 
       true,
       'room failure preserves SessionLimitError even though streams-crdt classifies codec throws as internal_error',
     );
+    assert.equal(failure.details?.errorSource, 'snapshot_codec');
+    assert.equal(failure.details?.errorStage, 'snapshot_decompress');
+    assert.equal(failure.details?.errorName, 'SessionLimitError');
+    assert.match(
+      failure.details?.errorDetail ?? '',
+      /snapshot_compressed_limit bytes=33554433/,
+    );
   } finally {
     joined.subscription.unsubscribe();
     await repo.unloadSessionDoc('s-huge');
@@ -3239,5 +3246,156 @@ test('openWorkspaceRepo surfaces SessionLimitError when remote snapshot exceeds 
     () => repo.syncSessionDocOnce('s-huge'),
     (error) =>
       mod.isSessionLimitError(error) && !mod.isWorkspaceRepoStorageError(error),
+  );
+});
+
+test('sanitizeDiagnosticErrorDetail preserves concrete reasons and redacts secrets, URLs, paths and IDs', async () => {
+  const mod = await loadWorkspaceRepoModules();
+
+  assert.equal(
+    mod.sanitizeDiagnosticErrorDetail(
+      'RangeError: Array buffer allocation failed',
+    ),
+    'RangeError: Array buffer allocation failed',
+  );
+  assert.equal(
+    mod.sanitizeDiagnosticErrorDetail('memory access out of bounds'),
+    'memory access out of bounds',
+  );
+
+  const redacted = mod.sanitizeDiagnosticErrorDetail(
+    'Failed fetch https://streams.lody.ai/ds/lody/ws123456:s:abc?token=secret123 with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig for user@example.com at /Users/alice/private.txt uuid 123e4567-e89b-12d3-a456-426614174000 doc:session-abcdef123456',
+  );
+  assert.ok(redacted, 'sanitized detail should remain non-empty');
+  assert.equal(redacted.includes('streams.lody.ai'), false);
+  assert.equal(redacted.includes('secret123'), false);
+  assert.equal(redacted.includes('Bearer'), false);
+  assert.equal(redacted.includes('eyJhbGci'), false);
+  assert.equal(redacted.includes('user@example.com'), false);
+  assert.equal(redacted.includes('/Users/alice'), false);
+  assert.equal(redacted.includes('123e4567-e89b'), false);
+  assert.equal(redacted.includes('abcdef123456'), false);
+  assert.ok(redacted.includes('<url>'));
+  assert.ok(redacted.includes('<redacted>'));
+  assert.ok(redacted.includes('<email>'));
+  assert.ok(redacted.includes('<path>'));
+  assert.ok(redacted.includes('<uuid>'));
+  assert.ok(redacted.includes('<doc>'));
+
+  const long = mod.sanitizeDiagnosticErrorDetail(`Error: ${'x'.repeat(260)}`);
+  assert.ok(long.length <= 200);
+  assert.ok(long.endsWith('...'));
+});
+
+test('openWorkspaceRepo captures concrete corrupt-zstd and CRDT import details on roomFailure and restores console.error', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const baselineConsoleError = console.error;
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+  const mod = await loadWorkspaceRepoModules();
+
+  // Corrupt zstd payload (valid 4-byte zstd magic followed by garbage bytes).
+  const corruptZstd = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xff, 0xff, 0x00]);
+  // Non-zstd invalid Loro snapshot bytes to trigger CRDT apply failure.
+  const corruptLoro = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]);
+  const payloads = {
+    'w1:s:s-zstd/bootstrap': corruptZstd,
+    'w1:s:s-crdt/bootstrap': corruptLoro,
+  };
+  const boundary = 'diag-boundary';
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const tail = decodeURIComponent(
+      parsed.pathname.split('/ds/lody/')[1] ?? '',
+    );
+    const body = payloads[tail];
+    if (body) {
+      res.writeHead(200, {
+        Connection: 'close',
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '00000000000000000001',
+        'Stream-Next-Offset': '00000000000000000001',
+        'Stream-Up-To-Date': 'true',
+      });
+      res.write(
+        `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      );
+      res.write(body);
+      res.end(`\r\n--${boundary}--\r\n`);
+      return;
+    }
+    res.writeHead(404, { Connection: 'close' });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-diag',
+    workspaceId: 'w1',
+    getGrant: async () => ({
+      token: 'tok-diag',
+      gatewayBaseUrl: baseUrl,
+      expiresIn: 3600,
+    }),
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+
+  try {
+    // 1. Corrupt zstd snapshot captures fzstd decompress failure + input byte size.
+    const joinedZstd = await repo.joinSessionDoc('s-zstd');
+    try {
+      const waited = await joinedZstd.subscription.waitFor({
+        phase: 'caught-up',
+      });
+      assert.notEqual(waited.status, 'complete');
+      const failure = repo.getRoomFailure('doc:session-s-zstd');
+      assert.equal(failure?.details?.errorSource, 'snapshot_codec');
+      assert.equal(failure?.details?.errorStage, 'snapshot_decompress');
+      assert.match(
+        failure?.details?.errorDetail ?? '',
+        /^fzstd_decompress:.*\(in=7B\)$/,
+      );
+    } finally {
+      joinedZstd.subscription.unsubscribe();
+      await repo.unloadSessionDoc('s-zstd');
+    }
+
+    // 2. Corrupt Loro snapshot captures crdt_apply provenance + concrete streams-crdt error detail.
+    const joinedCrdt = await repo.joinSessionDoc('s-crdt');
+    try {
+      const waited = await joinedCrdt.subscription.waitFor({
+        phase: 'caught-up',
+      });
+      assert.notEqual(waited.status, 'complete');
+      const failure = repo.getRoomFailure('doc:session-s-crdt');
+      assert.equal(failure?.details?.failureKind, 'local_crdt');
+      assert.equal(failure?.details?.errorSource, 'crdt');
+      assert.equal(failure?.details?.errorStage, 'crdt_apply');
+      assert.equal(failure?.details?.retryable, false);
+      assert.ok(
+        failure?.details?.errorDetail &&
+          failure.details.errorDetail.length > 0 &&
+          !failure.details.errorDetail.includes('127.0.0.1'),
+        `expected sanitized concrete CRDT detail, got: ${JSON.stringify(failure?.details)}`,
+      );
+    } finally {
+      joinedCrdt.subscription.unsubscribe();
+      await repo.unloadSessionDoc('s-crdt');
+    }
+  } finally {
+    await repo.destroy();
+  }
+
+  assert.equal(
+    console.error,
+    baselineConsoleError,
+    'destroying the last WorkspaceRepoSession restores console.error',
   );
 });

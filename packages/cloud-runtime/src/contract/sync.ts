@@ -67,5 +67,14 @@ export const DiagnosticEvent = z
     stage: z.string().min(1),
     stream: z.string().min(1),
     code: z.string().min(1).optional(),
+    failureKind: z.string().min(1).optional(),
+    errorSource: z.string().min(1).optional(),
+    errorStage: z.string().min(1).optional(),
+    errorOp: z.string().min(1).optional(),
+    originalCode: z.string().min(1).optional(),
+    httpStatus: z.number().int().min(100).max(599).optional(),
+    retryable: z.boolean().optional(),
+    errorName: z.string().min(1).optional(),
+    errorDetail: z.string().min(1).optional(),
   })
   .meta({ id: 'DiagnosticEvent' });

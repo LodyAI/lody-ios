@@ -241,12 +241,16 @@ extension DataRuntime {
       do {
         outcome = .success(try RepoSqliteStore.shared.execute(params))
       } catch let error as RepoSqliteError {
-        DiagnosticsStore.shared.record("runtime", "repo_storage_error", fields: [
-          "syncCode": error.code, "code": String(error.sqliteCode),
-        ])
+        var fields: [String: String] = [
+          "syncCode": error.code, "code": String(error.sqliteCode), "errorName": "RepoSqliteError",
+        ]
+        if let detail = error.detail { fields["errorDetail"] = detail }
+        DiagnosticsStore.shared.record("runtime", "repo_storage_error", fields: fields)
         outcome = .failure(error)
       } catch {
-        DiagnosticsStore.shared.record("runtime", "repo_storage_error", fields: ["syncCode": "sqlite_error"])
+        DiagnosticsStore.shared.record("runtime", "repo_storage_error", fields: [
+          "syncCode": "sqlite_error", "errorName": String(describing: type(of: error)),
+        ])
         outcome = .failure(RepoSqliteError(code: "sqlite_error", sqliteCode: 1, retryable: false))
       }
       DispatchQueue.main.async { [weak self] in
@@ -255,7 +259,7 @@ extension DataRuntime {
         case .success(let result):
           channel.reply(Call.self, id: id, result)
         case .failure(let error):
-          channel.fail(id: id, method: Call.method, code: error.code, retryable: error.retryable)
+          channel.fail(id: id, method: Call.method, code: error.code, retryable: error.retryable, detail: error.detail)
         }
       }
     }
