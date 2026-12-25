@@ -283,6 +283,10 @@ extension SessionController {
 
   private func presentPendingActions(_ selectedId: String?) {
     guard let record = sender?.record, record.sendId == selectedId, record.typedPhase?.isUncertain == true else { return }
+    if record.creation != nil {
+      confirmForgetPendingInput(selectedId)
+      return
+    }
     let workspace = source.state.workspaceId, user = source.state.userId, inputId = record.sendId
     let alert = UIAlertController(title: String(localized: "send.recover.title", bundle: .lody),
       message: String(localized: "send.recover.message", bundle: .lody), preferredStyle: .alert)
@@ -315,15 +319,25 @@ extension SessionController {
 
   private func forgetPendingInput(_ inputId: String, workspace: String, user: String) {
     Task { @MainActor [weak self] in
-      guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-      do {
-        try await self.environment.forgetInput(workspace, user, self.sessionId, inputId)
-        guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-        try await self.sender?.discardPending(inputId)
-      } catch {
-        guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-        LodyToastOverlay.shared.show(message: String(localized: "send.forget.failed", bundle: .lody), kind: .error)
+      await self?.performForgetPendingInput(inputId, workspace: workspace, user: user)
+    }
+  }
+
+  func performForgetPendingInput(_ inputId: String, workspace: String, user: String) async {
+    guard source.state.workspaceId == workspace, source.state.userId == user else { return }
+    let isUncreated = sender?.record.map { $0.sendId == inputId && $0.creation != nil } == true
+    do {
+      if !isUncreated {
+        try await environment.forgetInput(workspace, user, sessionId, inputId)
+        guard source.state.workspaceId == workspace, source.state.userId == user else { return }
       }
+      try await sender?.discardPending(inputId)
+      if isUncreated {
+        render()
+      }
+    } catch {
+      guard source.state.workspaceId == workspace, source.state.userId == user else { return }
+      LodyToastOverlay.shared.show(message: String(localized: "send.forget.failed", bundle: .lody), kind: .error)
     }
   }
 
@@ -345,7 +359,7 @@ extension SessionController {
 
   func renderComposer() {
     guard isViewLoaded, let session = activeSession else { return }
-    if !isDraftTab, sender?.record?.creation == nil {
+    if !isDraftTab, sender?.record?.creation == nil, !session.pending || sender?.record != nil {
       if let feed, !feed.watching { feed.start() }
       if mentions == nil { renderMentions(source.state, session) }
     }

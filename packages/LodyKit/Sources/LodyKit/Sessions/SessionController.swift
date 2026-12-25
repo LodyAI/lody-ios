@@ -573,7 +573,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     // Defer remote stream watch until `createSession` finishes so opening a newly submitted chat
     // does not hit 404 and enter exponential backoff before the stream exists.
-    if sender?.record?.creation == nil, let feed, !feed.watching {
+    if sender?.record?.creation == nil, activeSession?.pending != true || sender?.record != nil, let feed, !feed.watching {
       feed.start()
       if browsingVisible && !isDraftTab {
         feed.setAutoReconnectActive(true)

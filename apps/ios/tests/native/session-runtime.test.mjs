@@ -248,13 +248,120 @@ test('a Loro send with a lost append response can be forgotten locally without R
       /session_not_ready/,
     );
     current = false;
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', result.id, 'forget'),
+      { state: 'pending' },
+      'Local forget must be idempotent when the session is no longer current',
+    );
     await assert.rejects(
-      fixture.runtime.actOnPendingInput('s1', result.id, 'forget'),
+      fixture.runtime.actOnPendingInput('s1', result.id, 'retry'),
       /workspace_changed/,
     );
   } finally {
     fixture.close();
   }
+});
+
+test('actOnPendingInput forget succeeds idempotently for missing, unready, and non-current sessions while retry still rejects', async (t) => {
+  const runtime = await loadRuntime();
+  const snapshot = new LoroDoc().export({ mode: 'snapshot' });
+  globalThis.__sessionClient = class {
+    async bootstrap() {
+      return {
+        ok: true,
+        result: {
+          snapshotOffset: '1',
+          nextOffset: '1',
+          upToDate: true,
+          snapshot: { body: snapshot },
+          updates: [],
+        },
+      };
+    }
+    readOnce({ signal }) {
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    }
+  };
+  t.after(() => {
+    runtime.stopSessions();
+    delete globalThis.__sessionClient;
+  });
+
+  // 1. Missing session: forget is idempotent, retry rejects with workspace_changed.
+  assert.deepEqual(
+    await runtime.actOnPendingInput(
+      'missing-session',
+      '00000000-0000-4000-8000-000000000099',
+      'forget',
+    ),
+    { state: 'pending' },
+  );
+  await assert.rejects(
+    runtime.actOnPendingInput(
+      'missing-session',
+      '00000000-0000-4000-8000-000000000099',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1' }),
+    ),
+    /workspace_changed/,
+  );
+
+  // 2. Tracked session without a ready backend: forget is idempotent, retry rejects with session_not_ready.
+  let current = true;
+  let target;
+  const resolveTarget = () => target;
+  resolveTarget.isCurrent = () => current;
+  await runtime.openSession(
+    's1',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    () => {},
+    async () => {},
+    true,
+    resolveTarget,
+  );
+  assert.deepEqual(
+    await runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000098',
+      'forget',
+    ),
+    { state: 'pending' },
+  );
+  await assert.rejects(
+    runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000098',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1' }),
+    ),
+    /session_not_ready/,
+  );
+
+  // 3. Non-current session: forget is idempotent without throwing, retry rejects with workspace_changed.
+  target = { backend: 'loro' };
+  current = false;
+  assert.deepEqual(
+    await runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000097',
+      'forget',
+    ),
+    { state: 'pending' },
+  );
+  await assert.rejects(
+    runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000097',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1' }),
+    ),
+    /workspace_changed/,
+  );
 });
 
 for (const failure of ['lost_append_response', 'metadata_handoff_failed']) {
