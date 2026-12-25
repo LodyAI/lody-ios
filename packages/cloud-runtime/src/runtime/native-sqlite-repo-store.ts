@@ -17,7 +17,10 @@ import type {
   RepoStorageResult,
   RepoStorageWriteItem,
 } from '../contract/repo-storage.ts';
-import { SessionLimitError } from './workspace-repo-errors.ts';
+import {
+  attachDiagnosticError,
+  SessionLimitError,
+} from './workspace-repo-errors.ts';
 
 export type NativeRepoStorageCall = (
   params: RepoStorageParams,
@@ -358,10 +361,25 @@ function extractHostErrorCode(error: unknown): string {
   return 'native_storage_error';
 }
 
+function extractHostErrorDetail(error: unknown): string | undefined {
+  if (error && typeof error === 'object') {
+    const detail = (error as { detail?: unknown }).detail;
+    if (typeof detail === 'string' && detail.length > 0) return detail;
+  }
+  return undefined;
+}
+
 function wrapStorageError(operation: string, error: unknown): never {
   const code = extractHostErrorCode(error);
+  const detail = extractHostErrorDetail(error);
   if (code === 'session_too_large' || code === 'session_limit') {
-    throw new SessionLimitError('session_limit', error);
+    throw attachDiagnosticError(new SessionLimitError('session_limit', error), {
+      errorSource: 'storage',
+      originalCode: code,
+      errorName: 'SessionLimitError',
+      errorDetail: detail ?? `${operation}: ${code}`,
+      retryable: false,
+    });
   }
   if (code === 'stale_checkpoint') {
     throw new Error('Checkpoint belongs to a deleted Flock replica', {
@@ -371,10 +389,19 @@ function wrapStorageError(operation: string, error: unknown): never {
   if (code === 'workspace_changed' || code === 'runtime_replaced') {
     throw error instanceof Error ? error : new Error(code);
   }
-  throw new NativeSqliteStorageError(
-    code,
-    `Native SQLite repo storage failed (${operation}: ${code})`,
-    error,
+  throw attachDiagnosticError(
+    new NativeSqliteStorageError(
+      code,
+      detail
+        ? `Native SQLite repo storage failed (${operation}: ${code}: ${detail})`
+        : `Native SQLite repo storage failed (${operation}: ${code})`,
+      error,
+    ),
+    {
+      errorSource: 'storage',
+      errorName: 'NativeSqliteStorageError',
+      errorDetail: detail ?? `${operation}: ${code}`,
+    },
   );
 }
 

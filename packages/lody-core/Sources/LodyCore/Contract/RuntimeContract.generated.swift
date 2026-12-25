@@ -3575,22 +3575,58 @@ extension RuntimeContract {
     public var stage: String
     public var stream: String
     public var code: String?
-    public init(stage: String, stream: String, code: String? = nil) {
+    public var failureKind: String?
+    public var errorSource: String?
+    public var errorStage: String?
+    public var errorOp: String?
+    public var originalCode: String?
+    public var httpStatus: Int?
+    public var retryable: Bool?
+    public var errorName: String?
+    public var errorDetail: String?
+    public init(stage: String, stream: String, code: String? = nil, failureKind: String? = nil, errorSource: String? = nil, errorStage: String? = nil, errorOp: String? = nil, originalCode: String? = nil, httpStatus: Int? = nil, retryable: Bool? = nil, errorName: String? = nil, errorDetail: String? = nil) {
       self.stage = stage
       self.stream = stream
       self.code = code
+      self.failureKind = failureKind
+      self.errorSource = errorSource
+      self.errorStage = errorStage
+      self.errorOp = errorOp
+      self.originalCode = originalCode
+      self.httpStatus = httpStatus
+      self.retryable = retryable
+      self.errorName = errorName
+      self.errorDetail = errorDetail
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.stage = try c.decode(String.self, forKey: Key("stage"))
       self.stream = try c.decode(String.self, forKey: Key("stream"))
       self.code = try c.decodeIfPresent(String.self, forKey: Key("code"))
+      self.failureKind = try c.decodeIfPresent(String.self, forKey: Key("failureKind"))
+      self.errorSource = try c.decodeIfPresent(String.self, forKey: Key("errorSource"))
+      self.errorStage = try c.decodeIfPresent(String.self, forKey: Key("errorStage"))
+      self.errorOp = try c.decodeIfPresent(String.self, forKey: Key("errorOp"))
+      self.originalCode = try c.decodeIfPresent(String.self, forKey: Key("originalCode"))
+      self.httpStatus = try c.decodeIfPresent(Int.self, forKey: Key("httpStatus"))
+      self.retryable = try c.decodeIfPresent(Bool.self, forKey: Key("retryable"))
+      self.errorName = try c.decodeIfPresent(String.self, forKey: Key("errorName"))
+      self.errorDetail = try c.decodeIfPresent(String.self, forKey: Key("errorDetail"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.stage, forKey: Key("stage"))
       try c.encode(self.stream, forKey: Key("stream"))
       try c.encodeIfPresent(self.code, forKey: Key("code"))
+      try c.encodeIfPresent(self.failureKind, forKey: Key("failureKind"))
+      try c.encodeIfPresent(self.errorSource, forKey: Key("errorSource"))
+      try c.encodeIfPresent(self.errorStage, forKey: Key("errorStage"))
+      try c.encodeIfPresent(self.errorOp, forKey: Key("errorOp"))
+      try c.encodeIfPresent(self.originalCode, forKey: Key("originalCode"))
+      try c.encodeIfPresent(self.httpStatus, forKey: Key("httpStatus"))
+      try c.encodeIfPresent(self.retryable, forKey: Key("retryable"))
+      try c.encodeIfPresent(self.errorName, forKey: Key("errorName"))
+      try c.encodeIfPresent(self.errorDetail, forKey: Key("errorDetail"))
     }
   }
 
@@ -14795,7 +14831,16 @@ extension RuntimeContract {
     public var code: String?
     public var ageMs: Double?
     public var attempts: Double?
-    public init(sessionId: String, event: SessionTraceEventEvent, stage: SessionTraceEventStage? = nil, status: String? = nil, code: String? = nil, ageMs: Double? = nil, attempts: Double? = nil) {
+    public var failureKind: String?
+    public var errorSource: String?
+    public var errorStage: String?
+    public var errorOp: String?
+    public var originalCode: String?
+    public var httpStatus: Int?
+    public var retryable: Bool?
+    public var errorName: String?
+    public var errorDetail: String?
+    public init(sessionId: String, event: SessionTraceEventEvent, stage: SessionTraceEventStage? = nil, status: String? = nil, code: String? = nil, ageMs: Double? = nil, attempts: Double? = nil, failureKind: String? = nil, errorSource: String? = nil, errorStage: String? = nil, errorOp: String? = nil, originalCode: String? = nil, httpStatus: Int? = nil, retryable: Bool? = nil, errorName: String? = nil, errorDetail: String? = nil) {
       self.sessionId = sessionId
       self.event = event
       self.stage = stage
@@ -14803,6 +14848,15 @@ extension RuntimeContract {
       self.code = code
       self.ageMs = ageMs
       self.attempts = attempts
+      self.failureKind = failureKind
+      self.errorSource = errorSource
+      self.errorStage = errorStage
+      self.errorOp = errorOp
+      self.originalCode = originalCode
+      self.httpStatus = httpStatus
+      self.retryable = retryable
+      self.errorName = errorName
+      self.errorDetail = errorDetail
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -14813,6 +14867,15 @@ extension RuntimeContract {
       self.code = try c.decodeIfPresent(String.self, forKey: Key("code"))
       self.ageMs = try c.decodeIfPresent(Double.self, forKey: Key("ageMs"))
       self.attempts = try c.decodeIfPresent(Double.self, forKey: Key("attempts"))
+      self.failureKind = try c.decodeIfPresent(String.self, forKey: Key("failureKind"))
+      self.errorSource = try c.decodeIfPresent(String.self, forKey: Key("errorSource"))
+      self.errorStage = try c.decodeIfPresent(String.self, forKey: Key("errorStage"))
+      self.errorOp = try c.decodeIfPresent(String.self, forKey: Key("errorOp"))
+      self.originalCode = try c.decodeIfPresent(String.self, forKey: Key("originalCode"))
+      self.httpStatus = try c.decodeIfPresent(Int.self, forKey: Key("httpStatus"))
+      self.retryable = try c.decodeIfPresent(Bool.self, forKey: Key("retryable"))
+      self.errorName = try c.decodeIfPresent(String.self, forKey: Key("errorName"))
+      self.errorDetail = try c.decodeIfPresent(String.self, forKey: Key("errorDetail"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -14823,6 +14886,15 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.code, forKey: Key("code"))
       try c.encodeIfPresent(self.ageMs, forKey: Key("ageMs"))
       try c.encodeIfPresent(self.attempts, forKey: Key("attempts"))
+      try c.encodeIfPresent(self.failureKind, forKey: Key("failureKind"))
+      try c.encodeIfPresent(self.errorSource, forKey: Key("errorSource"))
+      try c.encodeIfPresent(self.errorStage, forKey: Key("errorStage"))
+      try c.encodeIfPresent(self.errorOp, forKey: Key("errorOp"))
+      try c.encodeIfPresent(self.originalCode, forKey: Key("originalCode"))
+      try c.encodeIfPresent(self.httpStatus, forKey: Key("httpStatus"))
+      try c.encodeIfPresent(self.retryable, forKey: Key("retryable"))
+      try c.encodeIfPresent(self.errorName, forKey: Key("errorName"))
+      try c.encodeIfPresent(self.errorDetail, forKey: Key("errorDetail"))
     }
   }
 

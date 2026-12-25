@@ -7,6 +7,14 @@ struct RepoSqliteError: Error, Sendable {
   let code: String
   let sqliteCode: Int32
   let retryable: Bool
+  let detail: String?
+
+  init(code: String, sqliteCode: Int32, retryable: Bool, detail: String? = nil) {
+    self.code = code
+    self.sqliteCode = sqliteCode
+    self.retryable = retryable
+    self.detail = detail
+  }
 }
 
 /// Native SQLite persistence backing `LoroRepo` on iOS.
@@ -315,7 +323,12 @@ final class RepoSqliteStore: @unchecked Sendable {
           sqlite3_column_int64(stmt, 0)
         } ?? 0
         if totalBytes > Int64(maxSessionDocBytes) {
-          throw RepoSqliteError(code: "session_too_large", sqliteCode: SQLITE_TOOBIG, retryable: false)
+          throw RepoSqliteError(
+            code: "session_too_large",
+            sqliteCode: SQLITE_TOOBIG,
+            retryable: false,
+            detail: "session_doc_bytes=\(totalBytes) limit=\(maxSessionDocBytes)"
+          )
         }
       }
       let snapshotRow = try queryOne(
