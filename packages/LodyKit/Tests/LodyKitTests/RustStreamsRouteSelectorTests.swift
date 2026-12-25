@@ -666,4 +666,338 @@ final class RustStreamsRouteSelectorTests: XCTestCase {
     XCTAssertTrue(backend.isStarted)
     XCTAssertEqual(backend.activeStreamsSyncURL, RustStreamsRouteSelector.gcpOrigin)
   }
+
+  // MARK: - Round 2 Review Regression Coverage (B1, H1, M1, M2, M3, M4, N1)
+
+  func testFailedGrantRefreshAfterExpiryBacksOffInsteadOfLooping() async throws {
+    let (defaults, _) = makeDefaults()
+    let clock = OSAllocatedUnfairLock(initialState: TimeInterval(1_700_000_000))
+    let grantCalls = OSAllocatedUnfairLock(initialState: 0)
+    let recordedSleeps = OSAllocatedUnfairLock(initialState: [TimeInterval]())
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        url == RustStreamsRouteSelector.tokyoOrigin ? 70 : 250
+      },
+      grantFetcher: { _, _ in
+        let call = grantCalls.withLock { count -> Int in
+          count += 1
+          return count
+        }
+        // First startup grant succeeds; subsequent renewal after expiry fails (returns nil).
+        if call > 1 { return nil }
+        return RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: ["tokyo", "gcp"],
+          expiresIn: 60 // expiresAt = now + 30
+        )
+      },
+      wallClock: { clock.withLock { $0 } },
+      sleep: { seconds in
+        recordedSleeps.withLock { $0.append(seconds) }
+        // Advance virtual clock only for the 30s expiry wait; hold the 60s+ backoff sleep.
+        if seconds <= 30 {
+          try await Task.sleep(for: .milliseconds(15))
+          clock.withLock { $0 += seconds }
+        } else {
+          try await Task.sleep(for: .seconds(60))
+        }
+      },
+      defaults: defaults,
+      startupBudget: 0.2,
+      routineInterval: 600,
+      retryInterval: 60
+    )
+    defer { selector.reset() }
+
+    let initial = await selector.resolveForStartup(workspaceId: "ws-b1", userId: "u-1", encrypted: false)
+    XCTAssertEqual(initial, RustStreamsRouteSelector.tokyoOrigin)
+
+    // Let the 30s expiry tick fire once and hit the failed grant renewal.
+    try await waitUntil { grantCalls.withLock { $0 } == 2 }
+    // Trigger observeFailure while inside the 60s backoff window and wait briefly.
+    selector.observeFailure(for: RustStreamsRouteSelector.tokyoOrigin)
+    try await Task.sleep(for: .milliseconds(40))
+
+    // Must NOT tight-loop: still exactly 2 grant calls (initial + 1 failed renewal),
+    // and the scheduled backoff timer must be >= 60 s (not 0 s).
+    XCTAssertEqual(grantCalls.withLock { $0 }, 2)
+    let backoffSleeps = recordedSleeps.withLock { $0.filter { $0 >= 60 } }
+    XCTAssertFalse(backoffSleeps.isEmpty)
+    XCTAssertTrue(backoffSleeps.allSatisfy { $0 >= 60 })
+  }
+
+  func testGrantRenewalWithUnchangedOfferPreservesHysteresisAndAvoidsRestart() async throws {
+    let (defaults, _) = makeDefaults()
+    let clock = OSAllocatedUnfairLock(initialState: TimeInterval(1_700_000_000))
+    let gcpMs = OSAllocatedUnfairLock(initialState: 200.0)
+    let grantCalls = OSAllocatedUnfairLock(initialState: 0)
+    var switches: [String] = []
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        if url == RustStreamsRouteSelector.tokyoOrigin { return 110 }
+        if url == RustStreamsRouteSelector.gcpOrigin { return gcpMs.withLock { $0 } }
+        return 300
+      },
+      grantFetcher: { _, _ in
+        grantCalls.withLock { $0 += 1 }
+        return RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: ["tokyo", "gcp"],
+          expiresIn: 60 // expiresAt = now + 30
+        )
+      },
+      wallClock: { clock.withLock { $0 } },
+      sleep: { seconds in
+        if seconds <= 30 {
+          try await Task.sleep(for: .milliseconds(15))
+          clock.withLock { $0 += seconds }
+        } else {
+          try await Task.sleep(for: .seconds(60))
+        }
+      },
+      defaults: defaults,
+      startupBudget: 0.2,
+      routineInterval: 600,
+      retryInterval: 60
+    )
+    defer { selector.reset() }
+    selector.onRouteChanged = { switches.append($0) }
+
+    let initial = await selector.resolveForStartup(workspaceId: "ws-h1", userId: "u-1", encrypted: false)
+    XCTAssertEqual(initial, RustStreamsRouteSelector.tokyoOrigin)
+    try await Task.sleep(for: .milliseconds(30))
+
+    // Make GCP only 5 ms faster than Tokyo (well within switching hysteresis) and let grant renew.
+    gcpMs.withLock { $0 = 105 }
+    try await waitUntil { grantCalls.withLock { $0 } >= 2 }
+    try await Task.sleep(for: .milliseconds(40))
+
+    XCTAssertEqual(selector.selectedRoute, .tokyo)
+    XCTAssertTrue(switches.isEmpty)
+  }
+
+  func testLockDuringStartupProbeCancelsAwaitingE2EECallWithoutReopeningClient() async throws {
+    let dir = makeTempDirectory()
+    let (defaults, _) = makeDefaults()
+    let hash = String(repeating: "b", count: 64)
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws-lock-race", mode: .e2ee, genesis: hash)
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { _, _ in
+        try? await Task.sleep(for: .milliseconds(250))
+        return 80
+      },
+      defaults: defaults,
+      startupBudget: 0.5
+    )
+
+    var clientCreated = 0
+    let backend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      kekCustody: KeychainKekCustody(
+        service: "ai.lody.test.lock-race.\(UUID().uuidString)",
+        installationIdURL: dir.appendingPathComponent("installation_id"),
+        backend: MemoryKekBackend()
+      ),
+      modePins: pins,
+      clientFactory: { _ in
+        clientCreated += 1
+        return RuntimeClientProbe()
+      },
+      streamsRouteSelector: selector,
+      authTokenProvider: { _ in "tok" }
+    )
+    defer { backend.stop(owner: nil) }
+
+    backend.start(workspace: "ws-lock-race", owner: "o1", userId: "u1", genesisHash: hash)
+    XCTAssertTrue(backend.isStartingRoute)
+
+    let refreshTask = Task { @MainActor in
+      try await backend.performRuntimeCall(
+        RuntimeContract.Calls.E2eeRefresh.self,
+        .init(workspaceId: "ws-lock-race"),
+        e2ee: true
+      )
+    }
+
+    try await Task.sleep(for: .milliseconds(30))
+    backend.lockE2EE(.workspace(.init("ws-lock-race"), .userExplicitLock))
+
+    do {
+      _ = try await refreshTask.value
+      XCTFail("Expected E2eeRefresh awaiting a locked startup to throw notReady")
+    } catch {
+      XCTAssertEqual((error as NSError).domain, DataRuntime.notReady.domain)
+    }
+    XCTAssertEqual(clientCreated, 0)
+    XCTAssertFalse(backend.isStarted)
+    XCTAssertEqual(backend.lastLockTarget, .workspace(.init("ws-lock-race"), .userExplicitLock))
+  }
+
+  func testSyncFailurePenaltyPreventsImmediateThrashingBackToFailingRoute() async throws {
+    let (defaults, _) = makeDefaults()
+    let clock = OSAllocatedUnfairLock(initialState: TimeInterval(1_700_000_000))
+    var switches: [String] = []
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        if url == RustStreamsRouteSelector.tokyoOrigin { return 40 }
+        if url == RustStreamsRouteSelector.gcpOrigin { return 100 }
+        return 180
+      },
+      grantFetcher: { _, _ in
+        RustStreamsGrantInfo(
+          gatewayBaseUrl: "https://api.streams-api-x.loro.dev",
+          routeCandidates: ["tokyo", "gcp"],
+          expiresIn: 3600
+        )
+      },
+      wallClock: { clock.withLock { $0 } },
+      defaults: defaults,
+      startupBudget: 0.2,
+      settleDelay: 0.01
+    )
+    defer { selector.reset() }
+    selector.onRouteChanged = { switches.append($0) }
+
+    let initial = await selector.resolveForStartup(workspaceId: "ws-penalty", userId: "u-1", encrypted: false)
+    XCTAssertEqual(initial, RustStreamsRouteSelector.tokyoOrigin)
+    try await Task.sleep(for: .milliseconds(30))
+
+    // Tokyo's /readyz is still 40 ms, but live Streams sync fails on Tokyo.
+    selector.observeFailure(for: RustStreamsRouteSelector.tokyoOrigin)
+    XCTAssertNotEqual(selector.selectedRoute, .tokyo)
+    let afterFirstFail = selector.selectedRoute
+
+    // Re-racing inside the 120s penalty window (e.g. foreground resume) must NOT thrash back to Tokyo.
+    clock.withLock { $0 += 30 }
+    selector.setForeground(false)
+    selector.setForeground(true)
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(selector.selectedRoute, afterFirstFail)
+
+    // Failing every remaining offered route stops route churning instead of cycling forever.
+    selector.observeFailure(for: BackendEnvironment.defaultOfficialStreamsSync)
+    selector.observeFailure(for: RustStreamsRouteSelector.gcpOrigin)
+    let countOnceAllPenalized = switches.count
+    selector.observeFailure(for: selector.currentURL)
+    XCTAssertEqual(switches.count, countOnceAllPenalized)
+  }
+
+  func testReadOnlyCallDoesNotBlockFailoverMutatingCallDoesAndRouteSwitchClearsBackgroundTasks() async throws {
+    let dir = makeTempDirectory()
+    let (defaults, _) = makeDefaults()
+    let hash = String(repeating: "c", count: 64)
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws-rw", mode: .e2ee, genesis: hash)
+
+    let selector = RustStreamsRouteSelector(
+      isOfficialCloud: true,
+      defaultDirectOrigin: BackendEnvironment.defaultOfficialStreamsSync,
+      probe: { url, _ in
+        if url == RustStreamsRouteSelector.tokyoOrigin { return 60 }
+        if url == RustStreamsRouteSelector.gcpOrigin { return 110 }
+        return .infinity
+      },
+      defaults: defaults,
+      startupBudget: 0.2
+    )
+    defer { selector.reset() }
+
+    let readGate = DispatchSemaphore(value: 0)
+    let readEntered = OSAllocatedUnfairLock(initialState: false)
+    let writeGate = DispatchSemaphore(value: 0)
+    let writeEntered = OSAllocatedUnfairLock(initialState: false)
+    var capturedConfigs: [MobileClientConfig] = []
+
+    let backend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      kekCustody: KeychainKekCustody(
+        service: "ai.lody.test.rw.\(UUID().uuidString)",
+        installationIdURL: dir.appendingPathComponent("installation_id"),
+        backend: MemoryKekBackend()
+      ),
+      modePins: pins,
+      clientFactory: { config in
+        capturedConfigs.append(config)
+        let probe = RuntimeClientProbe()
+        probe.runtimeCallHandler = { method, _ in
+          if method == RuntimeContract.Calls.E2eeStatus.method {
+            readEntered.withLock { $0 = true }
+            _ = readGate.wait(timeout: .now() + 2)
+          } else if method == RuntimeContract.Calls.E2eeRefresh.method {
+            writeEntered.withLock { $0 = true }
+            _ = writeGate.wait(timeout: .now() + 2)
+          }
+          return #"{"workspaceId":"ws-rw","state":"unlocked"}"#
+        }
+        return probe
+      },
+      streamsRouteSelector: selector,
+      authTokenProvider: { _ in "tok" }
+    )
+    defer {
+      readGate.signal()
+      writeGate.signal()
+      backend.stop(owner: nil)
+      SessionBackgroundTasks.shared.finishAll(owner: "o-rw")
+    }
+
+    backend.start(workspace: "ws-rw", owner: "o-rw", userId: "u1", genesisHash: hash)
+    try await waitUntil { capturedConfigs.count == 1 }
+    XCTAssertEqual(capturedConfigs[0].streamsSyncUrl, RustStreamsRouteSelector.tokyoOrigin)
+    try await Task.sleep(for: .milliseconds(40))
+
+    // Register an accepted-turn background task entry if host UIApplication is active:
+    // switching routes must clear it (M4).
+    if SessionBackgroundTasks.shared.begin(owner: "o-rw") != nil {
+      XCTAssertEqual(SessionBackgroundTasks.shared.debugCount, 1)
+    }
+
+    // 1. Start a blocking read-only call (e2eeStatus): failover must NOT be blocked by a read!
+    let readTask = Task { @MainActor in
+      try? await backend.performRuntimeCall(
+        RuntimeContract.Calls.E2eeStatus.self,
+        .init(workspaceId: "ws-rw"),
+        e2ee: true
+      )
+    }
+    try await waitUntil { readEntered.withLock { $0 } }
+
+    backend.handleSyncError(.networkOrAuth)
+    try await waitUntil { capturedConfigs.count == 2 }
+    XCTAssertEqual(capturedConfigs[1].streamsSyncUrl, RustStreamsRouteSelector.gcpOrigin)
+    XCTAssertEqual(SessionBackgroundTasks.shared.debugCount, 0)
+    readGate.signal()
+    _ = await readTask.value
+
+    // 2. Start a blocking mutating call (e2eeRefresh): route switch MUST defer until it completes.
+    let writeTask = Task { @MainActor in
+      try? await backend.performRuntimeCall(
+        RuntimeContract.Calls.E2eeRefresh.self,
+        .init(workspaceId: "ws-rw"),
+        e2ee: true
+      )
+    }
+    try await waitUntil { writeEntered.withLock { $0 } }
+
+    selector.onRouteChanged?(BackendEnvironment.defaultOfficialStreamsSync)
+    XCTAssertEqual(capturedConfigs.count, 2)
+
+    writeGate.signal()
+    _ = await writeTask.value
+    try await waitUntil { capturedConfigs.count == 3 }
+    XCTAssertEqual(capturedConfigs[2].streamsSyncUrl, BackendEnvironment.defaultOfficialStreamsSync)
+  }
 }

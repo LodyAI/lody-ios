@@ -2,6 +2,66 @@ import Foundation
 import LodyCore
 
 extension RustRuntimeBackend {
+  private static let readOnlyCallMethods: Set<String> = [
+    "agentProviderDetail",
+    "agentProviderProbe",
+    "agentProviders",
+    "agentRoles",
+    "checkTurnQuota",
+    "conversationMarkdown",
+    "conversationShareMessages",
+    "creationOptions",
+    "e2eeInviteListPending",
+    "e2eeMachineSharingList",
+    "e2eeManageList",
+    "e2eePairListPending",
+    "e2eePairPoll",
+    "e2eeStatus",
+    "fileDiff",
+    "gitHosts",
+    "hello",
+    "inspectProposal",
+    "itemDetail",
+    "listDir",
+    "loadOlderSession",
+    "localProjects",
+    "machineSettings",
+    "mcpCatalog",
+    "mentionCatalog",
+    "openSession",
+    "parentConversationCandidates",
+    "ping",
+    "probeSchema",
+    "projectGroups",
+    "projectSettings",
+    "promptShortcuts",
+    "readFile",
+    "readFileChunk",
+    "remoteSettings",
+    "requestCatalog",
+    "scheduleDetail",
+    "schedules",
+    "sessionLiveStatus",
+    "sessionPreview",
+    "sessionWorkspacePath",
+    "snoozePresets",
+    "todayExtract",
+    "todayGetSubtree",
+    "todayListDates",
+    "todayOpenPage",
+    "todayResolveImage",
+    "turnDiff",
+    "workspaceChanges",
+  ]
+
+  private static func isMutatingCall<C: RuntimeCall>(_ call: C.Type, params: C.Params) -> Bool {
+    if readOnlyCallMethods.contains(C.method) { return false }
+    if let offer = params as? RuntimeContract.Calls.E2eeMachineOffer.Params, offer.operation == .poll {
+      return false
+    }
+    return true
+  }
+
   var callsReady: Bool { isStarted && state.ledger != nil }
 
   func performRuntimeCall<C: RuntimeCall>(
@@ -9,19 +69,31 @@ extension RustRuntimeBackend {
   ) async throws -> C.Result {
     // UniFFI owns its deadlines. Pairing and recovery may run before a workspace is attached.
     if activeClient == nil, isStartingRoute {
+      let expectedUser = userId
+      let expectedWorkspace = workspace
+      let expectedGeneration = generation
       await awaitRouteStartupIfNeeded()
+      guard !Task.isCancelled,
+            userId == expectedUser,
+            workspace == expectedWorkspace,
+            generation == expectedGeneration else {
+        throw DataRuntime.notReady
+      }
     }
     if e2ee { prepareLockedClientIfNeeded() }
     guard let client = activeClient else { throw DataRuntime.notReady }
     if !e2ee {
       guard callsReady, let workspace, modePins.allowsRuntime(workspace) else { throw DataRuntime.notReady }
     }
-    beginInFlightCall()
-    defer { endInFlightCall() }
+    let scope = generation
+    let tracksWrite = Self.isMutatingCall(call, params: params)
+    if tracksWrite { beginInFlightWriteCall(generation: scope) }
+    defer {
+      if tracksWrite { endInFlightWriteCall(generation: scope) }
+    }
     if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params, client: client) {
       return todayResult
     }
-    let scope = generation
     let result = try await performJsonBackedCall(call, params, client: client)
     // An ambiguous write must go through Outbox reconciliation. A receipt for
     // another session, turn or client generation cannot acknowledge this input.

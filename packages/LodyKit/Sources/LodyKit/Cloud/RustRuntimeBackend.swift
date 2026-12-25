@@ -58,7 +58,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
   private var eventListener: HostEventListener?
-  private var inFlightCallCount = 0
+  private var inFlightWriteCallsByGeneration: [Int: Int] = [:]
 
   private(set) var workspace: String?
   private var genesisHash: String?
@@ -207,19 +207,24 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     await routeStartupTask?.value
   }
 
-  func beginInFlightCall() {
-    inFlightCallCount += 1
+  func beginInFlightWriteCall(generation scope: Int) {
+    inFlightWriteCallsByGeneration[scope, default: 0] += 1
   }
 
-  func endInFlightCall() {
-    inFlightCallCount = max(0, inFlightCallCount - 1)
-    if inFlightCallCount == 0 {
+  func endInFlightWriteCall(generation scope: Int) {
+    let remaining = max(0, (inFlightWriteCallsByGeneration[scope] ?? 0) - 1)
+    if remaining == 0 {
+      inFlightWriteCallsByGeneration.removeValue(forKey: scope)
+    } else {
+      inFlightWriteCallsByGeneration[scope] = remaining
+    }
+    if scope == generation && remaining == 0 {
       applyPendingRouteSwitchIfIdle()
     }
   }
 
   private var hasInFlightWriteWork: Bool {
-    inFlightCallCount > 0 || hasInFlightUploads()
+    (inFlightWriteCallsByGeneration[generation] ?? 0) > 0 || hasInFlightUploads()
   }
 
   nonisolated func runClientBlocking<T: Sendable>(
@@ -504,6 +509,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       return
     }
     pendingRouteSwitch = nil
+    if !owner.isEmpty {
+      SessionBackgroundTasks.shared.finishAll(owner: owner)
+    }
     Self.logger.notice("RustRuntimeBackend switching route generation=\(self.generation)")
     startClient(
       workspace: workspace,
@@ -566,6 +574,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   private func releaseClient(entering next: RustBackendState) {
     generation &+= 1
+    inFlightWriteCallsByGeneration = inFlightWriteCallsByGeneration.filter { $0.key == generation }
     requestedWipes.removeAll()
     state = next
     routeStartupTask?.cancel()

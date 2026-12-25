@@ -82,6 +82,9 @@ final class RustStreamsRouteSelector {
   nonisolated static let startupBudgetSeconds: TimeInterval = 0.9
   nonisolated static let routineIntervalSeconds: TimeInterval = 10 * 60
   nonisolated static let retryIntervalSeconds: TimeInterval = 60
+  nonisolated static let maxGrantRetryBackoffSeconds: TimeInterval = 10 * 60
+  nonisolated static let failurePenaltySeconds: TimeInterval = 120
+  nonisolated static let failurePenaltyMs: Double = 5_000
   nonisolated static let rememberedForSeconds: TimeInterval = 24 * 60 * 60
   nonisolated static let settleDelaySeconds: TimeInterval = 0.4
   nonisolated static let initialPathWaitSeconds: TimeInterval = 0.05
@@ -147,6 +150,8 @@ final class RustStreamsRouteSelector {
   private var foreground = true
   private var grantDiscoveryPending = false
   private var grantRetryAt: TimeInterval = 0
+  private var grantRetryCount = 0
+  private var routeFailurePenalties: [RustStreamsRoute: (count: Int, until: TimeInterval)] = [:]
   private var startupRequestId: UInt64 = 0
   private var raceGeneration: UInt64 = 0
   private var raceTask: Task<Void, Never>?
@@ -356,6 +361,8 @@ final class RustStreamsRouteSelector {
       selection = nil
       grantDiscoveryPending = false
       grantRetryAt = 0
+      grantRetryCount = 0
+      routeFailurePenalties.removeAll()
     }
     activeWorkspace = nextWorkspace
 
@@ -410,12 +417,15 @@ final class RustStreamsRouteSelector {
       }
       if let grant = grantResult {
         grantDiscoveryPending = false
+        grantRetryCount = 0
+        grantRetryAt = 0
         resolvedOffer = Self.offer(from: grant, fallbackDirect: defaultDirectOrigin, now: wallClock())
       } else {
         // Offline or transient grant failure: clear any prior workspace's selection and retry later.
         cancelTasks()
         selection = nil
         grantDiscoveryPending = true
+        grantRetryCount = 1
         grantRetryAt = wallClock() + retryInterval
         scheduleNextRaceTimer()
         return defaultDirectOrigin
@@ -502,9 +512,24 @@ final class RustStreamsRouteSelector {
     guard var state = selection else { return }
     guard let failedRoute = Self.route(for: failedURL, direct: state.direct) else { return }
 
-    // If the grant has expired, refresh it instead of silently stopping route management.
+    // If the grant has expired, refresh it respecting grantRetryAt backoff instead of looping.
     if let expiresAt = state.expiresAt, currentNow >= expiresAt {
-      refreshGrantAndRace()
+      if currentNow >= grantRetryAt && grantRecoveryTask == nil {
+        refreshGrantAndRace()
+      } else {
+        scheduleNextRaceTimer()
+      }
+      return
+    }
+
+    recordSyncFailurePenalty(for: failedRoute, now: currentNow)
+
+    // If every offered route has failed live sync inside the penalty window (e.g. expired auth
+    // or Streams error behind healthy /readyz), stop churning routes and back off.
+    if allOfferedRoutesPenalized(state, now: currentNow) {
+      state.nextRaceAt = max(state.nextRaceAt, currentNow + retryInterval)
+      selection = state
+      scheduleNextRaceTimer()
       return
     }
 
@@ -514,13 +539,17 @@ final class RustStreamsRouteSelector {
     scores?[failedRoute] = .infinity
 
     var fallback: RustStreamsRoute = .direct
-    if !(scores?.direct.isFinite ?? false) {
-      let tokyoScore = state.offersTokyo ? (scores?.tokyo ?? .infinity) : .infinity
-      let gcpScore = state.threeRouteMode ? (scores?.gcp ?? .infinity) : .infinity
+    let directPenalized = failurePenaltyMs(for: .direct, now: currentNow) > 0
+    let directUsable = (scores?.direct.isFinite ?? false) && !directPenalized
+    if !directUsable {
+      let tokyoScore = (state.offersTokyo && failurePenaltyMs(for: .tokyo, now: currentNow) == 0)
+        ? (scores?.tokyo ?? .infinity) : .infinity
+      let gcpScore = (state.threeRouteMode && failurePenaltyMs(for: .gcp, now: currentNow) == 0)
+        ? (scores?.gcp ?? .infinity) : .infinity
       if min(tokyoScore, gcpScore).isFinite {
         fallback = tokyoScore <= gcpScore ? .tokyo : .gcp
       } else if failedRoute == .direct {
-        // Already on direct with no known healthy alternate.
+        // Already on direct with no known healthy unpenalized alternate.
         if !raceRunning {
           if !fresh {
             startBackgroundRace(force: true, coldTrial: true, notifyOnChange: true)
@@ -531,6 +560,13 @@ final class RustStreamsRouteSelector {
           }
         }
         return
+      } else if directPenalized {
+        // Direct was also recently penalized; try the remaining unpenalized route if offered.
+        if state.offersTokyo && failedRoute != .tokyo && failurePenaltyMs(for: .tokyo, now: currentNow) == 0 {
+          fallback = .tokyo
+        } else if state.threeRouteMode && failedRoute != .gcp && failurePenaltyMs(for: .gcp, now: currentNow) == 0 {
+          fallback = .gcp
+        }
       }
     }
 
@@ -579,10 +615,13 @@ final class RustStreamsRouteSelector {
     startupRequestId &+= 1
     cancelTasks()
     resumeInitialPathWaiters()
+    network = nil
     selection = nil
     activeWorkspace = nil
     grantDiscoveryPending = false
     grantRetryAt = 0
+    grantRetryCount = 0
+    routeFailurePenalties.removeAll()
   }
 
   // MARK: - Private Race Orchestration
@@ -626,17 +665,10 @@ final class RustStreamsRouteSelector {
     now: TimeInterval
   ) {
     let previous = selection
-    let expired: Bool
-    if let prevExpiry = previous?.expiresAt {
-      expired = prevExpiry <= now
-    } else {
-      expired = false
-    }
     let offerChanged = previous == nil
       || previous?.direct != direct
       || previous?.offersTokyo != offersTokyo
       || previous?.threeRouteMode != offersGcp
-      || expired
 
     if offerChanged {
       cancelTasks()
@@ -733,6 +765,9 @@ final class RustStreamsRouteSelector {
 
   private func scheduleNetworkChange() {
     cancelTasks()
+    grantRetryCount = 0
+    grantRetryAt = 0
+    routeFailurePenalties.removeAll()
     if var state = selection {
       raceGeneration &+= 1
       state.generation = raceGeneration
@@ -780,23 +815,30 @@ final class RustStreamsRouteSelector {
     scheduledRaceTask = nil
     guard canProbe else { return }
 
+    let currentNow = wallClock()
     let targetAt: TimeInterval?
     if grantDiscoveryPending && selection == nil {
       targetAt = grantRetryAt > 0 ? grantRetryAt : nil
     } else if let state = selection {
-      if let expiresAt = state.expiresAt, state.nextRaceAt > 0 {
-        targetAt = min(state.nextRaceAt, expiresAt)
-      } else if state.nextRaceAt > 0 {
-        targetAt = state.nextRaceAt
+      let effectiveExpiry: TimeInterval?
+      if let expiresAt = state.expiresAt {
+        if expiresAt <= currentNow {
+          effectiveExpiry = grantRetryAt > currentNow ? grantRetryAt : (currentNow + retryInterval)
+        } else {
+          effectiveExpiry = expiresAt
+        }
       } else {
-        targetAt = state.expiresAt
+        effectiveExpiry = nil
       }
+      let nextRace: TimeInterval? = state.nextRaceAt > 0 ? state.nextRaceAt : nil
+      let candidates = [nextRace, effectiveExpiry].compactMap { $0 }
+      targetAt = candidates.min()
     } else {
       targetAt = nil
     }
 
     guard let targetAt else { return }
-    let delay = max(0, targetAt - wallClock())
+    let delay = max(0, targetAt - currentNow)
     let sleepFn = sleep
     scheduledRaceTask = Task { @MainActor [weak self] in
       do {
@@ -812,13 +854,22 @@ final class RustStreamsRouteSelector {
 
   private func runScheduledTick(forceRace: Bool, forceCold: Bool = false) {
     guard canProbe else { return }
+    let currentNow = wallClock()
     if grantDiscoveryPending && selection == nil {
-      refreshGrantAndRace()
+      if currentNow >= grantRetryAt {
+        refreshGrantAndRace()
+      } else {
+        scheduleNextRaceTimer()
+      }
       return
     }
     guard let state = selection else { return }
-    if let expiresAt = state.expiresAt, wallClock() >= expiresAt {
-      refreshGrantAndRace()
+    if let expiresAt = state.expiresAt, currentNow >= expiresAt {
+      if currentNow >= grantRetryAt {
+        refreshGrantAndRace()
+      } else {
+        scheduleNextRaceTimer()
+      }
       return
     }
     let cold = forceCold || (state.samples.isEmpty && state.threeRouteMode)
@@ -841,16 +892,21 @@ final class RustStreamsRouteSelector {
     guard let active = activeWorkspace, !active.encrypted else { return }
     let currentNow = wallClock()
     guard let grant else {
+      grantRetryCount += 1
+      let multiplier = pow(2.0, Double(max(0, grantRetryCount - 1)))
+      let backoff = min(retryInterval * multiplier, Self.maxGrantRetryBackoffSeconds)
       grantDiscoveryPending = (selection == nil)
-      grantRetryAt = currentNow + retryInterval
+      grantRetryAt = currentNow + backoff
       if var state = selection {
-        state.nextRaceAt = currentNow + retryInterval
+        state.nextRaceAt = max(state.nextRaceAt, grantRetryAt)
         selection = state
       }
       scheduleNextRaceTimer()
       return
     }
     grantDiscoveryPending = false
+    grantRetryCount = 0
+    grantRetryAt = 0
     let offer = Self.offer(from: grant, fallbackDirect: defaultDirectOrigin, now: currentNow)
     guard offer.offersTokyo || offer.offersGcp else {
       let previousURL = currentURL
@@ -861,6 +917,7 @@ final class RustStreamsRouteSelector {
       }
       return
     }
+    let hadSelection = selection != nil
     let previousURL = currentURL
     configureSelection(
       direct: offer.direct,
@@ -872,7 +929,18 @@ final class RustStreamsRouteSelector {
     if notifyOnChange && currentURL != previousURL {
       onRouteChanged?(currentURL)
     }
-    startBackgroundRace(force: true, coldTrial: selection?.samples.isEmpty == true, notifyOnChange: notifyOnChange)
+    let needsCold = selection?.samples.isEmpty == true
+    if !hadSelection || needsCold {
+      startBackgroundRace(
+        force: true,
+        coldTrial: needsCold && (selection?.threeRouteMode == true),
+        notifyOnChange: notifyOnChange
+      )
+    } else if currentNow >= (selection?.nextRaceAt ?? 0) {
+      startBackgroundRace(force: false, coldTrial: false, notifyOnChange: notifyOnChange)
+    } else {
+      scheduleNextRaceTimer()
+    }
   }
 
   private func cancelTasks() {
@@ -1024,12 +1092,17 @@ final class RustStreamsRouteSelector {
 
   private func startBackgroundRace(force: Bool, coldTrial: Bool, notifyOnChange: Bool) {
     guard let state = selection, settleTask == nil, canProbe else { return }
-    if let expiresAt = state.expiresAt, wallClock() >= expiresAt {
-      refreshGrantAndRace()
+    let currentNow = wallClock()
+    if let expiresAt = state.expiresAt, currentNow >= expiresAt {
+      if currentNow >= grantRetryAt && grantRecoveryTask == nil {
+        refreshGrantAndRace()
+      } else {
+        scheduleNextRaceTimer()
+      }
       return
     }
     guard raceTask == nil else { return }
-    if !force && wallClock() < state.nextRaceAt {
+    if !force && currentNow < state.nextRaceAt {
       scheduleNextRaceTimer()
       return
     }
@@ -1066,7 +1139,11 @@ final class RustStreamsRouteSelector {
     raceTask = nil
     let currentNow = wallClock()
     if let expiresAt = state.expiresAt, currentNow >= expiresAt {
-      refreshGrantAndRace()
+      if currentNow >= grantRetryAt && grantRecoveryTask == nil {
+        refreshGrantAndRace()
+      } else {
+        scheduleNextRaceTimer()
+      }
       return
     }
 
@@ -1075,7 +1152,7 @@ final class RustStreamsRouteSelector {
     state.samples.append(Sample(at: currentNow, scores: raw))
     state.latestScores = raw
 
-    let ranked: RustStreamsRouteScores
+    var ranked: RustStreamsRouteScores
     if state.threeRouteMode {
       ranked = RustStreamsRouteScores(
         direct: Self.rank(samples: state.samples, route: .direct),
@@ -1085,16 +1162,27 @@ final class RustStreamsRouteSelector {
     } else {
       ranked = raw
     }
+    for route in RustStreamsRoute.allCases {
+      let penalty = failurePenaltyMs(for: route, now: currentNow)
+      if penalty > 0 && ranked[route].isFinite {
+        ranked[route] += penalty
+      }
+    }
 
     let previous = state.selected
-    let nextChoice = Self.choose(
-      current: coldTrial ? nil : previous,
-      scores: ranked,
-      threeRouteMode: state.threeRouteMode
-    )
+    let nextChoice: RustStreamsRoute
+    if allOfferedRoutesPenalized(state, now: currentNow) {
+      nextChoice = previous
+    } else {
+      nextChoice = Self.choose(
+        current: coldTrial ? nil : previous,
+        scores: ranked,
+        threeRouteMode: state.threeRouteMode
+      )
+    }
     let allFailed = !raw.direct.isFinite && !raw.tokyo.isFinite && !raw.gcp.isFinite
     let wait: TimeInterval
-    if allFailed {
+    if allFailed || allOfferedRoutesPenalized(state, now: currentNow) {
       wait = retryInterval
     } else if network?.constrained == true {
       wait = 3 * routineInterval
@@ -1115,6 +1203,24 @@ final class RustStreamsRouteSelector {
         onRouteChanged?(Self.url(for: nextChoice, direct: state.direct))
       }
     }
+  }
+
+  private func recordSyncFailurePenalty(for route: RustStreamsRoute, now: TimeInterval) {
+    routeFailurePenalties = routeFailurePenalties.filter { $0.value.until > now }
+    let nextCount = min(6, (routeFailurePenalties[route]?.count ?? 0) + 1)
+    routeFailurePenalties[route] = (count: nextCount, until: now + Self.failurePenaltySeconds)
+  }
+
+  private func failurePenaltyMs(for route: RustStreamsRoute, now: TimeInterval) -> Double {
+    guard let entry = routeFailurePenalties[route], entry.until > now else { return 0 }
+    return Self.failurePenaltyMs * Double(entry.count)
+  }
+
+  private func allOfferedRoutesPenalized(_ state: Selection, now: TimeInterval) -> Bool {
+    guard failurePenaltyMs(for: .direct, now: now) > 0 else { return false }
+    if state.offersTokyo && failurePenaltyMs(for: .tokyo, now: now) == 0 { return false }
+    if state.threeRouteMode && failurePenaltyMs(for: .gcp, now: now) == 0 { return false }
+    return true
   }
 
   private func memoryKey(direct: String, offersTokyo: Bool, threeRouteMode: Bool) -> String {
