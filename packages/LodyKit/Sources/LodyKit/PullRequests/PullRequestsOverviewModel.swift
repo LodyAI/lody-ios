@@ -1111,8 +1111,14 @@ enum PullRequestsOverviewModel {
     allowHostedGitHub: Bool
   ) -> (projectId: String?, context: String?, machineId: String?) {
     let targetKey = item.repoKey
+    // History can keep a repository row long after its computer was unpaired.
+    // Presence only ranks paired computers: an offline checkout can still be the right one.
+    let paired = Set(catalog.machineIds)
     let localCandidates = catalog.projects.filter { project in
-      guard !project.isGroup, !project.machineId.isEmpty else { return false }
+      guard !project.isGroup, !project.id.hasPrefix("github:"), !project.machineId.isEmpty,
+            paired.contains(project.machineId) else { return false }
+      if let pending = catalog.pendingMachineCatalogs, !pending.contains(project.machineId),
+         project.rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
       if let remote = project.remoteRepo,
          let provider = PullRequestOverviewProvider(rawValue: remote.provider)
       {
@@ -1124,7 +1130,7 @@ enum PullRequestsOverviewModel {
       return false
     }
     if let checkout = localCandidates.first(where: { onlineMachineIds.contains($0.machineId) }) ?? localCandidates.first {
-      return (checkout.id, "local", checkout.id.hasPrefix("github:") ? nil : checkout.machineId)
+      return (checkout.id, "local", checkout.machineId)
     }
     if allowHostedGitHub && item.provider == .github {
       return ("github:\(item.repoFullName)", "github", nil)

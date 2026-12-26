@@ -1,5 +1,6 @@
 import Foundation
 import LodyCore
+import SwiftUI
 import UIKit
 import XCTest
 @testable import LodyKit
@@ -298,7 +299,7 @@ final class PullRequestsOverviewTests: XCTestCase {
     offlineProject.machineId = "m-off"
     var onlineProject = SessionProject(id: "p-on", name: "Online", rootPath: "/b", repoFullName: "LodyAI/Lody")
     onlineProject.machineId = "m-on"
-    let catalog = SessionCatalog(projects: [offlineProject, onlineProject])
+    let catalog = SessionCatalog(projects: [offlineProject, onlineProject], machineIds: ["m-off", "m-on"])
     let onlineTarget = PullRequestsOverviewModel.resolveCreateTarget(
       for: item,
       catalog: catalog,
@@ -307,6 +308,15 @@ final class PullRequestsOverviewTests: XCTestCase {
     )
     XCTAssertEqual(onlineTarget.projectId, "p-on")
     XCTAssertEqual(onlineTarget.context, "local")
+
+    // A stale presence event cannot outrank the checkout of a still-paired offline computer.
+    var unpaired = catalog
+    unpaired.machineIds = ["m-off"]
+    let offlineTarget = PullRequestsOverviewModel.resolveCreateTarget(
+      for: item, catalog: unpaired, onlineMachineIds: ["m-on"], allowHostedGitHub: true
+    )
+    XCTAssertEqual(offlineTarget.projectId, "p-off")
+    XCTAssertEqual(offlineTarget.machineId, "m-off")
 
     let plaintextFallback = PullRequestsOverviewModel.resolveCreateTarget(
       for: item,
@@ -372,14 +382,14 @@ final class PullRequestsOverviewTests: XCTestCase {
       liveCatalog: (latest ?? catalog).createCatalogUpdate
     )
     form.applyOptions(options)
-    let machines = try XCTUnwrap(CreateSessionContext.panel(form).cards.first { $0.id == "machine" })
-    XCTAssertEqual(machines.options.filter { !$0.disabled }.map(\.id), ["one", "two"])
-    XCTAssertEqual(machines.options.first { $0.id == "offline" }?.disabled, true)
     return form
   }
 
   func testStartConversationSeedsAnEditableProjectAndKeepsThePRWhenSwitchingMachines() throws {
     var hosted = try openPRChat(prCatalog())
+    let machines = try XCTUnwrap(CreateSessionContext.panel(hosted).cards.first { $0.id == "machine" })
+    XCTAssertEqual(machines.options.filter { !$0.disabled }.map(\.id), ["one", "two"])
+    XCTAssertEqual(machines.options.first { $0.id == "offline" }?.disabled, true)
     XCTAssertEqual(CreateSessionContext.panel(hosted).cards.first { $0.id == "project" }?.title, "acme/widget")
     hosted.applyBranches(CreateBranches(names: ["main", "release"], defaultBranch: "main"))
     hosted.selectBranch("release")
@@ -396,6 +406,138 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertEqual(local.current.machineId, "two")
     XCTAssertEqual(local.current.projectId, "two:local:widget")
     XCTAssertTrue(local.canSend)
+  }
+
+  private func prPage(
+    _ form: CreateSessionForm, visibility: (() async throws -> CreateProjectVisibility?)? = nil
+  ) async throws -> (CreateSessionController, CreatePanelState) {
+    let input = LodyComposerView(frame: .zero)
+    let page = CreateSessionController(composer: input.composer, host: input)
+    let options = try XCTUnwrap(form.current.options)
+    page.form = form
+    page.loadOptions = { options }
+    page.loadProjectVisibility = visibility
+    page.retryDelays = [.zero]
+    page.loadViewIfNeeded()
+    await page.optionsTask?.value
+    await page.visibilityTask?.value
+    let panel = try XCTUnwrap(page.children.compactMap { ($0 as? UIHostingController<CreateContextPanel>)?.rootView.state }.first)
+    return (page, panel)
+  }
+
+  private func submitPR(_ page: CreateSessionController) throws -> CreateSessionDraft {
+    var submitted: CreateSessionDraft?
+    page.onSubmit = { draft, _ in submitted = draft }
+    XCTAssertTrue(page.submit(["id": "draft", "text": "https://github.com/acme/widget/pull/19"]))
+    return try XCTUnwrap(submitted)
+  }
+
+  func testPRChatCanChooseTheOnlyComputerAfterUnpairing() async throws {
+    let full = prCatalog(owner: "user")
+    var retired = prCatalog(owner: "user", rootPath: "")
+    retired.machineIds = ["one"]
+    retired.machineOwners = ["one": "user"]
+    var options = try XCTUnwrap(openPRChat(full).current.options)
+    options.agents.removeAll { $0.machineId == "two" }
+
+    // The history row still identifies the repository, but no longer identifies a usable checkout.
+    var fresh = try openPRChat(retired)
+    fresh.applyOptions(options)
+    fresh.applyBranches(CreateBranches(names: ["main"], defaultBranch: "main"))
+    XCTAssertEqual(fresh.draft(sessionId: "new")?.projectId, "github:acme/widget")
+    XCTAssertEqual(fresh.current.machine?.id, "one")
+
+    for duringPrefs in [true, false] {
+      let form = try openPRChat(full, latest: duringPrefs ? retired : full)
+      let (page, panel) = try await prPage(form)
+      if !duringPrefs {
+        page.form.current.worktree = true
+        page.liveCatalog = { retired.createCatalogUpdate }
+        NotificationCenter.default.post(name: .lodyCatalogDidChange, object: nil)
+      }
+      // A late options read from before unpairing must not authorize the removed computer.
+      page.form.applyOptions(try XCTUnwrap(form.current.options))
+      XCTAssertTrue(page.form.current.machineId.isEmpty)
+      XCTAssertNil(page.form.current.machine)
+      XCTAssertFalse(page.form.canSend)
+      XCTAssertNil(page.form.draft(sessionId: "new"))
+      page.form.applyOptions(options)
+      page.render()
+      XCTAssertFalse(page.form.canSend)
+      let picker = try XCTUnwrap(panel.panel.cards.first { $0.id == "machine" })
+      XCTAssertEqual(picker.options.filter { !$0.disabled }.map(\.id), ["one"])
+      panel.onPick("machine", "one")
+      page.form.syncCatalog(full.createCatalogUpdate)
+      page.form.applyOptions(try XCTUnwrap(form.current.options))
+      let draft = try submitPR(page)
+      XCTAssertEqual(draft.agent.machineId, "one")
+      XCTAssertNil(draft.projectId)
+      XCTAssertNil(draft.useWorktree)
+    }
+  }
+
+  func testPRChatOffersTheOnlyNewComputerWhenOptionsArriveBeforeMembership() async throws {
+    var empty = prCatalog()
+    empty.machineIds = []
+    empty.machineOwners = [:]
+    let (page, panel) = try await prPage(openPRChat(empty))
+    page.form.applyBranches(CreateBranches(names: ["main"], defaultBranch: "main"))
+    XCTAssertFalse(page.form.canSend)
+    let paired = SessionCatalog(machineIds: ["one"], machineOwners: ["one": "user"])
+    page.liveCatalog = { paired.createCatalogUpdate }
+    NotificationCenter.default.post(name: .lodyCatalogDidChange, object: nil)
+    let picker = try XCTUnwrap(panel.panel.cards.first { $0.id == "machine" })
+    let computer = try XCTUnwrap(picker.options.first { !$0.disabled })
+    panel.onPick("machine", computer.id)
+    let draft = try submitPR(page)
+    XCTAssertEqual(draft.agent.machineId, "one")
+    XCTAssertEqual(draft.projectId, "github:acme/widget")
+    XCTAssertEqual(draft.branch, "main")
+  }
+
+  func testPRChatRetriesVisibilityIndependentlyAndHonorsTheResult() async throws {
+    let catalog = prCatalog(owner: "teammate")
+    let project = try XCTUnwrap(catalog.projects.first)
+    for shared in [true, false] {
+      var timeout = true
+      let (page, _) = try await prPage(openPRChat(catalog)) {
+        if timeout {
+          timeout = false
+          throw URLError(.timedOut)
+        }
+        return CreateProjectVisibility(sharedProjectIds: shared ? [project.id] : [])
+      }
+      XCTAssertTrue(page.visibilityLoaded)
+      let draft = try submitPR(page)
+      XCTAssertEqual(draft.agent.machineId, "two")
+      XCTAssertEqual(draft.projectId, shared ? project.id : nil)
+    }
+  }
+
+  func testPRChatVisibilityExhaustionOffersRetryWithoutOverridingANewerChoice() async throws {
+    let catalog = prCatalog(owner: "teammate")
+    let project = try XCTUnwrap(catalog.projects.first)
+    for changeMachine in [false, true] {
+      let (page, panel) = try await prPage(openPRChat(catalog)) { throw URLError(.timedOut) }
+      let picker = try XCTUnwrap(panel.panel.cards.first { $0.id == "project" })
+      XCTAssertFalse(picker.loading)
+      XCTAssertNotEqual(picker.title, project.name)
+      XCTAssertFalse(picker.options.contains { $0.id == project.id })
+      XCTAssertFalse(page.form.canSend)
+      XCTAssertNil(page.form.draft(sessionId: "new"))
+      let retry = try XCTUnwrap(picker.options.first { $0.id == CreateSessionContext.retryVisibilityOption })
+      page.loadProjectVisibility = { CreateProjectVisibility(sharedProjectIds: [project.id]) }
+      panel.onPick("project", retry.id)
+      // A foreground refresh must join the in-flight read even if connectivity drops again.
+      page.loadProjectVisibility = { throw URLError(.timedOut) }
+      page.loadVisibility()
+      if changeMachine { panel.onPick("machine", "one") }
+      await page.visibilityTask?.value
+      XCTAssertTrue(page.visibilityLoaded)
+      let draft = try submitPR(page)
+      XCTAssertEqual(draft.agent.machineId, changeMachine ? "one" : "two")
+      XCTAssertEqual(draft.projectId, changeMachine ? nil : project.id)
+    }
   }
 
   private func assertPRCheckout(_ form: CreateSessionForm, _ checkout: SessionProject, worktree: Bool = false) throws {
@@ -572,6 +714,9 @@ final class PullRequestsOverviewTests: XCTestCase {
     var noComputer = history
     noComputer.machineIds.removeAll { $0 == "two" }
     unpaired.syncCatalog(noComputer.createCatalogUpdate)
+    unpaired.syncCatalog(synced)
+    XCTAssertNil(unpaired.draft(sessionId: "new"))
+    unpaired.selectMachine("one")
     var deleted = initial
     deleted.syncCatalog(synced)
     deleted.syncCatalog(history.createCatalogUpdate)

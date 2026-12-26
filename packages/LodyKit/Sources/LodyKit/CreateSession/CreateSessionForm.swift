@@ -7,7 +7,12 @@ struct CreateSessionSelection: Equatable {
   /// A selected checkout can temporarily lack a path on initial sync or runtime restart.
   var awaitingCheckout = false
   var options: CreationOptions?
+  /// PR drafts follow workspace membership even if an old options read finishes later.
+  /// Other handoffs (including offline Share) may not have an authoritative catalog.
+  var liveMachineIds: Set<String>?
   var machineId = ""
+  /// Losing a chosen computer must not redirect an in-progress draft to the first agent.
+  var requiresMachineChoice = false
   var agentKey = ""
   var choice = ModelChoice()
   /// The Agent Role last picked; it names the composer only while still applied (`activeRole`).
@@ -30,11 +35,16 @@ struct CreateSessionSelection: Equatable {
   var local: Bool { !chat && !projectId.isEmpty && !github && !group }
   static let groupPrefix = "group:"
 
+  func includesMachine(_ id: String) -> Bool {
+    liveMachineIds?.contains(id) != false || options?.cloudMachineNames?[id] != nil
+  }
+
   // The workspace snapshot covers every machine; the selected project determines the target.
   var machines: [(id: String, name: String)] {
     var seen = Set<String>()
     var result: [(id: String, name: String)] = (options?.agents ?? []).compactMap { agent in
-      seen.insert(agent.machineId).inserted ? (agent.machineId, agent.machineName) : nil
+      guard includesMachine(agent.machineId), seen.insert(agent.machineId).inserted else { return nil }
+      return (agent.machineId, agent.machineName)
     }
     // Cloud inventory can arrive before this machine's agent snapshot.
     for (id, name) in (options?.cloudMachineNames ?? [:]).sorted(by: { $0.key < $1.key }) where seen.insert(id).inserted {
@@ -43,7 +53,9 @@ struct CreateSessionSelection: Equatable {
     return result
   }
   var machine: (id: String, name: String)? {
-    if machineId.isEmpty { return machines.first }
+    // A computer can appear after options were restored. Until a PR draft has chosen
+    // its machine, the first row must still be tappable so the user can bind an agent.
+    if machineId.isEmpty { return liveMachineIds == nil ? machines.first : nil }
     return machines.first { $0.id == machineId }
   }
   var unavailableMessage: String? {
@@ -209,6 +221,7 @@ struct CreateSessionForm {
   var workspaceEncrypted = false
   /// Loaded shared-machine project visibility policy; nil while loading or in offline Share mode.
   var projectVisibility: CreateProjectVisibility?
+  var projectVisibilityFailed = false
   var prefs: CreatePrefs?
   /// The workspace's Agent Roles readable by this user; nil until listed (no Role row then).
   var roles: [RuntimeContract.AgentRoleItem]?
@@ -267,6 +280,7 @@ struct CreateSessionForm {
 
   private func localAccess(projectId: String, machineId: String) -> ProjectAccess {
     if deferUnresolved { return .allowed }
+    if let paired = current.liveMachineIds, !paired.contains(machineId) { return .denied }
     let owner = machineOwners[machineId] ?? ""
     let encrypted = projectVisibility?.encrypted ?? workspaceEncrypted
     if (!userId.isEmpty && owner == userId) || projectVisibility?.ownedMachineIds.contains(machineId) == true {
@@ -282,6 +296,12 @@ struct CreateSessionForm {
       return visibility.sharedProjectIds.contains(projectId) ? .allowed : .denied
     }
     return !owner.isEmpty && !userId.isEmpty ? .pending : .allowed
+  }
+
+  var canRetryVisibility: Bool { projectVisibilityFailed && waitingForVisibility }
+
+  var waitingForVisibility: Bool {
+    !locked && current.local && localAccess(projectId: current.projectId, machineId: current.machineId) == .pending
   }
 
   /// The folder and sharing policy arrive independently. Neither one alone authorizes Send.
@@ -323,7 +343,11 @@ struct CreateSessionForm {
     if let seeded {
       applySeededSelection(seeded)
       // Reading preferences can span a catalog revision, including removal of the PR checkout.
-      if current.awaitingCheckout { revalidateSelectedLocalProject(in: liveCatalog) }
+      if !deferUnresolved, seeded.context == "local" || seeded.context == "github" {
+        current.liveMachineIds = Set(machineIds)
+        revalidateSelectedLocalProject(in: liveCatalog)
+        clearUnpairedMachine()
+      }
       return
     }
     if current.local {
@@ -453,7 +477,12 @@ struct CreateSessionForm {
     current.options = options
     current.loading = false
     current.failed = false
-    let restored = CreateLogic.restoreSelection(prefs, target: current.target, options: options)
+    guard !current.requiresMachineChoice else { return }
+    var available = options
+    if previous.machineId.isEmpty, current.liveMachineIds != nil {
+      available.agents.removeAll { !current.includesMachine($0.machineId) }
+    }
+    let restored = CreateLogic.restoreSelection(prefs, target: current.target, options: available)
     current.machineId = restored.machineId
     current.agentKey = restored.agentKey
     current.choice = restored.choice
@@ -528,7 +557,9 @@ struct CreateSessionForm {
     machineNames = update.machineNames
     machineOs = update.machineOs
     machineOwners = update.machineOwners
+    if current.liveMachineIds != nil { current.liveMachineIds = Set(update.machineIds) }
     revalidateSelectedLocalProject(in: update)
+    clearUnpairedMachine()
     return projects != previousProjects
       || machineIds != previousMachineIds
       || machineNames != previousMachineNames
@@ -543,8 +574,19 @@ struct CreateSessionForm {
     let previousVisibility = projectVisibility
     let previousSelection = current
     projectVisibility = visibility
+    projectVisibilityFailed = false
     revalidateSelectedLocalProject()
     return projectVisibility != previousVisibility || current != previousSelection
+  }
+
+  private mutating func clearUnpairedMachine() {
+    guard !current.machineId.isEmpty, !current.includesMachine(current.machineId) else { return }
+    current.machineId = ""
+    current.requiresMachineChoice = true
+    current.roleId = ""
+    current.agentKey = ""
+    current.choice = ModelChoice()
+    pendingSeededChoice = nil
   }
 
   private mutating func revalidateSelectedLocalProject(in catalog: CreateCatalogUpdate? = nil) {
@@ -621,6 +663,8 @@ struct CreateSessionForm {
   }
 
   mutating func selectMachine(_ id: String) {
+    guard current.includesMachine(id) else { return }
+    current.requiresMachineChoice = false
     pendingSeededChoice = nil
     if current.awaitingCheckout, id != current.machineId { selectProject(nil) }
     // A Role binds one machine's agent exactly, so another computer clears it (web).

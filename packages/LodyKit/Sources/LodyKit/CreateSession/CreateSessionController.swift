@@ -16,8 +16,8 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var loadProjectVisibility: (() async throws -> CreateProjectVisibility?)?
   var liveCatalog: (() -> CreateCatalogUpdate?)?
   private var groupsTask: Task<Void, Never>?
-  private var visibilityTask: Task<Void, Never>?
-  private(set) var visibilityLoaded = false
+  private(set) var visibilityTask: Task<Void, Never>?
+  var visibilityLoaded: Bool { form.projectVisibility != nil }
   private(set) var rolesTask: Task<Void, Never>?
   private(set) var rolesLoaded = false
   private(set) var mcpTask: Task<Void, Never>?
@@ -68,7 +68,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   private lazy var hostHeight = host.heightAnchor.constraint(equalToConstant: 64)
   private lazy var contextBottom = context.view.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -64)
   private var collapsedContextHeight: CGFloat = 0
-  private var optionsTask: Task<Void, Never>?
+  private(set) var optionsTask: Task<Void, Never>?
   private var optionsLoadGeneration = 0
   private var optionsRetryTask: Task<Void, Never>?
   private var optionsRetryAttempt = 0
@@ -456,6 +456,8 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       branchTask?.cancel()
       branchPicker = nil
       changed()
+    case ("project", CreateSessionContext.retryVisibilityOption):
+      if form.canRetryVisibility { loadVisibility() }
     case ("project", CreateSessionContext.moreOption):
       pickProject()
     case ("project", CreateSessionContext.addProjectOption):
@@ -636,16 +638,35 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     return form.syncCatalog(update)
   }
 
-  /// Loads team-sharing visibility for local projects on other members' personal computers.
+  /// Visibility can fail independently of options. Coalesce host refreshes so they cannot
+  /// starve an in-flight read or reset its retry budget.
   func loadVisibility() {
-    guard !sending, !form.deferUnresolved, let loadProjectVisibility else { return }
-    visibilityTask?.cancel()
-    visibilityTask = Task { [weak self] in
-      guard let visibility = try? await loadProjectVisibility(), let self, !Task.isCancelled else { return }
-      self.visibilityLoaded = true
-      if self.form.applyProjectVisibility(visibility) {
-        self.changed(prefs: false)
+    guard !sending, !form.deferUnresolved, !visibilityLoaded, visibilityTask == nil, let loadProjectVisibility else { return }
+    if form.projectVisibilityFailed {
+      form.projectVisibilityFailed = false
+      render()
+    }
+    visibilityTask = Task { [weak self, retryDelays] in
+      defer { self?.visibilityTask = nil }
+      for attempt in 0...retryDelays.count {
+        if attempt > 0 {
+          do { try await Task.sleep(for: retryDelays[attempt - 1]) } catch { return }
+          guard self?.form.waitingForVisibility == true else { break }
+          self?.onBeforeRetry?()
+        }
+        guard !Task.isCancelled, self?.sending == false else { return }
+        do {
+          guard let visibility = try await loadProjectVisibility() else { break }
+          guard let self, !Task.isCancelled else { return }
+          if self.form.applyProjectVisibility(visibility) { self.changed(prefs: false) }
+          return
+        } catch {
+          guard !Task.isCancelled, self?.form.waitingForVisibility == true else { break }
+        }
       }
+      guard let self, !Task.isCancelled else { return }
+      self.form.projectVisibilityFailed = true
+      self.render()
     }
   }
 

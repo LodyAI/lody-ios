@@ -78,6 +78,7 @@ struct CreatePanel: Equatable {
 
 enum CreateSessionContext {
   static let chatOption = "chat"
+  static let retryVisibilityOption = "retry-visibility"
   static let moreOption = "more"
   static let addProjectOption = "add-project"
   static let loadMoreOption = "load-more"
@@ -100,7 +101,7 @@ enum CreateSessionContext {
       machines.first(where: { $0.id == id })?.name ?? form.machineNames[id]
     }
     var machineOptions: [CreateOption] = []
-    if !form.locked && (machines.count > 1 || (machines.count == 1 && selectedMachine == nil)) {
+    if !form.locked && (machines.count > 1 || machines.first?.id != selectedMachine) {
       machineOptions = machines.map { machine in
         let offline = online.map { !$0.contains(machine.id) } ?? false
         let unsynced = cachedMachines.map { !$0.contains(machine.id) } ?? false
@@ -127,14 +128,16 @@ enum CreateSessionContext {
     // Project, or chat only.
     let project = form.projects.first { $0.id == page.projectId }
     let checkingProject = form.selectedProjectAccess == .pending
+    let retryVisibility = form.canRetryVisibility
     var projectTitle = text("create.context.chat")
-    if checkingProject { projectTitle = text("common.reading") }
+    if retryVisibility { projectTitle = text("devices.visibilityUnknown") }
+    else if checkingProject { projectTitle = text("common.reading") }
     else if !page.chat { projectTitle = project?.name ?? text("create.row.selectProject") }
     panel.cards.append(CreatePicker(
       id: "project",
       glyph: page.chat ? .symbol("circle.slash") : projectGlyph(page.projectId),
       title: projectTitle,
-      placeholder: checkingProject || (!page.chat && project == nil), loading: checkingProject,
+      placeholder: checkingProject || (!page.chat && project == nil), loading: checkingProject && !retryVisibility,
       options: form.locked ? [] : projectOptions(form, recent: true, canAddProject: canAddProject),
       searchOptions: form.locked ? nil : projectOptions(form, recent: false, canAddProject: canAddProject),
       searchPlaceholder: text("create.context.searchProjects")
@@ -227,6 +230,9 @@ enum CreateSessionContext {
         searchText: project.rootPath)
     }
     if recent {
+      if form.canRetryVisibility {
+        options.insert(CreateOption(id: retryVisibilityOption, title: text("common.retry"), glyph: .symbol("arrow.clockwise")), at: 0)
+      }
       options.append(CreateOption(id: moreOption, title: text("create.context.moreProjects"), glyph: .symbol("ellipsis")))
       if !form.deferUnresolved && canAddProject {
         options.append(CreateOption(
