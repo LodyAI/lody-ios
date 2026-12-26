@@ -1,5 +1,7 @@
 import Foundation
 import XCTest
+import UIKit
+import LodyCore
 @testable import LodyKit
 
 @MainActor
@@ -17,6 +19,127 @@ final class HomeFilterTests: XCTestCase {
     defaults.removePersistentDomain(forName: suiteName)
     defaults = nil
     super.tearDown()
+  }
+
+  func testInboxRevisionDoesNotHidePendingChangesOrWorkspaceSwitches() {
+    @MainActor final class Fixture {
+      var state = SessionListState(userId: "u", workspaceId: "a", catalog: SessionCatalog(
+        sessions: [SessionItem(id: "one", title: "One", userId: "u", lastMessageAt: 100)]
+      ), catalogRevision: 1)
+    }
+    let fixture = Fixture()
+    let source = SessionSource(changes: [], read: { fixture.state }, write: { _, _, _ in })
+    let controller = InboxController(source: source)
+    controller.loadViewIfNeeded()
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    controller.render()
+    var titles: [String] = []
+    controller.onRender = { titles.append(fixture.state.catalog.sessions.last!.title) }
+    fixture.state.connected.toggle()
+    controller.render(onlyIfContentChanged: true)
+    XCTAssertTrue(titles.isEmpty)
+    fixture.state.catalogRevision = 2
+    fixture.state.listContentRevision = 1
+    controller.render(onlyIfContentChanged: true)
+    XCTAssertTrue(titles.isEmpty)
+    fixture.state.catalog.sessions[0].title = "Two"
+    fixture.state.catalogRevision = 3
+    fixture.state.listContentRevision = 3
+    controller.render(onlyIfContentChanged: true)
+    fixture.state.pendingSessionIds = ["pending"]
+    fixture.state.catalog.sessions.append(SessionItem(id: "pending", title: "Local", pending: true))
+    controller.render(onlyIfContentChanged: true)
+    fixture.state.catalog.sessions[1].title = "Edited"
+    controller.render(onlyIfContentChanged: true)
+    controller.render(onlyIfContentChanged: true)
+    fixture.state.pendingSessionIds = []
+    fixture.state.catalog.sessions.removeLast()
+    controller.render(onlyIfContentChanged: true)
+    fixture.state.workspaceId = "b"
+    controller.render(onlyIfContentChanged: true)
+    XCTAssertEqual(titles, ["Two", "Local", "Edited", "Two", "Two"])
+  }
+
+  func testHomeFormatsLayoutTimeAndFallsBackForMissingTimestamps() throws {
+    let now = 1_800_000_000_000.0
+    let catalog = SessionCatalog(sessions: [
+      SessionItem(id: "a", lastMessageAt: now - 300_000),
+      SessionItem(id: "b", lastMessageAt: now - 600_000)
+    ])
+    let layout = StatusViewLayout(focus: [
+      StatusViewRow(id: "a", tier: .focus, activityAt: now - 60_000),
+      StatusViewRow(id: "b", tier: .focus)
+    ])
+    let rows = InboxSections.home(catalog, grouping: .status, layout: layout, now: now).flatMap(\.rows)
+    for (id, stamp) in [("a", now - 60_000), ("b", now - 600_000)] {
+      let row = try XCTUnwrap(rows.first { $0.id == id })
+      let expected = LodyRelativeTime.rowLabels(stamp, now: now)
+      XCTAssertEqual(row.value, expected.0)
+      XCTAssertEqual(row.accessibilityValue, expected.1)
+    }
+  }
+
+  func testInboxPausesPaintingUntilActiveAndUsesNewestState() {
+    let changed = Notification.Name("HomeRender-\(UUID().uuidString)")
+    @MainActor final class Fixture {
+      var state = SessionListState(userId: "u", workspaceId: "w", catalog: SessionCatalog(
+        sessions: [SessionItem(id: "s", title: "One", userId: "u", lastMessageAt: 100)]
+      ))
+    }
+    let fixture = Fixture()
+    let source = SessionSource(changes: [changed], read: { fixture.state }, write: { _, _, _ in })
+    let controller = InboxController(source: source)
+    controller.loadViewIfNeeded()
+    let center = NotificationCenter.default
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    var titles: [String] = []
+    controller.onRender = { titles.append(source.state.catalog.sessions[0].title) }
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    fixture.state.catalog.sessions[0].title = "Two"
+    center.post(name: changed, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    fixture.state.catalog.sessions[0].title = "Three"
+    controller.render()
+    center.post(name: changed, object: nil)
+    XCTAssertEqual(titles, [])
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    XCTAssertEqual(titles, ["Three"])
+  }
+
+  func testIndexUsesCurrentRowsAndInvalidatesOnPendingAndArchive() {
+    var item = SessionItem(id: "one", title: "A", userId: "u", lastMessageAt: 100, machineId: "m")
+    item.pullRequests = [SessionPullRequest(repository: "a/b", number: 12, status: "open")]
+    let tab = SessionItem(id: "tab", title: "T", parentSessionId: "one", machineId: "m")
+    var catalog = SessionCatalog(sessions: [item, tab])
+    let plain = catalog
+    catalog.prepareIndex()
+    XCTAssertEqual(plain, catalog)
+    let projected = catalog.viewed(["one": 101])
+    let input = InboxSections.HomeInput(projected, layout: nil, filter: HomeChatFilter())
+    XCTAssertEqual(input.sessions["one"]?.lastViewedMessageAt, 101)
+    XCTAssertEqual(input.tabs.map(\.id), ["tab"])
+    XCTAssertEqual(projected.preparedIndex.value?.linked, [0])
+    XCTAssertEqual(HomeFilterCounts(projected, archived: false).machines, ["m": 1])
+    XCTAssertTrue(InboxSections.markAllReadPlan(input, owner: nil).isEmpty)
+    item.title = "B"
+    XCTAssertTrue(SessionIndex.sameMembership(item, plain.sessions[0]))
+    item.pullRequests = []
+    XCTAssertFalse(SessionIndex.sameMembership(item, plain.sessions[0]))
+    catalog.sessions[0].archived = true
+    XCTAssertNil(catalog.preparedIndex.value)
+    XCTAssertTrue(HomeFilterCounts(catalog, archived: false).owners.isEmpty)
+    catalog.prepareIndex()
+    catalog.sessions.append(SessionItem(id: "new", title: "N", pending: true))
+    XCTAssertTrue(InboxSections.HomeInput(catalog, layout: nil, filter: HomeChatFilter()).hasPending)
+  }
+
+  func testShareOptionsIgnoreOnlyFreshDraftId() {
+    let a = CreationOptions(sessionId: "first", agents: [], capabilities: [])
+    var b = a
+    b.sessionId = "second"
+    XCTAssertTrue(ShareStore.sameOptions(a, b))
+    b.availability = "offline"
+    XCTAssertFalse(ShareStore.sameOptions(a, b))
   }
 
   func testMachineCandidatesOrderOnlineFirstAndOmitZeroSessionOffline() {

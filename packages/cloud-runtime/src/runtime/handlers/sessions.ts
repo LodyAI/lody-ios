@@ -1,3 +1,4 @@
+import { traceHistory } from '../trace-history.ts';
 import { LoroDoc } from 'loro-crdt/base64';
 import { decodeFrames } from '../../frames';
 import { referenceSpans } from '../../protocol/message-references.ts';
@@ -369,7 +370,7 @@ export function registerSessions(
   });
   channel.handle(
     'retryPendingInput',
-    async ({ sessionId, inputId, readOnly }) => {
+    async ({ sessionId, inputId, readOnly, background }) => {
       if (!state.workspace || !state.userId)
         throw new Error('workspace_changed');
       const workspace = state.workspace,
@@ -382,13 +383,15 @@ export function registerSessions(
           if (state.workspace !== workspace || state.userId !== userId)
             throw new Error('workspace_changed');
           const replica = state.metaReplica;
-          if (!replica) throw new Error('metadata_not_ready');
+          if (!replica || (background && state.unhealthy?.has('meta')))
+            throw new Error('metadata_not_ready');
           const room = `session-${sessionId}`;
           const meta = sessionActionMeta(
             replica.flock.get(['m', room]),
             replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
             replica.flock.get(['e', room]),
           );
+          if (meta?.isArchived) traceHistory('retry_archived', sessionId);
           if (
             !meta ||
             meta.isArchived ||
@@ -414,7 +417,20 @@ export function registerSessions(
                 : ('loro' as const),
           };
         },
-        { readOnly },
+        {
+          readOnly,
+          background: background
+            ? {
+                workspace,
+                getGrant,
+                markDispatch: ctx.markDispatch,
+                encrypted:
+                  state.workspaceMode === 'e2ee' ||
+                  (ctx.e2ee?.isWorkspaceEncrypted(workspace) ?? false),
+                workspaceReadOnly: state.workspaceReadOnly === true,
+              }
+            : undefined,
+        },
       );
     },
   );

@@ -14,12 +14,12 @@ import { stageFlockAppend } from './flock-stage.ts';
 import {
   buildSnoozePresets,
   buildStatusViewLayout,
+  STATUS_VIEW_IDLE_AFTER_MS,
   flattenStatusViewRows,
   normalizeUnreadMessageAt,
   planStatusViewCommand,
   resolveStatusViewParentRowId,
   type StatusViewCommand,
-  type StatusViewLayoutInput,
   type StatusViewSession,
   type StatusViewState,
   type StatusViewWrite,
@@ -155,6 +155,45 @@ export type StatusViewSources = {
   nowMs: number;
 };
 
+function statusInput(
+  sources: StatusViewSources,
+  session: Session,
+  openedById: string | null,
+  children: Session[] | undefined,
+  childAt: number | undefined,
+): StatusViewSession {
+  const { catalog, machineCatalogs, readOnly, userId } = sources;
+  const working = isLive(session) || !!children?.some(isLive);
+  const permissions = readOnly
+    ? { canManage: false, canPrefer: false }
+    : sessionPermissions(session, catalog, machineCatalogs, userId, {
+        workspaceId: sources.workspaceId,
+        workspaceMode: sources.workspaceMode,
+      });
+  return {
+    id: session.id,
+    title: session.title,
+    lastMessageAt: session.lastMessageAt ?? null,
+    ...unreadInput(session.unreadMessageAt),
+    activityAt: Math.max(
+      session.lastMessageAt ?? createdMs(session) ?? 0,
+      childAt ?? 0,
+    ),
+    lastReadAt: session.lastReadAt ?? null,
+    isPinned: session.pinned,
+    pinSectionId: session.pinSectionId ?? null,
+    orderKey: session.orderKey ?? null,
+    snoozedUntil: session.snoozedUntil ?? null,
+    settledAt: session.settledAt ?? null,
+    focusRestoredAt: session.focusRestoredAt ?? null,
+    openedById,
+    isWorking: working,
+    isWaitingPermission:
+      !working && (isWaiting(session) || !!children?.some(isWaiting)),
+    ...permissions,
+  };
+}
+
 export type StatusViewScope = 'mine' | 'team';
 
 /**
@@ -173,9 +212,17 @@ export type StatusViewScope = 'mine' | 'team';
  * Pinned-area rows it hid. Archived and scope-hidden rows stay reachable as
  * `related`.
  */
-function buildStatusViewShared(sources: StatusViewSources) {
-  const { catalog, machineCatalogs, userId, readOnly } = sources;
-  const indexed = new Map(catalog.sessions.map((s) => [s.id, s]));
+function buildStatusViewShared(
+  sources: StatusViewSources,
+  includeArchived = true,
+) {
+  const { catalog, userId } = sources;
+  const indexed = new Map<string, Session>();
+  const listed = new Map<string, Session>();
+  for (const session of catalog.sessions) {
+    indexed.set(session.id, session);
+    if (!isTab(session)) listed.set(session.id, session);
+  }
   const conversation = (id: string) => {
     let current = id;
     const seen = new Set([id]);
@@ -186,9 +233,6 @@ function buildStatusViewShared(sources: StatusViewSources) {
       current = parent;
     }
   };
-  const listed = new Map(
-    catalog.sessions.filter((s) => !isTab(s)).map((s) => [s.id, s]),
-  );
   const openerOf = (session: Session) =>
     session.archived
       ? null
@@ -208,64 +252,121 @@ function buildStatusViewShared(sources: StatusViewSources) {
     list.push(session);
     tabs.set(owner.id, list);
   }
-  const toInput = (session: Session): StatusViewSession => {
-    const family = [session, ...(tabs.get(session.id) ?? [])];
-    const working = family.some(isLive);
-    const permissions = readOnly
-      ? { canManage: false, canPrefer: false }
-      : sessionPermissions(session, catalog, machineCatalogs, userId, {
-          workspaceId: sources.workspaceId,
-          workspaceMode: sources.workspaceMode,
-        });
-    return {
-      id: session.id,
-      title: session.title,
-      lastMessageAt: session.lastMessageAt ?? null,
-      ...unreadInput(session.unreadMessageAt),
-      activityAt: Math.max(
-        session.lastMessageAt ?? createdMs(session) ?? 0,
-        childActivity.get(session.id) ?? 0,
-      ),
-      lastReadAt: session.lastReadAt ?? null,
-      isPinned: session.pinned,
-      pinSectionId: session.pinSectionId ?? null,
-      orderKey: session.orderKey ?? null,
-      snoozedUntil: session.snoozedUntil ?? null,
-      settledAt: session.settledAt ?? null,
-      focusRestoredAt: session.focusRestoredAt ?? null,
-      openedById: openerOf(session),
-      isWorking: working,
-      isWaitingPermission: !working && family.some(isWaiting),
-      ...permissions,
-    };
+  // Commands need archived relatives. Catalog layouts only need active rows,
+  // but still resolve their openers through the complete index.
+  const active: StatusViewSession[] = [];
+  const all: StatusViewSession[] = [];
+  const positions = new Map<string, number>();
+  let allMine = true;
+  for (const session of listed.values()) {
+    if (session.archived && !includeArchived) continue;
+    const input = statusInput(
+      sources,
+      session,
+      openerOf(session),
+      tabs.get(session.id),
+      childActivity.get(session.id),
+    );
+    if (!session.archived) {
+      if (!includeArchived) positions.set(session.id, active.length);
+      active.push(input);
+      if (!userId || session.userId !== userId) allMine = false;
+    }
+    if (includeArchived) all.push(input);
+  }
+  return {
+    listed,
+    all,
+    active,
+    allMine,
+    tabs,
+    childActivity,
+    positions,
+    unique: indexed.size === catalog.sessions.length,
   };
-  const all = [...listed.values()].map(toInput);
-  const active = all.filter((s) => !listed.get(s.id)!.archived);
-  return { listed, all, active };
+}
+
+type Shared = ReturnType<typeof buildStatusViewShared>;
+
+// Sparse edits replace session objects. Reuse the family index only while
+// membership, ownership and every edge used by parent resolution are stable.
+// Changes to Tabs can affect both an immediate parent and its root.
+function patchStatusInputs(
+  previous: Shared,
+  old: StatusViewSources,
+  sources: StatusViewSources,
+): Shared | undefined {
+  const before = old.catalog.sessions;
+  const rows = sources.catalog.sessions;
+  if (rows === before) return previous;
+  if (!previous.unique || rows.length !== before.length) return;
+  let active: StatusViewSession[] | undefined;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const prior = before[i]!;
+    if (row === prior) continue;
+    if (
+      row.id !== prior.id ||
+      row.archived !== prior.archived ||
+      row.machineId !== prior.machineId ||
+      row.userId !== prior.userId ||
+      row.parentSessionId !== prior.parentSessionId ||
+      isTab(row) ||
+      row.parentConversationId !== prior.parentConversationId ||
+      row.openedBySessionId !== prior.openedBySessionId ||
+      row.openedByRootSessionId !== prior.openedByRootSessionId
+    )
+      return;
+    if (row.archived) continue;
+    const pos = previous.positions.get(row.id);
+    if (pos === undefined) return;
+    const last = previous.active[pos]!;
+    const input = statusInput(
+      sources,
+      row,
+      last.openedById,
+      previous.tabs.get(row.id),
+      previous.childActivity.get(row.id),
+    );
+    // All layout inputs are scalar, including the absent/null unread tri-state.
+    if (
+      (Object.keys(input) as (keyof StatusViewSession)[]).every(
+        (key) => input[key] === last[key],
+      ) &&
+      input.unreadMessageAt === last.unreadMessageAt
+    )
+      continue;
+    active ??= previous.active.slice();
+    active[pos] = input;
+  }
+  return active ? { ...previous, active } : previous;
 }
 
 function statusViewStateFromShared(
   sources: StatusViewSources,
   shared: ReturnType<typeof buildStatusViewShared>,
   scope: StatusViewScope,
+  teamLayout?: ReturnType<typeof buildStatusViewLayout>,
 ): StatusViewState {
   const { userId, readOnly, nowMs } = sources;
   const { listed, all, active } = shared;
-  let visible = active;
+  const visible =
+    scope === 'mine'
+      ? active.filter((s) => !!userId && listed.get(s.id)!.userId === userId)
+      : active;
+  const shown = new Set(visible.map((s) => s.id));
   const scopeHiddenCounts: Record<string, number> = {};
   if (scope === 'mine') {
-    visible = active.filter(
-      (s) => !!userId && listed.get(s.id)!.userId === userId,
-    );
-    const shown = new Set(visible.map((s) => s.id));
     // A row sits in the section of the conversation it follows, not its own.
-    const { pinned } = buildStatusViewLayout({
-      sessions: active,
-      sections: sources.sections,
-      sectionsLoaded: sources.sectionsLoaded,
-      canManageSections: false,
-      nowMs,
-    });
+    const { pinned } =
+      teamLayout ??
+      buildStatusViewLayout({
+        sessions: active,
+        sections: sources.sections,
+        sectionsLoaded: sources.sectionsLoaded,
+        canManageSections: false,
+        nowMs,
+      });
     for (const section of pinned) {
       const hidden = flattenStatusViewRows(section.rows).filter(
         (row) => !shown.has(row.id),
@@ -273,7 +374,6 @@ function statusViewStateFromShared(
       if (hidden) scopeHiddenCounts[section.sectionId ?? ''] = hidden;
     }
   }
-  const shown = new Set(visible.map((s) => s.id));
   return {
     sessions: visible,
     related: all.filter((s) => !shown.has(s.id)),
@@ -301,19 +401,34 @@ export function statusViewState(
 export function catalogStatusView(
   sources: StatusViewSources,
 ): CatalogStatusView {
-  const shared = buildStatusViewShared(sources);
-  const team = statusViewStateFromShared(sources, shared, 'team');
-  const mine = statusViewStateFromShared(sources, shared, 'mine');
+  return layoutFromInputs(sources, buildStatusViewShared(sources, false));
+}
+
+function layoutFromInputs(
+  sources: StatusViewSources,
+  shared: Shared,
+): CatalogStatusView {
+  const team = buildStatusViewLayout({
+    sessions: shared.active,
+    sections: sources.sections,
+    sectionsLoaded: sources.sectionsLoaded,
+    canManageSections: !sources.readOnly && sources.sectionsLoaded,
+    nowMs: sources.nowMs,
+  });
+  // The team layout already has the pinned rows used to count hidden items.
+  const mine = shared.allMine
+    ? team
+    : buildStatusViewLayout(
+        statusViewStateFromShared(sources, shared, 'mine', team),
+      );
   // Every open conversation's parent row, so hosts follow the same tree outside
   // the layout (time and project groupings, the opened sub-conversation question).
   const parents: Record<string, string> = {};
-  for (const session of team.sessions)
+  for (const session of shared.active)
     if (session.openedById) parents[session.id] = session.openedById;
-  const { related: _teamRelated, ...teamInput } = team;
-  const { related: _mineRelated, ...mineInput } = mine;
   return {
-    mine: buildStatusViewLayout(mineInput satisfies StatusViewLayoutInput),
-    team: buildStatusViewLayout(teamInput satisfies StatusViewLayoutInput),
+    mine,
+    team,
     nowMs: sources.nowMs,
     sectionsLoaded: sources.sectionsLoaded,
     parents,
@@ -327,6 +442,67 @@ export const statusViewNextChangeAt = (view: CatalogStatusView) => {
   );
   return times.length ? Math.min(...times) : null;
 };
+
+// Machine updates can publish without touching a single session. The meta
+// projector replaces the catalog on edits, and pin changes replace sections.
+// Permissions also depend on which machine streams are readable.
+export class StatusViewProjection {
+  private last?: {
+    sources: StatusViewSources;
+    view: CatalogStatusView;
+    shared: Shared;
+    until: number;
+  };
+
+  project(sources: StatusViewSources): CatalogStatusView {
+    const prev = this.last;
+    const old = prev?.sources;
+    let shared: Shared | undefined;
+    if (
+      prev &&
+      old &&
+      old.catalog.machineOwners === sources.catalog.machineOwners &&
+      old.sections === sources.sections &&
+      old.sectionsLoaded === sources.sectionsLoaded &&
+      old.workspaceMode === sources.workspaceMode &&
+      old.workspaceId === sources.workspaceId &&
+      old.userId === sources.userId &&
+      old.readOnly === sources.readOnly &&
+      old.machineCatalogs.size === sources.machineCatalogs.size &&
+      [...old.machineCatalogs.keys()].every((id) =>
+        sources.machineCatalogs.has(id),
+      ) &&
+      sources.nowMs >= old.nowMs &&
+      sources.nowMs < prev.until
+    ) {
+      shared = patchStatusInputs(prev.shared, old, sources);
+      if (shared === prev.shared) {
+        prev.sources = { ...sources };
+        return { ...prev.view, nowMs: sources.nowMs };
+      }
+    }
+    shared ??= buildStatusViewShared(sources, false);
+    const view = layoutFromInputs(sources, shared);
+    let until = statusViewNextChangeAt(view) ?? Infinity;
+    // The shared tier timer excludes pinned rows. A pin can still turn idle
+    // after seven days. Include child activity and later focus restoration.
+    if (view.team.pinned.some((section) => section.rows.length)) {
+      for (const session of shared.active) {
+        for (const t of [
+          session.activityAt,
+          session.snoozedUntil,
+          session.focusRestoredAt,
+        ]) {
+          if (!t) continue;
+          const idleAt = t + STATUS_VIEW_IDLE_AFTER_MS;
+          if (idleAt > sources.nowMs && idleAt < until) until = idleAt;
+        }
+      }
+    }
+    this.last = { sources: { ...sources }, shared, view, until };
+    return view;
+  }
+}
 
 export const randomByte = () => crypto.getRandomValues(new Uint8Array(1))[0]!;
 

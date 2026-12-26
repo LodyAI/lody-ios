@@ -844,3 +844,85 @@ test('prefetch crash guard quarantines a session whose WebContent process termin
   assert.equal(guard2.isQuarantined('s-huge', clock.now()), false);
   coordinator2.stop();
 });
+
+test('bounded prefetch ranking matches a full stable sort after edits, reorders and removal', async () => {
+  const { comparePrefetchCandidates } =
+    await import('../../../../packages/cloud-runtime/src/runtime/session-prefetch.ts');
+  const { clock, scheduler } = createFakeScheduler();
+  const c = createSessionPrefetchCoordinator({
+    clock,
+    scheduler,
+    canRun: () => true,
+    isSessionLive: () => false,
+    prefetch: async () => 'synced',
+    policy: { runningRePrefetchCooldownMs: 0 },
+  });
+  const sessions = Array.from({ length: 200 }, (_, i) => ({
+    id: String(i),
+    lastMessageAt: 1 + ((i * 47) % 37),
+    lastReadAt: i % 3 ? 4 : 55,
+    pinned: i % 7 === 0,
+    status: i % 4 ? 'idle' : 'running',
+    archived: i % 11 === 0,
+    isTabClosed: i % 17 === 0,
+  }));
+  for (const rows of [
+    sessions,
+    [...sessions].reverse(),
+    [
+      ...sessions,
+      { ...sessions[1], lastMessageAt: 9999, pinned: true, status: 'idle' },
+    ],
+    sessions.slice(7, 15),
+    [],
+  ]) {
+    c.updateSessions(rows);
+    const valid = [...new Map(rows.map((s) => [s.id, s])).values()].filter(
+      (s) => !s.archived && !s.isTabClosed,
+    );
+    const expected = valid
+      .sort(comparePrefetchCandidates)
+      .slice(0, 10)
+      .map((s) => s.id);
+    assert.deepEqual(c.getState().candidates, expected);
+    assert.deepEqual(c.getState().candidates, expected);
+  }
+  c.stop();
+});
+
+test('sparse prefetch updates keep ranking across unrelated ticks and re-evaluate eligibility', async () => {
+  const { clock, scheduler } = createFakeScheduler();
+  let reads = 0;
+  const fixed = {
+    id: 'a',
+    get lastMessageAt() {
+      reads++;
+      return 200;
+    },
+  };
+  const coordinator = createSessionPrefetchCoordinator({
+    clock,
+    scheduler,
+    canRun: () => true,
+    isSessionLive: () => false,
+    prefetch: async () => 'synced',
+    policy: { candidateWindow: 1, runningRePrefetchCooldownMs: 0 },
+  });
+  let changed = { id: 'b', lastMessageAt: 100 };
+  const update = (patch) => {
+    changed = { ...changed, ...patch };
+    coordinator.updateSessions([fixed, changed]);
+    return coordinator.getState().candidates;
+  };
+  assert.deepEqual(update({}), ['a']);
+  reads = 0;
+  assert.deepEqual(update({ title: 'new' }), ['a']);
+  assert.equal(reads, 1);
+  assert.deepEqual(update({ pinned: true }), ['b']);
+  assert.deepEqual(update({ isTabClosed: true }), ['a']);
+  assert.deepEqual(update({ isTabClosed: false, status: 'running' }), ['a']);
+  assert.deepEqual(update({ status: 'idle', lastReadAt: 150 }), ['a']);
+  assert.deepEqual(update({ lastMessageAt: 300 }), ['b']);
+  assert.deepEqual(update({ archived: true }), ['a']);
+  coordinator.stop();
+});

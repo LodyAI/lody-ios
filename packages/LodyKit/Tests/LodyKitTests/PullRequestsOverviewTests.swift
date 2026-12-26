@@ -934,6 +934,119 @@ final class PullRequestsOverviewTests: XCTestCase {
     }
   }
 
+  func testStoreSkipsUnrelatedChangesButTracksTabOwnerAndPendingRows() {
+    let id = "ws-pr-index-\(UUID().uuidString)"
+    _ = try? WorkspaceModePins.shared.observe(id, mode: .plaintext)
+    let workspace = AuthWorkspace(id: id, name: "Test", slug: nil, image: nil, contentMode: .plaintext)
+    let pr = SessionPullRequest(repository: "LodyAI/Lody", number: 42, status: "open")
+    let box = StateBox(SessionListState(
+      userId: "u1", workspaceId: id, workspaces: [workspace],
+      catalog: SessionCatalog(sessions: [
+        SessionItem(id: "tab", title: "Review", parentSessionId: "parent", pullRequests: [pr]),
+        SessionItem(id: "parent", title: "First")
+      ]),
+      catalogRevision: 1
+    ))
+    let source = SessionSource(changes: [], read: { box.value }, write: { _, _, _ in })
+    let service = PullRequestsOverviewService(
+      listHostedRepos: { _ in [] }, fetchHostedPrs: { _, _, _ in [] },
+      fetchPublicPrs: { _, _, _ in [] }, gitHosts: { _, _ in .init(machines: []) }
+    )
+    let store = PullRequestsOverviewStore(source: source, service: service)
+    var updates = 0
+    store.watch(box) { updates += 1 }
+    XCTAssertTrue(store.loadingRemote)
+    box.value.connected = false
+    store.catalogChanged()
+    box.value.catalog.sessions.append(SessionItem(id: "other", title: "Other"))
+    box.value.catalogRevision = 2
+    store.catalogChanged()
+    XCTAssertEqual(updates, 0)
+    XCTAssertEqual(store.sessionItems.first?.primarySession?.title, "First")
+
+    box.value.catalog.sessions[1].title = "Renamed"
+    box.value.catalogRevision = 3
+    store.catalogChanged()
+    XCTAssertEqual(updates, 1)
+    XCTAssertEqual(store.sessionItems.first?.primarySession?.title, "Renamed")
+    box.value.pendingSessionIds = ["parent"]
+    box.value.catalog.sessions[1].title = "Pending"
+    store.catalogChanged()
+    XCTAssertEqual(store.sessionItems.first?.primarySession?.title, "Pending")
+    box.value.pendingSessionIds = []
+    box.value.catalog.sessions[1].title = "Renamed"
+    store.catalogChanged()
+    XCTAssertEqual(store.sessionItems.first?.primarySession?.title, "Renamed")
+    box.value.catalogRevision = nil
+    box.value.catalog.sessions[0].pullRequests = []
+    store.catalogChanged()
+    XCTAssertTrue(store.sessionItems.isEmpty)
+    let previous = updates
+    box.value.presence = SettingsMachinePresence(state: "live", onlineMachineIds: ["m1"])
+    store.catalogChanged()
+    XCTAssertEqual(updates, previous + 1)
+  }
+
+  func testBackgroundDefersPRUpdatesUntilActiveButClearsOldScope() {
+    let id = "ws-pr-background-\(UUID().uuidString)"
+    _ = try? WorkspaceModePins.shared.observe(id, mode: .plaintext)
+    let workspace = AuthWorkspace(id: id, name: "Test", slug: nil, image: nil, contentMode: .plaintext)
+    let pr = SessionPullRequest(repository: "LodyAI/Lody", number: 42, status: "open")
+    let box = StateBox(SessionListState(
+      userId: "u", workspaceId: id, workspaces: [workspace],
+      catalog: SessionCatalog(sessions: [SessionItem(id: "s", title: "Initial", pullRequests: [pr])]),
+      catalogRevision: 1
+    ))
+    let source = SessionSource(changes: [], read: { box.value }, write: { _, _, _ in })
+    let service = PullRequestsOverviewService(
+      listHostedRepos: { _ in [] }, fetchHostedPrs: { _, _, _ in [] },
+      fetchPublicPrs: { _, _, _ in [] }, gitHosts: { _, _ in .init(machines: []) }
+    )
+    let store = PullRequestsOverviewStore(source: source, service: service)
+    let center = NotificationCenter.default
+    XCTAssertTrue(store.loadingRemote)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    for revision in 2...4 {
+      box.value.catalog.sessions[0].title = "Title \(revision)"
+      box.value.catalogRevision = revision
+      store.catalogChanged()
+      store.refreshRemote()
+      XCTAssertFalse(store.loadingRemote)
+      XCTAssertEqual(store.sessionItems.first?.primarySession?.title, "Initial")
+    }
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    XCTAssertEqual(store.sessionItems.first?.primarySession?.title, "Title 4")
+    XCTAssertTrue(store.loadingRemote)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    box.value = SessionListState()
+    store.catalogChanged()
+    XCTAssertTrue(store.sessionItems.isEmpty)
+    XCTAssertTrue(store.mergedItems.isEmpty)
+    XCTAssertTrue(store.groups.isEmpty)
+    XCTAssertFalse(store.loadingRemote)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+  }
+
+  func testLinkedSessionCacheExpiresAfterHeartbeatAndSnooze() {
+    let pr = SessionPullRequest(repository: "LodyAI/Lody", number: 42, status: "open")
+    let catalog = SessionCatalog(sessions: [SessionItem(
+      id: "s", title: "Test", status: "running", lastRunningSeen: 1000,
+      snoozedUntil: 100_000, pullRequests: [pr]
+    )])
+    func inputs(_ now: Double) -> (links: [PullRequestsOverviewModel.SessionLink], nextChange: Double) {
+      PullRequestsOverviewModel.sessionInputs(catalog: catalog, nowMs: now, defaultSessionTitle: "")
+    }
+    let running = inputs(91_000)
+    XCTAssertEqual(running.links.first?.owner.state, .working)
+    XCTAssertEqual(running.nextChange, Double(91_000).nextUp)
+    let later = inputs(running.nextChange)
+    XCTAssertEqual(later.links.first?.owner.state, .later)
+    XCTAssertEqual(later.nextChange, 100_000)
+    let expired = inputs(later.nextChange)
+    XCTAssertEqual(expired.links.first?.owner.state, .focus)
+    XCTAssertEqual(expired.nextChange, .infinity)
+  }
+
   func testStoreModeDegradationCancelsInflightFetchAndWipesPlaintextState() async {
     let wsId = "ws-p0-degrade-\(UUID().uuidString)"
     _ = try? WorkspaceModePins.shared.observe(wsId, mode: .plaintext)

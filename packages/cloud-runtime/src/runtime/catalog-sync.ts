@@ -92,6 +92,37 @@ export function catalogImportCheckpoint(
   return checkpoint;
 }
 
+// Only invalidate creation options for rows read by creationOptions /
+// projectRows. Usage, history and unrelated commands still publish their catalog.
+// Reconnects, baselines and unrecognised event formats always refresh.
+export function affectsCreationOptions(key: unknown) {
+  if (!Array.isArray(key) || typeof key[0] !== 'string') return true;
+  return (
+    key[0] === 'agentConfig' ||
+    key[0] === 'acpCapability' ||
+    key[0] === 'acpModelCapability' ||
+    key[0] === 'acpModelConfigOptions' ||
+    key[0] === 'acpModelConfigOptionsShape' ||
+    key[0] === 'localProject' ||
+    (key[0] === 'cmd' && key[1] === 'deleteLocalProject')
+  );
+}
+
+export function bundleAffectsCreationOptions(bundle: {
+  entries?: Record<string, unknown>;
+}) {
+  const entries = bundle?.entries;
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries))
+    return true;
+  return Object.keys(entries).some((key) => {
+    try {
+      return affectsCreationOptions(JSON.parse(key));
+    } catch {
+      return true;
+    }
+  });
+}
+
 export async function importCatalogUpdates(
   flock: Flock,
   bytes: Uint8Array,

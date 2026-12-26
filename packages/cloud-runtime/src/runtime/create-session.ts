@@ -32,6 +32,7 @@ import {
   workspaceSessionCount,
   type BillingEntitlement,
 } from './billing';
+import { machineOptionRows } from './machine-rows.ts';
 import { stageFlockAppend } from './flock-stage.ts';
 
 export type CreateSessionArgs = {
@@ -344,7 +345,9 @@ export function creationOptions(
   const scanMachine = (machineId: string, flock: Flock) => {
     let rows = scannedMachines.get(machineId);
     if (!rows) {
-      rows = flock.scan({ includeRaw: false });
+      // Only the source rows are shared. Keep role-specific filtering,
+      // refreshed probes, model declarations and session IDs per request.
+      rows = machineOptionRows(flock, !chat && !github);
       scannedMachines.set(machineId, rows);
     }
     return rows;

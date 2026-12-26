@@ -144,7 +144,7 @@ export type RoostHistoryReplica = {
   readPublishedSnapshot(): Promise<SessionEntry[]>;
   acceptUserTurn(entry: SessionTurn): Promise<RoostAcceptedUserTurn>;
   lookupUserTurn(entry: SessionTurn): Promise<SessionInputAcceptanceResult>;
-  lookupUserTurnById(turnId: string): Promise<RoostUserTurnLookupResult>;
+  lookupUserTurnById(turnId: string, options?: { indexedOnly?: boolean }): Promise<RoostUserTurnLookupResult>;
   replaceTurn(turnId: string, turn: SessionTurn): Promise<void>;
   respondPermission(
     requestId: string,

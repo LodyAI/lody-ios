@@ -156,6 +156,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private(set) var retainedSessions: [String] = []
   private var sessionWatchers = SessionSubscriptions()
   var reservedSessions: [String] = []
+  private var reserveScope = UUID()
   var externalReserveCounts: [String: Int] = [:]
   private var sessionLiveInGeneration: Set<String> = []
   private var sessionTerminationCounts: [String: Int] = [:]
@@ -289,6 +290,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       self.activeBackend = makeBackend(for: available ? resolvedKind : .webview)
     }
     DiagnosticsStore.shared.setBackendKind(self.activeBackend.kind.rawValue)
+    #if DEBUG
+    if Self.traceRoost {
+      Task { @MainActor [weak self] in
+        for _ in 0...15 {
+          self?.traceHistoryEvent("thermal", nil, ProcessInfo.processInfo.thermalState.rawValue)
+          try? await Task.sleep(for: .seconds(5))
+        }
+      }
+    }
+    #endif
     self.lifecycleCoordinator = RuntimeLifecycleCoordinator(
       backgroundTaskManager: backgroundTaskManager ?? UIApplicationBackgroundTaskManager.shared,
       sendDrainTimeoutNanoseconds: sendDrainTimeoutNanoseconds,
@@ -553,6 +564,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionSnapshot = nil
     retainedSessions = []
     reservedSessions = []
+    reserveScope = UUID()
     externalReserveCounts = [:]
     sessionLiveInGeneration = []
     sessionTerminationCounts = [:]
@@ -702,6 +714,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard activeBackend.kind == .webview, workspace != nil else { return }
     disposeView(); lastStartReason = reason; generation += 1; sessionLiveInGeneration = []; lifecycleCoordinator.syncScope(owner: owner, generation: generation); health.started(at: now); acknowledgements = 0
     let view = RuntimeDocument.makeWebView(handler: self, delegate: self)
+    #if DEBUG
+    if Self.traceRoost {
+      view.configuration.userContentController.addUserScript(WKUserScript(
+        source: Self.historyProbe, injectionTime: .atDocumentStart, forMainFrameOnly: true
+      ))
+    }
+    #endif
     // A signature drift silently drops the optional policy witness, and with it the navigation guard.
     assert(responds(to: #selector(webView(_:decidePolicyFor:decisionHandler:) as (WKWebView, WKNavigationAction, @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) -> Void)))
     webView = view
@@ -876,6 +895,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let view = webView, message.webView === view, message.frameInfo.isMainFrame,
           let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+    #if DEBUG
+    if type == "historyProbe", Self.traceRoost {
+      if let event = body["event"] as? String, Self.historyEvents.contains(event) {
+        traceHistoryEvent(event, body["session"] as? String, body["value"] as? Int, body["lines"] as? [Int])
+      }
+      return
+    }
+    #endif
     switch type {
     case "ready":
       guard !health.ready, workspace != nil else { return }
@@ -1103,18 +1130,27 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     dispatch(RuntimeContract.Calls.CloseSession.self, .init())
   }
   func ensureSession(_ id: String) async throws {
+    #if DEBUG
+    if Self.traceRoost { traceHistoryEvent("native_ensure", id) }
+    #endif
     guard !quarantinedSessions.contains(id) else {
       throw RuntimeFailure(code: "session_limit", retryable: false)
     }
     guard let workspace, !id.isEmpty, modePins.allowsRuntime(workspace), sessionCallsReady else {
       throw RuntimeFailure(code: "not_ready", retryable: true)
     }
+    try Task.checkCancellation()
+    let scope = reserveScope, backend = activeBackend, started = generation
     externalReserveCounts[id, default: 0] += 1
     do {
-      try await activeBackend.ensureSession(id)
+      try await backend.ensureSession(id)
+      try Task.checkCancellation()
+      guard reserveScope == scope, generation == started, activeBackend === backend else {
+        throw RuntimeFailure(code: "runtime_replaced", retryable: true)
+      }
     } catch {
-      let next = (externalReserveCounts[id] ?? 1) - 1
-      if next > 0 { externalReserveCounts[id] = next } else { externalReserveCounts.removeValue(forKey: id) }
+      // A WebView rebuild retains reservations. A scope reset invalidates them all.
+      if reserveScope == scope { releaseReserve(id) }
       throw error
     }
   }
@@ -1128,6 +1164,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   /// Non-disruptively loads a session's latest window for context-menu preview without replacing
   /// the foreground session or sending read receipts. Returns a cancel closure to release the peek.
   func peekSession(_ id: String, onUpdate: @escaping @MainActor (String) -> Void) -> @MainActor () -> Void {
+    #if DEBUG
+    if Self.traceRoost { traceHistoryEvent("peek", id) }
+    #endif
     guard let workspace, !userId.isEmpty, !id.isEmpty, modePins.allowsRuntime(workspace) else {
       return {}
     }
@@ -1337,7 +1376,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         if becameLive || update != nil {
           self.publish("live", reason: "synced", update: update)
           if becameLive || update?.creationOptionsRelevant == true {
-            self.emitStatus(["creationOptionsChanged": true])
+            // Quota-only revisions still refresh in-app usage. The offline
+            // picker does not display usage and needs no new capability payload.
+            self.emitStatus(["creationOptionsChanged": true,
+                             "shareOptionsChanged": becameLive || update?.shareOptionsRelevant == true])
           }
         }
       }

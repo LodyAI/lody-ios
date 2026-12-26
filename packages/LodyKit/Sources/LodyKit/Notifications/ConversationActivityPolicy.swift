@@ -133,6 +133,15 @@ enum ConversationActivityPolicy {
     }
   }
 
+  static func status(for session: SessionItem) -> LodyConversationActivityStatus? {
+    guard !session.archived else { return nil }
+    switch SessionState(session) {
+    case .attention: return session.status == "requestPermission" ? .permission : .question
+    case .live: return .running
+    default: return SessionRows.isUnread(session) ? .unread : nil
+    }
+  }
+
   struct CandidateRow: Equatable, Sendable {
     let id: String
     let status: String
@@ -299,7 +308,7 @@ enum ConversationActivityPolicy {
       existingRank[item.id] = (item.status, index)
     }
 
-    let sorted = candidates.sorted { lhs, rhs in
+    func precedes(_ lhs: CandidateRow, _ rhs: CandidateRow) -> Bool {
       if lhs.priority != rhs.priority {
         return lhs.priority < rhs.priority
       }
@@ -322,7 +331,15 @@ enum ConversationActivityPolicy {
       }
       return lhs.id < rhs.id
     }
-    return Array(sorted.prefix(limit))
+    // Only the four displayed rows need an order. Keep stable ties like sorted().
+    var top: [CandidateRow] = []
+    for row in candidates {
+      if top.count == limit, let last = top.last, !precedes(row, last) { continue }
+      let slot = top.firstIndex { precedes(row, $0) } ?? top.count
+      top.insert(row, at: slot)
+      if top.count > limit { top.removeLast() }
+    }
+    return top
   }
 
   /// Avoid reverting a Live Activity that was freshly updated by an `apsd` push

@@ -24,7 +24,7 @@ struct HomeChatFilter: Equatable, Sendable {
   ///   conversation disappears.
   /// - Filtered-out pinned roots increment each pin section's `hiddenCount` so the existing
   ///   "N sessions hidden in this view" line stays accurate.
-  func filtered(_ layout: StatusViewLayout, sessions: [String: SessionItem]) -> StatusViewLayout {
+  func filtered(_ layout: StatusViewLayout, sessions: some SessionLookup) -> StatusViewLayout {
     guard !isEmpty else { return layout }
 
     func filterRows(_ rows: [StatusViewRow]) -> (rows: [StatusViewRow], hiddenRoots: Int) {
@@ -69,6 +69,30 @@ struct HomeChatFilter: Equatable, Sendable {
   }
 }
 
+/// Both pickers count the same set of visible conversations.
+struct HomeFilterCounts: Sendable {
+  private(set) var machines: [String: Int] = [:]
+  private(set) var owners: [String: Int] = [:]
+
+  init() {}
+
+  mutating func include(_ session: SessionItem) {
+    if !session.machineId.isEmpty { machines[session.machineId, default: 0] += 1 }
+    if let owner = session.userId, !owner.isEmpty { owners[owner, default: 0] += 1 }
+  }
+
+  init(_ catalog: SessionCatalog, archived: Bool) {
+    if let index = catalog.preparedIndex.value {
+      self = archived ? index.archived : index.active
+      return
+    }
+    let sessions = catalog.sessions
+    for i in sessions.indices where sessions[i].archived == archived && !SessionRows.isTab(sessions[i]) {
+      include(sessions[i])
+    }
+  }
+}
+
 /// One candidate computer in the Machine filter picker.
 struct HomeMachineCandidate: Equatable, Sendable {
   let id: String
@@ -92,12 +116,12 @@ struct HomeMachineCandidate: Equatable, Sendable {
     presence: SettingsMachinePresence,
     archived: Bool
   ) -> [HomeMachineCandidate] {
-    var counts: [String: Int] = [:]
-    for session in catalog.sessions where !SessionRows.isTab(session) && session.archived == archived {
-      guard !session.machineId.isEmpty else { continue }
-      counts[session.machineId, default: 0] += 1
-    }
+    list(from: catalog, presence: presence, counts: HomeFilterCounts(catalog, archived: archived).machines)
+  }
 
+  static func list(
+    from catalog: SessionCatalog, presence: SettingsMachinePresence, counts: [String: Int]
+  ) -> [HomeMachineCandidate] {
     var allIds: Set<String> = []
     for id in catalog.machineIds where !id.isEmpty { allIds.insert(id) }
     for id in counts.keys where !id.isEmpty { allIds.insert(id) }
@@ -177,12 +201,12 @@ struct HomeOwnerCandidate: Equatable, Sendable {
     currentUserId: String,
     archived: Bool
   ) -> [HomeOwnerCandidate] {
-    var counts: [String: Int] = [:]
-    for session in catalog.sessions where !SessionRows.isTab(session) && session.archived == archived {
-      guard let uid = session.userId, !uid.isEmpty else { continue }
-      counts[uid, default: 0] += 1
-    }
+    list(members: members, currentUserId: currentUserId, counts: HomeFilterCounts(catalog, archived: archived).owners)
+  }
 
+  static func list(
+    members: [String: WorkspaceMember], currentUserId: String, counts: [String: Int]
+  ) -> [HomeOwnerCandidate] {
     var ids = Set(members.keys)
     ids.formUnion(counts.keys)
     if !currentUserId.isEmpty { ids.insert(currentUserId) }

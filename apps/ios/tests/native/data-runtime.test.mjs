@@ -2017,6 +2017,52 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
     1,
     '5 :mf:* burst updates must coalesce into 1 scan',
   );
+
+  // Hold the machine's normal projection timer. The faster meta publication
+  // must drain this caught-up machine and retire that timer.
+  await waitFor(() =>
+    envelopes.some(
+      (m) =>
+        m.method === 'catalog' &&
+        JSON.parse(m.payload.catalog).projects.some((p) => p.name === 'Proj 4'),
+    ),
+  );
+  const schedule = globalThis.setTimeout;
+  const cancel = globalThis.clearTimeout;
+  let held;
+  let retired = false;
+  globalThis.clearTimeout = (timer) => {
+    if (held && timer === held) retired = true;
+    cancel(timer);
+  };
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms !== 600) return schedule(fn, ms, ...args);
+    held = origSetTimeout(fn, 60_000, ...args);
+    held.unref();
+    return held;
+  };
+  mfFlock.set(['localProject', 'extra'], {
+    name: 'Concurrent',
+    rootPath: '/tmp/extra',
+  });
+  mfFlock.commit();
+  metaFlock.set(['e', 'session-latest'], true);
+  metaFlock.set(['m', 'session-latest'], { title: 'Latest', machineId: 'm1' });
+  metaFlock.commit();
+  const latest = () =>
+    envelopes.find(
+      (m) =>
+        m.method === 'catalog' &&
+        JSON.parse(m.payload.catalog).sessions.some((s) => s.id === 'latest'),
+    );
+  await waitFor(latest);
+  assert.ok(held);
+  assert.ok(
+    JSON.parse(latest().payload.catalog).projects.some(
+      (p) => p.name === 'Concurrent',
+    ),
+  );
+  assert.equal(retired, true);
 });
 
 test('negotiated catalog revisions send only changed rows and rebase after a gap', async () => {
@@ -2355,4 +2401,100 @@ test('meta repo reconnect reusing the same Flock projects sessions imported duri
     globalThis.BroadcastChannel = previousBroadcastChannel;
     globalThis.fetch = previousFetch;
   }
+});
+
+test('catalog creation order follows fresh rows, stable ties, reorders, inserts and deletes', async () => {
+  const { SessionCreationOrder } =
+    await import('../../../../packages/cloud-runtime/src/runtime/catalog-publication.ts');
+  const order = new SessionCreationOrder();
+  const a = { id: 'a', createdAt: '1' },
+    b = { id: 'b', createdAt: '2' },
+    c = { id: 'c', createdAt: '2' };
+  for (const rows of [
+    [a, b, c],
+    [a, c, b],
+    [a, { ...c, title: 'changed' }, b],
+    [{ ...a, createdAt: '3' }, c, b],
+    [c, b],
+    [a, b, c],
+    [],
+  ]) {
+    const result = order.sorted(rows);
+    const expected = [...rows].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt),
+    );
+    assert.deepEqual(result, expected);
+    for (let i = 0; i < rows.length; i++) assert.equal(result[i], expected[i]);
+  }
+});
+
+test('catalog copies equal ends without reusing a duplicate source position', async () => {
+  const { CatalogPublication } =
+    await import('../../../../packages/cloud-runtime/src/runtime/catalog-publication.ts');
+  const pub = new CatalogPublication();
+  let old = [];
+  const channel = {
+    catalogDeltas: true,
+    emit(method, frame) {
+      if (method !== 'catalogDelta' || frame.table !== 'sessions') return;
+      const used = new Set();
+      old = frame.runs.flatMap((run) => {
+        if (run.type === 'insert') return run.rows;
+        const rows = old.slice(run.source, run.source + run.count);
+        assert.equal(rows.length, run.count);
+        for (let i = run.source; i < run.source + run.count; i++) {
+          assert.equal(used.has(i), false);
+          used.add(i);
+        }
+        return rows;
+      });
+    },
+  };
+  for (const keys of [
+    'abcaabc',
+    'abdaaabc',
+    'abc',
+    'ac',
+    'abcba',
+    'aabca',
+    '',
+    'aaa',
+    'aa',
+    'aaaa',
+  ]) {
+    const sessions = [...keys].map((id) => ({ id }));
+    pub.publish(channel, { sessions, projects: [] }, 0, 1);
+    assert.deepEqual(
+      old,
+      sessions.map((s) => JSON.stringify(s)),
+    );
+  }
+});
+
+test('machine usage and commands do not invalidate creation options, but config deletions do', async () => {
+  const { affectsCreationOptions, bundleAffectsCreationOptions } =
+    await import('../../../../packages/cloud-runtime/src/runtime/catalog-sync.ts');
+  const bundle = (...keys) => ({
+    entries: Object.fromEntries(keys.map((key) => [JSON.stringify(key), null])),
+  });
+  const usage = ['agentUsage', 'a'];
+  const command = ['cmd', 'other', 'a'];
+  assert.equal(bundleAffectsCreationOptions(bundle(usage, command)), false);
+  for (const key of [
+    ['agentConfig', 'a'],
+    ['acpCapability', 'a'],
+    ['acpModelCapability', 'a'],
+    ['acpModelConfigOptions', 'a'],
+    ['acpModelConfigOptionsShape', 'a'],
+    ['localProject', 'p'],
+    ['cmd', 'deleteLocalProject', 'p'],
+  ]) {
+    assert.equal(affectsCreationOptions(key), true);
+    assert.equal(
+      bundleAffectsCreationOptions(bundle(usage, key, command)),
+      true,
+    );
+  }
+  assert.equal(bundleAffectsCreationOptions({}), true);
+  assert.equal(bundleAffectsCreationOptions({ entries: { bad: 1 } }), true);
 });

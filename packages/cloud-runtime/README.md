@@ -137,6 +137,15 @@ for upload confirmation. HTTP 403 with `space_read_only` latches `writeBlocked`
 in `historySync` without interrupting reads. Sharing snapshots read the full
 history through the shared replica.
 
+For automatic iOS Outbox checks, the catalog skips archived sessions while
+preserving uncertain records. `retryPendingInput(background: true)` checks a
+closed session without opening a transcript, subscribing or reserving it. Loro
+uses a one-shot authoritative document read. Roost looks up the exact indexed
+turn and its upload marker, then checks the control queue when needed. A miss
+or an unresolved pointer order stays pending for explicit recovery. Opening
+the session, forgetting that input, or leaving the workspace cancels the
+detached check.
+
 The iOS runtime package holds the authoring source in `vendor/upstream-roost`.
 The iOS asset build verifies the generated `src/runtime/upstream-roost.js` against
 that source. Android's runtime snapshot carries the verified module and licenses.

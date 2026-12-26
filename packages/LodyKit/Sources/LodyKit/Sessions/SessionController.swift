@@ -503,7 +503,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     chat.setTitleMenu("[]")
     chat.mentionRepository = session.projectId.hasPrefix("github:") ? String(session.projectId.dropFirst(7)) : ""
-    let cacheKey = state.catalogRevision.map {
+    // Both maps and tabs use decoded sessions only. Pending overlays retain
+    // their complete revision and explicit pending IDs in the key.
+    let cacheKey = (state.listRevision ?? state.catalogRevision).map {
       OperationMapsCacheKey(scope: state.key, revision: $0, pendingIds: state.pendingSessionIds)
     }
     if let cacheKey, appliedOperationMapsKey == cacheKey, chat.operationCurrentID == sessionId {
@@ -645,7 +647,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     state: SessionListState,
     draft: Bool
   ) -> DirectoryTabs.Projection {
-    let cacheKey = state.catalogRevision.map {
+    let cacheKey = (state.listRevision ?? state.catalogRevision).map {
       DirectoryTabsCacheKey(
         scope: state.key,
         revision: $0,

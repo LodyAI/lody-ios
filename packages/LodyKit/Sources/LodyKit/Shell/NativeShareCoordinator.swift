@@ -16,6 +16,7 @@ final class NativeShareCoordinator {
   private var inFlightOptionsKey = ""
   private var refreshedBranches: Set<String> = []
   private var snapshotVersion = 0
+  private var prefetchDeadline: ContinuousClock.Instant?
   private var snapshotCache: (
     scope: String,
     catalogRevision: Int?,
@@ -56,7 +57,7 @@ final class NativeShareCoordinator {
   }
 
   func stop() {
-    drain?.cancel(); drain = nil; prefetch?.cancel(); prefetch = nil
+    drain?.cancel(); drain = nil; prefetch?.cancel(); prefetch = nil; prefetchDeadline = nil
     if let form { LodyShell.shared.close(from: form) }
     pendingWake = false
     scope = ""; completedOptionsKey = ""; inFlightOptionsKey = ""; catalogJSON = ""
@@ -72,7 +73,7 @@ final class NativeShareCoordinator {
     let activePlaintext = !state.key.isEmpty && workspaceMode(state.workspaceId) == .plaintext
     if activePlaintext {
       if scope != state.key {
-        drain?.cancel(); drain = nil; prefetch?.cancel(); prefetch = nil
+        drain?.cancel(); drain = nil; prefetch?.cancel(); prefetch = nil; prefetchDeadline = nil
         if let form { LodyShell.shared.close(from: form) }
         scope = state.key; failed.removeAll()
         completedOptionsKey = ""; inFlightOptionsKey = ""
@@ -84,7 +85,7 @@ final class NativeShareCoordinator {
       if !state.key.isEmpty || AuthSession.shared.snapshot.account == nil {
         ShareStore.clearCatalog()
       }
-      prefetch?.cancel(); prefetch = nil
+      prefetch?.cancel(); prefetch = nil; prefetchDeadline = nil
       completedOptionsKey = ""; inFlightOptionsKey = ""; catalogJSON = ""; snapshotCache = nil
       if state.key.isEmpty {
         drain?.cancel(); drain = nil
@@ -213,12 +214,19 @@ final class NativeShareCoordinator {
     inFlightOptionsKey = key
     prefetch?.cancel()
     let githubRepos = recentGitHubRepos(projects: projects, prefs: ShareStore.prefs())
+    // A machine change may signal both runtime options and a committed catalog.
+    // Let the latest request use the first deadline so bursts cannot starve Share.
+    let deadline = prefetchDeadline ?? ContinuousClock.now.advanced(by: .milliseconds(250))
+    prefetchDeadline = deadline
     prefetch = Task { [weak self] in
       defer {
-        if let self, self.inFlightOptionsKey == key {
+        if !Task.isCancelled, let self, self.inFlightOptionsKey == key {
           self.inFlightOptionsKey = ""
         }
       }
+      do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+      guard self?.isActivePlaintextScope(state.key, workspaceId: state.workspaceId) == true else { return }
+      self?.prefetchDeadline = nil
       if ShareStore.prefs() == nil,
         let prefs = await CreateSessionService.live.readPrefs(CreateSessionService.prefsKey(userId: state.userId, workspaceId: state.workspaceId)) {
         guard self?.isActivePlaintextScope(state.key, workspaceId: state.workspaceId) == true else { return }
@@ -242,6 +250,7 @@ final class NativeShareCoordinator {
         try ShareStore.writeOptions(options, target: CreateLogic.chatTarget)
         optionsSucceeded = true
       } catch {
+        guard self?.isActivePlaintextScope(state.key, workspaceId: state.workspaceId) == true else { return }
         do {
           let fallback = try await CreateSessionService.live.options(state.workspaceId, nil)
           guard self?.isActivePlaintextScope(state.key, workspaceId: state.workspaceId) == true else { return }

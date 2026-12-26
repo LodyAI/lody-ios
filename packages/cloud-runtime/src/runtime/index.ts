@@ -1,3 +1,4 @@
+import { traceHistory } from './trace-history.ts';
 // First: later modules use Web APIs newer than the oldest supported WebView.
 import './platform-fallbacks.ts';
 import { StreamsSyncLog } from './streams-quality.ts';
@@ -71,9 +72,12 @@ import {
 } from './flock-stage.ts';
 import { machineRpc } from './machine-rpc';
 import { retrySessionRead } from './session-read';
+import { MachineRows } from './machine-rows.ts';
 import { providerRows } from './provider-settings';
 import { encodeFrame } from '../frames';
 import {
+  affectsCreationOptions,
+  bundleAffectsCreationOptions,
   catalogImportCheckpoint,
   importCatalogUpdates,
   readCatalogRefresh,
@@ -83,7 +87,7 @@ import { watchMachinePresence } from './machine-presence';
 import { watchPromptSuggestions } from './prompt-suggestions';
 import {
   applyStatusViewWrites,
-  catalogStatusView,
+  StatusViewProjection,
   conversationOf,
   pinSectionRows,
   planCommand,
@@ -100,7 +104,10 @@ import type {
   SessionRuntimeEvent,
   ShareRequestParams,
 } from '../contract/methods.ts';
-import { CatalogPublication } from './catalog-publication.ts';
+import {
+  CatalogPublication,
+  SessionCreationOrder,
+} from './catalog-publication.ts';
 import { ContractError, createChannel } from './channel.ts';
 import type {
   MetaObserverBatch,
@@ -488,6 +495,9 @@ async function resetWorkspaceRepo() {
   lastMetaProjectedGeneration = -1;
   metaSessionIndexById.clear();
   machineCatalogVersions.clear();
+  pendingMachineApplies.clear();
+  creationOrder = new SessionCreationOrder();
+  statusProjection = new StatusViewProjection();
   publication.reset();
   lastPublishedAt = 0;
   const existing = workspaceRepo;
@@ -889,11 +899,17 @@ setSessionUsageReader((sessionId, modelId) => {
 });
 const acquireCatalogBootstrap = catalogBootstrapSlots(2);
 const publication = new CatalogPublication();
+let creationOrder = new SessionCreationOrder();
+let statusProjection = new StatusViewProjection();
 e2eeSession.onStateChange((event) => {
-  if (event.workspaceId === state.workspace && event.state !== 'unlocked')
+  if (event.workspaceId === state.workspace && event.state !== 'unlocked') {
+    creationOrder = new SessionCreationOrder();
+    statusProjection = new StatusViewProjection();
     publication.reset();
+  }
 });
 channel.handle('requestCatalog', () => {
+  statusProjection = new StatusViewProjection();
   publication.reset();
   publish();
   return {};
@@ -909,6 +925,9 @@ let metaDirty: {
   rooms: Set<string>;
 } = { flock: undefined, full: true, rooms: new Set() };
 const machineCatalogVersions = new Map<string, number>();
+// A machine can have a pending 600 ms projection when a faster meta change
+// publishes. Include it in that same revision instead of sending a second one.
+const pendingMachineApplies = new Set<() => void>();
 let publishTimer: ReturnType<typeof setTimeout> | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
 let foreground = false;
@@ -1260,6 +1279,7 @@ function publishNow() {
   for (const machine of orderedMachines)
     if (!watchers.has(machine)) watch(machine);
   if (!watchers.has(WORKSPACE_STREAM)) watch(WORKSPACE_STREAM);
+  for (const apply of pendingMachineApplies) apply();
   refreshSessionUsage();
   const nextCreationOptionsSignature = JSON.stringify({
     workspace: state.workspace,
@@ -1312,15 +1332,13 @@ function publishNow() {
       projects: [...projects.values()].sort((a, b) =>
         a.name.localeCompare(b.name),
       ),
-      sessions: [...meta.sessions].sort((a, b) =>
-        b.createdAt < a.createdAt ? -1 : b.createdAt > a.createdAt ? 1 : 0,
-      ),
+      sessions: creationOrder.sorted(meta.sessions),
     },
     { projects: state.knownProjects },
   );
   state.knownProjects = merged.projects;
   const sources = statusSources();
-  const statusView = sources && catalogStatusView(sources);
+  const statusView = sources && statusProjection.project(sources);
   scheduleStatusRefresh(statusView ? statusViewNextChangeAt(statusView) : null);
   const catalogChanged = publication.publish(
     channel,
@@ -1453,11 +1471,21 @@ function watch(mode: string) {
       }
       publish();
     };
+    // Accumulate dependencies across the entire coalesced batch, including
+    // deletions. A later unrelated event cannot clear a pending invalidation.
+    let machineOptionsDirty = false;
+    let machineRows: MachineRows | undefined;
+    const releaseMachineRows = () => {
+      machineRows?.dispose();
+      machineRows = undefined;
+    };
+    signal.addEventListener('abort', releaseMachineRows, { once: true });
     const publishCatalogFlock = (
       flock: Flock,
       client: StreamsClient,
       incremental = false,
       force = false,
+      publishing = false,
     ) => {
       if (mode === 'meta') {
         const first = !state.metaReplica;
@@ -1475,24 +1503,44 @@ function watch(mode: string) {
         if (first || replaced || wasUnhealthy || failures > 0) resumeSessions();
         if (!changed && !first && !replaced && !wasUnhealthy) return;
       } else {
-        const rows = flock.scan({ includeRaw: false });
-        catalogs.set(mode, projectRows(rows, mode));
+        const baseline =
+          !incremental ||
+          force ||
+          machineReplicas.get(mode) !== flock ||
+          unhealthy.has(mode);
+        if (baseline || machineRows?.flock !== flock) {
+          releaseMachineRows();
+          machineRows = new MachineRows(flock);
+        }
+        const projected = machineRows.project(mode);
+        const publishMachine =
+          baseline || machineOptionsDirty || catalogs.get(mode) !== projected;
+        catalogs.set(mode, projected);
+        if (baseline || machineOptionsDirty) {
+          machineCatalogVersions.set(
+            mode,
+            (machineCatalogVersions.get(mode) ?? 0) + 1,
+          );
+        }
+        machineOptionsDirty = false;
         machineReplicas.set(mode, flock);
-        machineCatalogVersions.set(
-          mode,
-          (machineCatalogVersions.get(mode) ?? 0) + 1,
-        );
         unhealthy.delete(mode);
         endCatchUp();
-        const nextSignature = JSON.stringify(
-          providerRows(flock, mode, false, rows),
-        );
-        if (nextSignature !== providerSignature) {
-          providerSignature = nextSignature;
-          channel.emit('agentProvidersChanged', { machineId: mode });
+        const rows = machineRows.changedProviderRows();
+        if (rows) {
+          const nextSignature = JSON.stringify(
+            providerRows(flock, mode, false, rows),
+          );
+          if (nextSignature !== providerSignature) {
+            providerSignature = nextSignature;
+            channel.emit('agentProvidersChanged', { machineId: mode });
+          }
         }
+        // Commands and provider-only changes can leave the cached catalog
+        // intact. Provider notifications above are independent of the list.
+        if (!publishMachine) return;
       }
-      publish();
+      if (!publishing) publish();
     };
 
     const handleMissingWorkspace = (
@@ -1562,6 +1610,7 @@ function watch(mode: string) {
         let metaClient: StreamsClient | undefined;
         let errorGraceTimer: ReturnType<typeof setTimeout> | undefined;
         let applyTimer: ReturnType<typeof setTimeout> | undefined;
+        let applyWithPublish: (() => void) | undefined;
         const clearErrorGrace = () => {
           if (errorGraceTimer !== undefined) {
             clearTimeout(errorGraceTimer);
@@ -1569,6 +1618,7 @@ function watch(mode: string) {
           }
         };
         const clearApplyTimer = () => {
+          if (applyWithPublish) pendingMachineApplies.delete(applyWithPublish);
           if (applyTimer !== undefined) {
             clearTimeout(applyTimer);
             applyTimer = undefined;
@@ -1576,6 +1626,7 @@ function watch(mode: string) {
         };
         let releaseBootstrap = () => {};
         const cleanupRoom = () => {
+          releaseMachineRows();
           clearErrorGrace();
           clearApplyTimer();
           unsubFlock?.();
@@ -1668,10 +1719,23 @@ function watch(mode: string) {
             }
           };
           const applyDelayMs = mode === 'meta' || workspaceStream ? 100 : 600;
+          if (mode !== 'meta' && !workspaceStream) {
+            applyWithPublish = () => {
+              if (signal.aborted || !syncedOnce || wasDown || !pendingApply)
+                return;
+              clearApplyTimer();
+              pendingApply = false;
+              traceHistory('machine_fold', '');
+              publishCatalogFlock(flock, client, true, false, true);
+            };
+          }
           const scheduleApply = () => {
             if (pendingApply || signal.aborted) return;
             pendingApply = true;
+            if (applyWithPublish) pendingMachineApplies.add(applyWithPublish);
             applyTimer = setTimeout(() => {
+              if (applyWithPublish)
+                pendingMachineApplies.delete(applyWithPublish);
               applyTimer = undefined;
               pendingApply = false;
               if (!signal.aborted && syncedOnce) applyCurrent(true);
@@ -1682,6 +1746,13 @@ function watch(mode: string) {
           unsubFlock = flock.subscribe((batch) => {
             if (signal.aborted) return;
             if (mode === 'meta') recordMetaBatch(flock, batch);
+            else if (!workspaceStream && syncedOnce) {
+              machineOptionsDirty ||=
+                !Array.isArray(batch?.events) ||
+                batch.events.some((event) =>
+                  affectsCreationOptions(event?.key),
+                );
+            }
             if (syncedOnce) scheduleApply();
           });
           unsubStatus = subscription.onStatusChange((status) => {
@@ -2200,9 +2271,11 @@ function watch(mode: string) {
               flock,
               next.payload.body,
               checkpoint,
-              mode === 'meta'
-                ? (bundle) => recordMetaBundle(flock, bundle)
-                : undefined,
+              (bundle) => {
+                if (mode === 'meta') recordMetaBundle(flock, bundle);
+                else if (!workspaceStream)
+                  machineOptionsDirty ||= bundleAffectsCreationOptions(bundle);
+              },
             );
           }
           if (next.nextOffset === offset && !next.upToDate)
@@ -2255,6 +2328,7 @@ function watch(mode: string) {
           return;
         }
       } finally {
+        releaseMachineRows();
         tail?.close();
         releaseBootstrap();
         endCatchUp();
@@ -2301,6 +2375,10 @@ async function prefetchSessionOnce(
     return 'skipped';
   }
 
+  traceHistory(
+    meta.historyBackend === 'roost' ? 'prefetch_roost' : 'prefetch_loro',
+    sessionId,
+  );
   if (meta.historyBackend === 'roost') {
     if (typeof indexedDB === 'undefined') return 'skipped';
     if (typeof meta.machineId !== 'string' || !meta.machineId) {
@@ -2387,13 +2465,16 @@ async function prefetchSessionOnce(
         : {}),
     });
     try {
+      traceHistory('prepare_window', sessionId);
       await raceSignal(roostReplica.prepareLatestWindow(), signal);
+      traceHistory('window_ready', sessionId);
       return signal.aborted ? 'skipped' : 'synced';
     } catch (error) {
       if (signal.aborted || !isCurrent()) return 'skipped';
       if (isStreamNotFoundError(error)) return 'not_found';
       return 'failed';
     } finally {
+      traceHistory('prefetch_release', sessionId);
       release();
     }
   }

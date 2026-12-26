@@ -163,9 +163,31 @@ enum ShareStore {
     return "options/\(safe).json"
   }
 
-  static func writeCatalog(_ json: String) throws {
+  // The extension assigns its own fresh id on Send. The id allocated by an
+  // options query is not a change to the offline picker. Remember only the
+  // last successful write, including merges from the in-app creation page.
+  @MainActor private static var lastOptions: (target: String, value: CreationOptions)?
+
+  static func sameOptions(_ lhs: CreationOptions, _ rhs: CreationOptions) -> Bool {
+    var normalized = lhs
+    normalized.sessionId = rhs.sessionId
+    return normalized == rhs
+  }
+
+  @MainActor private static func saveOptions(_ value: CreationOptions, target: String) throws {
+    let path = optionsPath(target)
+    if let previous = lastOptions, previous.target == target,
+       sameOptions(previous.value, value), let file = url(path),
+       FileManager.default.fileExists(atPath: file.path) { return }
+    try write(Data(CreateJSON.encode(value).utf8), to: path)
+    lastOptions = (target, value)
+  }
+
+  @MainActor static func writeCatalog(_ json: String) throws {
     guard let catalog = CreateJSON.decode(ShareCatalog.self, json) else { throw CocoaError(.coderReadCorrupt) }
-    if let previous = self.catalog(), previous.userId != catalog.userId || previous.workspaceId != catalog.workspaceId {
+    let previous = self.catalog()
+    if previous?.userId != catalog.userId || previous?.workspaceId != catalog.workspaceId {
+      lastOptions = nil
       for path in ["options", "branches", "prefs.json", "roles.json", "groups.json"] {
         if let stale = url(path) { try? FileManager.default.removeItem(at: stale) }
       }
@@ -176,9 +198,9 @@ enum ShareStore {
   /// Writes cached creation options into the App Group snapshot.
   /// Pass `merge: true` when incoming options come from an online-only refresh (such as in-app
   /// creation) so currently offline known machines in `ShareCatalog` are preserved rather than wiped.
-  static func writeOptions(_ incoming: CreationOptions, target: String, merge: Bool = false) throws {
+  @MainActor static func writeOptions(_ incoming: CreationOptions, target: String, merge: Bool = false) throws {
     guard merge, let existing = options(target) else {
-      try write(Data(CreateJSON.encode(incoming).utf8), to: optionsPath(target))
+      try saveOptions(incoming, target: target)
       return
     }
     let knownMachines = catalog()?.knownMachineIds
@@ -196,7 +218,7 @@ enum ShareStore {
     var merged = incoming
     merged.agents = agents
     merged.capabilities = capabilities
-    try write(Data(CreateJSON.encode(merged).utf8), to: optionsPath(target))
+    try saveOptions(merged, target: target)
   }
 
   static func writeRoles(_ roles: [RuntimeContract.AgentRoleItem], userId: String, workspaceId: String) throws {
@@ -232,7 +254,8 @@ enum ShareStore {
   static func prefs() -> CreatePrefs? { read(CreatePrefs.self, "prefs.json") }
   static func options(_ target: String) -> CreationOptions? { read(CreationOptions.self, optionsPath(target)) }
 
-  static func clearCatalog() {
+  @MainActor static func clearCatalog() {
+    lastOptions = nil
     for path in ["catalog.json", "options", "branches", "prefs.json", "roles.json", "groups.json"] {
       if let file = url(path) { try? FileManager.default.removeItem(at: file) }
     }

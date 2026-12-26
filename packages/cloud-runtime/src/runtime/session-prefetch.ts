@@ -410,7 +410,9 @@ export function createSessionPrefetchCoordinator(
   let stopped = false;
   let seeded = false;
   let paused = false;
+  let previousRows: readonly PrefetchSessionSnapshot[] = [];
   let latestSessions = new Map<string, PrefetchSessionSnapshot>();
+  let ranked: PrefetchSessionSnapshot[] | undefined;
   const syncedThrough = new Map<string, number>();
   const lastSyncedAt = new Map<string, number>();
   const startedAt = clock.now();
@@ -469,7 +471,10 @@ export function createSessionPrefetchCoordinator(
   };
 
   const computeWindowCandidates = (): PrefetchSessionSnapshot[] => {
+    if (ranked) return ranked;
     const eligible: PrefetchSessionSnapshot[] = [];
+    const limit = policy.candidateWindow;
+    if (limit <= 0) return [];
     for (const session of latestSessions.values()) {
       if (session.archived || session.isTabClosed) continue;
       if (
@@ -479,10 +484,19 @@ export function createSessionPrefetchCoordinator(
       ) {
         continue;
       }
-      eligible.push(session);
+      // Keep the stable top window, not a sorted copy of the entire catalog.
+      if (
+        eligible.length === limit &&
+        comparePrefetchCandidates(session, eligible[limit - 1]!) >= 0
+      )
+        continue;
+      let i = eligible.length;
+      while (i && comparePrefetchCandidates(session, eligible[i - 1]!) < 0) i--;
+      eligible.splice(i, 0, session);
+      if (eligible.length > limit) eligible.pop();
     }
-    eligible.sort(comparePrefetchCandidates);
-    return eligible.slice(0, policy.candidateWindow);
+    ranked = eligible;
+    return eligible;
   };
 
   const selectNextCandidate = (
@@ -665,35 +679,55 @@ export function createSessionPrefetchCoordinator(
   return {
     updateSessions(sessions) {
       if (stopped) return;
-      const nextMap = new Map<string, PrefetchSessionSnapshot>();
-      for (const session of sessions) {
-        nextMap.set(session.id, session);
-        const recordedNotFound = notFoundActivity.get(session.id);
-        if (
-          recordedNotFound !== undefined &&
-          session.lastMessageAt !== undefined &&
-          session.lastMessageAt > recordedNotFound
-        ) {
-          notFoundActivity.delete(session.id);
+      // Catalog rows are immutable. Keep map order for tied candidates, and
+      // rebuild on membership changes or duplicate ids (last row wins).
+      if (previousRows !== sessions) {
+        let rebuild =
+          previousRows.length !== sessions.length ||
+          latestSessions.size !== sessions.length;
+        if (!rebuild) {
+          for (let i = 0; i < sessions.length; i++) {
+            const old = previousRows[i]!;
+            const row = sessions[i]!;
+            if (old === row) continue;
+            if (old.id !== row.id) {
+              rebuild = true;
+              break;
+            }
+            latestSessions.set(row.id, row);
+            if (
+              old.lastMessageAt !== row.lastMessageAt ||
+              old.lastReadAt !== row.lastReadAt ||
+              old.status !== row.status ||
+              old.archived !== row.archived ||
+              old.isTabClosed !== row.isTabClosed ||
+              old.pinned !== row.pinned
+            ) {
+              ranked = undefined;
+            }
+          }
         }
-        const recordedSkipped = skippedActivity.get(session.id);
-        if (
-          recordedSkipped !== undefined &&
-          session.lastMessageAt !== undefined &&
-          session.lastMessageAt > recordedSkipped
-        ) {
-          skippedActivity.delete(session.id);
+        if (rebuild) {
+          latestSessions = new Map();
+          for (const row of sessions) latestSessions.set(row.id, row);
+          ranked = undefined;
+        }
+        previousRows = sessions;
+      }
+      // These sets are usually empty. Check only recorded failures, including
+      // completions that raced a removal or a newer activity timestamp.
+      for (const recorded of [notFoundActivity, skippedActivity]) {
+        for (const [id, at] of recorded) {
+          const row = latestSessions.get(id);
+          if (
+            !row ||
+            (row.lastMessageAt !== undefined && row.lastMessageAt > at)
+          )
+            recorded.delete(id);
         }
       }
-      latestSessions = nextMap;
-      for (const id of [...notFoundActivity.keys()]) {
-        if (!nextMap.has(id)) notFoundActivity.delete(id);
-      }
-      for (const id of [...skippedActivity.keys()]) {
-        if (!nextMap.has(id)) skippedActivity.delete(id);
-      }
-      for (const id of [...retryAfter.keys()]) {
-        if (!nextMap.has(id)) retryAfter.delete(id);
+      for (const id of retryAfter.keys()) {
+        if (!latestSessions.has(id)) retryAfter.delete(id);
       }
       if (!deps.canRun()) {
         paused = true;
@@ -759,7 +793,9 @@ export function createSessionPrefetchCoordinator(
       stopped = true;
       clearDrainTimer();
       abortActiveRun();
+      previousRows = [];
       latestSessions.clear();
+      ranked = undefined;
     },
     getState() {
       const now = clock.now();

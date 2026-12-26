@@ -13677,22 +13677,26 @@ extension RuntimeContract {
   public struct RetryPendingInputParams: Codable, Sendable, Equatable {
     public var sessionId: String
     public var inputId: String
+    public var background: Bool?
     public var readOnly: Bool?
-    public init(sessionId: String, inputId: String, readOnly: Bool? = nil) {
+    public init(sessionId: String, inputId: String, background: Bool? = nil, readOnly: Bool? = nil) {
       self.sessionId = sessionId
       self.inputId = inputId
+      self.background = background
       self.readOnly = readOnly
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.inputId = try c.decode(String.self, forKey: Key("inputId"))
+      self.background = try c.decodeIfPresent(Bool.self, forKey: Key("background"))
       self.readOnly = try c.decodeIfPresent(Bool.self, forKey: Key("readOnly"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encode(self.inputId, forKey: Key("inputId"))
+      try c.encodeIfPresent(self.background, forKey: Key("background"))
       try c.encodeIfPresent(self.readOnly, forKey: Key("readOnly"))
     }
   }
