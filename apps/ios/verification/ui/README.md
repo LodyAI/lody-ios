@@ -41,7 +41,8 @@ per batch, then launches a fresh app for each case. Run English only (`en`,
 `core-home` (navigation and grouping) and `core-send` (keyboard and normal send
 scroll) suites. Use `--case` for light and dark recordings.
 
-- The `pages` batch covers edge navigation, pinned headers during regrouping, status drags, creation morphs and project sheet zoom.
+- The `pages` batch covers edge navigation, schedule cards, pinned headers during regrouping, status drags, creation morphs and project sheet zoom.
+- `schedule-card` opens the same task from a chat receipt and the Schedules tab. It checks both return paths, leaving during a delayed load, retrying a failed load and opening the last chat.
 - The `send` batch covers keyboard dismissal, composer resizing and send-scroll landing for normal, guide and queue modes.
 - Run `ipad-sidebar`, `ipad-create`, `ipad-chrome`, `ipad-today-pin` and `pad-layout` individually to lease an iPad.
 

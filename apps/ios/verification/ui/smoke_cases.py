@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 BATCHES = {
-    'pages': ['navigation', 'home-grouping-crash', 'home-status-drag', 'morph', 'sheet-zoom-project'],
+    'pages': ['navigation', 'schedule-card', 'home-grouping-crash', 'home-status-drag', 'morph', 'sheet-zoom-project'],
     'send': ['create-keyboard', 'create-composer-resize', 'send-scroll-normal', 'send-scroll-guide', 'send-scroll-queue'],
 }
 SUITES = {
@@ -18,6 +18,7 @@ EXTRA_FLAGS = {
     'home-grouping-crash': ['--ui-verify-sticky-groups'],
     'home-status-drag': ['--ui-review-status'],
     'navigation': ['--ui-verify-session-tabs'],
+    'schedule-card': ['--ui-verify-schedule-card'],
     'ipad-chrome': ['--ui-verify-mentions', '--ui-verify-throw'],
     **{case: ['--ui-verify-mentions'] for case in ('morph', 'sheet-zoom-project', 'ipad-create', 'ipad-sidebar')},
 }

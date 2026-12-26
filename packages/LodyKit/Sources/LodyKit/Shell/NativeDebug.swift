@@ -502,6 +502,12 @@ enum NativeHomeFixture {
       catalog["sessions"] = sessions
     }
     let catalogJSON = SessionController.json(["catalog": catalog, "syncedAt": 0])
+    let search = LodyUIVerify.has("--ui-verify-search")
+    var preview = fixture[search ? "searchPreviewCache" : "previewCache"] as! String
+    if LodyUIVerify.has("--ui-verify-schedule-card") {
+      HomeScope.store(.team)
+      preview = SessionPreviewController.scheduleCards
+    }
     try LocalStore.queue.sync {
       let store = LocalStore.shared
       try store.write("ui-device-presence", "{\"state\":\"live\",\"onlineMachineIds\":[\"ui\",\"mini\"]}")
@@ -511,8 +517,7 @@ enum NativeHomeFixture {
       }
       try store.write("pending-sends:ui-home:ui-home", "[]")
       try store.write("draft:ui-home:ui-home:ui-design", "")
-      let search = LodyUIVerify.has("--ui-verify-search")
-      try store.write("session:[\"ui-home\",\"ui-home\",\"ui-design\"]", fixture[search ? "searchPreviewCache" : "previewCache"] as! String)
+      try store.write("session:[\"ui-home\",\"ui-home\",\"ui-design\"]", preview)
       try store.write("session:[\"ui-home\",\"ui-home\",\"ui-search\"]", search ? fixture["olderSearchCache"] as! String : "null")
       try store.write("session:[\"ui-home\",\"ui-states\",\"st-sync\"]", fixture["statesProseCache"] as! String)
     }
