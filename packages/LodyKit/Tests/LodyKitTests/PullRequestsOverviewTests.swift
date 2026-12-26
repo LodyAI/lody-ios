@@ -349,13 +349,17 @@ final class PullRequestsOverviewTests: XCTestCase {
     return catalog
   }
 
-  private func openPRChat(_ catalog: SessionCatalog, latest: SessionCatalog? = nil) throws -> CreateSessionForm {
+  private func openPRChat(
+    _ catalog: SessionCatalog, latest: SessionCatalog? = nil, provider: PullRequestOverviewProvider = .github,
+    mode: WorkspaceContentMode = .plaintext, prefs: CreatePrefs? = nil
+  ) throws -> CreateSessionForm {
     let workspace = "pr-create-\(UUID().uuidString)"
-    _ = try WorkspaceModePins.shared.observe(workspace, mode: .plaintext)
-    let url = "https://github.com/acme/widget/pull/19"
+    _ = try WorkspaceModePins.shared.observe(workspace, mode: mode, genesis: mode == .e2ee ? "g-test" : nil)
+    let base = provider == .gitlab ? "https://git.example.org" : "https://github.com"
+    let url = provider == .gitlab ? "\(base)/acme/widget/-/merge_requests/19" : "\(base)/acme/widget/pull/19"
     let pr = RemotePullRequestSummary(
-      key: url, provider: .github, baseUrl: "https://github.com", repoFullName: "acme/widget",
-      repoKey: "github|https://github.com|acme/widget", number: 19, url: url,
+      key: url, provider: provider, baseUrl: base, repoFullName: "acme/widget",
+      repoKey: "\(provider.rawValue)|\(base)|acme/widget", number: 19, url: url,
       title: "Unlinked PR", status: .open, displayStatus: .open, updatedAtMs: 1_000
     )
     let item = try XCTUnwrap(PullRequestsOverviewModel.mergeRemotePullRequests(
@@ -368,14 +372,14 @@ final class PullRequestsOverviewTests: XCTestCase {
     let state = SessionListState(
       userId: "user", workspaceId: workspace,
       presence: SettingsMachinePresence(state: "live", onlineMachineIds: ["one", "two"]),
-      workspaces: [AuthWorkspace(id: workspace, name: "Test", slug: nil, image: nil, contentMode: .plaintext)],
+      workspaces: [AuthWorkspace(id: workspace, name: "Test", slug: nil, image: nil, contentMode: mode)],
       catalog: catalog
     )
     let request = PullRequestsOverviewController.createRequest(for: item, in: state)
     XCTAssertEqual(request.initialText, url)
     var form = CreateSessionForm(
       userId: state.userId, workspaceId: workspace, projects: catalog.creatableCreateProjects(),
-      machineIds: catalog.machineIds, machineOwners: catalog.machineOwners
+      machineIds: catalog.machineIds, machineOwners: catalog.machineOwners, workspaceEncrypted: mode == .e2ee, prefs: prefs
     )
     form.open(
       projectId: request.projectId, context: request.context, seeded: request.initialSelection,
@@ -383,6 +387,42 @@ final class PullRequestsOverviewTests: XCTestCase {
     )
     form.applyOptions(options)
     return form
+  }
+
+  func testPRWithoutCheckoutNeverSubmitsAnUnrelatedProject() async throws {
+    var orders = SessionProject(id: "one:local:orders", name: "Orders", rootPath: "/orders", repoFullName: "acme/orders")
+    orders.machineId = "one"
+    for provider in [PullRequestOverviewProvider.gitlab, .github] {
+      var catalog = prCatalog(owner: "user", rootPath: "")
+      catalog.pendingMachineCatalogs = []
+      if provider == .gitlab {
+        // The MR is still discoverable through history after the computer was removed.
+        catalog.projects[0].repoFullName = nil
+        catalog.projects[0].remoteRepo = .init(provider: "gitlab", baseUrl: "https://git.example.org", repoPath: "acme/widget")
+        catalog.machineIds = ["one"]
+        catalog.machineOwners = ["one": "user"]
+      }
+      catalog.projects.append(orders)
+      let mode: WorkspaceContentMode = provider == .github ? .e2ee : .plaintext
+      let url = provider == .github ? "https://github.com/acme/widget/pull/19" : "https://git.example.org/acme/widget/-/merge_requests/19"
+      for prefs in [nil, CreatePrefs(projectId: orders.id)] {
+        let form = try openPRChat(catalog, provider: provider, mode: mode, prefs: prefs)
+        let (page, panel) = try await prPage(form)
+        XCTAssertTrue(page.form.current.chat)
+        let picker = try XCTUnwrap(panel.panel.cards.first { $0.id == "project" })
+        XCTAssertTrue(picker.options.contains { $0.id == orders.id })
+        XCTAssertFalse(page.form.current.machines.contains { !catalog.machineIds.contains($0.id) })
+        var record: OutboxRecord?
+        page.onSubmit = { draft, payload in
+          record = draft.flatMap { CreateDraftRecord(draft: $0, payload: payload).record }
+        }
+        XCTAssertTrue(page.submit(["id": "draft", "text": url]))
+        let sent = try XCTUnwrap(record)
+        XCTAssertEqual(sent.send["text"]?.string, url)
+        XCTAssertEqual(sent.session["projectId"]?.string, "one:unassigned")
+        XCTAssertNil(try XCTUnwrap(CreateDraftRecord.selectionSnapshot(from: sent)).projectId)
+      }
+    }
   }
 
   func testStartConversationSeedsAnEditableProjectAndKeepsThePRWhenSwitchingMachines() throws {

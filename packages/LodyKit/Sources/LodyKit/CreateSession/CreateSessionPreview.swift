@@ -46,6 +46,7 @@ struct CreateSessionFixture {
       params.machineOs = ["ui": "darwin"]
     case "create-overview":
       params.workspaceId = "ui-overview"
+      params.context = CreateNavigationRequest.pullRequestContext
       params.initialSelection = ShareSelectionSnapshot(projectId: "github:acme/widget", context: "github")
       params.initialText = "https://github.com/acme/widget/pull/19"
       params.machineIds = ["studio", "linux-box"]

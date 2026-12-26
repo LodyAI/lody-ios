@@ -158,6 +158,8 @@ struct ShareSelectionSnapshot: Codable, Equatable {
 /// (Share Extension edit handoff, permanent-creation failure recovery, etc.), avoiding untyped
 /// dictionary assembly and closure smuggling through `SessionNavigation.handle`.
 struct CreateNavigationRequest {
+  static let pullRequestContext = "pullRequest"
+
   var workspaceId: String?
   var userId: String?
   var projectId: String?
@@ -334,6 +336,16 @@ struct CreateSessionForm {
     projectId: String?, context: String?, seeded: ShareSelectionSnapshot? = nil, liveCatalog: CreateCatalogUpdate? = nil
   ) {
     if let liveCatalog { syncCatalog(liveCatalog) }
+    if context == CreateNavigationRequest.pullRequestContext {
+      // No matching repository means a project-free chat, never the last or first project.
+      locked = false
+      current = CreateSessionSelection(liveMachineIds: Set(machineIds))
+      if let seeded { applySeededSelection(seeded) }
+      // Reading preferences can span a catalog revision, including removal of the PR checkout.
+      revalidateSelectedLocalProject(in: liveCatalog)
+      clearUnpairedMachine()
+      return
+    }
     let selectable = selectableProjects
     let selected = context == "chat" ? nil : (projectId
       ?? CreateLogic.rememberedProject(prefs, selectable)
@@ -342,12 +354,6 @@ struct CreateSessionForm {
     current = CreateSessionSelection(projectId: selected ?? "")
     if let seeded {
       applySeededSelection(seeded)
-      // Reading preferences can span a catalog revision, including removal of the PR checkout.
-      if !deferUnresolved, seeded.context == "local" || seeded.context == "github" {
-        current.liveMachineIds = Set(machineIds)
-        revalidateSelectedLocalProject(in: liveCatalog)
-        clearUnpairedMachine()
-      }
       return
     }
     if current.local {
