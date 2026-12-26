@@ -157,15 +157,42 @@ enum GenuiRenderer {
       case "Divider": return GenuiDividerView()
       case "Spacer": return GenuiSpacerView()
       case "Text": return GenuiTextView(kind: "Text")
+      case "Span": return GenuiTextView(kind: "Span")
+      case "List": return GenuiListView()
+      case "List:Item": return GenuiStackView(axis: .vertical, gap: 4)
       case "Code": return GenuiCodeView()
+      case "CodeBlock": return GenuiCodeBlockView()
+      case "Diff": return GenuiDiffView()
+      case "Link": return GenuiLinkView()
       case "Heading": return GenuiHeadingView()
       case "Badge": return GenuiBadgeView()
+      case "Progress": return GenuiProgressView()
+      case "Alert": return GenuiAlertView()
+      case "Tabs": return GenuiTabsView()
+      case "Tabs:Panel": return GenuiStackView(axis: .vertical)
+      case "Accordion": return GenuiAccordionView()
+      case "Accordion:Item": return GenuiStackView(axis: .vertical)
+      case "Table": return GenuiTableView()
+      case "Table:Row", "Table:Cell": return GenuiStackView(axis: .horizontal)
+      case "Stat": return GenuiStatView()
+      case "Chart": return GenuiChartView()
+      case "BarChart": return GenuiBarChartView()
+      case "Timeline": return GenuiTimelineView()
+      case "Flow": return GenuiFlowView()
+      case "Flow:Node": return GenuiFlowNodeView()
+      case "Flow:Arrow": return GenuiFlowArrowView()
+      case "Flow:Split": return GenuiFlowSplitView()
       case "Icon": return GenuiIconView()
       case "Button": return GenuiButtonView()
       case "Input": return GenuiInputView()
+      case "NumberField": return GenuiNumberFieldView()
+      case "Textarea": return GenuiTextareaView()
       case "Checkbox": return GenuiCheckboxView()
       case "Switch": return GenuiSwitchView()
       case "Select": return GenuiSelectView()
+      case "SegmentedControl": return GenuiSegmentedControlView()
+      case "RadioGroup": return GenuiRadioGroupView()
+      case "Radio": return GenuiStandaloneRadioView()
       case "Slider": return GenuiSliderView()
       case "Mock": return GenuiMockView()
       case "svg": return GenuiSVGView()
@@ -194,6 +221,23 @@ enum GenuiStyle {
   static func scaledFont(size: CGFloat, weight: UIFont.Weight) -> UIFont {
     let clamped = max(8, min(72, size))
     return UIFont.systemFont(ofSize: clamped * UIFont.dynamicScale(), weight: weight)
+  }
+
+  static func namedTextPointSize(_ value: GenuiValue?) -> CGFloat? {
+    if case .number(let n)? = value, n.isFinite, n > 0 {
+      return CGFloat(n)
+    }
+    if case .string(let raw)? = value {
+      switch raw.lowercased() {
+      case "xs", "caption": return 11
+      case "sm", "small", "footnote": return 13
+      case "md", "medium", "base", "body": return 15
+      case "lg", "large", "headline": return 17
+      case "xl", "title": return 20
+      default: return nil
+      }
+    }
+    return nil
   }
 
   static func textAlignment(_ raw: String?) -> NSTextAlignment {
@@ -277,6 +321,9 @@ final class GenuiTextView: GenuiBaseView {
     let baseColor: UIColor
     let alignment: NSTextAlignment
     let tabular: Bool
+    let italic: Bool
+    let underline: Bool
+    let strikethrough: Bool
     if case .element(_, let props, _) = node {
       weight = GenuiStyle.fontWeight(props["weight"])
       let rawTone = props.genuiOptionalString("tone")
@@ -284,8 +331,11 @@ final class GenuiTextView: GenuiBaseView {
       baseColor = GenuiStyle.inkColor(for: GenuiTone(rawTone), muted: muted)
       alignment = GenuiStyle.textAlignment(props.genuiOptionalString("align"))
       tabular = props.genuiBool("tabular")
-      if case .number(let size)? = props["size"], size.isFinite {
-        baseFont = GenuiStyle.scaledFont(size: size, weight: weight)
+      italic = props.genuiBool("italic")
+      underline = props.genuiBool("underline")
+      strikethrough = props.genuiBool("strikethrough")
+      if let ptSize = GenuiStyle.namedTextPointSize(props["size"]) {
+        baseFont = GenuiStyle.scaledFont(size: ptSize, weight: weight)
       } else if weight != .regular {
         baseFont = UIFont.dynamic(of: 15, weight: weight)
       } else {
@@ -297,8 +347,12 @@ final class GenuiTextView: GenuiBaseView {
       baseColor = .label
       alignment = .natural
       tabular = false
+      italic = false
+      underline = false
+      strikethrough = false
     }
-    let resolvedFont = tabular ? baseFont.withTabularNumbers() : baseFont
+    var resolvedFont = tabular ? baseFont.withTabularNumbers() : baseFont
+    if italic { resolvedFont = resolvedFont.withTrailingItalic() }
     label.textAlignment = alignment
 
     let hasInlineElements = node.children.contains { child in
@@ -306,12 +360,14 @@ final class GenuiTextView: GenuiBaseView {
       if case .unknown = child { return true }
       return false
     }
-    if hasInlineElements {
+    if hasInlineElements || underline || strikethrough {
       let attributed = buildAttributed(
         nodes: node.children,
         baseFont: resolvedFont,
         baseColor: baseColor,
-        alignment: alignment
+        alignment: alignment,
+        underline: underline,
+        strikethrough: strikethrough
       )
       label.attributedText = attributed
     } else {
@@ -328,10 +384,14 @@ final class GenuiTextView: GenuiBaseView {
     nodes: [GenuiRenderedNode],
     baseFont: UIFont,
     baseColor: UIColor,
-    alignment: NSTextAlignment
+    alignment: NSTextAlignment,
+    underline: Bool = false,
+    strikethrough: Bool = false
   ) -> NSAttributedString {
     let result = NSMutableAttributedString()
-    let baseAttributes: [NSAttributedString.Key: Any] = [.font: baseFont, .foregroundColor: baseColor]
+    var baseAttributes: [NSAttributedString.Key: Any] = [.font: baseFont, .foregroundColor: baseColor]
+    if underline { baseAttributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+    if strikethrough { baseAttributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
     for child in nodes {
       appendInline(child, to: result, baseFont: baseFont, baseColor: baseColor, baseAttributes: baseAttributes)
     }
@@ -400,23 +460,29 @@ final class GenuiTextView: GenuiBaseView {
           attachment.bounds = CGRect(x: 0, y: yOffset, width: image.size.width, height: image.size.height)
           output.append(NSAttributedString(attachment: attachment))
         }
-      case "Text":
+      case "Text", "Span":
         let nestedWeight = GenuiStyle.fontWeight(props["weight"])
         let rawTone = props.genuiOptionalString("tone")
         let muted = props.genuiBool("muted") || rawTone?.lowercased() == "muted"
-        let nestedColor = (muted || rawTone != nil)
-          ? GenuiStyle.inkColor(for: GenuiTone(rawTone), muted: muted)
-          : baseColor
+        let nestedColor: UIColor
+        if muted || rawTone != nil {
+          nestedColor = GenuiStyle.inkColor(for: GenuiTone(rawTone), muted: muted)
+        } else {
+          nestedColor = baseColor
+        }
         let nestedFont: UIFont
-        if case .number(let size)? = props["size"], size.isFinite {
-          nestedFont = GenuiStyle.scaledFont(size: size, weight: nestedWeight)
+        if let ptSize = GenuiStyle.namedTextPointSize(props["size"]) {
+          nestedFont = GenuiStyle.scaledFont(size: ptSize, weight: nestedWeight)
         } else if nestedWeight != .regular {
           nestedFont = UIFont.systemFont(ofSize: baseFont.pointSize, weight: nestedWeight)
         } else {
           nestedFont = baseFont
         }
-        let resolved = props.genuiBool("tabular") ? nestedFont.withTabularNumbers() : nestedFont
-        let attrs: [NSAttributedString.Key: Any] = [.font: resolved, .foregroundColor: nestedColor]
+        var resolved = props.genuiBool("tabular") ? nestedFont.withTabularNumbers() : nestedFont
+        if props.genuiBool("italic") { resolved = resolved.withTrailingItalic() }
+        var attrs: [NSAttributedString.Key: Any] = [.font: resolved, .foregroundColor: nestedColor]
+        if props.genuiBool("underline") { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if props.genuiBool("strikethrough") { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         for child in children {
           appendInline(child, to: output, baseFont: resolved, baseColor: nestedColor, baseAttributes: attrs)
         }
@@ -681,6 +747,8 @@ final class GenuiStackView: GenuiBaseView {
   private var align: GenuiAlign
   private var justify: GenuiJustify = .start
   private var wraps = true
+  private var tapRecognizer: UITapGestureRecognizer?
+  private var context: GenuiRenderContext?
 
   override var genuiKind: String { axis == .horizontal ? "Row" : "Column" }
 
@@ -696,8 +764,18 @@ final class GenuiStackView: GenuiBaseView {
     setNeedsLayout()
   }
 
+  func setGap(_ newGap: CGFloat) {
+    self.gap = max(0, min(64, newGap))
+    setNeedsLayout()
+  }
+
   override func apply(_ node: GenuiRenderedNode, context: GenuiRenderContext) {
     applyLayoutProps(node.props)
+    self.context = context
+    if let tap = tapRecognizer {
+      removeGestureRecognizer(tap)
+      tapRecognizer = nil
+    }
     if case .element(_, let props, _) = node {
       if case .number(let value)? = props["gap"], value.isFinite {
         gap = max(0, min(64, value))
@@ -710,6 +788,13 @@ final class GenuiStackView: GenuiBaseView {
         wraps = wrapProp
       } else {
         wraps = true
+      }
+      if let onClick = props.genuiFunction("onClick") {
+        let tap = GenuiClosureTapRecognizer { [weak self] in
+          self?.context?.invoke(onClick)
+        }
+        addGestureRecognizer(tap)
+        tapRecognizer = tap
       }
     } else {
       gap = LodySpacing.sm
@@ -1145,9 +1230,14 @@ final class GenuiBoxView: GenuiBaseView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private let content = GenuiStackView(axis: .vertical, gap: LodySpacing.sm)
-  private var inset: CGFloat = LodySpacing.md
+  private var insetX: CGFloat = LodySpacing.md
+  private var insetY: CGFloat = LodySpacing.md
   private var variant = "subtle"
   private var tone: GenuiTone = .neutral
+  private var selected = false
+  private var onClick: GenuiValue?
+  private var tapRecognizer: UITapGestureRecognizer?
+  private var context: GenuiRenderContext?
 
   override var genuiKind: String { "Box" }
 
@@ -1163,18 +1253,48 @@ final class GenuiBoxView: GenuiBaseView {
 
   override func apply(_ node: GenuiRenderedNode, context: GenuiRenderContext) {
     applyLayoutProps(node.props)
+    self.context = context
     let props = node.props
     let rawVariant = props.genuiString("variant", default: "subtle").lowercased()
-    if rawVariant == "outlined" || rawVariant == "tinted" || rawVariant == "subtle" {
+    if rawVariant == "plain" || rawVariant == "outlined" || rawVariant == "tinted" || rawVariant == "subtle" {
       variant = rawVariant
     } else {
       variant = "subtle"
     }
     tone = GenuiTone(props.genuiOptionalString("tone"))
+    selected = props.genuiBool("selected")
+    onClick = props.genuiFunction("onClick")
+    if let tap = tapRecognizer {
+      removeGestureRecognizer(tap)
+      tapRecognizer = nil
+    }
+    if let onClick {
+      let tap = GenuiClosureTapRecognizer { [weak self] in
+        self?.context?.invoke(onClick)
+      }
+      addGestureRecognizer(tap)
+      tapRecognizer = tap
+    }
+    let baseInset: CGFloat
     if case .number(let value)? = props["padding"], value.isFinite {
-      inset = CGFloat(max(0, min(48, value)))
+      baseInset = CGFloat(max(0, min(48, value)))
     } else {
-      inset = LodySpacing.md
+      baseInset = LodySpacing.md
+    }
+    if case .number(let px)? = props["paddingX"], px.isFinite {
+      insetX = CGFloat(max(0, min(48, px)))
+    } else {
+      insetX = baseInset
+    }
+    if case .number(let py)? = props["paddingY"], py.isFinite {
+      insetY = CGFloat(max(0, min(48, py)))
+    } else {
+      insetY = baseInset
+    }
+    if case .number(let op)? = props["opacity"], op.isFinite {
+      alpha = CGFloat(max(0, min(1, op)))
+    } else {
+      alpha = 1
     }
     content.setCrossAlign(GenuiAlign(props.genuiOptionalString("align"), default: .stretch))
     content.applyChildren(node.children, context: context)
@@ -1183,42 +1303,17 @@ final class GenuiBoxView: GenuiBaseView {
   }
 
   private func applySurfaceAppearance() {
-    let borderColor: UIColor?
-    switch variant {
-    case "outlined":
-      backgroundColor = .lodyOpaqueCard
-      switch tone {
-      case .neutral: borderColor = LodyUIColor.borderDefault
-      case .success: borderColor = LodyUIColor.successDefault.withAlphaComponent(0.55)
-      case .warning: borderColor = LodyUIColor.warningDefault.withAlphaComponent(0.55)
-      case .danger: borderColor = LodyUIColor.dangerDefault.withAlphaComponent(0.6)
-      case .accent: borderColor = UIColor.lodyAccent.withAlphaComponent(0.55)
-      }
-    case "tinted":
-      switch tone {
-      case .neutral:
-        backgroundColor = LodyUIColor.fillTertiary
-        borderColor = LodyUIColor.borderSubtle
-      case .success:
-        backgroundColor = LodyUIColor.successSubtle
-        borderColor = LodyUIColor.successDefault.withAlphaComponent(0.45)
-      case .warning:
-        backgroundColor = LodyUIColor.warningSubtle
-        borderColor = LodyUIColor.warningDefault.withAlphaComponent(0.48)
-      case .danger:
-        backgroundColor = LodyUIColor.dangerSubtle
-        borderColor = LodyUIColor.dangerDefault.withAlphaComponent(0.48)
-      case .accent:
-        backgroundColor = LodyUIColor.accentSubtle
-        borderColor = UIColor.lodyAccent.withAlphaComponent(0.45)
-      }
-    default:
-      backgroundColor = LodyUIColor.fillTertiary
-      borderColor = nil
+    let pair = GenuiToneSurface.colors(variant: variant, tone: tone)
+    backgroundColor = pair.background
+    let resolvedBorder: UIColor?
+    if selected {
+      resolvedBorder = .lodyAccent
+    } else {
+      resolvedBorder = pair.border
     }
-    if let borderColor {
-      layer.borderWidth = 1
-      layer.borderColor = borderColor.resolvedColor(with: traitCollection).cgColor
+    if let resolvedBorder {
+      layer.borderWidth = selected ? 1.5 : 1
+      layer.borderColor = resolvedBorder.resolvedColor(with: traitCollection).cgColor
     } else {
       layer.borderWidth = 0
       layer.borderColor = nil
@@ -1227,13 +1322,13 @@ final class GenuiBoxView: GenuiBaseView {
 
   override func measure(_ width: CGFloat) -> CGFloat {
     guard !content.children.isEmpty else { return 0 }
-    let inner = max(1, width - inset * 2)
-    return inset * 2 + content.measure(inner)
+    let inner = max(1, width - insetX * 2)
+    return insetY * 2 + content.measure(inner)
   }
 
   override func naturalWidth() -> CGFloat {
     guard !content.children.isEmpty else { return 0 }
-    return inset * 2 + content.naturalWidth()
+    return insetX * 2 + content.naturalWidth()
   }
 
   override var canShrink: Bool { true }
@@ -1243,10 +1338,10 @@ final class GenuiBoxView: GenuiBaseView {
     super.layoutSubviews()
     guard bounds.width > 0 else { return }
     content.frame = CGRect(
-      x: inset,
-      y: inset,
-      width: max(0, bounds.width - inset * 2),
-      height: max(0, bounds.height - inset * 2)
+      x: insetX,
+      y: insetY,
+      width: max(0, bounds.width - insetX * 2),
+      height: max(0, bounds.height - insetY * 2)
     )
   }
 }
@@ -1263,6 +1358,9 @@ final class GenuiCardView: GenuiBaseView {
   private let content = GenuiStackView(axis: .vertical, gap: LodySpacing.sm)
   private let captionLabel = UILabel()
   private var inset: CGFloat = LodySpacing.md
+  private var selected = false
+  private var tapRecognizer: UITapGestureRecognizer?
+  private var context: GenuiRenderContext?
 
   override var genuiKind: String { "Card" }
 
@@ -1287,10 +1385,24 @@ final class GenuiCardView: GenuiBaseView {
     addSubview(subtitleLabel)
     addSubview(content)
     addSubview(captionLabel)
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: GenuiCardView, _) in
+      view.applySelectionBorder()
+    }
+  }
+
+  private func applySelectionBorder() {
+    if selected {
+      layer.borderWidth = 1.5
+      layer.borderColor = UIColor.lodyAccent.resolvedColor(with: traitCollection).cgColor
+    } else {
+      layer.borderWidth = 0
+      layer.borderColor = nil
+    }
   }
 
   override func apply(_ node: GenuiRenderedNode, context: GenuiRenderContext) {
     applyLayoutProps(node.props)
+    self.context = context
     let props = node.props
     let title = props.genuiString("title")
     let subtitle = props.genuiString("subtitle")
@@ -1301,6 +1413,19 @@ final class GenuiCardView: GenuiBaseView {
     subtitleLabel.isHidden = subtitle.isEmpty
     captionLabel.text = caption
     captionLabel.isHidden = caption.isEmpty
+    selected = props.genuiBool("selected")
+    applySelectionBorder()
+    if let tap = tapRecognizer {
+      removeGestureRecognizer(tap)
+      tapRecognizer = nil
+    }
+    if let onClick = props.genuiFunction("onClick") {
+      let tap = GenuiClosureTapRecognizer { [weak self] in
+        self?.context?.invoke(onClick)
+      }
+      addGestureRecognizer(tap)
+      tapRecognizer = tap
+    }
     if case .number(let value)? = props["padding"], value.isFinite {
       inset = CGFloat(max(0, min(48, value)))
     } else {
@@ -1418,6 +1543,9 @@ final class GenuiBadgeView: GenuiBaseView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private let pill = LodyFormPill()
+  private var onClick: GenuiValue?
+  private var tapRecognizer: UITapGestureRecognizer?
+  private var context: GenuiRenderContext?
 
   override var genuiKind: String { "Badge" }
 
@@ -1428,6 +1556,19 @@ final class GenuiBadgeView: GenuiBaseView {
 
   override func apply(_ node: GenuiRenderedNode, context: GenuiRenderContext) {
     applyLayoutProps(node.props)
+    self.context = context
+    onClick = node.props.genuiFunction("onClick")
+    if let tap = tapRecognizer {
+      removeGestureRecognizer(tap)
+      tapRecognizer = nil
+    }
+    if let onClick {
+      let tap = GenuiClosureTapRecognizer { [weak self] in
+        self?.context?.invoke(onClick)
+      }
+      addGestureRecognizer(tap)
+      tapRecognizer = tap
+    }
     let tone = LodyFormBadgeTone(GenuiCatalog.BadgeTone(raw: node.props.genuiString("tone", default: "neutral")))
     pill.update(text: node.plainText, tone: tone)
     setNeedsLayout()
@@ -1651,18 +1792,25 @@ final class GenuiInputView: GenuiBaseView, UITextFieldDelegate {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private let titleLabel = UILabel()
+  private let fieldHost = UIView()
   private let field = UITextField()
-  private var onValueChange: GenuiValue?
+  private var onChange: GenuiValue?
+  private var onSubmit: GenuiValue?
+  private var inputType = "text"
   private var context: GenuiRenderContext?
 
   override var genuiKind: String { "Input" }
 
   init() {
     super.init(frame: .zero)
-    backgroundColor = GenuiStyle.controlFill
-    layer.cornerRadius = LodyRadius.md
-    layer.cornerCurve = .continuous
-    layer.borderWidth = 1
+    titleLabel.font = UIFont.dynamic(of: 12, weight: .medium)
+    titleLabel.textColor = .secondaryLabel
+    titleLabel.isHidden = true
+    fieldHost.backgroundColor = GenuiStyle.controlFill
+    fieldHost.layer.cornerRadius = LodyRadius.md
+    fieldHost.layer.cornerCurve = .continuous
+    fieldHost.layer.borderWidth = 1
     applyBorderColor()
     lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: GenuiInputView, _) in
       view.applyBorderColor()
@@ -1677,13 +1825,30 @@ final class GenuiInputView: GenuiBaseView, UITextFieldDelegate {
     field.delegate = self
     field.addAction(UIAction { [weak self] _ in
       guard let self else { return }
-      self.context?.invoke(self.onValueChange, arguments: [.string(self.field.text ?? "")])
+      self.emit(self.onChange, raw: self.field.text ?? "")
     }, for: .editingChanged)
-    addSubview(field)
+    addSubview(titleLabel)
+    addSubview(fieldHost)
+    fieldHost.addSubview(field)
+  }
+
+  private func emit(_ handler: GenuiValue?, raw: String) {
+    guard let handler else { return }
+    if inputType == "number" {
+      if raw.isEmpty {
+        context?.invoke(handler, arguments: [.string("")])
+      } else if let parsed = Double(raw), parsed.isFinite {
+        context?.invoke(handler, arguments: [.number(parsed)])
+      } else {
+        context?.invoke(handler, arguments: [.string(raw)])
+      }
+    } else {
+      context?.invoke(handler, arguments: [.string(raw)])
+    }
   }
 
   private func applyBorderColor() {
-    layer.borderColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
+    fieldHost.layer.borderColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
   }
 
   private var fieldHeight: CGFloat {
@@ -1694,16 +1859,26 @@ final class GenuiInputView: GenuiBaseView, UITextFieldDelegate {
     applyLayoutProps(node.props)
     self.context = context
     let props = node.props
-    onValueChange = props.genuiFunction("onValueChange")
+    onChange = props.genuiFunction("onChange") ?? props.genuiFunction("onValueChange")
+    onSubmit = props.genuiFunction("onSubmit")
+    inputType = props.genuiString("type", default: "text").lowercased()
+    switch inputType {
+    case "number": field.keyboardType = .decimalPad
+    case "email": field.keyboardType = .emailAddress
+    default: field.keyboardType = .default
+    }
+    let label = props.genuiString("label")
+    titleLabel.text = label
+    titleLabel.isHidden = label.isEmpty
     let value = props.genuiString("value")
-    // The state echo of the text the field already shows is skipped so the cursor stays put.
     if field.text != value {
       field.text = value
     }
     let placeholder = props.genuiString("placeholder")
     field.placeholder = placeholder
     field.isEnabled = !props.genuiBool("disabled")
-    field.accessibilityLabel = placeholder.isEmpty ? "Input" : placeholder
+    let a11yFallback = label.isEmpty ? "Input" : label
+    field.accessibilityLabel = placeholder.isEmpty ? a11yFallback : placeholder
     field.attributedPlaceholder = NSAttributedString(
       string: placeholder,
       attributes: [.foregroundColor: UIColor.placeholderText])
@@ -1711,11 +1886,16 @@ final class GenuiInputView: GenuiBaseView, UITextFieldDelegate {
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    emit(onSubmit, raw: textField.text ?? "")
     textField.resignFirstResponder()
     return true
   }
 
-  override func measure(_ width: CGFloat) -> CGFloat { fieldHeight }
+  override func measure(_ width: CGFloat) -> CGFloat {
+    let labelH: CGFloat = titleLabel.isHidden ? 0 : ceil(titleLabel.font.lineHeight) + 4
+    return labelH + fieldHeight
+  }
+
   override func naturalWidth() -> CGFloat { 160 }
   override var canShrink: Bool { true }
   override var canGrow: Bool { true }
@@ -1724,11 +1904,19 @@ final class GenuiInputView: GenuiBaseView, UITextFieldDelegate {
   override func layoutSubviews() {
     super.layoutSubviews()
     guard bounds.width > 0 else { return }
+    var y: CGFloat = 0
+    if !titleLabel.isHidden {
+      let lh = ceil(titleLabel.font.lineHeight)
+      titleLabel.frame = CGRect(x: 0, y: 0, width: bounds.width, height: lh)
+      y = lh + 4
+    }
+    let h = max(0, bounds.height - y)
+    fieldHost.frame = CGRect(x: 0, y: y, width: bounds.width, height: h)
     field.frame = CGRect(
       x: LodySpacing.md,
       y: 0,
       width: max(0, bounds.width - LodySpacing.md * 2),
-      height: bounds.height
+      height: h
     )
   }
 }
@@ -1741,7 +1929,8 @@ final class GenuiCheckboxView: GenuiBaseView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private let button = UIButton(type: .system)
-  private var onCheckedChange: GenuiValue?
+  private let labelView = UILabel()
+  private var onChange: GenuiValue?
   private var context: GenuiRenderContext?
   private var checked = false
   private let glyphSide: CGFloat = 24
@@ -1752,32 +1941,63 @@ final class GenuiCheckboxView: GenuiBaseView {
     super.init(frame: .zero)
     button.addAction(UIAction { [weak self] _ in
       guard let self else { return }
-      self.context?.invoke(self.onCheckedChange, arguments: [.boolean(!self.checked)])
+      self.context?.invoke(self.onChange, arguments: [.boolean(!self.checked)])
     }, for: .touchUpInside)
+    labelView.font = GenuiStyle.bodyFont()
+    labelView.textColor = .label
+    labelView.numberOfLines = 0
+    labelView.isUserInteractionEnabled = true
+    labelView.addGestureRecognizer(GenuiClosureTapRecognizer { [weak self] in
+      guard let self, self.button.isEnabled else { return }
+      self.context?.invoke(self.onChange, arguments: [.boolean(!self.checked)])
+    })
     addSubview(button)
+    addSubview(labelView)
   }
 
   override func apply(_ node: GenuiRenderedNode, context: GenuiRenderContext) {
     applyLayoutProps(node.props)
     self.context = context
     let props = node.props
-    onCheckedChange = props.genuiFunction("onCheckedChange")
-    checked = props.genuiBool("checked")
-    button.isEnabled = !props.genuiBool("disabled")
+    onChange = props.genuiFunction("onChange") ?? props.genuiFunction("onCheckedChange")
+    if props["checked"] != nil {
+      checked = props.genuiBool("checked")
+    } else {
+      checked = props.genuiBool("value")
+    }
+    let disabled = props.genuiBool("disabled")
+    button.isEnabled = !disabled
+    alpha = disabled ? 0.5 : 1
     let symbol = checked ? "checkmark.square.fill" : "square"
     let configuration = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
     button.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
     button.tintColor = checked ? .lodyAccent : .secondaryLabel
-    button.accessibilityLabel = "Checkbox"
+    let lbl = node.plainText.isEmpty ? props.genuiString("label") : node.plainText
+    labelView.text = lbl
+    labelView.isHidden = lbl.isEmpty
+    button.accessibilityLabel = lbl.isEmpty ? "Checkbox" : lbl
     button.accessibilityValue = checked ? "checked" : "unchecked"
     setNeedsLayout()
   }
 
-  override func measure(_ width: CGFloat) -> CGFloat { glyphSide }
-  override func naturalWidth() -> CGFloat { glyphSide }
+  override func measure(_ width: CGFloat) -> CGFloat {
+    guard !labelView.isHidden else { return glyphSide }
+    let textW = max(1, width - glyphSide - 8)
+    let lh = ceil(labelView.sizeThatFits(CGSize(width: textW, height: .greatestFiniteMagnitude)).height)
+    return max(glyphSide, lh)
+  }
+
+  override func naturalWidth() -> CGFloat {
+    guard !labelView.isHidden else { return glyphSide }
+    let lw = ceil(labelView.sizeThatFits(CGSize(width: 4000, height: CGFloat.greatestFiniteMagnitude)).width)
+    return glyphSide + 8 + lw
+  }
+
+  override var canShrink: Bool { !labelView.isHidden }
   override var minimumWidth: CGFloat { glyphSide }
 
   private var hitRect: CGRect {
+    if !labelView.isHidden { return bounds.insetBy(dx: 0, dy: min(0, (bounds.height - 44) / 2)) }
     let centerX = glyphSide / 2
     let centerY = bounds.height / 2
     return CGRect(x: centerX - 22, y: centerY - 22, width: 44, height: 44)
@@ -1786,6 +2006,9 @@ final class GenuiCheckboxView: GenuiBaseView {
   override func layoutSubviews() {
     super.layoutSubviews()
     button.frame = CGRect(x: 0, y: max(0, (bounds.height - glyphSide) / 2), width: glyphSide, height: glyphSide)
+    if !labelView.isHidden {
+      labelView.frame = CGRect(x: glyphSide + 8, y: 0, width: max(0, bounds.width - glyphSide - 8), height: bounds.height)
+    }
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -1794,6 +2017,9 @@ final class GenuiCheckboxView: GenuiBaseView {
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     guard !isHidden, alpha > 0.01, isUserInteractionEnabled, button.isEnabled else { return nil }
+    if !labelView.isHidden, bounds.contains(point) {
+      return super.hitTest(point, with: event) ?? button
+    }
     return hitRect.contains(point) ? button : nil
   }
 }
@@ -1804,7 +2030,8 @@ final class GenuiSwitchView: GenuiBaseView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private let toggle = UISwitch()
-  private var onCheckedChange: GenuiValue?
+  private let labelView = UILabel()
+  private var onChange: GenuiValue?
   private var context: GenuiRenderContext?
 
   override var genuiKind: String { "Switch" }
@@ -1813,9 +2040,20 @@ final class GenuiSwitchView: GenuiBaseView {
     super.init(frame: .zero)
     toggle.addAction(UIAction { [weak self] _ in
       guard let self else { return }
-      self.context?.invoke(self.onCheckedChange, arguments: [.boolean(self.toggle.isOn)])
+      self.context?.invoke(self.onChange, arguments: [.boolean(self.toggle.isOn)])
     }, for: .valueChanged)
+    labelView.font = GenuiStyle.bodyFont()
+    labelView.textColor = .label
+    labelView.numberOfLines = 0
+    labelView.isUserInteractionEnabled = true
+    labelView.addGestureRecognizer(GenuiClosureTapRecognizer { [weak self] in
+      guard let self, self.toggle.isEnabled else { return }
+      let next = !self.toggle.isOn
+      self.toggle.setOn(next, animated: true)
+      self.context?.invoke(self.onChange, arguments: [.boolean(next)])
+    })
     addSubview(toggle)
+    addSubview(labelView)
   }
 
   private var toggleSize: CGSize {
@@ -1830,14 +2068,39 @@ final class GenuiSwitchView: GenuiBaseView {
     applyLayoutProps(node.props)
     self.context = context
     let props = node.props
-    onCheckedChange = props.genuiFunction("onCheckedChange")
-    toggle.setOn(props.genuiBool("checked"), animated: false)
-    toggle.isEnabled = !props.genuiBool("disabled")
+    onChange = props.genuiFunction("onChange") ?? props.genuiFunction("onCheckedChange")
+    let checked: Bool
+    if props["checked"] != nil {
+      checked = props.genuiBool("checked")
+    } else {
+      checked = props.genuiBool("value")
+    }
+    toggle.setOn(checked, animated: false)
+    let disabled = props.genuiBool("disabled")
+    toggle.isEnabled = !disabled
+    alpha = disabled ? 0.5 : 1
+    let lbl = node.plainText.isEmpty ? props.genuiString("label") : node.plainText
+    labelView.text = lbl
+    labelView.isHidden = lbl.isEmpty
     setNeedsLayout()
   }
 
-  override func measure(_ width: CGFloat) -> CGFloat { toggleSize.height }
-  override func naturalWidth() -> CGFloat { toggleSize.width }
+  override func measure(_ width: CGFloat) -> CGFloat {
+    let size = toggleSize
+    guard !labelView.isHidden else { return size.height }
+    let textW = max(1, width - size.width - 10)
+    let lh = ceil(labelView.sizeThatFits(CGSize(width: textW, height: .greatestFiniteMagnitude)).height)
+    return max(size.height, lh)
+  }
+
+  override func naturalWidth() -> CGFloat {
+    let size = toggleSize
+    guard !labelView.isHidden else { return size.width }
+    let lw = ceil(labelView.sizeThatFits(CGSize(width: 4000, height: CGFloat.greatestFiniteMagnitude)).width)
+    return size.width + 10 + lw
+  }
+
+  override var canShrink: Bool { !labelView.isHidden }
   override var minimumWidth: CGFloat { toggleSize.width }
 
   override func layoutSubviews() {
@@ -1845,6 +2108,14 @@ final class GenuiSwitchView: GenuiBaseView {
     guard bounds.width > 0 else { return }
     let size = toggleSize
     toggle.frame = CGRect(x: 0, y: max(0, (bounds.height - size.height) / 2), width: size.width, height: size.height)
+    if !labelView.isHidden {
+      labelView.frame = CGRect(
+        x: size.width + 10,
+        y: 0,
+        width: max(0, bounds.width - size.width - 10),
+        height: bounds.height
+      )
+    }
   }
 }
 
@@ -1855,10 +2126,12 @@ final class GenuiSelectView: GenuiBaseView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private let titleLabel = UILabel()
+  private let buttonHost = UIView()
   private let button = UIButton(type: .system)
-  private var onValueChange: GenuiValue?
+  private var onChange: GenuiValue?
   private var context: GenuiRenderContext?
-  private var options: [(value: String, label: String)] = []
+  private var options: [GenuiChoiceOption] = []
   private var selected = ""
   private var placeholder = ""
 
@@ -1866,21 +2139,26 @@ final class GenuiSelectView: GenuiBaseView {
 
   init() {
     super.init(frame: .zero)
-    backgroundColor = GenuiStyle.controlFill
-    layer.cornerRadius = LodyRadius.md
-    layer.cornerCurve = .continuous
-    layer.borderWidth = 1
+    titleLabel.font = UIFont.dynamic(of: 12, weight: .medium)
+    titleLabel.textColor = .secondaryLabel
+    titleLabel.isHidden = true
+    buttonHost.backgroundColor = GenuiStyle.controlFill
+    buttonHost.layer.cornerRadius = LodyRadius.md
+    buttonHost.layer.cornerCurve = .continuous
+    buttonHost.layer.borderWidth = 1
     applyBorderColor()
     lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: GenuiSelectView, _) in
       view.applyBorderColor()
     }
     button.showsMenuAsPrimaryAction = true
     button.contentHorizontalAlignment = .leading
-    addSubview(button)
+    addSubview(titleLabel)
+    addSubview(buttonHost)
+    buttonHost.addSubview(button)
   }
 
   private func applyBorderColor() {
-    layer.borderColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
+    buttonHost.layer.borderColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor
   }
 
   private var controlHeight: CGFloat {
@@ -1891,38 +2169,29 @@ final class GenuiSelectView: GenuiBaseView {
     applyLayoutProps(node.props)
     self.context = context
     let props = node.props
-    onValueChange = props.genuiFunction("onValueChange")
+    onChange = props.genuiFunction("onChange") ?? props.genuiFunction("onValueChange")
     selected = props.genuiString("value")
     placeholder = props.genuiString("placeholder", default: "Select")
-    options = GenuiSelectView.options(from: props["items"])
+    let label = props.genuiString("label")
+    titleLabel.text = label
+    titleLabel.isHidden = label.isEmpty
+    options = GenuiChoiceOption.parse(from: props)
     button.isEnabled = !props.genuiBool("disabled")
     rebuildMenu()
     setNeedsLayout()
-  }
-
-  private static func options(from value: GenuiValue?) -> [(value: String, label: String)] {
-    guard let items = value?.asArray else { return [] }
-    return items.map { item in
-      if let fields = item.asObject {
-        let value = fields["value"]?.jsString ?? ""
-        let label = fields["label"]?.jsString ?? value
-        return (value, label)
-      }
-      let text = item.jsString
-      return (text, text)
-    }
   }
 
   private func rebuildMenu() {
     let actions = options.map { option in
       UIAction(
         title: option.label,
+        attributes: option.disabled ? [.disabled] : [],
         state: option.value == selected ? .on : .off,
         handler: { [weak self] _ in
           guard let self else { return }
           self.selected = option.value
           self.rebuildMenu()
-          self.context?.invoke(self.onValueChange, arguments: [.string(option.value)])
+          self.context?.invoke(self.onChange, arguments: [option.rawValue])
         })
     }
     button.menu = UIMenu(children: actions)
@@ -1952,14 +2221,26 @@ final class GenuiSelectView: GenuiBaseView {
     return CGSize(width: ceil(fitted.width), height: controlHeight)
   }
 
-  override func measure(_ width: CGFloat) -> CGFloat { controlHeight }
+  override func measure(_ width: CGFloat) -> CGFloat {
+    let labelH: CGFloat = titleLabel.isHidden ? 0 : ceil(titleLabel.font.lineHeight) + 4
+    return labelH + controlHeight
+  }
+
   override func naturalWidth() -> CGFloat { min(240, max(96, selectSize(width: 4000).width)) }
   override var canShrink: Bool { true }
   override var minimumWidth: CGFloat { 88 }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    button.frame = bounds
+    var y: CGFloat = 0
+    if !titleLabel.isHidden {
+      let lh = ceil(titleLabel.font.lineHeight)
+      titleLabel.frame = CGRect(x: 0, y: 0, width: bounds.width, height: lh)
+      y = lh + 4
+    }
+    let h = max(0, bounds.height - y)
+    buttonHost.frame = CGRect(x: 0, y: y, width: bounds.width, height: h)
+    button.frame = buttonHost.bounds
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -1974,6 +2255,7 @@ final class GenuiSliderView: GenuiBaseView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private let titleLabel = UILabel()
   private let slider = UISlider()
   private let valueLabel = UILabel()
   private var onChange: GenuiValue?
@@ -1982,17 +2264,23 @@ final class GenuiSliderView: GenuiBaseView {
   private var maximum = 100.0
   private var step = 1.0
   private var current = 0.0
+  private var valuePrefix = ""
+  private var valueSuffix = ""
+  private var showValue = true
 
   override var genuiKind: String { "Slider" }
 
   init() {
     super.init(frame: .zero)
+    titleLabel.font = UIFont.dynamic(of: 12, weight: .medium)
+    titleLabel.textColor = .secondaryLabel
+    titleLabel.isHidden = true
     slider.minimumTrackTintColor = .lodyAccent
     slider.addAction(UIAction { [weak self] _ in
       guard let self else { return }
       let snapped = self.snapped(self.slider.value)
       self.current = snapped
-      self.valueLabel.text = GenuiNumberFormat.string(snapped)
+      self.valueLabel.text = self.formatted(snapped)
       self.setNeedsLayout()
       self.context?.invoke(self.onChange, arguments: [.number(snapped)])
     }, for: .valueChanged)
@@ -2001,8 +2289,13 @@ final class GenuiSliderView: GenuiBaseView {
     valueLabel.textAlignment = .right
     valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+    addSubview(titleLabel)
     addSubview(slider)
     addSubview(valueLabel)
+  }
+
+  private func formatted(_ value: Double) -> String {
+    "\(valuePrefix)\(GenuiNumberFormat.string(value))\(valueSuffix)"
   }
 
   private var controlHeight: CGFloat {
@@ -2015,7 +2308,14 @@ final class GenuiSliderView: GenuiBaseView {
     applyLayoutProps(node.props)
     self.context = context
     let props = node.props
-    onChange = props.genuiFunction("onChange")
+    onChange = props.genuiFunction("onChange") ?? props.genuiFunction("onValueChange")
+    let label = props.genuiString("label")
+    titleLabel.text = label
+    titleLabel.isHidden = label.isEmpty
+    valuePrefix = props.genuiString("valuePrefix")
+    valueSuffix = props.genuiOptionalString("valueSuffix") ?? props.genuiString("unit")
+    showValue = props["showValue"] == nil ? true : props.genuiBool("showValue", default: true)
+    valueLabel.isHidden = !showValue
     minimum = GenuiStyle.finite(props.genuiNumber("min", default: 0), default: 0)
     maximum = GenuiStyle.finite(props.genuiNumber("max", default: 100), default: 100)
     if maximum <= minimum { maximum = minimum + 1 }
@@ -2029,8 +2329,8 @@ final class GenuiSliderView: GenuiBaseView {
       slider.value = Float(current)
     }
     valueLabel.font = LodyTextStyle.footnote.uiFont.withTabularNumbers()
-    valueLabel.text = GenuiNumberFormat.string(current)
-    slider.accessibilityLabel = "Slider"
+    valueLabel.text = formatted(current)
+    slider.accessibilityLabel = label.isEmpty ? "Slider" : label
     slider.accessibilityValue = valueLabel.text
     setNeedsLayout()
   }
@@ -2042,7 +2342,13 @@ final class GenuiSliderView: GenuiBaseView {
     return (snapped * 1000).rounded() / 1000
   }
 
-  override func measure(_ width: CGFloat) -> CGFloat { controlHeight }
+  override func measure(_ width: CGFloat) -> CGFloat {
+    if !titleLabel.isHidden {
+      return ceil(titleLabel.font.lineHeight) + 2 + controlHeight
+    }
+    return controlHeight
+  }
+
   override func naturalWidth() -> CGFloat { 180 }
   override var canShrink: Bool { true }
   override var canGrow: Bool { true }
@@ -2051,9 +2357,24 @@ final class GenuiSliderView: GenuiBaseView {
   override func layoutSubviews() {
     super.layoutSubviews()
     guard bounds.width > 0 else { return }
+    if !titleLabel.isHidden {
+      let headerH = ceil(titleLabel.font.lineHeight)
+      let valW: CGFloat = valueLabel.isHidden ? 0 : ceil(valueLabel.sizeThatFits(CGSize(width: 120, height: headerH)).width)
+      titleLabel.frame = CGRect(x: 0, y: 0, width: max(0, bounds.width - (valW > 0 ? valW + 8 : 0)), height: headerH)
+      if !valueLabel.isHidden {
+        valueLabel.frame = CGRect(x: max(0, bounds.width - valW), y: 0, width: valW, height: headerH)
+      }
+      let sliderY = headerH + 2
+      slider.frame = CGRect(x: 0, y: sliderY, width: bounds.width, height: max(0, bounds.height - sliderY))
+      return
+    }
     let height = bounds.height > 0 ? bounds.height : controlHeight
+    if valueLabel.isHidden {
+      slider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+      return
+    }
     let rawLabelWidth = ceil(valueLabel.sizeThatFits(CGSize(width: 200, height: height)).width)
-    let maxLabelWidth = max(24, min(64, bounds.width * 0.4))
+    let maxLabelWidth = max(24, min(88, bounds.width * 0.4))
     let labelWidth = min(maxLabelWidth, max(24, rawLabelWidth))
     let sliderWidth = max(0, bounds.width - labelWidth - LodySpacing.sm)
     slider.frame = CGRect(x: 0, y: 0, width: sliderWidth, height: height)

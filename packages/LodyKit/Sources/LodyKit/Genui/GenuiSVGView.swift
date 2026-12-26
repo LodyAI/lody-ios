@@ -26,7 +26,20 @@ final class GenuiSVGView: GenuiBaseView {
     case current
     case none
     case color(UIColor)
+    case ref(String)
   }
+
+  private struct GradientStop {
+    let offset: CGFloat
+    let color: UIColor
+  }
+
+  private enum GradientDef {
+    case linear(x1: CGFloat, y1: CGFloat, x2: CGFloat, y2: CGFloat, stops: [GradientStop], userSpace: Bool)
+    case radial(cx: CGFloat, cy: CGFloat, r: CGFloat, stops: [GradientStop], userSpace: Bool)
+  }
+
+  private var gradients: [String: GradientDef] = [:]
 
   private var viewBox = CGRect(x: 0, y: 0, width: 300, height: 150)
   private var explicitWidth: CGFloat?
@@ -156,7 +169,12 @@ final class GenuiSVGView: GenuiBaseView {
   }
 
   private static func parseColor(_ raw: String) -> PaintColor {
-    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("url(#"), trimmed.hasSuffix(")") {
+      let id = String(trimmed.dropFirst(5).dropLast())
+      if !id.isEmpty { return .ref(id) }
+    }
+    let value = trimmed.lowercased()
     if value == "none" || value == "transparent" { return .none }
     if value == "currentcolor" || value.isEmpty { return .current }
     switch value {
@@ -295,6 +313,7 @@ final class GenuiSVGView: GenuiBaseView {
     context.scaleBy(x: scale, y: scale)
     context.translateBy(x: -viewBox.minX, y: -viewBox.minY)
     var paint = Paint()
+    gradients = GenuiSVGView.collectGradients(root)
     // The catalog root sets `fill="currentColor"` so a drawing follows label ink and dark mode.
     if case .element(_, let props, let children) = root {
       paint = GenuiSVGView.resolvePaint(props, inherited: paint)
@@ -305,8 +324,76 @@ final class GenuiSVGView: GenuiBaseView {
     context.restoreGState()
   }
 
+  private static func parseFractionOrNumber(_ raw: String?, default fallback: CGFloat) -> CGFloat {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return fallback
+    }
+    if trimmed.hasSuffix("%") {
+      guard let n = parseLeadingNumber(String(trimmed.dropLast())), n.isFinite else { return fallback }
+      return CGFloat(n / 100.0)
+    }
+    guard let n = parseLeadingNumber(trimmed), n.isFinite else { return fallback }
+    return CGFloat(n)
+  }
+
+  private static func collectGradients(_ root: GenuiRenderedNode) -> [String: GradientDef] {
+    var result: [String: GradientDef] = [:]
+    func walk(_ node: GenuiRenderedNode) {
+      guard case .element(let tag, let props, let children) = node else { return }
+      if tag == "linearGradient" || tag == "radialGradient" {
+        guard let id = attribute(props, "id")?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+          return
+        }
+        var stops: [GradientStop] = []
+        for child in children {
+          guard case .element("stop", let sp, _) = child else { continue }
+          let offset = max(0, min(1, parseFractionOrNumber(attribute(sp, "offset"), default: 0)))
+          let rawColor = attribute(sp, "stop-color") ?? "#000000"
+          let stopOpacity = clampOpacity(number(sp, "stop-opacity", default: 1))
+          let resolvedColor: UIColor
+          switch parseColor(rawColor) {
+          case .color(let c): resolvedColor = c.withAlphaComponent(stopOpacity)
+          case .none: resolvedColor = .clear
+          default: resolvedColor = UIColor.label.withAlphaComponent(stopOpacity)
+          }
+          stops.append(GradientStop(offset: offset, color: resolvedColor))
+        }
+        stops.sort { $0.offset < $1.offset }
+        guard !stops.isEmpty else { return }
+        let userSpace = attribute(props, "gradientUnits") == "userSpaceOnUse"
+        if tag == "linearGradient" {
+          result[id] = .linear(
+            x1: parseFractionOrNumber(attribute(props, "x1"), default: 0),
+            y1: parseFractionOrNumber(attribute(props, "y1"), default: 0),
+            x2: parseFractionOrNumber(attribute(props, "x2"), default: 1),
+            y2: parseFractionOrNumber(attribute(props, "y2"), default: 0),
+            stops: stops,
+            userSpace: userSpace
+          )
+        } else {
+          result[id] = .radial(
+            cx: parseFractionOrNumber(attribute(props, "cx"), default: 0.5),
+            cy: parseFractionOrNumber(attribute(props, "cy"), default: 0.5),
+            r: max(0.001, parseFractionOrNumber(attribute(props, "r"), default: 0.5)),
+            stops: stops,
+            userSpace: userSpace
+          )
+        }
+      } else if tag == "defs" || tag == "svg" || tag == "g" {
+        for child in children { walk(child) }
+      }
+    }
+    walk(root)
+    return result
+  }
+
   private func drawNode(_ node: GenuiRenderedNode, inherited: Paint, context: CGContext) {
     guard case .element(let tag, let props, let children) = node else { return }
+    if tag == "defs" || tag == "linearGradient" || tag == "radialGradient" || tag == "stop" || tag == "clipPath"
+      || tag == "marker"
+    {
+      return
+    }
     var paint = GenuiSVGView.resolvePaint(props, inherited: inherited)
     paint.opacity = inherited.opacity * GenuiSVGView.clampOpacity(props.genuiNumber("opacity", default: 1))
 
@@ -394,35 +481,79 @@ final class GenuiSVGView: GenuiBaseView {
   }
 
   private func paintPath(_ path: UIBezierPath, paint: Paint, context: CGContext) {
-    let fillColor = resolve(paint.fill, opacity: paint.opacity * paint.fillOpacity)
+    let fillOpacity = paint.opacity * paint.fillOpacity
     let strokeColor = paint.stroke.flatMap { resolve($0, opacity: paint.opacity * paint.strokeOpacity) }
-    let fills = fillColor != nil
+    let fillColor = resolve(paint.fill, opacity: fillOpacity)
+    let fillGradientId: String?
+    if case .ref(let id) = paint.fill {
+      fillGradientId = id
+    } else {
+      fillGradientId = nil
+    }
+    let hasGradientFill = fillGradientId.flatMap { gradients[$0] } != nil
+    let fills = fillColor != nil || hasGradientFill
     let strokes = strokeColor != nil && paint.strokeWidth > 0
     guard fills || strokes else { return }
     context.saveGState()
-    if let fillColor { context.setFillColor(fillColor.cgColor) }
-    if let strokeColor {
+    if let id = fillGradientId, let gradDef = gradients[id] {
+      context.saveGState()
+      context.addPath(path.cgPath)
+      context.clip()
+      drawGradient(gradDef, in: path.bounds, opacity: fillOpacity, context: context)
+      context.restoreGState()
+    } else if let fillColor {
+      context.setFillColor(fillColor.cgColor)
+      context.addPath(path.cgPath)
+      context.fillPath()
+    }
+    if let strokeColor, strokes {
       context.setStrokeColor(strokeColor.cgColor)
       context.setLineWidth(paint.strokeWidth)
       context.setLineCap(paint.lineCap)
       context.setLineJoin(paint.lineJoin)
       context.setLineDash(phase: paint.dashOffset, lengths: paint.dash ?? [])
       context.setMiterLimit(4)
-    }
-    context.addPath(path.cgPath)
-    if fills && strokes {
-      context.drawPath(using: .fillStroke)
-    } else if fills {
-      context.drawPath(using: .fill)
-    } else {
-      context.drawPath(using: .stroke)
+      context.addPath(path.cgPath)
+      context.strokePath()
     }
     context.restoreGState()
   }
 
+  private func drawGradient(_ def: GradientDef, in bounds: CGRect, opacity: CGFloat, context: CGContext) {
+    let stops: [GradientStop]
+    switch def {
+    case .linear(_, _, _, _, let s, _), .radial(_, _, _, let s, _):
+      stops = s
+    }
+    let colors = stops.map { $0.color.withAlphaComponent($0.color.cgColor.alpha * opacity).cgColor } as CFArray
+    let locations = stops.map { $0.offset }
+    guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) else {
+      return
+    }
+    let w = max(1, bounds.width)
+    let h = max(1, bounds.height)
+    switch def {
+    case .linear(let x1, let y1, let x2, let y2, _, let userSpace):
+      let start = userSpace ? CGPoint(x: x1, y: y1) : CGPoint(x: bounds.minX + x1 * w, y: bounds.minY + y1 * h)
+      let end = userSpace ? CGPoint(x: x2, y: y2) : CGPoint(x: bounds.minX + x2 * w, y: bounds.minY + y2 * h)
+      context.drawLinearGradient(gradient, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    case .radial(let cx, let cy, let r, _, let userSpace):
+      let center = userSpace ? CGPoint(x: cx, y: cy) : CGPoint(x: bounds.minX + cx * w, y: bounds.minY + cy * h)
+      let radius = max(0.5, userSpace ? r : r * max(w, h))
+      context.drawRadialGradient(
+        gradient,
+        startCenter: center,
+        startRadius: 0,
+        endCenter: center,
+        endRadius: radius,
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+      )
+    }
+  }
+
   private func resolve(_ value: PaintColor, opacity: CGFloat) -> UIColor? {
     switch value {
-    case .none: return nil
+    case .none, .ref: return nil
     case .current: return UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(opacity)
     case .color(let color): return color.resolvedColor(with: traitCollection).withAlphaComponent(opacity)
     }

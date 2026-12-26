@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // One mounted surface. Compilation, evaluation and state live in `@lody/genui` behind
 // `GenuiBridge`; this runtime keeps the latest render for the native views, routes
@@ -9,6 +10,8 @@ import Foundation
 struct GenuiCapabilities {
   /// Submits a user message on the conversation's ordinary send path.
   var sendPrompt: ((String) -> Void)?
+  /// Copies text to the system clipboard (defaults to `UIPasteboard.general.string`).
+  var copy: ((String) -> Void)?
 }
 
 @MainActor
@@ -66,6 +69,15 @@ final class GenuiSurfaceRuntime {
   func invoke(_ function: GenuiFunction, arguments: [GenuiValue]) {
     guard let result = bridge.invoke(key: id, handler: function, arguments: arguments) else { return }
     if result.changed { onChange?() }
+    if let copies = result.copies {
+      for text in copies {
+        if let copy = capabilities.copy {
+          copy(text)
+        } else {
+          UIPasteboard.general.string = text
+        }
+      }
+    }
     guard let sendPrompt = capabilities.sendPrompt else { return }
     for prompt in result.prompts where !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       sendPrompt(prompt)
