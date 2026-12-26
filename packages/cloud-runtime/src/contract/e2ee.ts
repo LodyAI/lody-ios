@@ -235,6 +235,7 @@ export const E2eeCreateWorkspaceParams = z
     name: z.string().min(1),
     slug: z.string().min(1).optional(),
     recoveryPassword: z.string().optional(),
+    resumeOnly: z.boolean().optional(),
   })
   .meta({ id: 'E2eeCreateWorkspaceParams' });
 
