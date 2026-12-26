@@ -143,7 +143,25 @@ final class E2EESecuritySettingsModel: ObservableObject {
           RuntimeContract.Calls.E2eeLedgerHistory.self,
           RuntimeContract.E2eeLedgerHistoryParams(workspaceId: workspaceId, mode: .local)
         ) {
-          ledgerHistory = E2EELedgerHistory.mergeAudited(current: localHistory, audited: ledgerHistory)
+          let previous = ledgerHistory
+          let headChanged = previous.map {
+            $0.totalLength != localHistory.totalLength
+              || $0.headHash.lowercased() != localHistory.headHash.lowercased()
+          } ?? false
+          if headChanged {
+            auditState = .idle
+            fullHistoryError = nil
+          }
+          if let previous, previous.auditedFullHistory == true {
+            switch E2EELedgerHistory.mergeAudited(current: localHistory, audited: previous) {
+            case .merged(let next), .advanced(let next):
+              ledgerHistory = next
+            case .conflict:
+              ledgerHistory = localHistory
+            }
+          } else {
+            ledgerHistory = localHistory
+          }
         }
         machineSharingPolicies = (try? await sharing.list(userId, workspaceId)) ?? []
         var names: [String: String] = [:]
@@ -213,11 +231,18 @@ final class E2EESecuritySettingsModel: ObservableObject {
           timeout: RuntimeContract.Calls.E2eeLedgerHistory.timeout
         )
         if let current = ledgerHistory {
-          ledgerHistory = E2EELedgerHistory.mergeAudited(current: current, audited: audited)
+          switch E2EELedgerHistory.mergeAudited(current: current, audited: audited) {
+          case .merged(let next), .advanced(let next):
+            ledgerHistory = next
+            auditState = .verified(total: next.totalLength)
+          case .conflict:
+            fullHistoryError = String(localized: "e2ee.history.auditMismatch", bundle: .lody)
+            auditState = .mismatch(code: "e2ee_audit_state_conflict")
+          }
         } else {
           ledgerHistory = audited
+          auditState = .verified(total: audited.totalLength)
         }
-        auditState = .verified(total: audited.totalLength)
       } catch {
         fullHistoryError = String(localized: "e2ee.history.loadFullFailed", bundle: .lody)
       }
@@ -241,11 +266,18 @@ final class E2EESecuritySettingsModel: ObservableObject {
           timeout: RuntimeContract.Calls.E2eeLedgerHistory.timeout
         )
         if let current = ledgerHistory {
-          ledgerHistory = E2EELedgerHistory.mergeAudited(current: current, audited: audited)
+          switch E2EELedgerHistory.mergeAudited(current: current, audited: audited) {
+          case .merged(let next), .advanced(let next):
+            ledgerHistory = next
+            auditState = .verified(total: next.totalLength)
+          case .conflict:
+            fullHistoryError = String(localized: "e2ee.history.auditMismatch", bundle: .lody)
+            auditState = .mismatch(code: "e2ee_audit_state_conflict")
+          }
         } else {
           ledgerHistory = audited
+          auditState = .verified(total: audited.totalLength)
         }
-        auditState = .verified(total: audited.totalLength)
       } catch {
         auditState = E2EELedgerHistory.classifyAuditFailure(error)
       }

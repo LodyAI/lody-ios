@@ -24,6 +24,12 @@ public enum E2EELedgerAuditState: Equatable, Sendable {
   case failed(code: String)
 }
 
+public enum E2EELedgerHistoryMergeResult: Equatable, Sendable {
+  case merged(RuntimeContract.E2eeLedgerHistoryResult)
+  case advanced(RuntimeContract.E2eeLedgerHistoryResult)
+  case conflict
+}
+
 public enum E2EELedgerHistory {
   public static func toggleCountText(for history: RuntimeContract.E2eeLedgerHistoryResult) -> String {
     let shown = history.records.count
@@ -68,20 +74,29 @@ public enum E2EELedgerHistory {
     )
   }
 
-  /// Fills missing locally-compacted records in `current` using an in-memory `audited`
-  /// full replay, only when `audited` is confirmed to match `current`'s workspace,
-  /// genesis, and verified tip. Never mutates persisted pins, caches, or runtime state.
+  /// Merges an in-memory `audited` full replay with `current`, returning an explicit
+  /// `.merged`, `.advanced`, or `.conflict` outcome. Audited records always take
+  /// precedence over local records for `index < audited.totalLength`. Never mutates
+  /// persisted pins, caches, or runtime state.
   public static func mergeAudited(
     current: RuntimeContract.E2eeLedgerHistoryResult,
-    audited: RuntimeContract.E2eeLedgerHistoryResult?
-  ) -> RuntimeContract.E2eeLedgerHistoryResult {
-    guard let audited, current.records.count < current.totalLength else { return current }
+    audited: RuntimeContract.E2eeLedgerHistoryResult
+  ) -> E2EELedgerHistoryMergeResult {
     guard audited.workspaceId == current.workspaceId,
           audited.genesisHash.lowercased() == current.genesisHash.lowercased(),
-          audited.totalLength <= current.totalLength,
           audited.totalLength > 0 else {
-      return current
+      return .conflict
     }
+
+    if audited.totalLength > current.totalLength {
+      guard current.totalLength > 0 else { return .conflict }
+      let ancestorConfirmed = audited.records.contains {
+        $0.index == current.totalLength - 1 &&
+          $0.hash.lowercased() == current.headHash.lowercased()
+      }
+      return ancestorConfirmed ? .advanced(audited) : .conflict
+    }
+
     let confirmed: Bool
     if audited.totalLength == current.totalLength {
       let headMatches = audited.headHash.lowercased() == current.headHash.lowercased()
@@ -99,21 +114,22 @@ public enum E2EELedgerHistory {
           $0.hash.lowercased() == audited.headHash.lowercased()
       }
     }
-    guard confirmed else { return current }
+    guard confirmed else { return .conflict }
 
     var byIndex: [Int: RuntimeContract.E2eeLedgerHistoryRecord] = [:]
-    for record in audited.records where record.index >= 0 && record.index < audited.totalLength {
-      byIndex[record.index] = record
-    }
+    // Preserve local suffix beyond audited tip first, then let audited records win
+    // for all indices covered by the verified audit.
     for record in current.records {
       byIndex[record.index] = record
     }
-    guard byIndex.count > current.records.count else { return current }
+    for record in audited.records where record.index >= 0 && record.index < audited.totalLength {
+      byIndex[record.index] = record
+    }
     let merged = byIndex.values.sorted { $0.index < $1.index }
     var next = current
     next.records = merged
     next.auditedFullHistory = merged.count >= current.totalLength
-    return next
+    return .merged(next)
   }
 
   public static func shortId(_ id: String) -> String {
