@@ -290,16 +290,17 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         for id in entryIDs {
           guard let entryRows = grouped[id], !entryRows.isEmpty else { continue }
           if let duration = entryRows.firstIndex(where: { $0.kind == "duration" }) {
-            // The local timer already occupies the reply section. Server takeover
-            // replaces its contents without moving the timer across section insets.
-            if duration > 0 {
-              let beforeIDs = entryRows[..<duration].map(\.id)
+            // Only an optimistic timer shares its entry with the outgoing user bubble.
+            // Keep the whole assistant reply together as its timer moves to the header.
+            let replyStart = entryRows.first?.kind == "user" || entryRows.first?.kind == "attachments" ? duration : 0
+            if replyStart > 0 {
+              let beforeIDs = entryRows[..<replyStart].map(\.id)
               builtSections.append(.init(id: id, items: beforeIDs))
               builtItemIDs.append(contentsOf: beforeIDs)
               for itemID in beforeIDs { builtSectionByItemID[itemID] = id }
             }
             let replySection = entryRows[duration].id
-            let afterIDs = entryRows[duration...].map(\.id)
+            let afterIDs = entryRows[replyStart...].map(\.id)
             builtSections.append(.init(id: replySection, items: afterIDs))
             builtItemIDs.append(contentsOf: afterIDs)
             for itemID in afterIDs { builtSectionByItemID[itemID] = replySection }

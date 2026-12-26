@@ -532,11 +532,14 @@ extension LodyChatView {
       }
     }
     var nextBaselines: [String: (projectedAt: Double, durationMs: Int)] = [:]
-    for row in projected where row.kind == "duration" && row.running {
-      if let ms = row.workDurationMs {
+    var working = false
+    for row in projected where row.running && (row.kind == "duration" || row.kind == "summary") {
+      working = true
+      if row.kind == "duration", let ms = row.workDurationMs {
         nextBaselines[row.id] = (projectedAt: now, durationMs: ms)
       }
     }
+    overlay.working = working && !tabClosed && processEntryID.isEmpty
     workDurationBaselines = nextBaselines
     updateWorkDurationTimer(rows: projected)
     if tabClosed { projected = [] }

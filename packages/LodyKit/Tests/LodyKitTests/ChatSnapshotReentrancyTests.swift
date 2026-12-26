@@ -146,6 +146,33 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertNil(view.rows["__live_status__:duration"])
   }
 
+  func testLiveDurationFollowsProseAndReturnsToFoldHeaderOnCompletion() throws {
+    let live = ChatTranscript(entries: try runningTurnEntries(finished: false, endedAt: nil))
+    let rows = live.rows(now: 1700000005000)
+    XCTAssertEqual(rows.map(\.id), ["u1:user", "a1:process", "a1:t1", "u1:duration"])
+    XCTAssertEqual(rows.filter(\.running).map(\.id), ["u1:duration"])
+    XCTAssertEqual(rows.last?.workDurationMs, 5_000)
+    let done = ChatTranscript(entries: try runningTurnEntries(finished: true, endedAt: 1700000005000))
+    XCTAssertEqual(done.rows().map(\.id), ["u1:user", "u1:duration", "a1:t1", "a1:meta"])
+    XCTAssertFalse(done.rows().contains(where: \.running))
+  }
+
+  func testUntimedReplyShowsOneLiveIndicatorAcrossActivityDisclosure() throws {
+    let json = """
+    [{"id":"a1","role":"assistant","status":"running","finished":false,
+      "items":[{"itemId":"t1","type":"text","text":"Checking"},
+               {"itemId":"th1","type":"thought","text":"Reading the file"}]}]
+    """
+    var transcript = ChatTranscript(entries: try PreparedChatEntries.decode(json))
+    XCTAssertEqual(transcript.rows().filter(\.running).map(\.id), ["a1:process"])
+    transcript.expandedThoughts.insert("a1:process")
+    let expanded = transcript.rows()
+    XCTAssertEqual(expanded.filter(\.running).map(\.id), ["a1:duration"])
+    XCTAssertEqual(expanded.last?.text, String(localized: "native.chat.transcript.status.running", bundle: .lody))
+    XCTAssertNil(expanded.last?.workDurationMs)
+    XCTAssertFalse(transcript.rows(hasLivePrompt: false).contains(where: \.running))
+  }
+
   func testUnfinishedHistoryRetainsContentButOnlyTicksWithPresence() throws {
     let transcript = ChatTranscript(entries: try runningTurnEntries(finished: false, endedAt: nil))
     let stale = transcript.rows(hasLivePrompt: false)

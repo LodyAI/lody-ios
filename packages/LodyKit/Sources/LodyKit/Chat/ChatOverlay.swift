@@ -32,6 +32,14 @@ final class ChatOverlay: UIView {
       apply()
     }
   }
+  var working = false {
+    didSet {
+      guard oldValue != working else { return }
+      scrollButton.accessibilityValue = working
+        ? String(localized: "native.chat.transcript.status.running", bundle: .lody) : nil
+      updateWorkingRing()
+    }
+  }
   /// The composer has grown up to the page header: no room above it for the controls.
   var crowded = false {
     didSet {
@@ -46,6 +54,7 @@ final class ChatOverlay: UIView {
   private let scrollSurface = CKGlassSurface(interactive: true)
   private let statusButton = UIButton(type: .system)
   private let scrollButton = UIButton(type: .system)
+  private let workingRing = CAShapeLayer()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -92,6 +101,19 @@ final class ChatOverlay: UIView {
     scrollButton.configuration = scrollConfiguration
     scrollButton.accessibilityLabel = String(localized: "native.chat.scrollToBottom", bundle: .lody)
     scrollButton.accessibilityIdentifier = "chat-scroll-to-bottom"
+    workingRing.frame = CGRect(x: 0, y: 0, width: Self.visualSize, height: Self.visualSize)
+    workingRing.path = UIBezierPath(ovalIn: workingRing.bounds.insetBy(dx: 1, dy: 1)).cgPath
+    workingRing.fillColor = nil
+    workingRing.lineWidth = 1.5
+    workingRing.lineCap = .round
+    scrollButton.layer.addSublayer(workingRing)
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: ChatOverlay, _) in
+      view.updateWorkingRing()
+    }
+    let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(updateWorkingRing), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+    center.addObserver(self, selector: #selector(updateWorkingRing), name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(stopWorkingRing), name: UIApplication.willResignActiveNotification, object: nil)
     scrollButton.addAction(UIAction { [weak self] _ in self?.onScrollToBottom?() }, for: .touchUpInside)
     NSLayoutConstraint.activate([
       statusSurface.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -118,6 +140,40 @@ final class ChatOverlay: UIView {
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    updateWorkingRing()
+  }
+
+  @objc private func stopWorkingRing() {
+    workingRing.removeAnimation(forKey: "lody.spin")
+  }
+
+  @objc private func updateWorkingRing() {
+    let visible = working && scrollVisible && !crowded && window != nil
+    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    workingRing.isHidden = !visible
+    workingRing.strokeColor = UIColor.lodyInk.resolvedColor(with: traitCollection).cgColor
+    workingRing.strokeEnd = reduceMotion ? 1 : 0.25
+    workingRing.opacity = reduceMotion ? 0.42 : 0.9
+    CATransaction.commit()
+    guard visible, !reduceMotion, UIApplication.shared.applicationState == .active else {
+      stopWorkingRing()
+      return
+    }
+    guard workingRing.animation(forKey: "lody.spin") == nil else { return }
+    let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+    spin.fromValue = 0
+    spin.toValue = CGFloat.pi * 2
+    spin.duration = 1.4
+    spin.repeatCount = .infinity
+    spin.timingFunction = CAMediaTimingFunction(name: .linear)
+    spin.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+    workingRing.add(spin, forKey: "lody.spin")
+  }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
@@ -150,6 +206,7 @@ final class ChatOverlay: UIView {
     isUserInteractionEnabled = active
     statusSurface.setVisible(showStatus, animated: shouldAnimate)
     scrollSurface.setVisible(showScroll, animated: shouldAnimate)
+    updateWorkingRing()
     isHidden = statusSurface.isHidden && scrollSurface.isHidden
   }
 }

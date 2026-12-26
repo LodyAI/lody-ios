@@ -1179,15 +1179,18 @@ struct ChatTranscript {
       }
       let liveAssistant = entry.isRunning && (processOnly || entry.id == liveID) && entry.endedAt == nil
       let streamingTextTailID = liveAssistant ? entry.textTailID : nil
+      var liveDuration: ChatRow?
       if entry.role == "assistant", !processOnly, let durationInfo {
         let durationOwnerID = durationInfo.ownerID
-        if let duration = ChatWorkDuration.milliseconds(for: entry, now: now, startOverride: durationInfo.startMs) {
+        let duration = ChatWorkDuration.milliseconds(for: entry, now: now, startOverride: durationInfo.startMs)
+        if duration != nil || liveAssistant {
           usedDurationIDs.insert(durationOwnerID)
           var row = ChatRow(
             id: durationOwnerID + ":duration",
             entryID: entry.id,
             kind: "duration",
-            text: ChatWorkDuration.title(duration, running: liveAssistant),
+            text: duration.map { ChatWorkDuration.title($0, running: liveAssistant) }
+              ?? String(localized: "native.chat.transcript.status.running", bundle: .lody),
             running: liveAssistant,
             workDurationMs: duration
           )
@@ -1201,15 +1204,14 @@ struct ChatTranscript {
             if !row.disclosed { absorbed = groups.keys.min() }
           } else if !entry.finished, entry.holdOpen != true, entry.executionId == nil,
                     let first = visible.first(where: { entry.items[$0].type != "subagent_task" }),
-                    let indices = groups[first], !inlineGroups.contains(first) {
+                    let indices = groups[first], indices.last == visibleTailIndex, !inlineGroups.contains(first) {
             let process = indices.map { entry.items[$0] }
-            let live = liveAssistant && indices.last == visibleTailIndex
-            row.detail = ChatProcessSummary.title(items: process, running: live)
+            row.detail = ChatProcessSummary.title(items: process, running: liveAssistant)
             row.actionable = true
             row.processStartID = entry.items[first].itemId
             absorbed = first
           }
-          result.append(row)
+          if liveAssistant { liveDuration = row } else { result.append(row) }
         }
       }
       for index in visible {
@@ -1236,6 +1238,7 @@ struct ChatTranscript {
             processStartID: inlineGroups.contains(index) ? "__thought__" : startID,
             actionable: true, running: running, attention: attention)
           groupRow.disclosed = inlineGroups.contains(index) && expandedThoughts.contains(groupRow.id)
+          if groupRow.disclosed { groupRow.running = false }
           result.append(groupRow)
           if !groupRow.disclosed { continue }
         }
@@ -1363,6 +1366,10 @@ struct ChatTranscript {
           row.symbol = "info.circle"
         }
         if !row.text.isEmpty { result.append(row) }
+      }
+      // Follow the growing reply. A collapsed activity group already shines at the tail.
+      if let liveDuration, !(result.last?.kind == "summary" && result.last?.running == true) {
+        result.append(liveDuration)
       }
       if entry.role == "assistant", entry.finished, !processOnly {
         // The turn's output card: one row for its changed files (the task row joins it in

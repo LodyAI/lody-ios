@@ -21,6 +21,37 @@ private final class LayoutInvalidationSpyFlowLayout: UICollectionViewFlowLayout 
 
 @MainActor
 final class UIAnimationThermalTests: XCTestCase {
+  func testScrollToLatestSpinsOnlyWhileVisibleAndWorking() throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+    window.makeKeyAndVisible()
+    let overlay = ChatOverlay(frame: window.bounds)
+    window.addSubview(overlay)
+    UIView.performWithoutAnimation {
+      overlay.scrollVisible = true
+      overlay.layoutIfNeeded()
+    }
+    let button = try XCTUnwrap(overlay.hitTest(CGPoint(x: 296, y: 29), with: nil) as? UIButton)
+    XCTAssertEqual(button.accessibilityIdentifier, "chat-scroll-to-bottom")
+    let ring = try XCTUnwrap(button.layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+    XCTAssertTrue(ring.isHidden)
+    overlay.working = true
+    XCTAssertFalse(ring.isHidden)
+    XCTAssertEqual(ring.strokeEnd, UIAccessibility.isReduceMotionEnabled ? 1 : 0.25)
+    let spins = !UIAccessibility.isReduceMotionEnabled && UIApplication.shared.applicationState == .active
+    XCTAssertEqual(ring.animation(forKey: "lody.spin") != nil, spins)
+    overlay.scrollVisible = false
+    XCTAssertNil(ring.animation(forKey: "lody.spin"))
+    overlay.scrollVisible = true
+    XCTAssertEqual(ring.animation(forKey: "lody.spin") != nil, spins)
+    overlay.removeFromSuperview()
+    XCTAssertNil(ring.animation(forKey: "lody.spin"))
+    window.addSubview(overlay)
+    overlay.working = false
+    XCTAssertTrue(ring.isHidden)
+    XCTAssertNil(button.accessibilityValue)
+    XCTAssertNil(ring.animation(forKey: "lody.spin"))
+  }
+
   func testChatNumericTextHostPausesModelShinesWhenDetachedAndDisplayInactive() {
     let host = ChatNumericTextHost(frame: CGRect(x: 0, y: 0, width: 240, height: 24))
     let text = NSAttributedString(string: "Running 2 commands", attributes: [

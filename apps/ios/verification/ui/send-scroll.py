@@ -9,11 +9,18 @@ ui = UI(sys.argv[1], sys.argv[2])
 mode = sys.argv[3]
 trace = ThrowTrace(ui)
 ui.axe('tap', '--id', 'send-connect')
-ui.element('running-reply:text')
+reply = ui.element('running-reply:text')['frame']
+if mode != 'normal':
+    status = ui.element('send-context-current-user:duration')['frame']
+    assert status['y'] >= reply['y'] + reply['height'] - 1, 'Live status must follow the long reply'
+    assert status['y'] + status['height'] <= ui.element('session-input')['frame']['y'], 'Composer covers live status'
 ui.capture('context-at-tail')
 viewport = ui.element('chat-transcript')['frame']
 ui.axe('drag', '--start-x', '180', '--start-y', str(viewport['y'] + 100),
        '--end-x', '180', '--end-y', str(viewport['y'] + 360), '--duration', '.5', '--post-delay', '.6')
+button = ui.element('chat-scroll-to-bottom')
+working = catalog.text('native.chat.transcript.status.running')
+assert (button.get('AXValue') == working) == (mode != 'normal'), 'Scroll button has the wrong working state'
 ui.capture('earlier-context')
 ui.axe('tap', '--id', 'chat-scroll-to-bottom', '--post-delay', '.6')
 
