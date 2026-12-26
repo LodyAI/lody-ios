@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","streamsPath","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeLedgerHistory","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","streamsPath","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -4886,6 +4886,175 @@ extension RuntimeContract {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.ok, forKey: Key("ok"))
       try c.encode(self.revoked, forKey: Key("revoked"))
+    }
+  }
+
+  public enum E2eeLedgerHistoryParamsMode: String, Codable, Sendable, Equatable, CaseIterable {
+    case local = "local"
+    case audit = "audit"
+  }
+
+  public struct E2eeLedgerHistoryParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var mode: E2eeLedgerHistoryParamsMode?
+    public init(workspaceId: String, mode: E2eeLedgerHistoryParamsMode? = nil) {
+      self.workspaceId = workspaceId
+      self.mode = mode
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.mode = try c.decodeIfPresent(E2eeLedgerHistoryParamsMode.self, forKey: Key("mode"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.mode, forKey: Key("mode"))
+    }
+  }
+
+  public struct E2eeLedgerHistoryRecord: Codable, Sendable, Equatable {
+    public var index: Int
+    public var hash: String
+    public var operationType: String
+    public var actorLabel: String?
+    public var targetLabel: String?
+    public var deviceId: String?
+    public var deviceLabel: String?
+    public var deviceLabelFromNote: Bool?
+    public var role: String?
+    public var deviceKind: String?
+    public var epoch: Int?
+    public var baseEpoch: Int?
+    public var parentPosition: Int?
+    public var machineId: String?
+    public var rekey: Bool?
+    public var capabilities: String?
+    public var approvedAt: Int?
+    public var fields: [E2eeLedgerHistoryRecordField]
+    public var rawHex: String?
+    public init(index: Int, hash: String, operationType: String, actorLabel: String? = nil, targetLabel: String? = nil, deviceId: String? = nil, deviceLabel: String? = nil, deviceLabelFromNote: Bool? = nil, role: String? = nil, deviceKind: String? = nil, epoch: Int? = nil, baseEpoch: Int? = nil, parentPosition: Int? = nil, machineId: String? = nil, rekey: Bool? = nil, capabilities: String? = nil, approvedAt: Int? = nil, fields: [E2eeLedgerHistoryRecordField], rawHex: String? = nil) {
+      self.index = index
+      self.hash = hash
+      self.operationType = operationType
+      self.actorLabel = actorLabel
+      self.targetLabel = targetLabel
+      self.deviceId = deviceId
+      self.deviceLabel = deviceLabel
+      self.deviceLabelFromNote = deviceLabelFromNote
+      self.role = role
+      self.deviceKind = deviceKind
+      self.epoch = epoch
+      self.baseEpoch = baseEpoch
+      self.parentPosition = parentPosition
+      self.machineId = machineId
+      self.rekey = rekey
+      self.capabilities = capabilities
+      self.approvedAt = approvedAt
+      self.fields = fields
+      self.rawHex = rawHex
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.index = try c.decode(Int.self, forKey: Key("index"))
+      self.hash = try c.decode(String.self, forKey: Key("hash"))
+      self.operationType = try c.decode(String.self, forKey: Key("operationType"))
+      self.actorLabel = try c.decodeIfPresent(String.self, forKey: Key("actorLabel"))
+      self.targetLabel = try c.decodeIfPresent(String.self, forKey: Key("targetLabel"))
+      self.deviceId = try c.decodeIfPresent(String.self, forKey: Key("deviceId"))
+      self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
+      self.deviceLabelFromNote = try c.decodeIfPresent(Bool.self, forKey: Key("deviceLabelFromNote"))
+      self.role = try c.decodeIfPresent(String.self, forKey: Key("role"))
+      self.deviceKind = try c.decodeIfPresent(String.self, forKey: Key("deviceKind"))
+      self.epoch = try c.decodeIfPresent(Int.self, forKey: Key("epoch"))
+      self.baseEpoch = try c.decodeIfPresent(Int.self, forKey: Key("baseEpoch"))
+      self.parentPosition = try c.decodeIfPresent(Int.self, forKey: Key("parentPosition"))
+      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.rekey = try c.decodeIfPresent(Bool.self, forKey: Key("rekey"))
+      self.capabilities = try c.decodeIfPresent(String.self, forKey: Key("capabilities"))
+      self.approvedAt = try c.decodeIfPresent(Int.self, forKey: Key("approvedAt"))
+      self.fields = try c.decode([E2eeLedgerHistoryRecordField].self, forKey: Key("fields"))
+      self.rawHex = try c.decodeIfPresent(String.self, forKey: Key("rawHex"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.index, forKey: Key("index"))
+      try c.encode(self.hash, forKey: Key("hash"))
+      try c.encode(self.operationType, forKey: Key("operationType"))
+      try c.encodeIfPresent(self.actorLabel, forKey: Key("actorLabel"))
+      try c.encodeIfPresent(self.targetLabel, forKey: Key("targetLabel"))
+      try c.encodeIfPresent(self.deviceId, forKey: Key("deviceId"))
+      try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
+      try c.encodeIfPresent(self.deviceLabelFromNote, forKey: Key("deviceLabelFromNote"))
+      try c.encodeIfPresent(self.role, forKey: Key("role"))
+      try c.encodeIfPresent(self.deviceKind, forKey: Key("deviceKind"))
+      try c.encodeIfPresent(self.epoch, forKey: Key("epoch"))
+      try c.encodeIfPresent(self.baseEpoch, forKey: Key("baseEpoch"))
+      try c.encodeIfPresent(self.parentPosition, forKey: Key("parentPosition"))
+      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encodeIfPresent(self.rekey, forKey: Key("rekey"))
+      try c.encodeIfPresent(self.capabilities, forKey: Key("capabilities"))
+      try c.encodeIfPresent(self.approvedAt, forKey: Key("approvedAt"))
+      try c.encode(self.fields, forKey: Key("fields"))
+      try c.encodeIfPresent(self.rawHex, forKey: Key("rawHex"))
+    }
+  }
+
+  public struct E2eeLedgerHistoryRecordField: Codable, Sendable, Equatable {
+    public var key: String
+    public var value: String
+    public init(key: String, value: String) {
+      self.key = key
+      self.value = value
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.key = try c.decode(String.self, forKey: Key("key"))
+      self.value = try c.decode(String.self, forKey: Key("value"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.key, forKey: Key("key"))
+      try c.encode(self.value, forKey: Key("value"))
+    }
+  }
+
+  public struct E2eeLedgerHistoryResult: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var genesisHash: String
+    public var headHash: String
+    public var totalLength: Int
+    public var records: [E2eeLedgerHistoryRecord]
+    public var auditedFullHistory: Bool?
+    public var stateDigest: String?
+    public init(workspaceId: String, genesisHash: String, headHash: String, totalLength: Int, records: [E2eeLedgerHistoryRecord], auditedFullHistory: Bool? = nil, stateDigest: String? = nil) {
+      self.workspaceId = workspaceId
+      self.genesisHash = genesisHash
+      self.headHash = headHash
+      self.totalLength = totalLength
+      self.records = records
+      self.auditedFullHistory = auditedFullHistory
+      self.stateDigest = stateDigest
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.genesisHash = try c.decode(String.self, forKey: Key("genesisHash"))
+      self.headHash = try c.decode(String.self, forKey: Key("headHash"))
+      self.totalLength = try c.decode(Int.self, forKey: Key("totalLength"))
+      self.records = try c.decode([E2eeLedgerHistoryRecord].self, forKey: Key("records"))
+      self.auditedFullHistory = try c.decodeIfPresent(Bool.self, forKey: Key("auditedFullHistory"))
+      self.stateDigest = try c.decodeIfPresent(String.self, forKey: Key("stateDigest"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encode(self.headHash, forKey: Key("headHash"))
+      try c.encode(self.totalLength, forKey: Key("totalLength"))
+      try c.encode(self.records, forKey: Key("records"))
+      try c.encodeIfPresent(self.auditedFullHistory, forKey: Key("auditedFullHistory"))
+      try c.encodeIfPresent(self.stateDigest, forKey: Key("stateDigest"))
     }
   }
 
@@ -18386,6 +18555,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum E2eeLedgerHistory: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeLedgerHistoryParams
+      public typealias Result = RuntimeContract.E2eeLedgerHistoryResult
+      public static let method = "e2eeLedgerHistory"
+      public static let timeout: Double = 90
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeLedgerHistory(let result) = value { return result }
+        return nil
+      }
+    }
     public enum E2eeMachineOffer: RuntimeCall {
       public typealias Params = RuntimeContract.E2eeMachineOfferParams
       public typealias Result = RuntimeContract.E2eeMachineOfferResult
@@ -19281,6 +19460,7 @@ extension RuntimeContract {
     case e2eeInviteJoin(RuntimeContract.E2eeInviteJoinResult)
     case e2eeInviteListPending(RuntimeContract.E2eeInviteListPendingResult)
     case e2eeInviteRevoke(RuntimeContract.E2eeInviteRevokeResult)
+    case e2eeLedgerHistory(RuntimeContract.E2eeLedgerHistoryResult)
     case e2eeMachineOffer(RuntimeContract.E2eeMachineOfferResult)
     case e2eeMachineSharingList(RuntimeContract.E2eeMachineSharingListResult)
     case e2eeMachineSharingUpdate(RuntimeContract.E2eeMachineSharingUpdateResult)
@@ -19474,6 +19654,7 @@ extension RuntimeContract {
         case "e2eeInviteJoin": message = .result(id: id, .e2eeInviteJoin(try c.decode(RuntimeContract.E2eeInviteJoinResult.self, forKey: Key("payload"))))
         case "e2eeInviteListPending": message = .result(id: id, .e2eeInviteListPending(try c.decode(RuntimeContract.E2eeInviteListPendingResult.self, forKey: Key("payload"))))
         case "e2eeInviteRevoke": message = .result(id: id, .e2eeInviteRevoke(try c.decode(RuntimeContract.E2eeInviteRevokeResult.self, forKey: Key("payload"))))
+        case "e2eeLedgerHistory": message = .result(id: id, .e2eeLedgerHistory(try c.decode(RuntimeContract.E2eeLedgerHistoryResult.self, forKey: Key("payload"))))
         case "e2eeMachineOffer": message = .result(id: id, .e2eeMachineOffer(try c.decode(RuntimeContract.E2eeMachineOfferResult.self, forKey: Key("payload"))))
         case "e2eeMachineSharingList": message = .result(id: id, .e2eeMachineSharingList(try c.decode(RuntimeContract.E2eeMachineSharingListResult.self, forKey: Key("payload"))))
         case "e2eeMachineSharingUpdate": message = .result(id: id, .e2eeMachineSharingUpdate(try c.decode(RuntimeContract.E2eeMachineSharingUpdateResult.self, forKey: Key("payload"))))

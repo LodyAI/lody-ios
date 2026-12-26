@@ -126,6 +126,11 @@
       "result": "E2eeInviteRevokeResult",
       "timeoutMs": 30000
     },
+    "e2eeLedgerHistory": {
+      "params": "E2eeLedgerHistoryParams",
+      "result": "E2eeLedgerHistoryResult",
+      "timeoutMs": 90000
+    },
     "e2eeMachineOffer": {
       "params": "E2eeMachineOfferParams",
       "result": "E2eeMachineOfferResult",
@@ -2877,6 +2882,96 @@
         "revoked": { "type": "boolean" }
       },
       "required": ["ok", "revoked"]
+    },
+    "E2eeLedgerHistoryParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "enum": ["local", "audit"] }
+      },
+      "required": ["workspaceId"]
+    },
+    "E2eeLedgerHistoryRecord": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hash": { "type": "string", "minLength": 1 },
+        "operationType": { "type": "string", "minLength": 1 },
+        "actorLabel": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceLabel": { "type": "string" },
+        "deviceLabelFromNote": { "type": "boolean" },
+        "role": { "type": "string" },
+        "deviceKind": { "type": "string" },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "baseEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "parentPosition": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "machineId": { "type": "string" },
+        "rekey": { "type": "boolean" },
+        "capabilities": { "type": "string" },
+        "approvedAt": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "fields": {
+          "type": "array",
+          "items": { "$ref": "E2eeLedgerHistoryRecordField" }
+        },
+        "rawHex": { "type": "string" }
+      },
+      "required": ["index", "hash", "operationType", "fields"]
+    },
+    "E2eeLedgerHistoryRecordField": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "value": { "type": "string" }
+      },
+      "required": ["key", "value"]
+    },
+    "E2eeLedgerHistoryResult": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "genesisHash": { "type": "string", "minLength": 1 },
+        "headHash": { "type": "string", "minLength": 1 },
+        "totalLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "E2eeLedgerHistoryRecord" }
+        },
+        "auditedFullHistory": { "type": "boolean" },
+        "stateDigest": { "type": "string" }
+      },
+      "required": [
+        "workspaceId",
+        "genesisHash",
+        "headHash",
+        "totalLength",
+        "records"
+      ]
     },
     "E2eeMachineOfferParams": {
       "type": "object",

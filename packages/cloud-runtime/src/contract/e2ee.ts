@@ -512,6 +512,56 @@ export const E2eeManageActionResult = z
   })
   .meta({ id: 'E2eeManageActionResult' });
 
+export const E2eeLedgerHistoryParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    mode: z.enum(['local', 'audit']).optional(),
+  })
+  .meta({ id: 'E2eeLedgerHistoryParams' });
+
+export const E2eeLedgerHistoryRecordField = z
+  .object({
+    key: z.string().min(1),
+    value: z.string(),
+  })
+  .meta({ id: 'E2eeLedgerHistoryRecordField' });
+
+export const E2eeLedgerHistoryRecord = z
+  .object({
+    index: z.number().int().nonnegative(),
+    hash: z.string().min(1),
+    operationType: z.string().min(1),
+    actorLabel: z.string().optional(),
+    targetLabel: z.string().optional(),
+    deviceId: z.string().optional(),
+    deviceLabel: z.string().optional(),
+    deviceLabelFromNote: z.boolean().optional(),
+    role: z.string().optional(),
+    deviceKind: z.string().optional(),
+    epoch: z.number().int().nonnegative().optional(),
+    baseEpoch: z.number().int().nonnegative().optional(),
+    parentPosition: z.number().int().nonnegative().optional(),
+    machineId: z.string().optional(),
+    rekey: z.boolean().optional(),
+    capabilities: z.string().optional(),
+    approvedAt: z.number().int().positive().optional(),
+    fields: z.array(E2eeLedgerHistoryRecordField),
+    rawHex: z.string().optional(),
+  })
+  .meta({ id: 'E2eeLedgerHistoryRecord' });
+
+export const E2eeLedgerHistoryResult = z
+  .object({
+    workspaceId: z.string().min(1),
+    genesisHash: z.string().min(1),
+    headHash: z.string().min(1),
+    totalLength: z.number().int().nonnegative(),
+    records: z.array(E2eeLedgerHistoryRecord),
+    auditedFullHistory: z.boolean().optional(),
+    stateDigest: z.string().optional(),
+  })
+  .meta({ id: 'E2eeLedgerHistoryResult' });
+
 export const E2eeRecoveryVaultWorkspaceStatus = z
   .object({
     workspaceId: z.string().min(1),
