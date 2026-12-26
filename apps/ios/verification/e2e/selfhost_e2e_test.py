@@ -285,9 +285,276 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         self.assertIsNone(e2e._first_session_row(springboard_items))
         loading_home_items = [
             {'AXUniqueId': 'LodyKit.LodyPage', 'type': 'Group', 'frame': {'x': 0, 'y': 0, 'width': 402, 'height': 874}},
+            {'AXUniqueId': 'home-bottom-pill', 'type': 'Group', 'frame': {'x': 16, 'y': 790, 'width': 240, 'height': 54}},
+            {'AXUniqueId': 'home-navigation-menu', 'type': 'Group', 'frame': {'x': 16, 'y': 500, 'width': 268, 'height': 300}},
+            {'AXUniqueId': 'home-menu-customize', 'type': 'Button', 'frame': {'x': 230, 'y': 510, 'width': 44, 'height': 44}},
+            {'AXUniqueId': 'home-menu-item-today', 'type': 'Button', 'frame': {'x': 16, 'y': 640, 'width': 268, 'height': 48}},
             {'AXUniqueId': 'sess-123', 'type': 'Button', 'frame': {'x': 16, 'y': 140, 'width': 370, 'height': 64}},
         ]
         self.assertEqual(e2e._first_session_row(loading_home_items)['AXUniqueId'], 'sess-123')
+
+    def _make_fake_ui(self, states):
+        class FakeUI:
+            def __init__(self, snapshots):
+                self.snapshots = list(snapshots)
+                self.index = 0
+                self.taps = []
+                self.frames = []
+                self.waited_ids = []
+
+            def state(self):
+                return self.snapshots[min(self.index, len(self.snapshots) - 1)]
+
+            def wait(self, predicate, message, timeout=30):
+                while self.index < len(self.snapshots):
+                    result = predicate(self.snapshots[self.index])
+                    self.index += 1
+                    if result:
+                        return result
+                raise AssertionError(message)
+
+            def element(self, identifier, timeout=30):
+                self.waited_ids.append(identifier)
+                return self.wait(
+                    lambda items: next((i for i in items if i.get('AXUniqueId') == identifier), None),
+                    f'Missing {identifier}',
+                    timeout=timeout,
+                )
+
+            def tap_id(self, identifier, **kwargs):
+                self.taps.append((identifier, kwargs))
+
+            def tap_frame(self, frame, **kwargs):
+                self.frames.append((frame, kwargs))
+
+        return FakeUI(states)
+
+    def test_open_home_tab_taps_pinned_tab_directly(self):
+        e2e = load_e2e()
+        ui = self._make_fake_ui([[{'AXUniqueId': 'home-tab-today'}, {'AXUniqueId': 'home-tab-more'}]])
+        e2e.open_home_tab(ui, 'today', post_delay='.4', timeout=5.0)
+        self.assertEqual(ui.taps, [('home-tab-today', {'post_delay': '.4'})])
+        self.assertEqual(ui.waited_ids, [])
+
+    def test_open_home_tab_opens_more_menu_when_collapsed(self):
+        e2e = load_e2e()
+        ui = self._make_fake_ui([
+            [{'AXUniqueId': 'home-tab-chats'}, {'AXUniqueId': 'home-tab-more'}],
+            [{'AXUniqueId': 'home-menu-item-today'}],
+        ])
+        e2e.open_home_tab(ui, 'today', post_delay='.7', timeout=5.0)
+        self.assertEqual(
+            ui.taps,
+            [
+                ('home-tab-more', {'post_delay': '.5'}),
+                ('home-menu-item-today', {'post_delay': '.7'}),
+            ],
+        )
+        self.assertEqual(ui.waited_ids, ['home-menu-item-today'])
+
+    def test_open_home_tab_taps_menu_item_directly_when_menu_already_open(self):
+        e2e = load_e2e()
+        ui = self._make_fake_ui([[{'AXUniqueId': 'home-menu-item-today'}]])
+        e2e.open_home_tab(ui, 'today', post_delay='.6', timeout=5.0)
+        self.assertEqual(ui.taps, [('home-menu-item-today', {'post_delay': '.6'})])
+        self.assertEqual(ui.waited_ids, [])
+
+    def test_open_home_tab_clears_system_alert_before_opening_more_menu(self):
+        e2e = load_e2e()
+        alert_frame = {'x': 200, 'y': 470, 'width': 120, 'height': 44}
+        ui = self._make_fake_ui([
+            [
+                {'AXUniqueId': 'SBSwitcherWindow:Main', 'type': 'Group'},
+                {'type': 'Button', 'AXLabel': 'Allow', 'frame': alert_frame},
+            ],
+            [{'AXUniqueId': 'home-tab-chats'}, {'AXUniqueId': 'home-tab-more'}],
+            [{'AXUniqueId': 'home-menu-item-today'}],
+        ])
+        e2e.open_home_tab(ui, 'today', post_delay='.6', timeout=5.0)
+        self.assertEqual(ui.frames[0][0], alert_frame)
+        self.assertEqual(
+            ui.taps,
+            [
+                ('home-tab-more', {'post_delay': '.5'}),
+                ('home-menu-item-today', {'post_delay': '.6'}),
+            ],
+        )
+
+    def test_resolve_rust_binaries_respects_overrides_and_cargo_target_dir(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            lody_root = base / 'lody'
+            cli_dir = lody_root / 'apps/cli-rs'
+            default_debug = cli_dir / 'target/debug'
+            default_debug.mkdir(parents=True)
+
+            # Default fallback.
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={}, cwd=base),
+                (default_debug / 'lody', default_debug / 'lody-scripted-acp'),
+            )
+
+            # Absolute CARGO_TARGET_DIR.
+            abs_target = base / 'custom-target'
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(abs_target)}, cwd=base),
+                (abs_target / 'debug/lody', abs_target / 'debug/lody-scripted-acp'),
+            )
+
+            # Relative CARGO_TARGET_DIR prefers existing cwd-relative debug dir, else root, else cli_dir.
+            rel_target = Path('rel-target')
+            (cli_dir / rel_target / 'debug').mkdir(parents=True)
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(rel_target)}, cwd=base),
+                (cli_dir / rel_target / 'debug/lody', cli_dir / rel_target / 'debug/lody-scripted-acp'),
+            )
+            (lody_root / rel_target / 'debug').mkdir(parents=True)
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(rel_target)}, cwd=base),
+                (lody_root / rel_target / 'debug/lody', lody_root / rel_target / 'debug/lody-scripted-acp'),
+            )
+            (base / rel_target / 'debug').mkdir(parents=True)
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(rel_target)}, cwd=base),
+                (base / rel_target / 'debug/lody', base / rel_target / 'debug/lody-scripted-acp'),
+            )
+
+            # Explicit binary overrides take precedence over CARGO_TARGET_DIR.
+            explicit_cli = base / 'bin/custom-lody'
+            explicit_acp = base / 'bin/custom-acp'
+            self.assertEqual(
+                e2e.resolve_rust_binaries(
+                    lody_root,
+                    env={
+                        'CARGO_TARGET_DIR': str(abs_target),
+                        'LODY_RUST_CLI_BIN': str(explicit_cli),
+                        'LODY_SCRIPTED_ACP_BIN': str(explicit_acp),
+                    },
+                    cwd=base,
+                ),
+                (explicit_cli, explicit_acp),
+            )
+
+            # LODY_RUST_CLI_BIN alone picks up sibling lody-scripted-acp when present, else default.
+            sibling_dir = base / 'sibling'
+            sibling_dir.mkdir()
+            sibling_cli = sibling_dir / 'lody'
+            sibling_acp = sibling_dir / 'lody-scripted-acp'
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'LODY_RUST_CLI_BIN': str(sibling_cli)}, cwd=base),
+                (sibling_cli, default_debug / 'lody-scripted-acp'),
+            )
+            sibling_acp.write_text('')
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'LODY_RUST_CLI_BIN': str(sibling_cli)}, cwd=base),
+                (sibling_cli, sibling_acp),
+            )
+
+            # CARGO_TARGET_DIR takes precedence over sibling when LODY_SCRIPTED_ACP_BIN is unset.
+            self.assertEqual(
+                e2e.resolve_rust_binaries(
+                    lody_root,
+                    env={
+                        'CARGO_TARGET_DIR': str(abs_target),
+                        'LODY_RUST_CLI_BIN': str(sibling_cli),
+                    },
+                    cwd=base,
+                ),
+                (sibling_cli, abs_target / 'debug/lody-scripted-acp'),
+            )
+
+    def test_paired_daemon_resolve_rust_binaries_matches_override_precedence(self):
+        paired_daemon_url = Path(__file__).with_name('paired-daemon.mjs').resolve().as_uri()
+        script = f"""
+import assert from 'node:assert/strict';
+import {{ mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync }} from 'node:fs';
+import {{ tmpdir }} from 'node:os';
+import {{ join }} from 'node:path';
+import {{ resolveRustBinaries }} from {json.dumps(paired_daemon_url)};
+
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'paired-daemon-bin-')));
+try {{
+  const cliDir = join(base, 'lody/apps/cli-rs');
+  const defaultDebug = join(cliDir, 'target/debug');
+  mkdirSync(defaultDebug, {{ recursive: true }});
+
+  assert.deepEqual(
+    resolveRustBinaries({{}}, cliDir, base),
+    {{ lodyBin: join(defaultDebug, 'lody'), scriptedAcpBin: join(defaultDebug, 'lody-scripted-acp') }},
+  );
+
+  const absTarget = join(base, 'abs-target');
+  assert.deepEqual(
+    resolveRustBinaries({{ CARGO_TARGET_DIR: absTarget }}, cliDir, base),
+    {{ lodyBin: join(absTarget, 'debug/lody'), scriptedAcpBin: join(absTarget, 'debug/lody-scripted-acp') }},
+  );
+
+  const relCliDebug = join(cliDir, 'rel-target/debug');
+  mkdirSync(relCliDebug, {{ recursive: true }});
+  assert.deepEqual(
+    resolveRustBinaries({{ CARGO_TARGET_DIR: 'rel-target' }}, cliDir, base),
+    {{ lodyBin: join(relCliDebug, 'lody'), scriptedAcpBin: join(relCliDebug, 'lody-scripted-acp') }},
+  );
+  const relCwdDebug = join(base, 'rel-target/debug');
+  mkdirSync(relCwdDebug, {{ recursive: true }});
+  assert.deepEqual(
+    resolveRustBinaries({{ CARGO_TARGET_DIR: 'rel-target' }}, cliDir, base),
+    {{ lodyBin: join(relCwdDebug, 'lody'), scriptedAcpBin: join(relCwdDebug, 'lody-scripted-acp') }},
+  );
+
+  const explicitCli = join(base, 'bin/lody-alt');
+  const explicitAcp = join(base, 'bin/acp-alt');
+  const fallbackAcp = join(base, 'bin/acp-env');
+  assert.deepEqual(
+    resolveRustBinaries(
+      {{
+        CARGO_TARGET_DIR: absTarget,
+        LODY_RUST_CLI_BIN: explicitCli,
+        LODY_SCRIPTED_ACP_BIN: explicitAcp,
+        ACP_BIN: fallbackAcp,
+      }},
+      cliDir,
+      base,
+    ),
+    {{ lodyBin: explicitCli, scriptedAcpBin: explicitAcp }},
+  );
+  assert.deepEqual(
+    resolveRustBinaries(
+      {{
+        CARGO_TARGET_DIR: absTarget,
+        LODY_RUST_CLI_BIN: explicitCli,
+        ACP_BIN: fallbackAcp,
+      }},
+      cliDir,
+      base,
+    ),
+    {{ lodyBin: explicitCli, scriptedAcpBin: fallbackAcp }},
+  );
+
+  const siblingDir = join(base, 'sibling');
+  mkdirSync(siblingDir, {{ recursive: true }});
+  const siblingCli = join(siblingDir, 'lody');
+  const siblingAcp = join(siblingDir, 'lody-scripted-acp');
+  assert.deepEqual(
+    resolveRustBinaries({{ LODY_RUST_CLI_BIN: siblingCli }}, cliDir, base),
+    {{ lodyBin: siblingCli, scriptedAcpBin: join(defaultDebug, 'lody-scripted-acp') }},
+  );
+  writeFileSync(siblingAcp, '');
+  assert.deepEqual(
+    resolveRustBinaries({{ LODY_RUST_CLI_BIN: siblingCli }}, cliDir, base),
+    {{ lodyBin: siblingCli, scriptedAcpBin: siblingAcp }},
+  );
+  assert.deepEqual(
+    resolveRustBinaries({{ CARGO_TARGET_DIR: absTarget, LODY_RUST_CLI_BIN: siblingCli }}, cliDir, base),
+    {{ lodyBin: siblingCli, scriptedAcpBin: join(absTarget, 'debug/lody-scripted-acp') }},
+  );
+}} finally {{
+  rmSync(base, {{ recursive: true, force: true }});
+}}
+"""
+        result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stderr or result.stdout)
 
 
 class EvidenceTests(unittest.TestCase):

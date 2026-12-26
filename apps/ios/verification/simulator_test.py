@@ -1,10 +1,15 @@
+import base64
+from contextlib import closing
 import copy
 import fcntl
+import hashlib
 import importlib.util
 import json
 import multiprocessing
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -620,6 +625,174 @@ class FastInfraTests(unittest.TestCase):
             self.assertTrue(second['trusted'])
             self.assertFalse(second['rebooted'])
             self.assertEqual(calls, [])
+
+    @staticmethod
+    def _pem_from_der(der_bytes):
+        body = base64.encodebytes(der_bytes).decode('ascii')
+        return f'-----BEGIN CERTIFICATE-----\n{body}-----END CERTIFICATE-----\n'.encode('ascii')
+
+    @staticmethod
+    def _write_trust_store(db_path, rows, *, include_sha256=True):
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute('DROP TABLE IF EXISTS tsettings')
+            if include_sha256:
+                conn.execute('CREATE TABLE tsettings (sha256 BLOB, data BLOB)')
+                conn.executemany(
+                    'INSERT INTO tsettings (sha256, data) VALUES (?, ?)',
+                    [(hashlib.sha256(der).digest(), der) for der in rows],
+                )
+            else:
+                conn.execute('CREATE TABLE tsettings (data BLOB)')
+                conn.executemany('INSERT INTO tsettings (data) VALUES (?)', [(der,) for der in rows])
+            conn.commit()
+
+    def test_ensure_root_ca_trusted_checks_trust_store_and_recovers_after_erase(self):
+        simulator = load_simulator_module()
+        calls = []
+        der = b'\x30\x03\x01\x01\x00'
+        pem = self._pem_from_der(der)
+
+        def fake_simctl(*args, check=True, timeout=120):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ca = root / 'rootCA.pem'
+            ca.write_bytes(pem)
+            markers = root / 'markers'
+            devices = root / 'devices'
+            udid = 'UDID-REAL-1'
+            device_dir = devices / udid
+            trust_store = device_dir / 'data/private/var/protected/trustd/private/TrustStore.sqlite3'
+            self._write_trust_store(trust_store, [der])
+
+            first = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertTrue(first['rebooted'])
+            self.assertEqual(len(calls), 4)
+
+            # Matching cert still present in TrustStore -> cache hit.
+            calls.clear()
+            second = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertFalse(second['rebooted'])
+            self.assertEqual(calls, [])
+
+            # Inject a stale hash to verify invalidation prunes all stale entries.
+            marker_file = markers / f'{udid}.trusted-cas.json'
+            ca_hash = hashlib.sha256(pem).hexdigest()
+            marker_file.write_text(json.dumps(['stale-hash', ca_hash]))
+
+            # Simulate `simctl erase` recreating TrustStore with empty tsettings.
+            self._write_trust_store(trust_store, [])
+            calls.clear()
+            after_empty = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertTrue(after_empty['rebooted'])
+            self.assertEqual(calls[0], ('keychain', udid, 'add-root-cert', str(ca.resolve())))
+            self.assertEqual(json.loads(marker_file.read_text()), [ca_hash])
+
+            # Simulate `simctl erase` removing data/ completely.
+            marker_file.write_text(json.dumps(['stale-hash', ca_hash]))
+            shutil.rmtree(device_dir / 'data')
+            calls.clear()
+            after_wipe = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertTrue(after_wipe['rebooted'])
+            self.assertEqual(calls[0], ('keychain', udid, 'add-root-cert', str(ca.resolve())))
+            self.assertEqual(json.loads(marker_file.read_text()), [ca_hash])
+
+    def test_ensure_root_ca_trusted_supports_legacy_data_column_multi_cert_and_corrupt_db(self):
+        simulator = load_simulator_module()
+        calls = []
+        der_a = b'\x30\x03\x01\x01\x01'
+        der_b = b'\x30\x03\x01\x01\x02'
+
+        def fake_simctl(*args, check=True, timeout=120):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            markers = root / 'markers'
+            devices = root / 'devices'
+            udid = 'UDID-LEGACY-1'
+            legacy_store = devices / udid / 'data/Library/Keychains/TrustStore.sqlite3'
+            ca = root / 'bundle.pem'
+            ca.write_bytes(self._pem_from_der(der_a) + self._pem_from_der(der_b))
+
+            # Seed marker directly to test TrustStore validation paths.
+            markers.mkdir(parents=True)
+            ca_hash = hashlib.sha256(ca.read_bytes()).hexdigest()
+            (markers / f'{udid}.trusted-cas.json').write_text(json.dumps([ca_hash]))
+
+            # Legacy DB with only `data` column and both certs -> cache hit.
+            self._write_trust_store(legacy_store, [der_a, der_b], include_sha256=False)
+            res = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertFalse(res['rebooted'])
+            self.assertEqual(calls, [])
+
+            # Missing one cert from a multi-cert PEM -> fail closed and re-trust.
+            self._write_trust_store(legacy_store, [der_a], include_sha256=False)
+            calls.clear()
+            res = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertTrue(res['rebooted'])
+            self.assertEqual(calls[0], ('keychain', udid, 'add-root-cert', str(ca.resolve())))
+
+            # Corrupt/unreadable TrustStore.sqlite3 -> fail closed and re-trust.
+            legacy_store.write_bytes(b'not a sqlite database')
+            calls.clear()
+            res = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertTrue(res['rebooted'])
+            self.assertEqual(calls[0], ('keychain', udid, 'add-root-cert', str(ca.resolve())))
+
+    def test_ensure_root_ca_trusted_supports_raw_der_cert(self):
+        simulator = load_simulator_module()
+        calls = []
+        der = b'\x30\x05\x02\x01\x01\x05\x00'
+
+        def fake_simctl(*args, check=True, timeout=120):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            markers = root / 'markers'
+            devices = root / 'devices'
+            udid = 'UDID-DER-1'
+            trust_store = devices / udid / 'data/private/var/protected/trustd/private/TrustStore.sqlite3'
+            ca = root / 'rootCA.cer'
+            ca.write_bytes(der)
+            self._write_trust_store(trust_store, [der])
+
+            markers.mkdir(parents=True)
+            ca_hash = hashlib.sha256(der).hexdigest()
+            (markers / f'{udid}.trusted-cas.json').write_text(json.dumps([ca_hash]))
+
+            hit = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertFalse(hit['rebooted'])
+            self.assertEqual(calls, [])
+
+            self._write_trust_store(trust_store, [b'\x30\x03\x01\x01\x09'])
+            miss = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertTrue(miss['rebooted'])
+            self.assertEqual(calls[0], ('keychain', udid, 'add-root-cert', str(ca.resolve())))
 
     def test_snapshot_and_restore_app_data_preserves_metadata_and_resets_files(self):
         simulator = load_simulator_module()

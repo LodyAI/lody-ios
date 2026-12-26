@@ -9,7 +9,8 @@ Lody CLI daemon, scripted ACP agent, HTTPS listeners and Riverrun store. Reserve
 Use a Mac with Xcode, AXe, mkcert, the iOS dependencies, and a linked Rust
 Simulator build. The companion Lody checkout needs its installed dependencies,
 Node 24, the connected dev-custody CLI and `lody-scripted-acp` in
-`apps/cli-rs/target/debug`. Use a version of `mobile-selfhost-server.mts` with
+`apps/cli-rs/target/debug` (or overridden via `LODY_RUST_CLI_BIN`,
+`LODY_SCRIPTED_ACP_BIN`, or `CARGO_TARGET_DIR`). Use a version of `mobile-selfhost-server.mts` with
 `--split-origins`, `--no-seed-e2ee` and the canary audit endpoint.
 
 From the iOS repository, set `LODY_ROOT` to that checkout's absolute path.
