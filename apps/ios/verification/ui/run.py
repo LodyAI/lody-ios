@@ -204,7 +204,7 @@ try:
                 entry_started = time.monotonic()
                 if case not in HOME_CASES:
                     sending = case.startswith('send-scroll-')
-                    ui.open_case(case if sending else 'create-parity')
+                    ui.open_case(case if sending or case == 'create-overview' else 'create-parity')
                     ui.element('send-status' if sending else 'create-session-input')
                     result['caseEntry'] = 'deep-link'
                 result['caseEntrySeconds'] = round(time.monotonic() - entry_started, 2)

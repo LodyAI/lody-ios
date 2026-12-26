@@ -1,4 +1,6 @@
 import Foundation
+import LodyCore
+import UIKit
 import XCTest
 @testable import LodyKit
 
@@ -45,6 +47,37 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertTrue(item.needsAttention)
     XCTAssertEqual(item.attentionRank, 1)
     XCTAssertEqual(item.title, "Fix PR Overview")
+  }
+
+  func testUnmergedBadgeFollowsAllLinkedChatsWhenReusingTheRow() throws {
+    let pr = SessionPullRequest(repository: "acme/widget", number: 19, status: "open")
+    let archived = SessionItem(id: "old", archived: true, lastMessageAt: 1_000, pullRequests: [pr])
+    var other = SessionItem(id: "new", lastMessageAt: 1_000, settledAt: 2_000, pullRequests: [pr])
+    let cell = PullRequestOverviewCell(frame: .zero)
+    let archivedLabel = String(localized: "prs.badge.archivedUnmerged", bundle: .lody)
+    let settledLabel = String(localized: "prs.badge.settledUnmerged", bundle: .lody)
+    func labels(_ view: UIView) -> [String] {
+      if let label = view as? UILabel, let text = label.text { return [text] }
+      return view.subviews.flatMap(labels)
+    }
+    func render(_ sessions: [SessionItem], expected: [String]) throws {
+      let item = try XCTUnwrap(PullRequestsOverviewModel.buildSessionPullRequestIndex(
+        catalog: SessionCatalog(sessions: sessions), nowMs: 5_000
+      ).first)
+      cell.configure(item: item, showRepoName: false, nowMs: 5_000, archiving: false, actions: .init(
+        onOpenSession: { _ in }, onShowAllSessions: { _ in }, onStartConversation: { _ in }, onArchiveSessions: { _ in }
+      ))
+      XCTAssertEqual(labels(cell.contentView).filter { $0 == archivedLabel || $0 == settledLabel }, expected)
+      XCTAssertEqual(item.needsAttention, !expected.isEmpty)
+    }
+
+    try render([archived], expected: [archivedLabel])
+    try render([archived, other], expected: [settledLabel])
+    other.settledAt = nil
+    try render([archived, other], expected: [])
+    var merged = archived
+    merged.pullRequests[0].status = "merged"
+    try render([merged], expected: [])
   }
 
   func testMergedWithActiveSessionsAndTerminalClearsStaleMergeQueue() {
@@ -293,6 +326,60 @@ final class PullRequestsOverviewTests: XCTestCase {
     )
     XCTAssertNil(e2eeFallback.projectId)
     XCTAssertNil(e2eeFallback.context)
+  }
+
+  func testStartConversationSeedsAnEditableProjectAndKeepsThePRWhenSwitchingMachines() throws {
+    let workspace = "pr-create-\(UUID().uuidString)"
+    _ = try WorkspaceModePins.shared.observe(workspace, mode: .plaintext)
+    let repo = "acme/widget"
+    let pr = SessionPullRequest(repository: repo, number: 19, status: "open")
+    let item = try XCTUnwrap(PullRequestsOverviewModel.buildSessionPullRequestIndex(
+      catalog: SessionCatalog(sessions: [SessionItem(id: "s", pullRequests: [pr])]), nowMs: 1_000
+    ).first)
+    let options = CreationOptions(sessionId: "new", agents: [
+      CreationAgent(id: "a", name: "Codex", machineId: "one", machineName: "Mac", cliType: "builtin", agentType: "codex"),
+      CreationAgent(id: "b", name: "Codex", machineId: "two", machineName: "Linux", cliType: "builtin", agentType: "codex"),
+    ], capabilities: [])
+    var state = SessionListState(
+      userId: "user", workspaceId: workspace,
+      presence: SettingsMachinePresence(state: "live", onlineMachineIds: ["one", "two"]),
+      workspaces: [AuthWorkspace(id: workspace, name: "Test", slug: nil, image: nil, contentMode: .plaintext)],
+      catalog: SessionCatalog(machineIds: ["one", "two", "offline"])
+    )
+    func open() throws -> CreateSessionForm {
+      let request = PullRequestsOverviewController.createRequest(for: item, in: state)
+      XCTAssertEqual(request.initialText, "https://github.com/acme/widget/pull/19")
+      var form = CreateSessionForm(
+        userId: state.userId, workspaceId: workspace, projects: state.catalog.creatableCreateProjects(),
+        machineIds: state.catalog.machineIds
+      )
+      form.open(projectId: request.projectId, context: request.context, seeded: request.initialSelection)
+      form.applyOptions(options)
+      let panel = CreateSessionContext.panel(form)
+      let machines = try XCTUnwrap(panel.cards.first { $0.id == "machine" })
+      XCTAssertEqual(machines.options.filter { !$0.disabled }.map(\.id), ["one", "two"])
+      XCTAssertEqual(machines.options.first { $0.id == "offline" }?.disabled, true)
+      XCTAssertEqual(panel.cards.first { $0.id == "project" }?.title, repo)
+      return form
+    }
+
+    var hosted = try open()
+    hosted.applyBranches(CreateBranches(names: ["main", "release"], defaultBranch: "main"))
+    hosted.selectBranch("release")
+    hosted.selectMachine("two")
+    hosted.applyOptions(options)
+    XCTAssertTrue(hosted.canSend)
+    let draft = try XCTUnwrap(hosted.draft(sessionId: "new"))
+    XCTAssertEqual(draft.agent.machineId, "two")
+    XCTAssertEqual(draft.projectId, "github:\(repo)")
+    XCTAssertEqual(draft.branch, "release")
+
+    var checkout = SessionProject(id: "two:local:widget", name: repo, rootPath: "/widget", repoFullName: repo)
+    checkout.machineId = "two"
+    state.catalog.projects = [checkout]
+    let local = try open()
+    XCTAssertEqual(local.current.machineId, "two")
+    XCTAssertEqual(local.current.projectId, checkout.id)
   }
 
   func testPlaintextGitHubSinksFailClosedForEncryptedAndUnknownWorkspaces() async {

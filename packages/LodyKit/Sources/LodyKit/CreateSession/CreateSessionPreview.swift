@@ -46,7 +46,8 @@ struct CreateSessionFixture {
       params.machineOs = ["ui": "darwin"]
     case "create-overview":
       params.workspaceId = "ui-overview"
-      params.projects = [CreateProject(id: "github:LodyAI/Lody", machineId: "", name: "LodyAI/Lody")]
+      params.initialSelection = ShareSelectionSnapshot(projectId: "github:acme/widget", context: "github")
+      params.initialText = "https://github.com/acme/widget/pull/19"
       params.machineIds = ["studio", "linux-box"]
       params.machineNames = ["studio": "lz's mac studio", "linux-box": "dev-linux"]
       params.machineOs = ["studio": "darwin", "linux-box": "linux"]
@@ -104,13 +105,16 @@ struct CreateSessionFixture {
         return try await Self.recovery(project: projectId == nil ? nil : project)
       case "create-overview":
         var opts = CreateJSON.decode(CreationOptions.self, Self.overviewOptionsJSON) ?? CreationOptions(sessionId: "ui-create-overview", agents: [], capabilities: [])
+        opts.agents.append(CreationAgent(
+          id: "linux-codex", name: "Codex", machineId: "linux-box", machineName: "dev-linux",
+          cliType: "builtin", agentType: "codex"))
         opts.project = project
         return opts
       default: return Self.options("ui-create-parity", project: project)
       }
     }
     if scenario == "create-overview" {
-      service.branches = { _, _, _ in CreateBranches(names: ["main", "develop"], nextPage: nil) }
+      service.branches = { _, _, _ in CreateBranches(names: ["main", "develop"], defaultBranch: "main") }
     }
     return service
   }
@@ -120,7 +124,7 @@ struct CreateSessionFixture {
     let now = Date().timeIntervalSince1970
     let presence = SettingsMachinePresence(
       state: "live",
-      onlineMachineIds: ["studio"],
+      onlineMachineIds: ["studio", "linux-box"],
       machineResources: [
         "studio": RuntimeContract.MachineResources(cp: 448, cc: 16, mu: 392, mt: 640, df: 1420, dt: 5000),
       ]

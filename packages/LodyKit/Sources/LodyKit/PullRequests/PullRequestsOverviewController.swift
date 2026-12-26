@@ -578,19 +578,27 @@ final class PullRequestsOverviewController: UIViewController, UICollectionViewDe
   private func startConversation(for item: PullRequestOverviewItem) {
     let state = store.source.state
     guard !state.workspaceId.isEmpty else { return }
-    let mode = state.workspace?.resolvedMode ?? .unknown
-    let onlineIds = Set(state.presence.onlineMachineIds)
+    do {
+      try SessionNavigation.openCreate(Self.createRequest(for: item, in: state))
+    } catch {
+      LodyToastOverlay.shared.show(message: String(localized: "session.toast.openFailed", bundle: .lody), kind: .error)
+    }
+  }
+
+  static func createRequest(for item: PullRequestOverviewItem, in state: SessionListState) -> CreateNavigationRequest {
     let target = PullRequestsOverviewModel.resolveCreateTarget(
       for: item,
       catalog: state.catalog,
-      onlineMachineIds: onlineIds,
-      allowHostedGitHub: mode == .plaintext
+      onlineMachineIds: Set(state.presence.onlineMachineIds),
+      allowHostedGitHub: state.workspace?.resolvedMode == .plaintext
     )
-    var fields: [String: Any] = ["workspaceId": state.workspaceId]
-    if let projectId = target.projectId { fields["projectId"] = projectId }
-    if let context = target.context { fields["context"] = context }
-    fields["draft"] = ["text": item.url]
-    SessionActions.create(fields)
+    // A PR suggests a repository. Passing a fixed projectId would lock both pickers.
+    return CreateNavigationRequest(
+      workspaceId: state.workspaceId,
+      userId: state.userId,
+      initialText: item.url,
+      initialSelection: target.projectId.map { ShareSelectionSnapshot(projectId: $0, context: target.context) }
+    )
   }
 
   private func archiveSessions(for item: PullRequestOverviewItem) {
