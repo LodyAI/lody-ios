@@ -152,11 +152,13 @@ final class AuthSession {
     let missing = previous?.user.id == fresh.user.id
       ? Set(previous?.workspaces.map(\.id) ?? []).subtracting(fresh.workspaces.map(\.id)) : []
     if !missing.isEmpty { StreamsGrantKeychain.clear() }
-    for workspace in missing { suspendWorkspaceAccess(accountId: fresh.user.id, id: workspace) }
+    for workspace in missing {
+      suspendWorkspaceAccess(accountId: fresh.user.id, id: workspace, closeContent: true)
+    }
   }
 
   private var membershipForeground = false
-  private var membershipFence: SessionFence?
+  private var membershipRefresh: MembershipRefresh?
   private var membershipWatch: Task<Void, Never>?
 
   func setMembershipForeground(_ visible: Bool) {
@@ -166,40 +168,64 @@ final class AuthSession {
 
   private func reconcileMembershipWatch() {
     let next = membershipForeground && !busy ? fence : nil
-    guard membershipFence != next else { return }
+    guard membershipRefresh?.fence != next else { return }
     membershipWatch?.cancel()
-    membershipFence = next
+    membershipRefresh?.stop()
+    membershipRefresh = nil
     guard let next else { membershipWatch = nil; return }
-    membershipWatch = Task { [self, api] in
-      let retry = MembershipReconnect()
-      while !Task.isCancelled, fence == next {
-        let watch = WorkspaceMembershipWatch { [weak self] in
-          guard await self?.membershipFence == next else { throw CancellationError() }
-          return try await api.membershipToken(token: next.credential)
-        }
-        do {
-          try await watch.run { [weak self] in
-            retry.connected()
-            await self?.refreshMemberships(next)
-          }
-          return
-        } catch {
-          guard !Task.isCancelled else { return }
-          try? await Task.sleep(for: retry.nextDelay())
-        }
+    let refresh = MembershipRefresh(fence: next)
+    membershipRefresh = refresh
+    refresh.observeNetwork()
+    membershipWatch = Task { [self] in
+      guard refresh.isCurrent(membershipRefresh, fence: fence) else { return }
+      // The socket may never finish setup. Keep a single independent HTTPS reader
+      // for this foreground session, across all subscription reconnects.
+      async let subscription: Void = subscribeToMemberships(refresh)
+      for await _ in refresh.requests {
+        guard refresh.isCurrent(membershipRefresh, fence: fence) else { return }
+        await refreshMemberships(refresh)
       }
+      await subscription
     }
   }
 
-  private func refreshMemberships(_ expected: SessionFence) async {
-    // No steady-state timer. Retry a failed read only after a subscription event.
+  private func subscribeToMemberships(_ refresh: MembershipRefresh) async {
+    let retry = MembershipReconnect()
+    while refresh.isCurrent(membershipRefresh, fence: fence) {
+      let watch = WorkspaceMembershipWatch { [weak self] in
+        guard let self else { throw CancellationError() }
+        return try await self.membershipToken(refresh)
+      }
+      do {
+        try await watch.run {
+          retry.connected()
+          refresh.invalidate()
+        }
+      } catch {
+        guard !Task.isCancelled else { return }
+      }
+      try? await Task.sleep(for: retry.nextDelay())
+    }
+  }
+
+  private func membershipToken(_ refresh: MembershipRefresh) async throws -> String {
+    guard refresh.isCurrent(membershipRefresh, fence: fence) else { throw CancellationError() }
+    let token = try await api.membershipToken(token: refresh.fence.credential)
+    guard refresh.isCurrent(membershipRefresh, fence: fence) else { throw CancellationError() }
+    return token
+  }
+
+  private func refreshMemberships(_ refresh: MembershipRefresh) async {
+    let expected = refresh.fence
+    // Bounded retries belong to one invalidation, never to socket reconnect attempts.
     for attempt in 0...3 {
       if attempt > 0 { try? await Task.sleep(for: .seconds(1 << (attempt - 1))) }
+      guard !Task.isCancelled else { return }
       await modeRefresh?.value
-      guard !Task.isCancelled, fence == expected, let previous = account else { return }
+      guard refresh.isCurrent(membershipRefresh, fence: fence), let previous = account else { return }
       guard let rows = try? await api.joinedWorkspaces(token: expected.credential, previous: previous.workspaces)
       else { continue }
-      guard !Task.isCancelled, fence == expected else { return }
+      guard refresh.isCurrent(membershipRefresh, fence: fence) else { return }
       if account != previous { continue }
       guard rows != previous.workspaces else { return }
       let fresh = AuthAccount(user: previous.user, workspaces: rows)
@@ -317,11 +343,11 @@ final class AuthSession {
     await removeMembership(id, fence: fence)
   }
 
-  private func suspendWorkspaceAccess(accountId: String, id: String) {
+  private func suspendWorkspaceAccess(accountId: String, id: String, closeContent: Bool = false) {
     lockWorkspace?(accountId, id)
     SealedNotificationKeys.remove(workspaceId: id)
     PushNotifications.shared.removeDelivered(workspaceId: id)
-    E2EESessionStore.shared.clearWorkspace(id)
+    E2EESessionStore.shared.clearWorkspace(id, closeContent: closeContent)
   }
 
   private func removeMembership(_ id: String, fence: SessionFence) async {

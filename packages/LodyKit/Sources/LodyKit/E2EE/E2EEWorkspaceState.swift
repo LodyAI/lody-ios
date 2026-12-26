@@ -207,11 +207,16 @@ public final class E2EESessionStore {
     }
     if next.isUnlocked {
       openedWorkspaceIds.insert(event.workspaceId)
-    } else if next.closesContent, openedWorkspaceIds.remove(event.workspaceId) != nil {
-      NotificationCenter.default.post(
-        name: .lodyE2EEWorkspaceDidClose, object: self, userInfo: ["workspaceId": event.workspaceId]
-      )
+    } else if next.closesContent {
+      closeIfOpened(event.workspaceId)
     }
+  }
+
+  private func closeIfOpened(_ workspaceId: String) {
+    guard openedWorkspaceIds.remove(workspaceId) != nil else { return }
+    NotificationCenter.default.post(
+      name: .lodyE2EEWorkspaceDidClose, object: self, userInfo: ["workspaceId": workspaceId]
+    )
   }
 
   public func receivePendingInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?) {
@@ -321,9 +326,8 @@ public final class E2EESessionStore {
     return attachmentToken(for: workspaceId)
   }
 
-  public func clearWorkspace(_ workspaceId: String) {
+  public func clearWorkspace(_ workspaceId: String, closeContent: Bool = false) {
     let hadState = states.removeValue(forKey: workspaceId) != nil
-    openedWorkspaceIds.remove(workspaceId)
     attachmentTokens.removeValue(forKey: workspaceId)
     if pendingUnlockWorkspaceId == workspaceId {
       pendingUnlockWorkspaceId = nil
@@ -335,6 +339,9 @@ public final class E2EESessionStore {
         userInfo: ["workspaceId": workspaceId]
       )
     }
+    // Remote removal can arrive while a detail page is still showing the old content.
+    if closeContent { closeIfOpened(workspaceId) }
+    else { openedWorkspaceIds.remove(workspaceId) }
   }
 
   public func clearAll() {
