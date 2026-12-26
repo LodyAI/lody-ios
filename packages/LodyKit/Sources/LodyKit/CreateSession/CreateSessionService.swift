@@ -240,12 +240,11 @@ extension SessionCatalog {
     createProjects(sort: sort).filter(CreateSessionForm.isCreatableProject)
   }
 
-  /// Live updates retain the placeholder so the form can distinguish a pending checkout
-  /// from a removed one before filtering the picker.
+  /// Keep history rows for catalogs that predate per-computer sync status.
   var createCatalogUpdate: CreateCatalogUpdate {
     CreateCatalogUpdate(
       projects: createProjects(sort: .activity), machineIds: machineIds, machineNames: machineNames,
-      machineOs: machineOs, machineOwners: machineOwners
+      machineOs: machineOs, machineOwners: machineOwners, pendingMachineCatalogs: pendingMachineCatalogs
     )
   }
 }

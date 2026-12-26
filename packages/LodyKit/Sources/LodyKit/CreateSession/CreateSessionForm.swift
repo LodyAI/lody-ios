@@ -4,7 +4,7 @@ import Foundation
 struct CreateSessionSelection: Equatable {
   var chat: Bool { projectId.isEmpty }
   var projectId = ""
-  /// PR history can identify a local checkout before the machine publishes its path.
+  /// A selected checkout can temporarily lack a path on initial sync or runtime restart.
   var awaitingCheckout = false
   var options: CreationOptions?
   var machineId = ""
@@ -191,6 +191,7 @@ struct CreateCatalogUpdate: Equatable {
   var machineNames: [String: String]
   var machineOs: [String: String]
   var machineOwners: [String: String]
+  var pendingMachineCatalogs: Set<String>?
 }
 
 struct CreateSessionForm {
@@ -547,7 +548,13 @@ struct CreateSessionForm {
   }
 
   private mutating func revalidateSelectedLocalProject(in catalog: CreateCatalogUpdate? = nil) {
-    if current.awaitingCheckout, let catalog {
+    guard !locked, current.local, !deferUnresolved else { return }
+    if let pending = catalog?.pendingMachineCatalogs {
+      // After a restart :meta can omit the checkout entirely until its computer catches up.
+      current.awaitingCheckout = pending.contains(current.machineId)
+        && !projects.contains { $0.id == current.projectId }
+    } else if current.awaitingCheckout, let catalog {
+      // Older snapshots only identify an initially pending checkout via session history.
       current.awaitingCheckout = catalog.projects.contains {
         $0.id == current.projectId && $0.machineId == current.machineId && !Self.isCreatableProject($0)
       }

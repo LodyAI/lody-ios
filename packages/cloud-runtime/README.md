@@ -362,6 +362,12 @@ Focus `orderKey` (`newSessionOrder`).
 
 ## Catalog recovery
 
+`pendingMachineCatalogs` lists the computers whose first `:mf:` catalog is
+still pending in the current runtime. Until a computer leaves this list,
+`:meta` may show a project without its folder path or omit it altogether.
+A confirmed missing stream counts as an empty catalog. An empty list means
+all computers have reported. Older snapshots can omit the field.
+
 Each bootstrap/catch-up window has a 16 MiB input and 100-page catch-up budget.
 The bootstrap budget includes its snapshot; reaching `upToDate` resets both
 counters for the next window. Transient read retries retain the current budget

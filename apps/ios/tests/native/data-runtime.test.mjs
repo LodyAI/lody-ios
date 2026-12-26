@@ -286,6 +286,7 @@ test('persistent runtime applies live increments to the existing replica and adv
   await pickerReady.promise;
   const metaOnly = JSON.parse((await first).catalog);
   assert.equal(metaOnly.sessions[0].title, 'Before');
+  assert.deepEqual(metaOnly.pendingMachineCatalogs, ['m1']);
   assert.equal(
     metaOnly.projects.length,
     1,
@@ -294,6 +295,7 @@ test('persistent runtime applies live increments to the existing replica and adv
   const machineReady = catalogEvent();
   machineBootstrap.resolve();
   const initial = JSON.parse((await machineReady).catalog);
+  assert.deepEqual(initial.pendingMachineCatalogs, []);
   assert.equal(
     envelopes.some((e) => e.method === 'syncError'),
     false,
@@ -1920,21 +1922,22 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
   await call('hello', { protocol: 1, gen: 1 });
   await call('start', { workspaceId: 'w-coal', userId: 'u1', active: false });
 
-  // Wait for initial 404s on both missing machine and missing workspace.
+  // The first revision is :meta alone. Wait for the machine reads to publish
+  // before testing retries, including the confirmed missing :mf: stream.
+  const syncCount = () =>
+    envelopes.filter((m) => m.kind === 'event' && m.method === 'synced').length;
   await waitFor(
-    () =>
-      missingMfJoins >= 1 &&
-      missingWsJoins >= 1 &&
-      envelopes.some((m) => m.kind === 'event' && m.method === 'synced'),
+    () => missingMfJoins >= 1 && missingWsJoins >= 1 && syncCount() >= 2,
   );
-  await new Promise((r) => origSetTimeout(r, 80));
 
-  const syncedBeforeRetry = envelopes.filter(
-    (m) => m.kind === 'event' && m.method === 'synced',
-  ).length;
-  const catalogsBeforeRetry = envelopes.filter(
-    (m) => m.kind === 'event' && m.method === 'catalog',
-  ).length;
+  const syncedBeforeRetry = syncCount();
+  const catalogs = () =>
+    envelopes.filter((m) => m.kind === 'event' && m.method === 'catalog');
+  const catalogsBeforeRetry = catalogs().length;
+  assert.deepEqual(
+    JSON.parse(catalogs().at(-1).payload.catalog).pendingMachineCatalogs,
+    [],
+  );
 
   // Trigger repeated 404 retries for both :mf:missing and :wf:workspace.
   for (const h of [...retryWaiters]) h.fire();
@@ -1942,15 +1945,11 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
   await new Promise((r) => origSetTimeout(r, 80));
 
   assert.equal(
-    envelopes.filter((m) => m.kind === 'event' && m.method === 'synced').length,
+    syncCount(),
     syncedBeforeRetry,
     'repeated 404 retries must not emit redundant synced/publish events',
   );
-  assert.equal(
-    envelopes.filter((m) => m.kind === 'event' && m.method === 'catalog')
-      .length,
-    catalogsBeforeRetry,
-  );
+  assert.equal(catalogs().length, catalogsBeforeRetry);
 
   // Now burst 5 updates into :mf:m1 and measure scan count (100ms debounce).
   let mfScanCount = 0;

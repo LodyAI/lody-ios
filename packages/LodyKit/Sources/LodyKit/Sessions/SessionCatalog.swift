@@ -342,6 +342,8 @@ struct SessionCatalog: Equatable, Sendable {
   var projects: [SessionProject] = []
   var sessions: [SessionItem] = []
   var machineIds: [String] = []
+  /// Computers still waiting for their first :mf: snapshot. Older catalogs omit this signal.
+  var pendingMachineCatalogs: Set<String>?
   var machineNames: [String: String] = [:]
   /// Computer id to OS (`darwin` / `win32` / `linux`), for its icon.
   var machineOs: [String: String] = [:]
@@ -396,6 +398,7 @@ struct SessionCatalog: Equatable, Sendable {
       var projects: [Lossy<SessionProject>]
       var sessions: [Lossy<SessionItem>]
       var machineIds: [Lossy<String>]
+      var pendingMachineCatalogs: Lossy<Set<String>>?
       var machineNames: Lossy<[String: String]>?
       var machineOs: Lossy<[String: String]>?
       var machineOwners: Lossy<[String: String]>?
@@ -419,7 +422,8 @@ struct SessionCatalog: Equatable, Sendable {
     statusView?.receivedAt = wrapper.syncedAt
     return SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,
-      machineIds: shape.machineIds.compactMap(\.value), machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
+      machineIds: shape.machineIds.compactMap(\.value), pendingMachineCatalogs: shape.pendingMachineCatalogs?.value,
+      machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
       machineEmulators: shape.machineEmulators?.value ?? [:], machineCapabilities: shape.machineCapabilities?.value ?? [:],
       statusView: statusView, pinSections: (shape.pinSections ?? []).compactMap(\.value)
     )

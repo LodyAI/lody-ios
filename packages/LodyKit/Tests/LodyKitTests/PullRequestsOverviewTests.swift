@@ -398,7 +398,7 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertTrue(local.canSend)
   }
 
-  private func assertPRCheckout(_ form: CreateSessionForm, _ checkout: SessionProject) throws {
+  private func assertPRCheckout(_ form: CreateSessionForm, _ checkout: SessionProject, worktree: Bool = false) throws {
     XCTAssertEqual(CreateSessionContext.panel(form).cards.first { $0.id == "project" }?.title, checkout.name)
     XCTAssertTrue(form.canSend)
     let draft = try XCTUnwrap(form.draft(sessionId: "new"))
@@ -408,6 +408,67 @@ final class PullRequestsOverviewTests: XCTestCase {
     let creation = try XCTUnwrap(CreateDraftRecord.selectionSnapshot(from: record))
     XCTAssertEqual(creation.machineId, checkout.machineId)
     XCTAssertEqual(creation.projectId, checkout.id)
+    XCTAssertEqual(creation.useWorktree == true, worktree)
+  }
+
+  func testPRChatKeepsTheCheckoutAndWorktreeAcrossRuntimeRestart() throws {
+    var full = prCatalog(owner: "user")
+    full.pendingMachineCatalogs = ["one"]
+    let checkout = try XCTUnwrap(full.projects.first)
+    var initial = try openPRChat(full)
+    initial.current.worktree = true
+    let options = try XCTUnwrap(initial.current.options)
+
+    // The new runtime publishes :meta before :mf:two. Only a project with prior sessions
+    // has a history row while its folder is missing.
+    let metadata = #"{"catalog":{"projects":[],"sessions":[],"machineIds":["one","two"],"machineOwners":{"two":"user"},"pendingMachineCatalogs":["two"]}}"#
+    let partial = try XCTUnwrap(SessionCatalog.decode(saved: Data(metadata.utf8)))
+    var history = partial
+    history.projects = prCatalog(owner: "user", rootPath: "").projects
+    for snapshot in [partial, history] {
+      var form = initial
+      form.syncCatalog(snapshot.createCatalogUpdate)
+      form.applyOptions(options)
+      form.applyProjectVisibility(CreateProjectVisibility(ownedMachineIds: ["two"]))
+      XCTAssertEqual(form.current.projectId, checkout.id)
+      XCTAssertEqual(form.current.machineId, checkout.machineId)
+      XCTAssertEqual(CreateSessionContext.panel(form).cards.first { $0.id == "project" }?.loading, true)
+      XCTAssertFalse(form.canSend)
+      XCTAssertNil(form.draft(sessionId: options.sessionId))
+      form.syncCatalog(full.createCatalogUpdate)
+      try assertPRCheckout(form, checkout, worktree: true)
+    }
+  }
+
+  func testPRChatRespectsRemovalDenialAndUserChangesDuringRestart() throws {
+    let full = prCatalog(owner: "teammate")
+    let checkout = try XCTUnwrap(full.projects.first)
+    let shared = CreateProjectVisibility(sharedProjectIds: [checkout.id])
+    var form = try openPRChat(full)
+    form.applyProjectVisibility(shared)
+    form.current.worktree = true
+    var history = prCatalog(owner: "teammate", rootPath: "")
+    history.pendingMachineCatalogs = ["one", "two"]
+    form.syncCatalog(history.createCatalogUpdate)
+    XCTAssertEqual(form.current.projectId, checkout.id)
+    XCTAssertFalse(form.canSend)
+
+    // The same pathless row means removal once this computer has finished syncing.
+    var removed = form
+    history.pendingMachineCatalogs = ["one"]
+    removed.syncCatalog(history.createCatalogUpdate)
+    var denied = form
+    denied.applyProjectVisibility(CreateProjectVisibility())
+    var changed = form
+    changed.selectMachine("one")
+    for var dropped in [removed, denied, changed] {
+      XCTAssertTrue(dropped.current.chat)
+      XCTAssertFalse(dropped.current.worktree)
+      dropped.syncCatalog(full.createCatalogUpdate)
+      dropped.applyProjectVisibility(shared)
+      XCTAssertNil(try XCTUnwrap(dropped.draft(sessionId: "new")).projectId)
+    }
+    XCTAssertEqual(changed.current.machineId, "one")
   }
 
   func testPRChatWaitsForTheMatchingMachineDirectoryBeforeCreatingTheSession() throws {

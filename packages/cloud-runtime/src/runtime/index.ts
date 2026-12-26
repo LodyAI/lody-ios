@@ -1326,6 +1326,9 @@ function publishNow() {
     channel,
     {
       ...merged,
+      // A history row without a path cannot establish deletion before :mf: loads.
+      // A confirmed missing stream has an empty entry in catalogs and is ready.
+      pendingMachineCatalogs: meta.machineIds.filter((id) => !catalogs.has(id)),
       pinSections: state.pinSections.sections,
       statusView: statusView ?? undefined,
     },

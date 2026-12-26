@@ -139,6 +139,8 @@ export type Catalog = {
   projects: Project[];
   sessions: Session[];
   machineIds: string[];
+  /** Computers whose first project catalog has not arrived in this runtime. */
+  pendingMachineCatalogs?: string[];
   machineNames?: Record<string, string>;
   /** Each computer's OS (`darwin` / `win32` / `linux`), for its icon. */
   machineOs?: Record<string, string>;
