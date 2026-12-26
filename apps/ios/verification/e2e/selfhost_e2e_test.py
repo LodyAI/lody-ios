@@ -96,6 +96,11 @@ class SelfhostE2EConfigTests(unittest.TestCase):
             overrides = ['--convex-url', site, '--convex-site-url', worker, '--cf-worker-url', public]
             cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags + overrides))
             self.assertEqual((cfg['convexUrl'], cfg['convexSiteUrl'], cfg['cfWorkerUrl']), (site, worker, public))
+            self.assertEqual(cfg['streamsUrl'], '')
+            ready.write_text(json.dumps({'convexUrl': public, 'siteUrl': site, 'workerUrl': worker,
+                                         'streamsUrl': 'https://localhost:18446/'}))
+            cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
+            self.assertEqual((cfg['cfWorkerUrl'], cfg['streamsUrl']), (worker, 'https://localhost:18446'))
             ready.write_text(json.dumps({'convexUrl': public, 'workerUrl': 'http://localhost:18445'}))
             with self.assertRaisesRegex(ValueError, 'CF_WORKER_URL'):
                 e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
@@ -203,6 +208,18 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         ui = FakeUI()
         self.assertTrue(e2e.dismiss_system_alert_if_present(ui, items))
         self.assertEqual(ui.tapped[0][0], {'x': 205, 'y': 473, 'width': 140, 'height': 48})
+
+    def test_recovery_save_waits_for_files_and_uses_its_navigation_row(self):
+        e2e = load_e2e()
+        app = {'type': 'Application', 'frame': {'width': 402}}
+        cancel = {'type': 'Group', 'AXLabel': 'Cancel', 'frame': {'x': 264, 'y': 92, 'width': 36, 'height': 36}}
+        pending = {'AXUniqueId': 'workspace-create-done-button', 'enabled': False}
+        self.assertIsNone(e2e.recovery_save_target([app, pending, cancel]))
+        self.assertIsNone(e2e.recovery_save_target([app]))
+        self.assertEqual(e2e.recovery_save_target([app, cancel]), (360, 110))
+        save = {'AXLabel': '存储', 'frame': {'x': 310, 'y': 74, 'width': 60, 'height': 44}, 'enabled': False}
+        self.assertIsNone(e2e.recovery_save_target([app, cancel, save]))
+        self.assertEqual(e2e.recovery_save_target([app, cancel, dict(save, enabled=True)]), (340, 96))
 
     def test_backend_requires_two_exact_messages_in_one_unambiguous_session(self):
         e2e = load_e2e()
@@ -495,6 +512,19 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 verify(self.traffic + [{**self.traffic[1], **change}])
 
+    def test_streams_and_worker_cannot_substitute_for_each_other(self):
+        ports = dict(self.ports, streamsUrl=1003)
+        traffic = self.traffic[:2] + [
+            dict(self.traffic[2], port=1003),
+            dict(tls=True, port=1002, path='/api/e2ee/machine-pairing/claim', code=200),
+            dict(tls=True, port=1002, path='/api/workspaces/w/session-encrypted-files/upload', code=200),
+        ]
+        self.assertEqual(self.driver.verify_routes(traffic, ports, True)['streamsRequests'], 1)
+        for event in traffic[2:]:
+            wrong_port = 1002 if event['port'] == 1003 else 1003
+            with self.assertRaises(AssertionError):
+                self.driver.verify_routes(traffic + [dict(event, port=wrong_port)], ports, True)
+
     def test_missing_or_ambiguous_violation_counts_and_leaks_fail_closed(self):
         from evidence import check_canaries
         state = dict(canaryViolationCount=0, canaryViolations=[])
@@ -529,7 +559,7 @@ class EvidenceTests(unittest.TestCase):
                 audit.routes(True)
             with log.open('a') as stream:
                 print(json.dumps(dict(tls=True, port=1000, path='/__state', code=200)), file=stream)
-            self.assertEqual(audit.routes(True)['workerStreams'], 1)
+            self.assertEqual(audit.routes(True)['streamsRequests'], 1)
             log.rename(root / 'previous')
             log.write_bytes((root / 'previous').read_bytes())
             with self.assertRaises(AssertionError):
@@ -651,6 +681,12 @@ class EvidenceTests(unittest.TestCase):
             audit.acp.write_text(start + unrelated + start)
             with self.assertRaisesRegex(AssertionError, 'found 2'):
                 audit.verify_single_prompt('turn')
+            held = event('turn', 'prompt-start', 'hold')
+            audit.acp.write_text(held + unrelated)
+            self.assertEqual(audit.verify_single_prompt('turn', mode='hold'), 1)
+            audit.acp.write_text(held + unrelated + start)
+            with self.assertRaisesRegex(AssertionError, 'found 2'):
+                audit.verify_single_prompt('turn', mode='hold')
 
     def test_roost_requires_matching_encrypted_history_and_no_plaintext_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
