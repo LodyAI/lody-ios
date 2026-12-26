@@ -206,7 +206,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   var bubble: UIView { messageContent.bubble }
   let icon = ChatMarkView()
   let processGlyph = LodyStatusGlyphView(kind: .done)
-  let processTitle = UILabel()
+  private(set) var processTitle: ChatFadeLabelView?
   let processDetail = UILabel()
   let processChevron = UIImageView()
   let processTree = CAShapeLayer()
@@ -289,14 +289,13 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     contentView.layer.addSublayer(processTree)
     processDetail.numberOfLines = 1
     processDetail.lineBreakMode = .byTruncatingTail
-    processTitle.lineBreakMode = .byTruncatingTail
     processChevron.contentMode = .center
     processChevron.tintColor = .lodyTertiary
     processChevron.image = UIImage(
       systemName: "chevron.right",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
     )
-    for view in [processGlyph, processTitle, processDetail, processChevron] as [UIView] {
+    for view in [processGlyph, processDetail, processChevron] as [UIView] {
       view.isAccessibilityElement = false
       view.isUserInteractionEnabled = false
       view.isHidden = true
@@ -368,17 +367,12 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
       let host = numericText
       host.isHidden = false
       host.setDisplayActive(displayActive)
-      host.apply(text: text, animated: sameRow, shines: row.shines)
-      label.setShine(false)
-    } else {
-      if let host = messageContent.numericTextIfLoaded {
-        host.isHidden = true
-        host.reset()
-      }
-      if !hideLabel {
-        label.setShine(displayActive && row.shines)
-      }
+      host.apply(text: text, animated: sameRow, shines: row.running)
+    } else if let host = messageContent.numericTextIfLoaded {
+      host.isHidden = true
+      host.reset()
     }
+    label.setShine(!hideLabel && displayActive && row.running)
     setNeedsLayout()
   }
 
@@ -386,17 +380,14 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     guard displayActive != active else { return }
     displayActive = active
     messageContent.numericTextIfLoaded?.setDisplayActive(active)
-    if let row, row.kind != "summary" {
-      label.setShine(active && row.shines)
-    } else {
-      label.setShine(false)
-    }
+    processTitle?.setDisplayActive(active)
+    label.setShine(!label.isHidden && active && row?.running == true)
   }
 
   func updateDuration(_ row: ChatRow) {
     guard self.row?.id == row.id, row.kind == "duration" else { return }
     self.row = row
-    processTitle.attributedText = Self.processTitle(row, traits: traitCollection)
+    applyProcessTitle(row)
     accessibilityLabel = [row.text, row.detail].filter { !$0.isEmpty }.joined(separator: ", ")
     setNeedsLayout()
   }
@@ -417,6 +408,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     ChatQuoteHighlightLayer.clear(from: contentView)
     markReady = false
     icon.cancelMarkEffects()
+    processTitle?.setShine(false)
     label.setShine(false)
     label.isHidden = false
     if let host = messageContent.numericTextIfLoaded {
@@ -434,7 +426,6 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   private func applyProcess(_ row: ChatRow) {
     let rail = row.kind == "duration"
     processGlyph.isHidden = !rail || !row.attention
-    processTitle.isHidden = !rail
     processDetail.isHidden = !rail || row.detail.isEmpty
     processChevron.isHidden = !(row.actionable && (rail || row.kind == "summary" || row.kind == "tool_call"))
     icon.isHidden = rail
@@ -455,11 +446,13 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
       }
     }
     guard rail else {
+      processTitle?.setShine(false)
+      processTitle?.isHidden = true
       processTree.path = nil
       return
     }
     processGlyph.kind = Self.glyphKind(row)
-    processTitle.attributedText = Self.processTitle(row, traits: traitCollection)
+    applyProcessTitle(row)
     processDetail.font = Self.detailFont(traitCollection)
     processDetail.textColor = .lodySecondary
     processDetail.text = row.detail
@@ -470,11 +463,27 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     return row.running ? .live : .done
   }
 
-  static func processTitle(_ row: ChatRow, traits: UITraitCollection) -> NSAttributedString {
-    NSAttributedString(string: row.text, attributes: [
-      .font: LodyDesign.mono(12, compatibleWith: traits),
+  private func applyProcessTitle(_ row: ChatRow) {
+    let title: ChatFadeLabelView
+    if let processTitle {
+      title = processTitle
+    } else {
+      title = ChatFadeLabelView()
+      title.isAccessibilityElement = false
+      title.isUserInteractionEnabled = false
+      contentView.addSubview(title)
+      processTitle = title
+    }
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.lineBreakMode = .byTruncatingTail
+    title.attributedText = NSAttributedString(string: row.text, attributes: [
+      .font: LodyDesign.mono(12, compatibleWith: traitCollection),
       .foregroundColor: UIColor.lodySecondary,
+      .paragraphStyle: paragraph,
     ])
+    if title.isHidden { title.isHidden = false }
+    title.setDisplayActive(displayActive)
+    title.setShine(row.running)
   }
 
   private static func detailFont(_ traits: UITraitCollection) -> UIFont {
@@ -498,6 +507,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   private static var railCenter: CGFloat { LodyDesign.Rail.center - ChatReadingColumn.cellMargin }
 
   private func layoutProcess(_ row: ChatRow, width: CGFloat) {
+    guard let processTitle else { return }
     let height = contentView.bounds.height
     let lines = Self.processLines(row, traits: traitCollection)
     let x = processGlyph.isHidden ? 0 : LodyDesign.Rail.text - ChatReadingColumn.cellMargin
@@ -510,9 +520,9 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     let glyph = LodyDesign.Rail.glyph
     processGlyph.frame = CGRect(x: Self.railCenter - glyph / 2, y: processTitle.frame.midY - glyph / 2, width: glyph, height: glyph)
     // The chevron follows the title ("Worked for 2m ›"), as process summaries do.
-    let titleUsed = processTitle.attributedText?.boundingRect(
+    let titleUsed = processTitle.attributedText.boundingRect(
       with: CGSize(width: textWidth, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
-    ).width ?? textWidth
+    ).width
     processChevron.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
     processChevron.center = CGPoint(x: min(width - 16, x + ceil(titleUsed) + 2) + 8, y: processTitle.frame.midY)
     if row.treeDown && !processGlyph.isHidden {

@@ -65,6 +65,17 @@ if mode != 'normal':
     assert request['action'] == 'steer' and request['messageId'] == turn
 ui.element(turn + ':user')
 ui.capture('after-history')
+if mode == 'normal':
+    # Keep a full shine cycle on video and check that the ticking title stays put.
+    duration_id = turn + ':duration'
+    title = ui.element(duration_id)
+    for _ in range(2):
+        tick = ui.wait(lambda items: next((i for i in items if i.get('AXUniqueId') == duration_id
+                                           and i.get('AXLabel') != title['AXLabel']), None),
+                       'Working duration did not advance', timeout=6)
+        assert tick['frame'] == title['frame'], 'Working duration moved while ticking'
+        title = tick
+    ui.capture('working-duration', reuse_state=True)
 trace.verify(1)
 traces = [json.loads(path.read_text()) for path in (set(trace.folder.glob('lody-throw-*.json')) - trace.existing)]
 samples = [s for t in traces for s in t['samples'] if 'listFrame' in s]
