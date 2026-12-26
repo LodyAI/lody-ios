@@ -34,6 +34,7 @@ final class GenuiBridge: @unchecked Sendable {
   struct Invoked: Decodable {
     let prompts: [String]
     let changed: Bool
+    let copies: [String]?
   }
 
   struct InlineTag: Decodable {

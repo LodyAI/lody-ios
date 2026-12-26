@@ -257,3 +257,52 @@ test('inline tags follow remark-genui-inline: literal props, text children only'
   assert.equal(genui.inlineTag('<Icon name="x-ci'), null);
   assert.equal(genui.inlineTag('<Badge><Icon name="x" /></Badge>'), null);
 });
+
+test('expands local function components in static JSX, dynamic lists, and children with recursion guard', () => {
+  const genui = context();
+  const source = `const items = [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }]
+function Wrapper({ title, children }) {
+  return <Card title={title}>{children}</Card>
+}
+function Pill({ label }) {
+  return <Badge tone="accent">{label}</Badge>
+}
+<Wrapper title="Overview">
+  <Row>{items.map((item) => <Pill key={item.id} label={item.name} />)}</Row>
+</Wrapper>`;
+  const mounted = genui.mount('local-comp', source);
+  assert.equal(mounted.fatal, false);
+  assert.deepEqual(mounted.diagnostics, []);
+  const card = find(mounted.nodes, 'Card');
+  assert.equal(card?.p.title, 'Overview');
+  assert.equal(find(mounted.nodes, 'Wrapper'), undefined);
+  assert.equal(find(mounted.nodes, 'Pill'), undefined);
+  assert.equal(texts(card), 'AlphaBeta');
+
+  const recursive = `function Loop() { return <Loop /> }
+<Loop />`;
+  const guard = genui.mount('recurse', recursive);
+  assert.ok(
+    guard.diagnostics.some((d) => /recursion depth exceeded/.test(d.message)),
+  );
+});
+
+test('supports lody.copy in events and freezes newly allowed builtins', () => {
+  const genui = context();
+  const source = `const [val, setVal] = useState('hello')
+<Button onClick={() => lody.copy(val)}>Copy</Button>`;
+  const mounted = genui.mount('copy-test', source);
+  const btn = find(mounted.nodes, 'Button');
+  assert.deepEqual(genui.invoke('copy-test', btn.p.onClick.f), {
+    prompts: [],
+    changed: false,
+    copies: ['hello'],
+  });
+  const tamper = genui.mount(
+    'tamper-date',
+    '<Text>{Object.assign(Date, { now: () => 0 }) && "x"}</Text>',
+  );
+  assert.ok(
+    tamper.diagnostics.some((d) => /read only|not extensible/.test(d.message)),
+  );
+});
