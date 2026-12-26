@@ -417,11 +417,11 @@ enum NativeHomeFixture {
     if LodyUIVerify.status {
       StatusViewPreview.reset()
       HomeGrouping.store(.status)
-      HomeScope.store(.mine)
+      HomeScope.store(.mine, for: "ui-home:ui-home")
     }
     if LodyUIVerify.has("--ui-verify-session-tabs"), var sessions = catalog["sessions"] as? [[String: Any]],
        var tab = sessions.first(where: { $0["id"] as? String == "ui-design" }) {
-      HomeScope.store(.team)
+      HomeScope.store(.team, for: "ui-home:ui-home")
       tab["id"] = "ui-history-tab"
       tab["title"] = "Waiting for tab history"
       tab["parentSessionId"] = "ui-design"
@@ -541,7 +541,7 @@ enum NativeHomeFixture {
       if selected == "ui-states" {
         // These synthetic rows have no owner; the design-state scene displays the
         // whole workspace under project headings, independently of saved preferences.
-        HomeScope.store(.team)
+        HomeScope.store(.team, for: "ui-home:ui-states")
         HomeGrouping.store(.project)
       }
     case "createWorkspace":

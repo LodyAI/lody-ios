@@ -21,6 +21,7 @@ final class InboxChrome {
   }
 
   struct FilterMenuState: Equatable {
+    var scope: HomeScope = .team
     var showsMachines = false
     var showsOwners = false
     var selectedMachineCount = 0
@@ -384,17 +385,13 @@ final class InboxChrome {
       })
     }
     let scopes = UIDeferredMenuElement.uncached { [weak self] completion in
-      let current = HomeScope.stored
+      let current = self?.filterState.scope ?? .team
       completion([(HomeScope.mine, "person"), (.team, "person.2")].map { scope, symbol in
         UIAction(
           title: String(localized: String.LocalizationValue("home.scope." + scope.rawValue), bundle: .lody),
           image: UIImage(systemName: symbol), state: current == scope ? .on : .off
         ) { [weak self] _ in
-          if let selectScope = self?.selectScope {
-            selectScope(scope)
-          } else {
-            HomeScope.store(scope)
-          }
+          self?.selectScope?(scope)
         }
       })
     }

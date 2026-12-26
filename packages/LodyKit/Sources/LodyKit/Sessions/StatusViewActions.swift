@@ -29,14 +29,16 @@ final class StatusViewActions {
   /// The layout Home shows in the current scope.
   var layout: StatusViewLayout? {
     let state = source.state
-    if let held = holds?.layout(in: state.key, scope: HomeScope.stored) { return held }
-    return state.catalog.statusView?.layout(team: HomeScope.stored == .team, readOnly: Self.readOnly(state))
+    let scope = HomeScope.stored(for: state.key)
+    if let held = holds?.layout(in: state.key, scope: scope) { return held }
+    return state.catalog.statusView?.layout(team: scope == .team, readOnly: Self.readOnly(state))
   }
 
   func row(_ id: String) -> StatusViewRow? {
     let state = source.state
-    if let held = holds?.layout(in: state.key, scope: HomeScope.stored)?.index[id] { return held }
-    return state.catalog.statusView?.row(id, team: HomeScope.stored == .team, readOnly: Self.readOnly(state))
+    let scope = HomeScope.stored(for: state.key)
+    if let held = holds?.layout(in: state.key, scope: scope)?.index[id] { return held }
+    return state.catalog.statusView?.row(id, team: scope == .team, readOnly: Self.readOnly(state))
   }
 
   // MARK: Menus
@@ -44,7 +46,7 @@ final class StatusViewActions {
   /// Only the default section offers Unpin. Named sections share the storage flag.
   private func isPinned(_ row: StatusViewRow) -> Bool {
     let state = source.state
-    let flag = holds?.pinned(of: row.id, in: state.key, scope: HomeScope.stored) ?? state.catalog.session(row.id)?.pinned
+    let flag = holds?.pinned(of: row.id, in: state.key, scope: HomeScope.stored(for: state.key)) ?? state.catalog.session(row.id)?.pinned
     return row.tier == .pinned && !row.followsParent && layout?.root(of: row.id)?.area == .pinned(nil) && flag != false
   }
 
@@ -431,7 +433,7 @@ final class StatusViewActions {
     let workspaceId = state.workspaceId
     guard !workspaceId.isEmpty, !Self.readOnly(state) else { return nil }
     do {
-      return try await source.statusCommand(workspaceId, command, HomeScope.stored)
+      return try await source.statusCommand(workspaceId, command, HomeScope.stored(for: state.key))
     } catch {
       if source.state.workspaceId == workspaceId {
         LodyToastOverlay.shared.show(message: text("home.status.toast.failed"), kind: .error)

@@ -857,15 +857,16 @@ final class HomeCreateButtonTests: XCTestCase {
     try WorkspaceModePins.shared.observe(otherWorkspaceId, mode: .plaintext)
 
     let changed = Notification.Name("TestInboxOptimistic-\(suffix)")
+    let scopeKey = "user-1:\(workspaceId)"
     let previousGrouping = HomeGrouping.stored
-    let previousScope = HomeScope.stored
+    let previousScope = HomeScope.stored(for: scopeKey)
     let previousArchive = HomeArchive.shown
     HomeGrouping.store(.status)
-    HomeScope.store(.mine)
+    HomeScope.store(.mine, for: scopeKey)
     HomeArchive.set(false)
     defer {
       HomeGrouping.store(previousGrouping)
-      HomeScope.store(previousScope)
+      HomeScope.store(previousScope, for: scopeKey)
       HomeArchive.set(previousArchive)
     }
 
@@ -1000,6 +1001,10 @@ final class HomeCreateButtonTests: XCTestCase {
   func testHomeHoldStorePrunesBeforeApplyAndDetachesSafetyTimeout() async throws {
     let suffix = UUID().uuidString
     let workspaceId = "ws-store-\(suffix)"
+    let scopeKey = "user-1:\(workspaceId)"
+    let previousScope = HomeScope.stored(for: scopeKey)
+    HomeScope.store(.mine, for: scopeKey)
+    defer { HomeScope.store(previousScope, for: scopeKey) }
     let changed = Notification.Name("TestHoldStore-\(suffix)")
     let s1 = SessionItem(id: "s1", title: "Alpha", pinned: false)
     let child = SessionItem(id: "child", title: "Child", pinned: true, openedBySessionId: "s1")

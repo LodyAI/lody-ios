@@ -263,13 +263,45 @@ final class HomeFilterTests: XCTestCase {
     XCTAssertEqual(archivedFiltered.flatMap(\.rows).map(\.id), ["a1"])
   }
 
-  func testHomeScopeDefaultsToTeamAndPersistsExplicitChoice() {
-    XCTAssertEqual(HomeScope.stored(in: defaults), .team)
+  func testHomeScopeDefaultsToTeamPerWorkspaceAndShowsTeammateTaskInNewWorkspace() {
+    let wsA = "u-me:ws-a"
+    let wsB = "u-me:ws-b"
 
-    HomeScope.store(.mine, in: defaults)
-    XCTAssertEqual(HomeScope.stored(in: defaults), .mine)
+    // Default for any unseen workspace is .team.
+    XCTAssertEqual(HomeScope.stored(for: wsA, defaults: defaults), .team)
+    XCTAssertEqual(HomeScope.stored(for: wsB, defaults: defaults), .team)
 
-    HomeScope.store(.team, in: defaults)
-    XCTAssertEqual(HomeScope.stored(in: defaults), .team)
+    // Choosing .mine in workspace A does not leak into newly joined workspace B.
+    HomeScope.store(.mine, for: wsA, defaults: defaults)
+    XCTAssertEqual(HomeScope.stored(for: wsA, defaults: defaults), .mine)
+    XCTAssertEqual(HomeScope.stored(for: wsB, defaults: defaults), .team)
+
+    // In workspace B, a teammate's first task is visible by default (distinct mine vs team layouts).
+    let now = 1_700_000_000_000.0
+    let teammateTask = SessionItem(id: "s-team", title: "Teammate Task", userId: "u-alice", lastMessageAt: now, machineId: "m1")
+    let mineLayout = StatusViewLayout(focus: [], later: [], settled: [])
+    let teamLayout = StatusViewLayout(
+      focus: [StatusViewRow(id: "s-team", tier: .focus, activityAt: now)],
+      later: [],
+      settled: []
+    )
+    let catalog = SessionCatalog(
+      sessions: [teammateTask],
+      machineIds: ["m1"],
+      statusView: StatusViewLayouts(mine: mineLayout, team: teamLayout, nowMs: now)
+    )
+
+    let scopeB = HomeScope.stored(for: wsB, defaults: defaults)
+    let ownerB = scopeB == .mine ? "u-me" : nil
+    let layoutB = catalog.statusView?.layout(team: scopeB == .team, readOnly: false)
+    let sectionsB = InboxSections.home(catalog, grouping: .status, owner: ownerB, layout: layoutB, now: now)
+    XCTAssertEqual(sectionsB.flatMap(\.rows).map(\.id), ["s-team"])
+
+    // Returning to workspace A keeps its explicit .mine choice.
+    let scopeA = HomeScope.stored(for: wsA, defaults: defaults)
+    let ownerA = scopeA == .mine ? "u-me" : nil
+    let layoutA = catalog.statusView?.layout(team: scopeA == .team, readOnly: false)
+    let sectionsA = InboxSections.home(catalog, grouping: .status, owner: ownerA, layout: layoutA, now: now)
+    XCTAssertTrue(sectionsA.flatMap(\.rows).isEmpty)
   }
 }

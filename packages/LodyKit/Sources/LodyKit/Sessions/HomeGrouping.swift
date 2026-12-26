@@ -19,22 +19,21 @@ enum HomeGrouping: String, CaseIterable, Sendable {
 }
 
 /// Whose chats Home lists: only the signed-in user's, or the whole workspace's. Chosen in the
-/// view menu, stored per device; defaults to the team so nothing disappears unasked.
+/// view menu, stored per account and workspace; defaults to the team so any newly joined workspace
+/// shows all team tasks until narrowed.
 enum HomeScope: String, CaseIterable, Sendable {
   case mine, team
 
-  private static let key = "homeChatScope"
+  private static let prefix = "homeChatScope:"
 
-  static var stored: HomeScope {
-    stored(in: .standard)
+  static func stored(for workspaceKey: String, defaults: UserDefaults = .standard) -> HomeScope {
+    guard !workspaceKey.isEmpty else { return .team }
+    return defaults.string(forKey: prefix + workspaceKey).flatMap(HomeScope.init(rawValue:)) ?? .team
   }
 
-  static func stored(in defaults: UserDefaults) -> HomeScope {
-    defaults.string(forKey: key).flatMap(HomeScope.init(rawValue:)) ?? .team
-  }
-
-  static func store(_ value: HomeScope, in defaults: UserDefaults = .standard) {
-    defaults.set(value.rawValue, forKey: key)
+  static func store(_ value: HomeScope, for workspaceKey: String, defaults: UserDefaults = .standard) {
+    guard !workspaceKey.isEmpty else { return }
+    defaults.set(value.rawValue, forKey: prefix + workspaceKey)
     NotificationCenter.default.post(name: .lodyHomeGroupingChanged, object: nil)
   }
 }

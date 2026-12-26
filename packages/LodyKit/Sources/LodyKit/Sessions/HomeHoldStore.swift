@@ -136,7 +136,7 @@ final class HomeHoldStore {
   @discardableResult
   func run(_ command: StatusViewCommand) -> Task<Int?, Never> {
     let state = source.state
-    let homeScope = HomeScope.stored
+    let homeScope = HomeScope.stored(for: state.key)
     guard let published = state.catalog.statusView?.layout(
       team: homeScope == .team,
       readOnly: StatusViewActions.readOnly(state)
@@ -202,7 +202,7 @@ final class HomeHoldStore {
     let entryGeneration = generation
     let hold = ArchiveHold(sessionId: id, archived: archived, catalog: state.catalog)
     removeEntries { entry in
-      if !isCurrent(entry.scope, workspaceKey: workspaceKey, homeScope: HomeScope.stored) { return true }
+      if !isCurrent(entry.scope, workspaceKey: workspaceKey, homeScope: HomeScope.stored(for: workspaceKey)) { return true }
       return !entry.payload.isStatus && entry.payload.sessionId == id
     }
     entries.append(Entry(generation: entryGeneration, scope: scope, payload: .archive(hold)))
@@ -227,7 +227,7 @@ final class HomeHoldStore {
   private func acknowledge(generation target: Int) {
     guard let index = entries.firstIndex(where: { $0.generation == target }) else { return }
     let state = source.state
-    guard isCurrent(entries[index].scope, workspaceKey: state.key, homeScope: HomeScope.stored) else {
+    guard isCurrent(entries[index].scope, workspaceKey: state.key, homeScope: HomeScope.stored(for: state.key)) else {
       removeEntries { $0.generation == target }
       onChange()
       return
