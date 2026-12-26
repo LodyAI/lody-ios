@@ -597,7 +597,9 @@ final class PullRequestsOverviewController: UIViewController, UICollectionViewDe
       workspaceId: state.workspaceId,
       userId: state.userId,
       initialText: item.url,
-      initialSelection: target.projectId.map { ShareSelectionSnapshot(projectId: $0, context: target.context) }
+      initialSelection: target.projectId.map {
+        ShareSelectionSnapshot(machineId: target.machineId, projectId: $0, context: target.context)
+      }
     )
   }
 

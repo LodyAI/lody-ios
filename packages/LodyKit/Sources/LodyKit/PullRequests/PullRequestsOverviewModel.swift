@@ -1109,7 +1109,7 @@ enum PullRequestsOverviewModel {
     catalog: SessionCatalog,
     onlineMachineIds: Set<String>,
     allowHostedGitHub: Bool
-  ) -> (projectId: String?, context: String?) {
+  ) -> (projectId: String?, context: String?, machineId: String?) {
     let targetKey = item.repoKey
     let localCandidates = catalog.projects.filter { project in
       guard !project.isGroup, !project.machineId.isEmpty else { return false }
@@ -1123,15 +1123,12 @@ enum PullRequestsOverviewModel {
       }
       return false
     }
-    if let onlineLocal = localCandidates.first(where: { onlineMachineIds.contains($0.machineId) }) {
-      return (onlineLocal.id, "local")
-    }
-    if let anyLocal = localCandidates.first {
-      return (anyLocal.id, "local")
+    if let checkout = localCandidates.first(where: { onlineMachineIds.contains($0.machineId) }) ?? localCandidates.first {
+      return (checkout.id, "local", checkout.id.hasPrefix("github:") ? nil : checkout.machineId)
     }
     if allowHostedGitHub && item.provider == .github {
-      return ("github:\(item.repoFullName)", "github")
+      return ("github:\(item.repoFullName)", "github", nil)
     }
-    return (nil, nil)
+    return (nil, nil, nil)
   }
 }

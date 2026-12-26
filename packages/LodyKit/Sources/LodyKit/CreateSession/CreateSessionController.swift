@@ -633,13 +633,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   @discardableResult
   func syncLiveCatalog() -> Bool {
     guard !sending, let update = liveCatalog?() else { return false }
-    return form.syncCatalog(
-      projects: update.projects,
-      machineIds: update.machineIds,
-      machineNames: update.machineNames,
-      machineOs: update.machineOs,
-      machineOwners: update.machineOwners
-    )
+    return form.syncCatalog(update)
   }
 
   /// Loads team-sharing visibility for local projects on other members' personal computers.
@@ -746,7 +740,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   /// recent project, or to a chat there when it has none. Chats and GitHub projects just switch.
   private func pickMachine(_ id: String) {
     let page = form.current
-    guard page.local, let current = form.projects.first(where: { $0.id == page.projectId }), current.machineId != id else {
+    guard page.local, page.machineId != id else {
       form.selectMachine(id)
       return changed()
     }

@@ -328,25 +328,33 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertNil(e2eeFallback.context)
   }
 
-  private func openPRChat(checkoutOwner: String? = nil) throws -> CreateSessionForm {
+  private func prCatalog(owner: String? = nil, rootPath: String = "/widget") -> SessionCatalog {
+    var catalog = SessionCatalog(machineIds: ["one", "two", "offline"], machineOwners: ["one": "user"])
+    if let owner {
+      var checkout = SessionProject(id: "two:local:widget", name: "acme/widget", rootPath: rootPath, repoFullName: "acme/widget")
+      checkout.machineId = "two"
+      catalog.projects = [checkout]
+      catalog.machineOwners["two"] = owner
+    }
+    return catalog
+  }
+
+  private func openPRChat(_ catalog: SessionCatalog, latest: SessionCatalog? = nil) throws -> CreateSessionForm {
     let workspace = "pr-create-\(UUID().uuidString)"
     _ = try WorkspaceModePins.shared.observe(workspace, mode: .plaintext)
-    let repo = "acme/widget"
-    let pr = SessionPullRequest(repository: repo, number: 19, status: "open")
-    let item = try XCTUnwrap(PullRequestsOverviewModel.buildSessionPullRequestIndex(
-      catalog: SessionCatalog(sessions: [SessionItem(id: "s", pullRequests: [pr])]), nowMs: 1_000
+    let url = "https://github.com/acme/widget/pull/19"
+    let pr = RemotePullRequestSummary(
+      key: url, provider: .github, baseUrl: "https://github.com", repoFullName: "acme/widget",
+      repoKey: "github|https://github.com|acme/widget", number: 19, url: url,
+      title: "Unlinked PR", status: .open, displayStatus: .open, updatedAtMs: 1_000
+    )
+    let item = try XCTUnwrap(PullRequestsOverviewModel.mergeRemotePullRequests(
+      sessionItems: [], remotePrs: [pr]
     ).first)
     let options = CreationOptions(sessionId: "new", agents: [
       CreationAgent(id: "a", name: "Codex", machineId: "one", machineName: "Mac", cliType: "builtin", agentType: "codex"),
       CreationAgent(id: "b", name: "Codex", machineId: "two", machineName: "Linux", cliType: "builtin", agentType: "codex"),
     ], capabilities: [])
-    var catalog = SessionCatalog(machineIds: ["one", "two", "offline"], machineOwners: ["one": "user"])
-    if let checkoutOwner {
-      var checkout = SessionProject(id: "two:local:widget", name: repo, rootPath: "/widget", repoFullName: repo)
-      checkout.machineId = "two"
-      catalog.projects = [checkout]
-      catalog.machineOwners["two"] = checkoutOwner
-    }
     let state = SessionListState(
       userId: "user", workspaceId: workspace,
       presence: SettingsMachinePresence(state: "live", onlineMachineIds: ["one", "two"]),
@@ -354,12 +362,15 @@ final class PullRequestsOverviewTests: XCTestCase {
       catalog: catalog
     )
     let request = PullRequestsOverviewController.createRequest(for: item, in: state)
-    XCTAssertEqual(request.initialText, "https://github.com/acme/widget/pull/19")
+    XCTAssertEqual(request.initialText, url)
     var form = CreateSessionForm(
       userId: state.userId, workspaceId: workspace, projects: catalog.creatableCreateProjects(),
       machineIds: catalog.machineIds, machineOwners: catalog.machineOwners
     )
-    form.open(projectId: request.projectId, context: request.context, seeded: request.initialSelection)
+    form.open(
+      projectId: request.projectId, context: request.context, seeded: request.initialSelection,
+      liveCatalog: (latest ?? catalog).createCatalogUpdate
+    )
     form.applyOptions(options)
     let machines = try XCTUnwrap(CreateSessionContext.panel(form).cards.first { $0.id == "machine" })
     XCTAssertEqual(machines.options.filter { !$0.disabled }.map(\.id), ["one", "two"])
@@ -368,7 +379,7 @@ final class PullRequestsOverviewTests: XCTestCase {
   }
 
   func testStartConversationSeedsAnEditableProjectAndKeepsThePRWhenSwitchingMachines() throws {
-    var hosted = try openPRChat()
+    var hosted = try openPRChat(prCatalog())
     XCTAssertEqual(CreateSessionContext.panel(hosted).cards.first { $0.id == "project" }?.title, "acme/widget")
     hosted.applyBranches(CreateBranches(names: ["main", "release"], defaultBranch: "main"))
     hosted.selectBranch("release")
@@ -380,16 +391,62 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertEqual(draft.projectId, "github:acme/widget")
     XCTAssertEqual(draft.branch, "release")
 
-    let local = try openPRChat(checkoutOwner: "user")
+    let local = try openPRChat(prCatalog(owner: "user"))
     XCTAssertEqual(CreateSessionContext.panel(local).cards.first { $0.id == "project" }?.title, "acme/widget")
     XCTAssertEqual(local.current.machineId, "two")
     XCTAssertEqual(local.current.projectId, "two:local:widget")
     XCTAssertTrue(local.canSend)
   }
 
+  private func assertPRCheckout(_ form: CreateSessionForm, _ checkout: SessionProject) throws {
+    XCTAssertEqual(CreateSessionContext.panel(form).cards.first { $0.id == "project" }?.title, checkout.name)
+    XCTAssertTrue(form.canSend)
+    let draft = try XCTUnwrap(form.draft(sessionId: "new"))
+    let record = try XCTUnwrap(CreateDraftRecord(draft: draft, payload: ["text": "https://github.com/acme/widget/pull/19"]).record)
+    XCTAssertEqual(record.session["machineId"]?.string, checkout.machineId)
+    XCTAssertEqual(record.session["projectId"]?.string, checkout.id)
+    let creation = try XCTUnwrap(CreateDraftRecord.selectionSnapshot(from: record))
+    XCTAssertEqual(creation.machineId, checkout.machineId)
+    XCTAssertEqual(creation.projectId, checkout.id)
+  }
+
+  func testPRChatWaitsForTheMatchingMachineDirectoryBeforeCreatingTheSession() throws {
+    // Session history identifies the repository before the computer publishes its folder.
+    for owner in ["user", "teammate"] {
+      let history = prCatalog(owner: owner, rootPath: "")
+      let synced = prCatalog(owner: owner)
+      let checkout = try XCTUnwrap(synced.projects.first)
+      let access = owner == "user"
+        ? CreateProjectVisibility(ownedMachineIds: ["two"])
+        : CreateProjectVisibility(sharedProjectIds: [checkout.id])
+      let initial = try openPRChat(history)
+      XCTAssertEqual(initial.current.machineId, checkout.machineId)
+      XCTAssertTrue(initial.availableProjects.isEmpty)
+      XCTAssertFalse(initial.canSend)
+      XCTAssertNil(initial.draft(sessionId: "new"))
+
+      for visibilityFirst in [true, false] {
+        var form = initial
+        if visibilityFirst { form.applyProjectVisibility(access) }
+        form.syncCatalog(history.createCatalogUpdate)
+        XCTAssertEqual(form.current.projectId, checkout.id)
+        XCTAssertEqual(CreateSessionContext.panel(form).cards.first { $0.id == "project" }?.loading, true)
+        XCTAssertFalse(form.canSend)
+        XCTAssertNil(form.draft(sessionId: "new"))
+        form.syncCatalog(synced.createCatalogUpdate)
+        if !visibilityFirst {
+          if owner == "teammate" { XCTAssertFalse(form.canSend) }
+          form.applyProjectVisibility(access)
+        }
+        try assertPRCheckout(form, checkout)
+      }
+    }
+  }
+
   func testPRChatKeepsTheSharedCheckoutAcrossCatalogAndVisibilityUpdates() throws {
-    let initial = try openPRChat(checkoutOwner: "teammate")
-    let checkout = try XCTUnwrap(initial.projects.first)
+    let catalog = prCatalog(owner: "teammate")
+    let initial = try openPRChat(catalog)
+    let checkout = try XCTUnwrap(catalog.projects.first)
     let shared = CreateProjectVisibility(sharedProjectIds: [checkout.id])
     let picker = try XCTUnwrap(CreateSessionContext.panel(initial).cards.first { $0.id == "project" })
     XCTAssertTrue(picker.loading)
@@ -401,27 +458,18 @@ final class PullRequestsOverviewTests: XCTestCase {
     for catalogFirst in [true, false] {
       var form = initial
       if !catalogFirst { form.applyProjectVisibility(shared) }
-      form.syncCatalog(
-        projects: initial.projects, machineIds: initial.machineIds, machineNames: [:],
-        machineOs: [:], machineOwners: initial.machineOwners
-      )
+      form.syncCatalog(catalog.createCatalogUpdate)
       if catalogFirst {
         XCTAssertFalse(form.canSend)
         XCTAssertNil(form.draft(sessionId: "new"))
         form.applyProjectVisibility(shared)
       }
-      XCTAssertEqual(CreateSessionContext.panel(form).cards.first { $0.id == "project" }?.title, checkout.name)
-      XCTAssertTrue(form.canSend)
-      let draft = try XCTUnwrap(form.draft(sessionId: "new"))
-      let record = try XCTUnwrap(CreateDraftRecord(draft: draft, payload: ["text": "Review this PR"]).record)
-      XCTAssertEqual(record.session["machineId"]?.string, checkout.machineId)
-      XCTAssertEqual(record.session["projectId"]?.string, checkout.id)
-      XCTAssertEqual(CreateDraftRecord.selectionSnapshot(from: record)?.projectId, checkout.id)
+      try assertPRCheckout(form, checkout)
     }
   }
 
   func testPRChatDropsDeniedOrRemovedCheckoutsAndRespectsUserChanges() throws {
-    let initial = try openPRChat(checkoutOwner: "teammate")
+    let initial = try openPRChat(prCatalog(owner: "teammate"))
     let shared = CreateProjectVisibility(sharedProjectIds: ["two:local:widget"])
 
     var denied = initial
@@ -432,10 +480,7 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertTrue(denied.availableProjects.isEmpty)
 
     var removed = initial
-    removed.syncCatalog(
-      projects: [], machineIds: initial.machineIds, machineNames: [:],
-      machineOs: [:], machineOwners: initial.machineOwners
-    )
+    removed.syncCatalog(prCatalog().createCatalogUpdate)
     removed.applyProjectVisibility(shared)
     XCTAssertTrue(removed.current.chat)
 
@@ -445,6 +490,44 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertTrue(changed.canSend)
     changed.applyProjectVisibility(shared)
     let draft = try XCTUnwrap(changed.draft(sessionId: "new"))
+    XCTAssertEqual(draft.agent.machineId, "one")
+    XCTAssertNil(draft.projectId)
+  }
+
+  func testLatePRDirectoryCannotRestoreADroppedSelection() throws {
+    let history = prCatalog(owner: "teammate", rootPath: "")
+    let initial = try openPRChat(history)
+    let synced = prCatalog(owner: "teammate").createCatalogUpdate
+    let shared = CreateProjectVisibility(sharedProjectIds: ["two:local:widget"])
+
+    var denied = initial
+    denied.applyProjectVisibility(CreateProjectVisibility())
+    var removed = initial
+    var noCheckout = history
+    noCheckout.projects = []
+    removed.syncCatalog(noCheckout.createCatalogUpdate)
+    let removedBeforeOpen = try openPRChat(history, latest: noCheckout)
+    var unpaired = initial
+    var noComputer = history
+    noComputer.machineIds.removeAll { $0 == "two" }
+    unpaired.syncCatalog(noComputer.createCatalogUpdate)
+    var deleted = initial
+    deleted.syncCatalog(synced)
+    deleted.syncCatalog(history.createCatalogUpdate)
+    var chat = initial
+    chat.selectProject(nil)
+    for var form in [denied, removed, removedBeforeOpen, unpaired, deleted, chat] {
+      XCTAssertTrue(form.current.chat)
+      form.syncCatalog(synced)
+      form.applyProjectVisibility(shared)
+      XCTAssertNil(try XCTUnwrap(form.draft(sessionId: "new")).projectId)
+    }
+
+    var switched = initial
+    switched.selectMachine("one")
+    switched.applyProjectVisibility(shared)
+    switched.syncCatalog(synced)
+    let draft = try XCTUnwrap(switched.draft(sessionId: "new"))
     XCTAssertEqual(draft.agent.machineId, "one")
     XCTAssertNil(draft.projectId)
   }

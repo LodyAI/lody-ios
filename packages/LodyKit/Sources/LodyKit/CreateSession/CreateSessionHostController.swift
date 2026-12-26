@@ -309,13 +309,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       controller.liveCatalog = { [params] in
         let state = (HomeController.current?.source ?? .live).state
         guard state.userId == params.userId, state.workspaceId == params.workspaceId else { return nil }
-        return CreateCatalogUpdate(
-          projects: state.catalog.creatableCreateProjects(),
-          machineIds: state.catalog.machineIds,
-          machineNames: state.catalog.machineNames,
-          machineOs: state.catalog.machineOs,
-          machineOwners: state.catalog.machineOwners
-        )
+        return state.catalog.createCatalogUpdate
       }
     }
     controller.loadRepositories = { [weak self] in
@@ -379,8 +373,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       workspaceEncrypted: mode == .e2ee,
       prefs: prefs
     )
-    controller.syncLiveCatalog()
-    controller.form.open(projectId: params.projectId, context: params.context, seeded: params.initialSelection)
+    controller.form.open(
+      projectId: params.projectId, context: params.context, seeded: params.initialSelection, liveCatalog: controller.liveCatalog?()
+    )
     if let text = params.initialText, !text.isEmpty { input.composer.setInitialDraft(text) }
     if let attachments = params.initialAttachmentsJSON, !attachments.isEmpty { input.composer.setInitialAttachments(attachments) }
     persistDraft()
