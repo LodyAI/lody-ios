@@ -27,8 +27,11 @@ if (process.argv[1]?.endsWith('mobile-selfhost-server.mts')) {
         const attachment = path.includes('/session-encrypted-');
         const input = [],
           output = [];
-        if (attachment)
+        if (attachment) {
           row.matchedIssuedToken = tokens.has(req.headers.authorization);
+          if (req.method === 'POST')
+            row.sessionId = req.headers['x-session-id'];
+        }
         if (attachment || /^\/api\/(action|query|mutation)$/.test(path)) {
           const receive = req.emit;
           req.emit = function (name, ...parts) {
