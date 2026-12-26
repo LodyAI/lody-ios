@@ -866,9 +866,19 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private let sendFeedback = UIImpactFeedbackGenerator(style: .medium)
   #if !LODY_SHARE_EXTENSION
   private let attachmentOverlay = AnchoredOverlayController()
-  private lazy var attachmentPages = OverlayPages(controller: attachmentOverlay, transitionStyle: .blurredCrossfade)
+  /// A plain crossfade on the panel's spring: `.blurredCrossfade` lays a tinted system blur over
+  /// both pages mid-exchange, which reads as a flash when the panel barely changes size.
+  private lazy var attachmentPages = OverlayPages(controller: attachmentOverlay, transitionStyle: .crossfade)
   private weak var attachmentMenuView: ChatAttachmentMenuView?
   private weak var mcpSelectionView: ChatMcpSelectionView?
+  /// The `+` overlay's retained @ category pages, kept current with the mention catalog.
+  private let mentionOverlayLists = NSHashTable<ChatMentionOverlayList>.weakObjects()
+  /// The prompt's selection when an @ category page's search took the keyboard from it; a
+  /// reference chosen from the results goes in there.
+  private var overlaySearchCaret: NSRange?
+  /// Whether the prompt was focused when search first took the keyboard; set while the composer
+  /// holds its shape and place for the overlay (until it closes or a reference goes in).
+  private var overlayHeldFocus: Bool?
   #endif
   /// Per-turn MCP selection exposed in the `+` menu when the workspace has servers.
   var mcpState: ChatComposerMcpState? {
@@ -999,6 +1009,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private(set) var inlineTotalHeight: CGFloat = 64
   var isFullScreenActive: Bool { fullScreen || dragProgress != nil }
   var onBeginEditing: (() -> Void)?
+  /// The host pins (true) or releases (false) the composer's position; see `LodyChatView.holdComposer`.
+  var onHoldPosition: ((Bool) -> Void)?
   private var fullScreen = false
   private var fittedRoom: CGFloat?
   private var fittingRoom = false
@@ -1107,7 +1119,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   /// The card is open: always on the new-chat page; in a conversation while editing, and at
   /// rest while a typed draft remains, so the prompt keeps showing its lines.
-  private var cardOpen: Bool { cardStyle && (!restsCollapsed || input.isFirstResponder || hasDraftText || queueEdit != nil) }
+  private var cardOpen: Bool { cardStyle && (!restsCollapsed || promptFocused || hasDraftText || queueEdit != nil) }
+  /// While the `+` overlay's search has taken the keyboard, the composer keeps the shape it had
+  /// (focused or not) rather than following focus, so nothing behind the overlay changes.
+  private var promptFocused: Bool {
+    #if !LODY_SHARE_EXTENSION
+    if let held = overlayHeldFocus { return held }
+    #endif
+    return input.isFirstResponder
+  }
   private var hasDraftText: Bool { !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   /// The action bar and queue line up with the resting surface's edges.
   private var laneInset: CGFloat { ChatComposerLiquidGlassSurfaceLayout.restInset(card: cardStyle) }
@@ -1267,6 +1287,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     ])
 #else
     attachmentOverlay.anchorTransition = .fade
+    attachmentOverlay.onDismiss = { [weak self] in self?.releaseOverlayHold() }
+    // Quicker with a slight overshoot on iPhone, as the system's context menus.
+    if ChatAttachmentMenu.isPhone { attachmentOverlay.spring = .snappy }
     attach.addTarget(self, action: #selector(presentAttachments), for: .touchUpInside)
 #endif
     modelButton.accessibilityIdentifier = "session-model"
@@ -1351,8 +1374,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     controls.alignment = .center
     controls.spacing = 0
     for view in [mentionButton, modelButton, permissionButton] { controls.addArrangedSubview(view) }
-    // Above the composer's glass, on the keyboard: not part of the merged glass surface.
-    addSubview(mentionPanel)
+    // The @ panel is the surface's top: the composer grows upward into it, over the prompt.
+    inputSurface.contentView.addSubview(mentionPanel)
     for view in [queueEditBanner, attachmentBar, editorView, hint, suggestionOverlay, accessoryBar, attach, attachmentStack, controls, collapsedMark, switchWarning, usageButton, send, grabber] {
       inputSurface.contentView.addSubview(view)
     }
@@ -1398,15 +1421,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       composer.leadingAnchor.constraint(equalTo: leadingAnchor),
       composer.trailingAnchor.constraint(equalTo: trailingAnchor),
       composer.bottomAnchor.constraint(equalTo: bottomAnchor),
-      grabber.topAnchor.constraint(equalTo: inputSurface.contentView.topAnchor),
+      mentionPanel.topAnchor.constraint(equalTo: inputSurface.contentView.topAnchor),
+      mentionPanel.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
+      mentionPanel.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), mentionHeight,
+      grabber.topAnchor.constraint(equalTo: mentionPanel.bottomAnchor),
       grabber.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
       grabber.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), grabberHeight,
       queueEditBanner.topAnchor.constraint(equalTo: grabber.bottomAnchor),
       queueEditBanner.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
       queueEditBanner.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), queueEditBannerHeight,
-      mentionPanel.leadingAnchor.constraint(equalTo: leadingAnchor),
-      mentionPanel.trailingAnchor.constraint(equalTo: trailingAnchor),
-      mentionPanel.bottomAnchor.constraint(equalTo: bottomAnchor), mentionHeight,
       queueHeight, queueGap,
       actionBar.topAnchor.constraint(equalTo: notice.bottomAnchor), actionBarHeight,
       notice.topAnchor.constraint(equalTo: composer.topAnchor), notice.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 20),
@@ -1703,9 +1726,14 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   @objc private func presentAttachments() {
     guard attach.isEnabled else { return }
     if attachmentOverlay.isPresented { attachmentOverlay.dismiss(); return }
-    let page = OverlayPage(id: "attachments", layout: OverlayLayout(width: .fixed(280), height: .content(max: 340)),
-      appearance: OverlayAppearance(corners: .fixed(OverlayControlMetrics().menuRadius)), contentScaling: .fit) { [weak self] in
-      let menu = ChatAttachmentMenu.content(mcp: self?.mcpState) { [weak self] action in
+    overlaySearchCaret = nil
+    let page = OverlayPage(id: "attachments", layout: attachmentMenuLayout(width: 280, maxHeight: 600),
+      appearance: attachmentMenuAppearance, contentScaling: .fit) { [weak self] in
+      let menu = ChatAttachmentMenuView(
+        mcp: self?.mcpState,
+        references: ChatAttachmentMenu.references(in: self?.activeMentionItems),
+        referencesEnabled: self?.attach.isEnabled ?? false
+      ) { [weak self] action in
         guard let self else { return }
         switch action {
         case .recentPhotos: self.presentRecentPhotos()
@@ -1714,6 +1742,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
           self.finishAttachmentOverlay { owner, controller in owner.filePicker.files(from: controller) }
         case .mcp: self.presentMcpSelection()
         }
+      } onReference: { [weak self] category in
+        self?.presentMentionCategory(category)
       }
       self?.attachmentMenuView = menu
       return menu
@@ -1723,12 +1753,31 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
   }
 
+  /// The menu and its list pages share one glass shell with the kit's menu radius.
+  private var attachmentMenuAppearance: OverlayAppearance {
+    OverlayAppearance(corners: .fixed(ChatAttachmentMenu.menuRadius))
+  }
+
+  /// On iPhone the menu grows from the composer's leading edge (the `+` sits inside it), as
+  /// a system menu from its control; iPad keeps it on the button.
+  private func attachmentMenuLayout(width: CGFloat, maxHeight: CGFloat) -> OverlayLayout {
+    var position = OverlayLayout.Position.anchored
+    if ChatAttachmentMenu.isPhone, attach.window != nil, inputSurface.window != nil {
+      let surface = inputSurface.convert(inputSurface.bounds, to: nil)
+      let anchor = attach.convert(attach.bounds, to: nil)
+      position = .anchoredLeading(offset: min(0, surface.minX - anchor.minX))
+    }
+    return OverlayLayout(width: .fixed(width), height: .content(max: maxHeight), position: position)
+  }
+
   private func presentMcpSelection() {
     guard let initial = mcpState, initial.hasServers else { return }
-    let page = OverlayPage(id: "mcp", layout: OverlayLayout(width: .fixed(320), height: .content(max: 380)),
-      appearance: OverlayAppearance(corners: .fixed(OverlayControlMetrics().menuRadius)), contentScaling: .fit) { [weak self] in
+    // Pushed pages keep their point size: the panel morphs around them and reveals them by
+    // clipping. Only the root menu scales with the panel (`.fit`), as the kit's menus do.
+    let page = OverlayPage(id: "mcp", layout: attachmentMenuLayout(width: 320, maxHeight: 420),
+      appearance: attachmentMenuAppearance) { [weak self] in
       let current = self?.mcpState ?? initial
-      let view = ChatMcpSelectionView(state: current)
+      let view = ChatMcpSelectionView(state: current, metrics: ChatAttachmentMenu.metrics)
       view.onBack = { [weak self] in self?.attachmentPages.back() }
       view.onToggle = { [weak self] serverId in
         guard let self, let active = self.mcpState else { return }
@@ -1739,6 +1788,82 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       return view
     }
     attachmentPages.push(page)
+  }
+
+  /// One @ category (Agent Roles, prompt shortcuts, skills, conversations) as a pushed page of
+  /// the `+` overlay, listing what the @ panel lists for it.
+  private func presentMentionCategory(_ category: String) {
+    let page = OverlayPage(id: "reference:" + category, layout: attachmentMenuLayout(width: 320, maxHeight: 480),
+      appearance: attachmentMenuAppearance) { [weak self] in
+      let list = ChatMentionOverlayList(category: category)
+      list.update(catalog: self?.activeMentionItems ?? [], enabled: self?.attach.isEnabled ?? false)
+      list.onBack = { [weak self] in self?.attachmentPages.back() }
+      list.onChoose = { [weak self] item in self?.chooseOverlayReference(item) }
+      list.onBeginSearch = { [weak self] field in self?.beginOverlaySearch(field) }
+      list.onEndSearch = { [weak self] in self?.attachmentPages.endEditing() }
+      list.onContentSizeChange = { [weak self] in self?.attachmentOverlay.invalidateContentSize() }
+      self?.mentionOverlayLists.add(list)
+      return list
+    }
+    UISelectionFeedbackGenerator().selectionChanged()
+    attachmentPages.push(page)
+  }
+
+  /// Search docks the page on the keyboard, as wide as the prompt and sized to its matches (up to
+  /// `searchMaxHeight`), and focuses its field. The prompt gets the keyboard back when search
+  /// ends, the page changes or the overlay closes.
+  private func beginOverlaySearch(_ field: UITextField) {
+    let editing = input.isFirstResponder
+    overlaySearchCaret = editing ? input.selectedRange : nil
+    if overlayHeldFocus == nil {
+      overlayHeldFocus = editing
+      onHoldPosition?(true)
+    }
+    var width: CGFloat = 360
+    if ChatAttachmentMenu.isPhone, inputSurface.window != nil {
+      width = max(320, inputSurface.convert(inputSurface.bounds, to: nil).width)
+    }
+    attachmentPages.beginEditing(field, width: .fixed(width), maxHeight: ChatAttachmentMenu.searchMaxHeight,
+                                 returningFocusTo: editing ? input : nil)
+  }
+
+  /// The composer follows focus and the keyboard again.
+  private func releaseOverlayHold() {
+    guard overlayHeldFocus != nil else { return }
+    overlayHeldFocus = nil
+    onHoldPosition?(false)
+    updateComposer()
+  }
+
+  /// A reference chosen in the `+` overlay goes in at the caret (the end when the prompt was not
+  /// being edited) as the chip the @ panel would insert, and the overlay closes into the `+`.
+  private func chooseOverlayReference(_ item: ChatMentionItem) {
+    guard attach.isEnabled, input.isEditable, let items = activeMentionItems else { return }
+    let length = ((input.text ?? "") as NSString).length
+    let saved = overlaySearchCaret.flatMap { NSMaxRange($0) <= length ? $0 : nil }
+    overlaySearchCaret = nil
+    // Focus the prompt before closing: it takes the keyboard straight from a search field.
+    if !input.isFirstResponder {
+      let caret = saved ?? NSRange(location: length, length: 0)
+      input.selectedRange = caret
+      input.becomeFirstResponder()
+      if input.selectedRange != caret { input.selectedRange = caret }
+    }
+    // The prompt now has the keyboard: rejoin it as the overlay closes.
+    releaseOverlayHold()
+    attachmentOverlay.dismiss()
+    mentionPanel.insertAtCaret(item, in: input, items: items)
+  }
+
+  /// Keeps the open `+` overlay's @ categories and their pages in step with the catalog.
+  private func updateAttachmentReferences() {
+    guard attachmentOverlay.isPresented else { return }
+    let items = activeMentionItems
+    var resized = attachmentMenuView?.updateReferences(ChatAttachmentMenu.references(in: items), enabled: attach.isEnabled) ?? false
+    for list in mentionOverlayLists.allObjects {
+      if list.update(catalog: items ?? [], enabled: attach.isEnabled) { resized = true }
+    }
+    if resized { attachmentOverlay.invalidateContentSize() }
   }
 
   private func finishAttachmentOverlay(onCancel: (() -> Void)? = nil, _ action: @escaping (ChatComposerView, UIViewController) -> Void) {
@@ -1753,9 +1878,16 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     .bottomEdge(inset: 12, height: .viewportFraction(0.60))
   }
 
+  private func attachmentMediaAppearance(_ appearance: OverlayAppearance) -> OverlayAppearance {
+    var appearance = appearance
+    // The screen (keyboard included) dims behind the media pages on iPhone.
+    if ChatAttachmentMenu.isPhone { appearance.dim = .lodyOverlayDim }
+    return appearance
+  }
+
   private func presentRecentPhotos() {
     attachmentPages.push(OverlayPage(id: "recent-photos", layout: attachmentMediaLayout,
-      appearance: ChatRecentPhotosView.initialAppearance) { [weak self] in
+      appearance: attachmentMediaAppearance(ChatRecentPhotosView.initialAppearance)) { [weak self] in
       let photos = ChatRecentPhotosView()
       photos.onBack = { [weak self] in self?.attachmentPages.back() }
       photos.onLibrary = { [weak self] in
@@ -1784,7 +1916,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 
   private func presentCamera() {
     attachmentPages.push(OverlayPage(id: "camera", layout: attachmentMediaLayout,
-      appearance: OverlayAppearance(corners: .bottomConcentric(top: 40)), contentLayout: .stable) { [weak self] in
+      appearance: attachmentMediaAppearance(OverlayAppearance(corners: .bottomConcentric(top: 40))), contentLayout: .stable) { [weak self] in
       let camera = ChatCameraPage()
       camera.onBack = { [weak self] in self?.attachmentPages.back() }
       camera.onRequestAccess = { [weak self] in self?.requestCameraAccess() }
@@ -1977,7 +2109,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     else { return nil }
     return anchor.frame.maxY - top
   }
-  /// The keyboard or the header moved: fit the docked panel and the input to the new room.
+  /// The keyboard or the header moved: fit the @ panel and the input to the new room.
   func fitPageRoom() {
     guard let room = pageRoom, abs(room - (fittedRoom ?? 0)) > 0.5 else { return }
     // Called from the host's layout pass, which already carries any keyboard animation.
@@ -2191,7 +2323,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       mentionPanel.update(input: input, items: activeMentionItems ?? [], enabled: activeMentionItems != nil)
     }
     // Card style (new session) has no @ button, like web: typing @ still opens mentions.
-    mentionButton.isHidden = cardStyle || activeMentionItems == nil || !input.isFirstResponder
+    mentionButton.isHidden = cardStyle || activeMentionItems == nil || !promptFocused
     mentionButton.isEnabled = state.editable && !state.sending && pendingDraft == nil
     let sending = state.sending || pendingDraft != nil || queueEditSaving
     if !state.editable && input.isFirstResponder { input.resignFirstResponder() }
@@ -2203,9 +2335,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     if queueEditBannerHeight.constant != queueEditBanner.bannerHeight {
       queueEditBannerHeight.constant = queueEditBanner.bannerHeight
     }
-    let expanded = input.isFirstResponder || cardOpen
+    let expanded = promptFocused || cardOpen
     // The card always shows its controls; editing is what gives the bar's row to the editor.
-    let editing = input.isFirstResponder
+    let editing = promptFocused
     let expansionChanged = composerExpanded != expanded
     // The bottom anchor belongs to the host; animate its layout with the contents.
     let layoutRoot = superview ?? self
@@ -2236,6 +2368,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     #if !LODY_SHARE_EXTENSION
     if !attach.isEnabled { attachmentOverlay.cancel() }
     if !attachmentOverlay.isPresented { attach.alpha = attach.isEnabled ? 1 : 0.5 }
+    updateAttachmentReferences()
     #else
     attach.alpha = attach.isEnabled ? 1 : 0.5
     #endif
@@ -2377,7 +2510,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       dragProgress = nil
       fullScreenDim.removeFromSuperview()
     }
-    let showsGrabber = editing && allowsFullScreen
+    // The panel takes the surface's top edge, and full screen waits for it to close.
+    let showsGrabber = editing && allowsFullScreen && mentionPanel.panelHeight == 0
     if grabber.isHidden != !showsGrabber { grabber.isHidden = !showsGrabber }
     let nextGrabberHeight: CGFloat = showsGrabber ? ChatComposerGrabber.height : 0
     if grabberHeight.constant != nextGrabberHeight { grabberHeight.constant = nextGrabberHeight }
@@ -2424,7 +2558,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     let nextHintLeading = leadingInset + input.textContainer.lineFragmentPadding
     if hintLeading.constant != nextHintLeading { hintLeading.constant = nextHintLeading }
     if hintTop.constant != topInset { hintTop.constant = topInset }
-    let caretRoom: CGFloat = input.isFirstResponder ? 4 : 0
+    let caretRoom: CGFloat = promptFocused ? 4 : 0
     let nextSuggestionLeading = nextHintLeading + caretRoom
     if suggestionLeading.constant != nextSuggestionLeading { suggestionLeading.constant = nextSuggestionLeading }
     let nextSuggestionTrailing = -(trailingInset + input.textContainer.lineFragmentPadding)
@@ -2439,7 +2573,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     var minimumHeight: CGFloat = 132
     if cardStyle {
       var lines: CGFloat = 1
-      if input.isFirstResponder { lines = showsAttachmentRow ? 2 : 3 }
+      if promptFocused { lines = showsAttachmentRow ? 2 : 3 }
       minimumHeight = topInset + verticalInset + lines * input.font!.lineHeight
     }
     if expanded, visibleSuggestion != nil {
@@ -2449,7 +2583,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       let clampedHeight = min(suggestionSize.height, 3 * input.font!.lineHeight)
       minimumHeight = max(minimumHeight, topInset + verticalInset + clampedHeight)
     }
-    // Below the page header: the docked panel gives up rows first (its lists scroll), then the
+    // Below the page header: the @ panel gives up rows first (its list scrolls), then the
     // input stops growing and scrolls, down to one line.
     var dock = mentionPanel.panelHeight
     fittedRoom = pageRoom
@@ -2459,19 +2593,22 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     var inlineHeight = expanded ? min(inlineCap, max(minimumHeight, height)) : 48
     if let room = fittedRoom, expanded {
-      if dock > 0 { dock = min(dock, max(ChatMentionPanel.minimumDockHeight, room - others - inlineHeight)) }
+      // A full-screen input yields down to its smallest editing height; an inline one keeps its own.
+      let inputFloor = fullScreen ? min(inlineHeight, minimumHeight) : inlineHeight
+      if dock > 0 { dock = min(dock, max(ChatMentionPanel.minimumDockHeight, room - others - inputFloor)) }
       inlineHeight = min(inlineHeight, max(topInset + verticalInset + input.font!.lineHeight, room - others - dock))
     }
     let dockChanged = mentionHeight.constant != dock
     if dockChanged { mentionHeight.constant = dock }
-    // The prompt (and everything above it) sits on top of the docked panel.
-    (surfaceLayout as? ChatComposerLiquidGlassSurfaceLayout)?.setBottomInset(dock)
     let chrome = others + dock
-    if dock > 0 { fullProgress = 0 }
+    // A full-screen input keeps the composer's top at the header: the panel comes in under it
+    // and the input gives up the panel's height, taking it back when the panel closes. An
+    // inline one keeps its height. Either way nothing is dragged while the panel shows.
+    if dock > 0 { fullProgress = fullScreen ? 1 : 0 }
     // A conversation's card opens with focus (the expansion's own animation carries it).
     // A conversation's card can also stay open across a focus change when a draft keeps it open.
-    let cardFocusChanged = cardStyle && !expansionChanged && cardFocused != input.isFirstResponder
-    cardFocused = input.isFirstResponder
+    let cardFocusChanged = cardStyle && !expansionChanged && cardFocused != promptFocused
+    cardFocused = promptFocused
     let fullHeight = fullScreenInputHeight(chrome: chrome, minimum: inlineHeight)
     dragDistance = max(1, fullHeight - inlineHeight)
     let nextInputHeight = fullProgress > 0
@@ -2498,9 +2635,17 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     // The card is always "expanded", so its focus change grows the input here: ride along with
     // the keyboard on the same spring rather than jumping.
+    // A shorter input (the panel took its room) keeps the caret in view.
+    let keepsCaret = dockChanged && input.isFirstResponder && input.isScrollEnabled
     if (cardFocusChanged || dockChanged) && !fittingRoom && window != nil && !UIAccessibility.isReduceMotionEnabled {
       UIView.lodySpring(duration: 0.35, bounce: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
         (self.window ?? self.superview ?? self).layoutIfNeeded()
+        if keepsCaret { self.input.scrollRangeToVisible(self.input.selectedRange) }
+      }
+    } else if keepsCaret {
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.input.isFirstResponder, self.input.isScrollEnabled else { return }
+        self.input.scrollRangeToVisible(self.input.selectedRange)
       }
     }
     // Carry the mark between buttons while the controls fade on the expansion's own curve.

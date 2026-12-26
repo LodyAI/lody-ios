@@ -16,6 +16,8 @@ final class ChatCameraCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
   private var captureGeneration: Int?
   private var captureID: Int64?
   private var observers: [NSObjectProtocol] = []
+  /// Returns the chosen device to continuous focus once its subject moves (queue-owned).
+  private var subjectObserver: NSObjectProtocol?
   private var fixtureShots = 0
   private var fixtureEvents: [String] = []
   static var fixture: Bool { LodyUIVerify.enabled && LodyUIVerify.has("--ui-verify-camera") }
@@ -39,6 +41,7 @@ final class ChatCameraCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
 
   deinit {
     observers.forEach(NotificationCenter.default.removeObserver)
+    if let subjectObserver { NotificationCenter.default.removeObserver(subjectObserver) }
     let session = session
     queue.async { if session.isRunning { session.stopRunning() } }
   }
@@ -92,8 +95,15 @@ final class ChatCameraCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
     }
   }
 
+  /// Virtual multi-lens devices first: they switch to the ultra-wide for close subjects
+  /// (macro) and back on their own, as the system camera does; the wide lens otherwise.
+  private static let deviceTypes: [AVCaptureDevice.DeviceType] = [
+    .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera,
+  ]
+
   private func configure(position: AVCaptureDevice.Position) throws {
-    guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
+    let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: Self.deviceTypes, mediaType: .video, position: position)
+    guard let device = discovery.devices.first else {
       throw NSError(domain: "LodyCamera", code: 1)
     }
     let next = try AVCaptureDeviceInput(device: device)
@@ -108,6 +118,7 @@ final class ChatCameraCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
     }
     session.addInput(next)
     input = next
+    setUp(device)
     if !session.outputs.contains(output) {
       guard session.canAddOutput(output) else {
         session.removeInput(next)
@@ -138,22 +149,57 @@ final class ChatCameraCapture: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
     }
   }
 
-  func focus(at point: CGPoint) {
-    queue.async { [self] in
-      guard let device = input?.device else { return }
-      do {
-        try device.lockForConfiguration()
-        defer { device.unlockForConfiguration() }
-        if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
-          device.focusPointOfInterest = point
-          device.focusMode = .autoFocus
-        }
-        if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.continuousAutoExposure) {
-          device.exposurePointOfInterest = point
-          device.exposureMode = .continuousAutoExposure
-        }
-      } catch { fail("native.chat.camera.interrupted") }
+  /// Frames like the 1x lens, focuses and exposes continuously (with no near/far restriction)
+  /// and watches for the subject to change, so a tap-to-focus point never sticks.
+  private func setUp(_ device: AVCaptureDevice) {
+    if let subjectObserver { NotificationCenter.default.removeObserver(subjectObserver) }
+    subjectObserver = nil
+    guard (try? device.lockForConfiguration()) != nil else { return }
+    defer { device.unlockForConfiguration() }
+    // A virtual device starts on its ultra-wide constituent; its first switch-over is the 1x wide.
+    if device.constituentDevices.first?.deviceType == .builtInUltraWideCamera,
+       let switchOver = device.virtualDeviceSwitchOverVideoZoomFactors.first {
+      let zoom = CGFloat(truncating: switchOver)
+      if zoom >= device.minAvailableVideoZoomFactor, zoom <= device.maxAvailableVideoZoomFactor {
+        device.videoZoomFactor = zoom
+      }
     }
+    if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+    if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+    if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .none }
+    device.isSubjectAreaChangeMonitoringEnabled = true
+    subjectObserver = NotificationCenter.default.addObserver(
+      forName: AVCaptureDevice.subjectAreaDidChangeNotification, object: device, queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      queue.async { [self] in
+        guard input?.device === device else { return }
+        setFocus(CGPoint(x: 0.5, y: 0.5), focus: .continuousAutoFocus, exposure: .continuousAutoExposure)
+      }
+    }
+  }
+
+  /// Point is in capture-device coordinates (0...1). Focus and exposure lock there until the
+  /// subject changes, then return to continuous.
+  func focus(at point: CGPoint) {
+    queue.async { [self] in setFocus(point, focus: .autoFocus, exposure: .autoExpose) }
+  }
+
+  private func setFocus(_ point: CGPoint, focus: AVCaptureDevice.FocusMode, exposure: AVCaptureDevice.ExposureMode) {
+    guard let device = input?.device else { return }
+    do {
+      try device.lockForConfiguration()
+      defer { device.unlockForConfiguration() }
+      if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(focus) {
+        device.focusPointOfInterest = point
+        device.focusMode = focus
+      }
+      if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(exposure) {
+        device.exposurePointOfInterest = point
+        device.exposureMode = exposure
+      }
+      device.isSubjectAreaChangeMonitoringEnabled = true
+    } catch { fail("native.chat.camera.interrupted") }
   }
 
   func capture(flash: AVCaptureDevice.FlashMode, angle: CGFloat) {

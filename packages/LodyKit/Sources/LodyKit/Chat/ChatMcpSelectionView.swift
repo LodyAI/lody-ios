@@ -84,6 +84,7 @@ final class ChatMcpSelectionView: UIView, OverlayContentSizing {
     rootStack.addArrangedSubview(Self.separatorView())
 
     scrollView.alwaysBounceVertical = false
+    scrollView.contentInsetAdjustmentBehavior = .never
     scrollView.showsHorizontalScrollIndicator = false
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     rowsStack.axis = .vertical

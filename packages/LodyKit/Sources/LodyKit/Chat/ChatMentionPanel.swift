@@ -137,6 +137,26 @@ struct ChatMentionItem: Decodable, Equatable {
     return fields
   }
 
+  /// The row's SF Symbol: a category's own, a prompt shortcut's, or its kind's.
+  var glyph: String {
+    let key: String
+    if kind == "category" {
+      key = path
+    } else if category == "shortcut" {
+      key = "shortcut"
+    } else {
+      key = kind
+    }
+    return Self.glyphs[key] ?? "doc.text"
+  }
+
+  /// A listed row's title: a file's name, a skill's or command's token, otherwise its name.
+  var listTitle: String {
+    if kind == "file" || kind == "directory" { return (path as NSString).lastPathComponent }
+    if kind == "skill" || kind == "cmd" { return insertText ?? name }
+    return name
+  }
+
   var content: UIListContentConfiguration {
     var content = UIListContentConfiguration.subtitleCell()
     content.text = name
@@ -145,7 +165,6 @@ struct ChatMentionItem: Decodable, Equatable {
     content.secondaryTextProperties.font = .dynamic(of: 13)
     content.secondaryTextProperties.color = .secondaryLabel
     content.secondaryTextProperties.numberOfLines = 1
-    let glyph = Self.glyphs[kind == "category" ? path : (category == "shortcut" ? "shortcut" : kind)] ?? "doc.text"
     content.image = UIImage(systemName: glyph, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))
     if kind == "role" {
       content.image = Self.emojiImage(emoji?.isEmpty == false ? emoji! : "🪼", size: 20)
@@ -165,16 +184,32 @@ enum ChatMentionLevel: Hashable {
   case directory(String)
 }
 
-/// Notion-style mention panel, docked between the prompt and the keyboard: the prompt stays
-/// above it and keeps focus (typing after the trigger filters the visible level), and choosing a
-/// category or folder pushes the next level on a native navigation stack.
+/// The @ panel: the composer's surface grows upward from the prompt into a list of references
+/// in the composer `+` overlay's row style. The prompt stays below it and keeps focus (typing
+/// after the trigger filters the visible level); choosing a category or folder slides its level
+/// in under a back row.
 final class ChatMentionPanel: UIView {
-  /// The panel's height while shown; the keyboard sits right below it.
-  static let dockHeight: CGFloat = 280
-  /// The least the composer shrinks it to when the conversation runs out of room; the lists scroll.
+  /// The least the composer shrinks it to when the conversation runs out of room; the list scrolls.
   static let minimumDockHeight: CGFloat = 120
-  private let navigation = UINavigationController()
-  private let root: ChatMentionLevelController
+  /// Rows the panel shows before its list scrolls.
+  private static var visibleRows: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 4.5 : 5.5 }
+  private static let topInset: CGFloat = 6
+  private static let bottomInset: CGFloat = 4
+  private static var hairline: CGFloat { 1 / UIScreen.main.scale }
+  private let metrics = ChatMentionRowMetrics.panel
+  /// The root, then each opened category or folder; covered levels stay alive (hidden), so
+  /// going back finds one where it was left.
+  private var stack: [ChatMentionLevelView] = []
+  private var current: ChatMentionLevelView { stack[stack.count - 1] }
+  private var level: ChatMentionLevel { current.level }
+  /// A level going back off the stack while it slides away.
+  private var leaving: ChatMentionLevelView?
+  /// Counts slides, so one cut short does not finish over the next.
+  private var slideGeneration = 0
+  /// Set when the panel hides: the next showing starts at the root (the rows stay as they were
+  /// while the panel slides away).
+  private var returnsToRoot = false
+  private let separator = UIView()
   private var catalog: [ChatMentionItem] = []
   private(set) var activeMention: ActiveMention?
   var query: String { activeMention?.query ?? "" }
@@ -189,7 +224,7 @@ final class ChatMentionPanel: UIView {
   var onChange: (() -> Void)?
   /// Fired when the panel opens in an `@` (unscoped or file) context so the host can lazy-load `@file`.
   var onOpen: (() -> Void)?
-  /// Kept for hosts that still route a category to a page; the docked panel never asks.
+  /// Kept for hosts that still route a category to a page; the panel never asks.
   var onBrowse: (([String: String]) -> Void)?
   /// Reads a prompt shortcut's body by id, so choosing one writes the body (web); without it, or
   /// when the read fails, the `/shortcut:<slug>` token goes in and the runtime expands it at send.
@@ -198,75 +233,53 @@ final class ChatMentionPanel: UIView {
   /// its body at once; keyed by id and listed revision, and dropped when the panel hides.
   private var shortcutBodies: [String: RuntimeContract.PromptShortcut] = [:]
   private var shortcutWarmup: Task<Void, Never>?
+  /// The height the panel asks for: `visibleRows` rows whatever it lists, or 0 while hidden.
+  /// The composer may give it less when the conversation runs out of room.
   private(set) var panelHeight: CGFloat = 0
 
   override init(frame: CGRect) {
-    root = ChatMentionLevelController(level: .root)
     super.init(frame: frame)
     accessibilityIdentifier = "mention-panel"
     isHidden = true
     alpha = 0
-    backgroundColor = .lodyBackground
-    layer.cornerRadius = 20
-    layer.cornerCurve = .continuous
-    layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
     clipsToBounds = true
-    root.panel = self
-    navigation.setViewControllers([root], animated: false)
-    navigation.view.backgroundColor = .clear
-    // Levels draw their own compact header; the system bar never shows.
-    navigation.setNavigationBarHidden(true, animated: false)
-    // A hidden bar would otherwise disable the edge swipe back between levels.
-    navigation.interactivePopGestureRecognizer?.delegate = nil
-    let separator = UIView()
-    separator.backgroundColor = .separator
+    separator.backgroundColor = .separator.withAlphaComponent(0.35)
     separator.isUserInteractionEnabled = false
-    for view in [navigation.view!, separator] {
-      addSubview(view)
-      view.translatesAutoresizingMaskIntoConstraints = false
-    }
-    // A host that cannot fit the composer and the panel above the keyboard (the new-chat card
-    // on a short screen) lets the keyboard cover the panel's bottom edge. The panel never moves
-    // the composer; it only ends its lists at the keyboard so the last rows stay reachable.
-    let dockedBottom = navigation.view.bottomAnchor.constraint(equalTo: bottomAnchor)
-    dockedBottom.priority = .defaultHigh
-    let keyboardBottom = navigation.view.bottomAnchor.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor)
-    keyboardBottom.priority = .required - 1
-    NSLayoutConstraint.activate([
-      navigation.view.topAnchor.constraint(equalTo: topAnchor),
-      dockedBottom, keyboardBottom,
-      navigation.view.leadingAnchor.constraint(equalTo: leadingAnchor),
-      navigation.view.trailingAnchor.constraint(equalTo: trailingAnchor),
-      separator.topAnchor.constraint(equalTo: topAnchor),
-      separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-      separator.trailingAnchor.constraint(equalTo: trailingAnchor),
-      separator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
-    ])
+    addSubview(separator)
+    stack = [makeLevel(.root, title: nil)]
+  }
+
+  private func makeLevel(_ level: ChatMentionLevel, title: String?) -> ChatMentionLevelView {
+    let view = ChatMentionLevelView(level: level, title: title, metrics: metrics)
+    view.onBack = { [weak self] in self?.back() }
+    view.onChoose = { [weak self] in self?.choose($0) }
+    view.onChooseDirectory = { [weak self] in self?.chooseDirectory($0) }
+    insertSubview(view, belowSubview: separator)
+    return view
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil {
-      navigation.willMove(toParent: nil)
-      navigation.removeFromParent()
-      reset(animated: false)
-      return
-    }
-    // Proper containment so the stack gets appearance callbacks and its push transitions.
-    var responder: UIResponder? = next
-    while let current = responder {
-      if let controller = current as? UIViewController {
-        if navigation.parent !== controller {
-          navigation.willMove(toParent: nil)
-          navigation.removeFromParent()
-          controller.addChild(navigation)
-          navigation.didMove(toParent: controller)
-        }
-        break
+    if window == nil { reset(animated: false) }
+  }
+
+  /// The rows keep their place while the composer's top edge moves: they are laid out at the
+  /// panel's settled height and ride its top edge, revealed by its clip. Hiding keeps the last
+  /// layout, so the rows slide away behind the prompt rather than collapsing.
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    separator.frame = CGRect(x: 0, y: bounds.height - Self.hairline, width: bounds.width, height: Self.hairline)
+    guard showing, bounds.height > 0 else { return }
+    UIView.performWithoutAnimation {
+      let height = max(0, bounds.height - Self.topInset - Self.bottomInset - Self.hairline)
+      // Bounds and centre, not frame: a level change slides the levels by their transforms.
+      for view in stack + [leaving].compactMap({ $0 }) {
+        view.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        view.center = CGPoint(x: bounds.width / 2, y: Self.topInset + height / 2)
+        view.layoutIfNeeded()
       }
-      responder = current.next
     }
   }
 
@@ -434,16 +447,27 @@ final class ChatMentionPanel: UIView {
       return
     }
     activeMention = detected
+    if returnsToRoot { popToRoot() }
     // At the root nothing to offer closes the panel; a pushed level shows its own empty state.
-    if navigation.viewControllers.count <= 1 && rows(for: .root).isEmpty {
+    if stack.count == 1 && rows(for: .root).isEmpty {
       reset(animated: true)
       return
     }
-    for controller in navigation.viewControllers {
-      (controller as? ChatMentionLevelController)?.reload(animated: controller === navigation.topViewController && showing)
-    }
+    reload()
     setShowing(true)
     warmShortcuts()
+  }
+
+  /// Lists the visible level for the current query.
+  private func reload() {
+    current.show(rows(for: level), query: query)
+    if showing { panelHeight = fittedHeight }
+  }
+
+  /// One height for every level and query: filtering and moving between levels never move
+  /// the composer's edge or the prompt (a level's back row takes room from its list).
+  private var fittedHeight: CGFloat {
+    ceil(Self.topInset + Self.visibleRows * metrics.rowHeight + Self.bottomInset + Self.hairline)
   }
 
   /// The rows one level shows for the current query.
@@ -520,22 +544,29 @@ final class ChatMentionPanel: UIView {
   /// expands it at send), and the body replaces that chip alone when it arrives, never the text
   /// typed meanwhile.
   private func insertShortcut(_ item: ChatMentionItem) {
-    guard let input, let range, let load = loadShortcut, let composer = input as? ChatComposerInput,
-          let token = item.insertText else { return insert(item) }
+    guard let input, let range else { return }
+    insertShortcut(item, into: input, range: range)
+  }
+
+  private func insertShortcut(_ item: ChatMentionItem, into input: UITextView, range: NSRange, prefix: String = "") {
+    guard let load = loadShortcut, let composer = input as? ChatComposerInput,
+          let token = item.insertText else { return insert(item, into: input, range: range, prefix: prefix) }
     let length = ((input.text ?? "") as NSString).length
     guard NSMaxRange(range) <= length else { return }
+    let lead: [ChatComposerSegment] = prefix.isEmpty ? [] : [.plain(prefix)]
+    let leadLength = (prefix as NSString).length
     if let body = shortcutBodies[Self.bodyKey(item)] {
-      let segments = segments(body)
+      let segments = lead + self.segments(body)
       guard length - range.length + segments.reduce(1, { $0 + ($1.text as NSString).length }) <= 32000 else { return }
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       edit { _ = composer.insertSegments(segments, replacing: range) }
       return
     }
     let label = item.subtitle.isEmpty ? token : item.subtitle
-    guard length - range.length + (label as NSString).length + 1 <= 32000 else { return }
+    guard length - range.length + leadLength + (label as NSString).length + 1 <= 32000 else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     var chip: String?
-    edit { chip = composer.insertReference(token, label: label == token ? nil : label, replacing: range) }
+    edit { chip = composer.insertSegments(lead + [.reference(display: label, wire: token)], replacing: range).first }
     guard let chip else { return }
     Task { @MainActor [weak self, weak composer] in
       guard let body = try? await load(item.path), let self, let composer else { return }
@@ -565,8 +596,7 @@ final class ChatMentionPanel: UIView {
     shortcutWarmup = Task { @MainActor [weak self] in
       var tried: Set<String> = []
       while let self, self.showing, !Task.isCancelled {
-        let level = (self.navigation.topViewController as? ChatMentionLevelController)?.level ?? .root
-        guard let next = self.rows(for: level).first(where: {
+        guard let next = self.rows(for: self.level).first(where: {
           $0.category == "shortcut" && self.shortcutBodies[Self.bodyKey($0)] == nil && !tried.contains(Self.bodyKey($0))
         }) else { break }
         tried.insert(Self.bodyKey(next))
@@ -586,11 +616,93 @@ final class ChatMentionPanel: UIView {
   }
 
   private func push(_ level: ChatMentionLevel, title: String) {
-    let controller = ChatMentionLevelController(level: level)
-    controller.panel = self
-    controller.title = title
     UISelectionFeedbackGenerator().selectionChanged()
-    navigation.pushViewController(controller, animated: !UIAccessibility.isReduceMotionEnabled)
+    let from = current
+    stack.append(makeLevel(level, title: title))
+    slide(from: from, to: current, forward: true)
+  }
+
+  private func back() {
+    guard stack.count > 1 else { return }
+    let from = stack.removeLast()
+    slide(from: from, to: current, forward: false)
+  }
+
+  /// The next level slides in from the trailing edge over the one it covers (a navigation push
+  /// inside the panel's clip) and going back reverses it; both levels are live views, the panel
+  /// keeps its height and the prompt keeps the keyboard. Reduce Motion swaps in place.
+  private func slide(from: ChatMentionLevelView, to: ChatMentionLevelView, forward: Bool) {
+    settleSlide()
+    if !forward { leaving = from }
+    // Both levels show for the slide; the covered one hides once it is over.
+    from.isHidden = false
+    to.isHidden = false
+    reload()
+    setNeedsLayout()
+    layoutIfNeeded()
+    onChange?()
+    let finish = {
+      if forward {
+        if from !== self.current { from.isHidden = true }
+      } else {
+        from.removeFromSuperview()
+        if self.leaving === from { self.leaving = nil }
+      }
+    }
+    guard window != nil && showing && !UIAccessibility.isReduceMotionEnabled else { return finish() }
+    slideGeneration += 1
+    let generation = slideGeneration
+    let width = bounds.width
+    let direction: CGFloat = traitCollection.layoutDirection == .rightToLeft ? -1 : 1
+    // The level on top moves the full width (the new one going forward, the old one going
+    // back); the one beneath it shifts a little and fades.
+    let top = forward ? to : from
+    let beneath = forward ? from : to
+    bringSubviewToFront(top)
+    bringSubviewToFront(separator)
+    let covered = CGAffineTransform(translationX: -width * 0.3 * direction, y: 0)
+    let offscreen = CGAffineTransform(translationX: width * direction, y: 0)
+    if forward {
+      to.transform = offscreen
+    } else {
+      to.transform = covered
+      to.alpha = 0
+    }
+    UIView.lodySpring(duration: 0.35, bounce: 0, options: [.allowUserInteraction]) {
+      top.transform = forward ? .identity : offscreen
+      beneath.transform = forward ? covered : .identity
+      beneath.alpha = forward ? 0 : 1
+    } completion: { _ in
+      // A slide cut short was already settled by the next one.
+      guard generation == self.slideGeneration else { return }
+      finish()
+      from.transform = .identity
+      from.alpha = 1
+    }
+  }
+
+  /// Ends a slide still running, leaving each level where it lands.
+  private func settleSlide() {
+    slideGeneration += 1
+    for view in stack + [leaving].compactMap({ $0 }) {
+      view.layer.removeAllAnimations()
+      view.transform = .identity
+      view.alpha = 1
+      view.isHidden = view !== current
+    }
+    leaving?.removeFromSuperview()
+    leaving = nil
+  }
+
+  /// Back to the root without motion (the panel is hidden or about to show).
+  private func popToRoot() {
+    returnsToRoot = false
+    leaving?.removeFromSuperview()
+    leaving = nil
+    for view in stack.dropFirst() { view.removeFromSuperview() }
+    stack.removeLast(stack.count - 1)
+    settleSlide()
+    current.scrollToTop()
   }
 
   private func insert(_ item: ChatMentionItem) {
@@ -602,11 +714,14 @@ final class ChatMentionPanel: UIView {
     let isFileScope = value && (scoped == nil || scoped == "file")
     let enteredFileScope = isFileScope && !lastOpenedFileScope
     lastOpenedFileScope = isFileScope
-    let height = value ? Self.dockHeight : 0
+    let height = value ? fittedHeight : 0
     let changed = showing != value || panelHeight != height
     showing = value
     panelHeight = height
-    if value { isHidden = false }
+    if value {
+      isHidden = false
+      setNeedsLayout()
+    }
     if enteredFileScope { onOpen?() }
     guard changed else { return }
     let apply = { self.alpha = value ? 1 : 0 }
@@ -627,7 +742,7 @@ final class ChatMentionPanel: UIView {
     shortcutWarmup = nil
     shortcutBodies = [:]
     setShowing(false, animated: animated)
-    if navigation.viewControllers.count > 1 { navigation.popToRootViewController(animated: false) }
+    returnsToRoot = true
   }
 
   /// Balanced marked-text teardown for plain `UITextView` hosts (Lexical `ChatComposerInput`
@@ -675,194 +790,341 @@ final class ChatMentionPanel: UIView {
     }
   }
 
-  private func insert(_ item: ChatMentionItem, into input: UITextView, range: NSRange) {
-    let text = (item.insertText ?? ("@" + item.path)) + " "
+  private func insert(_ item: ChatMentionItem, into input: UITextView, range: NSRange, prefix: String = "") {
+    let text = prefix + (item.insertText ?? ("@" + item.path)) + " "
     let currentLength = ((input.text ?? "") as NSString).length
     guard NSMaxRange(range) <= currentLength, currentLength - range.length + (text as NSString).length <= 32000 else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     if let composer = input as? ChatComposerInput {
       let resolved = item.resolvedReference
+      let lead: [ChatComposerSegment] = prefix.isEmpty ? [] : [.plain(prefix)]
       edit {
-        composer.insertReference(resolved.token, label: resolved.label, copyText: resolved.copyText, replacing: range)
+        _ = composer.insertSegments(lead + [.reference(display: resolved.label ?? resolved.token, wire: resolved.token, copy: resolved.copyText)],
+                                replacing: range)
       }
       return
     }
+    let prefixLength = (prefix as NSString).length
     edit {
       Self.performReplacingMarkedTextIfNeeded(in: input) {
         input.selectedRange = range
         input.insertText(text)
       }
-      input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
+      input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent,
+        range: NSRange(location: range.location + prefixLength, length: (text as NSString).length - 1 - prefixLength))
       input.typingAttributes[.foregroundColor] = UIColor.label
+    }
+  }
+
+  /// Inserts a row chosen outside the panel (the composer `+` overlay's reference pages) at the
+  /// caret, as the same chip a trigger would produce; a space separates it from a preceding word,
+  /// as a trigger always follows one. `items` is the composer's catalog, for Role labels.
+  func insertAtCaret(_ item: ChatMentionItem, in input: UITextView, items: [ChatMentionItem]) {
+    guard !applyingEdit, input.markedTextRange == nil else { return }
+    catalog = items
+    let text = (input.text ?? "") as NSString
+    let location = min(max(0, input.selectedRange.location), text.length)
+    let range = NSRange(location: location, length: min(input.selectedRange.length, text.length - location))
+    let prefix = location > 0 && text.substring(to: location).last?.isWhitespace == false ? " " : ""
+    if item.category == "shortcut", loadShortcut != nil {
+      insertShortcut(item, into: input, range: range, prefix: prefix)
+    } else {
+      insert(item, into: input, range: range, prefix: prefix)
     }
   }
 }
 
-/// One level of the panel: a native list (diffable data source) on the panel's navigation stack.
-/// Rows never take focus, so the prompt keeps the keyboard while the reader moves through levels.
-final class ChatMentionLevelController: UIViewController, UICollectionViewDelegate {
+/// One level of the @ panel: a back row (below the root) over its list. Each opened level is its
+/// own live view, so moving between levels slides real rows rather than snapshots, which come
+/// out blank inside the composer's glass.
+private final class ChatMentionLevelView: UIView, UICollectionViewDelegate {
   let level: ChatMentionLevel
-  weak var panel: ChatMentionPanel?
+  var onBack: (() -> Void)?
+  var onChoose: ((ChatMentionItem) -> Void)?
+  var onChooseDirectory: ((String) -> Void)?
+  private static let headerHeight: CGFloat = 44
+  private static let emptyHeight: CGFloat = 56
+  private static let folderRow = "\u{0}folder"
+  private let metrics: ChatMentionRowMetrics
+  private let backButton = UIButton(type: .custom)
+  private let headerLine = UIView()
+  private let empty = UILabel()
   private var list: UICollectionView!
   private var data: UICollectionViewDiffableDataSource<Int, String>!
-  private var rows: [String: ChatMentionItem] = [:]
-  private static let folderRow = "\u{0}folder"
+  private var listed: [String: ChatMentionItem] = [:]
+  private var listedIDs: [String]?
 
-  init(level: ChatMentionLevel) {
+  init(level: ChatMentionLevel, title: String?, metrics: ChatMentionRowMetrics) {
     self.level = level
-    super.init(nibName: nil, bundle: nil)
-  }
-
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  override func viewDidLoad() {
-    super.viewDidLoad()
-    // Opaque, so the level being covered never shows through during the push.
-    view.backgroundColor = .lodyBackground
-    edgesForExtendedLayout = []
-    var config = UICollectionLayoutListConfiguration(appearance: .plain)
-    config.backgroundColor = .clear
-    config.showsSeparators = true
-    list = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
-    list.translatesAutoresizingMaskIntoConstraints = false
+    self.metrics = metrics
+    super.init(frame: .zero)
+    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(metrics.rowHeight))
+    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+    list = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group)))
     list.backgroundColor = .clear
     list.keyboardDismissMode = .none
     list.contentInsetAdjustmentBehavior = .never
+    list.alwaysBounceVertical = false
     list.delegate = self
     list.accessibilityIdentifier = "mention-list"
-    view.addSubview(list)
-    // The system bar is much too tall for a 280 pt panel; deeper levels get a compact header
-    // (back chevron + title) and the stack keeps its native push / pop transitions.
-    let header = level == .root ? nil : makeHeader()
-    NSLayoutConstraint.activate([
-      list.topAnchor.constraint(equalTo: header?.bottomAnchor ?? view.topAnchor),
-      list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-    ])
-    let registration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
+    let registration = UICollectionView.CellRegistration<ChatMentionRowCell, String> { [weak self] cell, _, id in
       guard let self else { return }
       if id == Self.folderRow, case .directory(let path) = self.level {
-        var content = UIListContentConfiguration.cell()
-        content.text = String.localizedStringWithFormat(
-          String(localized: "native.chat.mention.directory", bundle: .lody), (path as NSString).lastPathComponent)
-        content.textProperties.color = .lodyAccent
-        content.textProperties.font = .dynamic(of: 16, weight: .medium)
-        content.image = UIImage(systemName: "folder.badge.plus")
-        content.imageProperties.tintColor = .lodyAccent
-        content.imageProperties.reservedLayoutSize = CGSize(width: 32, height: 32)
-        cell.contentConfiguration = content
-        cell.accessories = []
-        cell.accessibilityIdentifier = "mention-use-directory"
-        return
+        cell.configureFolder((path as NSString).lastPathComponent, metrics: self.metrics)
+      } else if let item = self.listed[id] {
+        cell.configure(item, metrics: self.metrics, identifier: "mention-item:" + item.path)
       }
-      guard let item = self.rows[id] else { return }
-      cell.contentConfiguration = Self.content(item)
-      cell.accessibilityIdentifier = "mention-item:" + item.path
-      cell.accessories = item.kind == "category" || item.kind == "directory" ? [.disclosureIndicator()] : []
     }
     data = UICollectionViewDiffableDataSource(collectionView: list) { collection, indexPath, id in
       collection.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
     }
-    reload(animated: false)
+    empty.text = String(localized: "native.chat.mention.empty", bundle: .lody)
+    empty.font = .preferredFont(forTextStyle: .subheadline)
+    empty.adjustsFontForContentSizeCategory = true
+    empty.textColor = .secondaryLabel
+    empty.textAlignment = .center
+    empty.isHidden = true
+    headerLine.backgroundColor = .separator.withAlphaComponent(0.35)
+    headerLine.isUserInteractionEnabled = false
+    let hasHeader = level != .root
+    backButton.isHidden = !hasHeader
+    headerLine.isHidden = !hasHeader
+    if hasHeader { configureBackButton(title: title ?? "") }
+    for view in [backButton, headerLine, list!, empty] { addSubview(view) }
   }
 
-  override func viewWillAppear(_ animated: Bool) {
-    super.viewWillAppear(animated)
-    navigationController?.setNavigationBarHidden(true, animated: false)
-    if isViewLoaded { reload(animated: false) }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let header: CGFloat = level == .root ? 0 : Self.headerHeight
+    let line: CGFloat = level == .root ? 0 : 1 / UIScreen.main.scale
+    backButton.frame = CGRect(x: 0, y: 0, width: bounds.width, height: header)
+    headerLine.frame = CGRect(x: 0, y: header, width: bounds.width, height: line)
+    let top = header + line
+    list.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+    // Rows in place before a slide's first frame.
+    list.layoutIfNeeded()
+    empty.frame = CGRect(x: metrics.sideInset, y: top, width: max(0, bounds.width - 2 * metrics.sideInset), height: Self.emptyHeight)
   }
 
-  /// 44 pt (the minimum touch target, still far shorter than the system bar): a plain back
-  /// chevron, the level's title, and a hairline under them.
-  private func makeHeader() -> UIView {
-    let header = UIView()
-    header.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(header)
-    let back = UIButton(type: .system)
-    var config = UIButton.Configuration.plain()
-    config.image = UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
-    config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8)
-    back.configuration = config
-    back.tintColor = .label
-    back.accessibilityLabel = String(localized: "native.chat.mention.back", bundle: .lody)
-    back.accessibilityIdentifier = "mention-back"
-    back.addAction(UIAction { [weak self] _ in self?.navigationController?.popViewController(animated: true) }, for: .touchUpInside)
+  /// The chevron sits in the rows' icon column, the title on their text.
+  private func configureBackButton(title: String) {
+    backButton.accessibilityLabel = String(localized: "native.chat.mention.back", bundle: .lody)
+    backButton.accessibilityValue = title
+    backButton.accessibilityIdentifier = "mention-back"
+    backButton.configurationUpdateHandler = { button in button.alpha = button.isHighlighted ? 0.55 : 1 }
+    backButton.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .touchUpInside)
+    let chevron = UIImageView(image: UIImage(systemName: "chevron.left"))
+    chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+    chevron.tintColor = .secondaryLabel
+    chevron.contentMode = .center
     let label = UILabel()
     label.text = title
-    label.font = .dynamic(of: 15, weight: .semibold)
+    label.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium)
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = .label
     label.lineBreakMode = .byTruncatingMiddle
-    label.accessibilityTraits = .header
-    let line = UIView()
-    line.backgroundColor = .separator
-    for child in [back, label, line] {
-      child.translatesAutoresizingMaskIntoConstraints = false
-      header.addSubview(child)
+    for view in [chevron, label] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      view.isUserInteractionEnabled = false
+      backButton.addSubview(view)
     }
     NSLayoutConstraint.activate([
-      header.topAnchor.constraint(equalTo: view.topAnchor),
-      header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      header.heightAnchor.constraint(equalToConstant: 44),
-      back.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-      back.topAnchor.constraint(equalTo: header.topAnchor),
-      back.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-      back.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
-      label.leadingAnchor.constraint(equalTo: back.trailingAnchor),
-      label.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -16),
-      label.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-      line.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-      line.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-      line.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-      line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
+      chevron.centerXAnchor.constraint(equalTo: backButton.leadingAnchor, constant: metrics.sideInset + metrics.diameter / 2),
+      chevron.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
+      label.leadingAnchor.constraint(equalTo: backButton.leadingAnchor, constant: metrics.sideInset + metrics.diameter + metrics.labelGap),
+      label.trailingAnchor.constraint(lessThanOrEqualTo: backButton.trailingAnchor, constant: -metrics.sideInset),
+      label.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
     ])
-    return header
   }
 
-  func reload(animated: Bool) {
-    guard isViewLoaded, let panel else { return }
-    let items = panel.rows(for: level)
-    rows = Dictionary(items.map { ($0.path + "\n" + $0.kind, $0) }, uniquingKeysWith: { first, _ in first })
+  /// Lists `items` (a folder level leads with its own row while unfiltered); unchanged rows are
+  /// left alone, since the composer updates on every keystroke.
+  func show(_ items: [ChatMentionItem], query: String) {
     var seen = Set<String>()
     // Diffable identifiers must be unique; the catalog can repeat a path.
-    var ids = items.map { $0.path + "\n" + $0.kind }.filter { seen.insert($0).inserted }
-    if case .directory = level, panel.query.isEmpty { ids.insert(Self.folderRow, at: 0) }
+    var ids = items.map(Self.id).filter { seen.insert($0).inserted }
+    if case .directory = level, query.isEmpty { ids.insert(Self.folderRow, at: 0) }
+    let next = Dictionary(items.map { (Self.id($0), $0) }, uniquingKeysWith: { first, _ in first })
+    guard ids != listedIDs || next != listed else { return }
+    listed = next
+    listedIDs = ids
     var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
     snapshot.appendSections([0])
     snapshot.appendItems(ids)
     snapshot.reconfigureItems(ids)
-    data.apply(snapshot, animatingDifferences: animated)
-    var empty: LodyEmptyConfiguration?
-    if ids.isEmpty {
-      empty = LodyEmptyConfiguration()
-      empty?.text = String(localized: "native.chat.mention.empty", bundle: .lody)
-      empty?.textFont = .dynamic(of: 15)
-      empty?.textColor = .secondaryLabel
-    }
-    lodyContentUnavailable = empty
+    data.apply(snapshot, animatingDifferences: false)
+    empty.isHidden = !ids.isEmpty
   }
+
+  func scrollToTop() {
+    list.setContentOffset(.zero, animated: false)
+  }
+
+  private static func id(_ item: ChatMentionItem) -> String { item.path + "\n" + item.kind }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-    collectionView.deselectItem(at: indexPath, animated: true)
-    guard let id = data.itemIdentifier(for: indexPath), let panel else { return }
-    if id == Self.folderRow, case .directory(let path) = level { return panel.chooseDirectory(path) }
-    if let item = rows[id] { panel.choose(item) }
+    collectionView.deselectItem(at: indexPath, animated: false)
+    guard let id = data.itemIdentifier(for: indexPath) else { return }
+    if id == Self.folderRow, case .directory(let path) = level {
+      onChooseDirectory?(path)
+    } else if let item = listed[id] {
+      onChoose?(item)
+    }
+  }
+}
+
+/// Row proportions shared by the @ panel and the composer `+` overlay's reference pages, so
+/// both list references alike. Kit-free: the Share Extension compiles the panel without the
+/// overlay kit.
+struct ChatMentionRowMetrics {
+  var diameter: CGFloat
+  var rowHeight: CGFloat
+  var symbolSize: CGFloat
+  var symbolBox: CGFloat = 20
+  var labelGap: CGFloat
+  var sideInset: CGFloat
+  /// The overlay's menus sit the icon on a tinted disc; the @ panel draws it bare.
+  var filledDisc = true
+  /// Least room above and below a row's text.
+  var textInset: CGFloat = 8
+
+  var symbolConfiguration: UIImage.SymbolConfiguration {
+    UIImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium, scale: .medium)
   }
 
-  private static func content(_ item: ChatMentionItem) -> UIListContentConfiguration {
-    var content = item.content
-    if item.kind == "category" {
-      content.secondaryText = item.subtitle.isEmpty ? nil : item.subtitle
-      content.textProperties.font = .dynamic(of: 16)
-      let glyph = ChatMentionItem.glyphs[item.path] ?? "folder"
-      content.image = UIImage(systemName: glyph, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
-      content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
-    } else {
-      if item.kind == "file" || item.kind == "directory" { content.text = (item.path as NSString).lastPathComponent }
-      if item.kind == "skill" || item.kind == "cmd" { content.text = item.insertText ?? item.name }
+  /// Compact rows with bare icons, so the panel leaves the conversation in view; the icon
+  /// column is centred on the composer's `+` button (8 pt in, 44 pt wide), lining the panel
+  /// up with the prompt below.
+  static var panel: Self {
+    Self(diameter: 28, rowHeight: 52, symbolSize: 16, labelGap: 12, sideInset: 30 - 14,
+         filledDisc: false, textInset: 6)
+  }
+}
+
+/// One reference row in the overlay kit's menu style: an icon disc (a Role's emoji, otherwise
+/// the kind's symbol), the row's title over one secondary line, and a chevron on rows that open
+/// a level.
+final class ChatMentionRowCell: UICollectionViewCell {
+  private let disc = UIView()
+  private let icon = UIImageView()
+  private let title = UILabel()
+  private let detail = UILabel()
+  private let text = UIStackView()
+  private let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+  private var laidOut: ChatMentionRowMetrics?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+    disc.backgroundColor = .label.withAlphaComponent(0.08)
+    disc.isUserInteractionEnabled = false
+    icon.tintColor = .label
+    icon.contentMode = .center
+    title.font = .preferredFont(forTextStyle: .body)
+    title.adjustsFontForContentSizeCategory = true
+    title.lineBreakMode = .byTruncatingMiddle
+    detail.font = .preferredFont(forTextStyle: .footnote)
+    detail.adjustsFontForContentSizeCategory = true
+    detail.textColor = .secondaryLabel
+    detail.lineBreakMode = .byTruncatingTail
+    text.axis = .vertical
+    text.spacing = 2
+    text.addArrangedSubview(title)
+    text.addArrangedSubview(detail)
+    text.isUserInteractionEnabled = false
+    chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+    chevron.tintColor = .tertiaryLabel
+    chevron.contentMode = .center
+    chevron.setContentHuggingPriority(.required, for: .horizontal)
+    for view in [disc, icon, text, chevron] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      contentView.addSubview(view)
     }
-    return content
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override var isHighlighted: Bool {
+    didSet { contentView.alpha = isHighlighted ? 0.55 : enabledAlpha }
+  }
+  private var enabledAlpha: CGFloat = 1
+
+  private func layout(_ metrics: ChatMentionRowMetrics) {
+    guard laidOut == nil else { return }
+    laidOut = metrics
+    disc.layer.cornerRadius = metrics.diameter / 2
+    disc.backgroundColor = metrics.filledDisc ? .label.withAlphaComponent(0.08) : .clear
+    icon.preferredSymbolConfiguration = metrics.symbolConfiguration
+    // The overlay's pages size rows by estimate; the panel's are absolute.
+    let height = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: metrics.rowHeight)
+    height.priority = .required - 1
+    NSLayoutConstraint.activate([
+      height,
+      disc.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: metrics.sideInset),
+      disc.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      disc.widthAnchor.constraint(equalToConstant: metrics.diameter),
+      disc.heightAnchor.constraint(equalToConstant: metrics.diameter),
+      icon.centerXAnchor.constraint(equalTo: disc.centerXAnchor),
+      icon.centerYAnchor.constraint(equalTo: disc.centerYAnchor),
+      icon.widthAnchor.constraint(equalToConstant: metrics.symbolBox),
+      icon.heightAnchor.constraint(equalToConstant: metrics.symbolBox),
+      text.leadingAnchor.constraint(equalTo: disc.trailingAnchor, constant: metrics.labelGap),
+      text.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -8),
+      text.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      text.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: metrics.textInset),
+      text.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -metrics.textInset),
+      chevron.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -max(16, metrics.sideInset)),
+      chevron.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+    ])
+  }
+
+  func configure(_ item: ChatMentionItem, metrics: ChatMentionRowMetrics, enabled: Bool = true, identifier: String) {
+    layout(metrics)
+    if item.kind == "role" {
+      icon.image = ChatMentionItem.emojiImage(item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", size: metrics.symbolBox)
+    } else {
+      icon.image = UIImage(systemName: item.glyph)
+    }
+    icon.tintColor = metrics.filledDisc ? .label : .secondaryLabel
+    title.text = item.listTitle
+    title.textColor = .label
+    detail.text = item.subtitle
+    detail.isHidden = item.subtitle.isEmpty
+    let opens = item.kind == "category" || item.kind == "directory"
+    chevron.isHidden = !opens
+    enabledAlpha = enabled ? 1 : 0.55
+    contentView.alpha = enabledAlpha
+    accessibilityLabel = item.listTitle
+    accessibilityValue = item.subtitle.isEmpty ? nil : item.subtitle
+    accessibilityIdentifier = identifier
+    if enabled {
+      accessibilityTraits.remove(.notEnabled)
+    } else {
+      accessibilityTraits.insert(.notEnabled)
+    }
+  }
+
+  /// A folder level's own row: reference the folder itself.
+  func configureFolder(_ name: String, metrics: ChatMentionRowMetrics) {
+    layout(metrics)
+    icon.image = UIImage(systemName: "folder.badge.plus")
+    icon.tintColor = .lodyAccent
+    title.text = String.localizedStringWithFormat(String(localized: "native.chat.mention.directory", bundle: .lody), name)
+    title.textColor = .lodyAccent
+    detail.text = nil
+    detail.isHidden = true
+    chevron.isHidden = true
+    enabledAlpha = 1
+    contentView.alpha = 1
+    accessibilityLabel = title.text
+    accessibilityValue = nil
+    accessibilityIdentifier = "mention-use-directory"
+    accessibilityTraits.remove(.notEnabled)
   }
 }
 
