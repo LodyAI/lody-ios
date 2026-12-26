@@ -108,6 +108,8 @@ def _certificate_sha256_digests(ca_bytes):
 
 def _trust_store_has_certs(device_dir, cert_digests):
     """Check whether Simulator TrustStore.sqlite3 still contains the expected root cert(s)."""
+    if not cert_digests:
+        return False
     for relpath in _TRUST_STORE_RELPATHS:
         db_path = device_dir / relpath
         if not db_path.is_file():
@@ -116,11 +118,6 @@ def _trust_store_has_certs(device_dir, cert_digests):
             with closing(sqlite3.connect(f'{db_path.as_uri()}?mode=ro', uri=True)) as conn:
                 columns = {row[1] for row in conn.execute('PRAGMA table_info(tsettings)').fetchall()}
                 if not columns:
-                    continue
-                if cert_digests is None:
-                    count = conn.execute('SELECT count(*) FROM tsettings').fetchone()[0]
-                    if count > 0:
-                        return True
                     continue
                 stored = set()
                 select_cols = [col for col in ('sha256', 'data') if col in columns]

@@ -880,11 +880,7 @@ def create_and_pair(ui, config, args, audit, resources, launch, start):
                LODY_AUTH_SITE_URL=config['convexSiteUrl'], LODY_SERVER_URL=config['cfWorkerUrl'],
                LODY_LORO_STREAMS_BASE_URL=config['cfWorkerUrl'], LODY_CA_BUNDLE=config['caPath'],
                LODY_LORO_STREAMS_WS_ENABLED='1', LODY_SCRIPTED_ACP_LOG=str(audit.acp),
-               LODY_RUST_CLI_BIN=str(lody_bin), LODY_SCRIPTED_ACP_BIN=str(acp_bin),
-               ACP_BIN=str(acp_bin))
-    cargo_target = (os.environ.get('CARGO_TARGET_DIR') or '').strip()
-    if cargo_target:
-        env['CARGO_TARGET_DIR'] = cargo_target
+               LODY_RUST_CLI_BIN=str(lody_bin), ACP_BIN=str(acp_bin))
     pair = subprocess.Popen([lody_bin, 'machine', 'pair', '--e2ee-offer', '-', '--json'],
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env=env, cwd=machine)

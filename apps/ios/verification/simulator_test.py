@@ -794,6 +794,36 @@ class FastInfraTests(unittest.TestCase):
             self.assertTrue(miss['rebooted'])
             self.assertEqual(calls[0], ('keychain', udid, 'add-root-cert', str(ca.resolve())))
 
+    def test_ensure_root_ca_trusted_fails_closed_on_unparseable_ca_even_with_unrelated_cert(self):
+        simulator = load_simulator_module()
+        calls = []
+
+        def fake_simctl(*args, check=True, timeout=120):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            markers = root / 'markers'
+            devices = root / 'devices'
+            udid = 'UDID-UNPARSEABLE-1'
+            trust_store = devices / udid / 'data/private/var/protected/trustd/private/TrustStore.sqlite3'
+            ca_bytes = b'---NOT A VALID PEM OR DER CERT---\n'
+            ca = root / 'unparseable.pem'
+            ca.write_bytes(ca_bytes)
+            self._write_trust_store(trust_store, [b'\x30\x03\x01\x01\x09'])
+
+            markers.mkdir(parents=True)
+            (markers / f'{udid}.trusted-cas.json').write_text(
+                json.dumps([hashlib.sha256(ca_bytes).hexdigest()])
+            )
+
+            res = simulator.ensure_root_ca_trusted(
+                udid, ca, simctl=fake_simctl, marker_dir=markers, devices_dir=devices
+            )
+            self.assertTrue(res['rebooted'])
+            self.assertEqual(calls[0], ('keychain', udid, 'add-root-cert', str(ca.resolve())))
+
     def test_snapshot_and_restore_app_data_preserves_metadata_and_resets_files(self):
         simulator = load_simulator_module()
         with tempfile.TemporaryDirectory() as directory:
