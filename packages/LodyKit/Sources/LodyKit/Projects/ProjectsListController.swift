@@ -157,7 +157,9 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
   }
 
   private func wireChrome() {
-    chrome.compactMenu = { ProjectsListController.viewMenu() }
+    chrome.compactMenu = { [weak self] in
+      ProjectsListController.viewMenu(workspaceKey: { [weak self] in self?.source.state.key ?? "" })
+    }
     chrome.selectWorkspace = { id in CatalogSession.shared.selectWorkspace(id) }
     chrome.openSettings = { [weak self] in LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent) }
     chrome.openDebug = { [weak self] in LodyShell.shared.openPage("debug", from: self?.parent) }
@@ -184,7 +186,7 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
       devices: InboxDevices(catalog: state.catalog, presence: state.presence),
       connection: state.connected ? (state.loading ? .syncing : .live) : .connecting
     ))
-    let owner = HomeScope.stored == .mine ? state.userId : nil
+    let owner = HomeScope.stored(for: state.key) == .mine ? state.userId : nil
     let projectSource = ProjectSource.stored
     let hideEmpty = ProjectSource.hidesEmpty
     if !reconfigure, let revision = state.catalogRevision {
@@ -228,12 +230,13 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
   }
 
   /// The view menu, built on open so its checkmarks match the stored choices.
-  private static func viewMenu() -> UIMenu {
+  private static func viewMenu(workspaceKey: @escaping @MainActor () -> String) -> UIMenu {
     let scope = UIDeferredMenuElement.uncached { completion in
-      let current = HomeScope.stored
-      completion([(HomeScope.mine, "person", "home.scope.mine"), (.team, "person.2", "home.scope.team")].map { value, symbol, key in
-        UIAction(title: String(localized: String.LocalizationValue(key), bundle: .lody), image: UIImage(systemName: symbol),
-          state: current == value ? .on : .off) { _ in HomeScope.store(value) }
+      let key = workspaceKey()
+      let current = HomeScope.stored(for: key)
+      completion([(HomeScope.mine, "person", "home.scope.mine"), (.team, "person.2", "home.scope.team")].map { value, symbol, titleKey in
+        UIAction(title: String(localized: String.LocalizationValue(titleKey), bundle: .lody), image: UIImage(systemName: symbol),
+          state: current == value ? .on : .off) { _ in HomeScope.store(value, for: workspaceKey()) }
       })
     }
     let sources = UIDeferredMenuElement.uncached { completion in

@@ -276,8 +276,8 @@ enum HomeFilterStore {
       current.append(id)
     }
     setOwnerIds(current, for: workspaceKey, defaults: defaults)
-    if !current.isEmpty && HomeScope.stored != .team {
-      HomeScope.store(.team)
+    if !current.isEmpty && HomeScope.stored(for: workspaceKey, defaults: defaults) != .team {
+      HomeScope.store(.team, for: workspaceKey, defaults: defaults)
     }
   }
 

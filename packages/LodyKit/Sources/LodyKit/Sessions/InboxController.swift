@@ -276,9 +276,10 @@ final class InboxController: UIViewController {
     let effectiveMachineIds = machineCandidates.count > 1 ? selectedMachineIds : []
     let effectiveOwnerIds = ownerCandidates.count > 1 ? selectedOwnerIds : []
     let activeFilter = HomeChatFilter(machineIds: Set(effectiveMachineIds), ownerIds: Set(effectiveOwnerIds))
+    let storedScope = HomeScope.stored(for: state.key)
     let filterSnapshot = HomeFilterSheetController.Snapshot(
       workspaceKey: state.key,
-      scope: HomeScope.stored,
+      scope: storedScope,
       machines: machineCandidates,
       owners: ownerCandidates,
       selectedMachineIds: effectiveMachineIds,
@@ -288,6 +289,7 @@ final class InboxController: UIViewController {
     latestFilterSnapshot = filterSnapshot
     filterSheet?.update(filterSnapshot)
     chrome.filterState = InboxChrome.FilterMenuState(
+      scope: storedScope,
       showsMachines: filterSnapshot.showsMachines,
       showsOwners: filterSnapshot.showsOwners,
       selectedMachineCount: effectiveMachineIds.count,
@@ -413,7 +415,7 @@ final class InboxController: UIViewController {
       // `nowMs` belongs with the instant the catalog arrived, not with this render.
       StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: view.receivedAt ?? LodyRelativeTime.now())
     }
-    let effectiveScope: HomeScope = activeFilter.ownerIds.isEmpty ? HomeScope.stored : .team
+    let effectiveScope: HomeScope = activeFilter.ownerIds.isEmpty ? storedScope : .team
     let publishedLayout = state.catalog.statusView?.layout(
       team: effectiveScope == .team,
       readOnly: StatusViewActions.readOnly(state)
@@ -548,7 +550,7 @@ final class InboxController: UIViewController {
       if scope == .mine {
         HomeFilterStore.setOwnerIds([], for: self.source.state.key, notify: false)
       }
-      HomeScope.store(scope)
+      HomeScope.store(scope, for: self.source.state.key)
     }
     chrome.markAllRead = { [weak self] in self?.confirmMarkAllRead() }
     chrome.cancelSelection = { [weak self] in self?.list.chats.endSelection() }
@@ -731,7 +733,7 @@ final class InboxController: UIViewController {
       onToggleOwner: { id in HomeFilterStore.toggleOwner(id, for: key) },
       onSelectScope: { scope in
         HomeFilterStore.setOwnerIds([], for: key, notify: false)
-        HomeScope.store(scope)
+        HomeScope.store(scope, for: key)
       },
       onResetAll: { HomeFilterStore.clearAll(for: key) }
     )
