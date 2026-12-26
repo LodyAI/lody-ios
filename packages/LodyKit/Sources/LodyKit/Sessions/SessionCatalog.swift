@@ -301,6 +301,8 @@ struct SessionProject: Decodable, Equatable, Sendable {
   var machineId = ""
   var repoFullName: String?
   var remoteRepo: SessionProjectRemoteRepo?
+  /// A machine can report a plain folder while history still supplies a repository name.
+  var hasCheckoutRemote: Bool?
   /// A multi-repository project's GitHub members (`projectRun`), in member order.
   var repositories: [String] = []
   /// A Project group (`group:<id>`): its member count, from the workspace's group list.
@@ -308,7 +310,7 @@ struct SessionProject: Decodable, Equatable, Sendable {
 
   var isGroup: Bool { id.hasPrefix("group:") }
 
-  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, remoteRepo, machineId, repositories }
+  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, remoteRepo, hasCheckoutRemote, machineId, repositories }
 
   init(id: String, name: String = "", rootPath: String = "", repoFullName: String? = nil, remoteRepo: SessionProjectRemoteRepo? = nil) {
     self.id = id
@@ -326,6 +328,7 @@ struct SessionProject: Decodable, Equatable, Sendable {
     machineId = (try? values.decodeIfPresent(String.self, forKey: .machineId)) ?? ""
     repoFullName = (try? values.decodeIfPresent(String.self, forKey: .repoFullName)) ?? nil
     remoteRepo = (try? values.decodeIfPresent(SessionProjectRemoteRepo.self, forKey: .remoteRepo)) ?? nil
+    hasCheckoutRemote = try? values.decodeIfPresent(Bool.self, forKey: .hasCheckoutRemote)
     repositories = (try? values.decodeIfPresent([String].self, forKey: .repositories)) ?? []
   }
 
@@ -342,6 +345,8 @@ struct SessionCatalog: Equatable, Sendable {
   var projects: [SessionProject] = []
   var sessions: [SessionItem] = []
   var machineIds: [String] = []
+  /// Computers still waiting for their first :mf: snapshot. Older catalogs omit this signal.
+  var pendingMachineCatalogs: Set<String>?
   var machineNames: [String: String] = [:]
   /// Computer id to OS (`darwin` / `win32` / `linux`), for its icon.
   var machineOs: [String: String] = [:]
@@ -396,6 +401,7 @@ struct SessionCatalog: Equatable, Sendable {
       var projects: [Lossy<SessionProject>]
       var sessions: [Lossy<SessionItem>]
       var machineIds: [Lossy<String>]
+      var pendingMachineCatalogs: Lossy<Set<String>>?
       var machineNames: Lossy<[String: String]>?
       var machineOs: Lossy<[String: String]>?
       var machineOwners: Lossy<[String: String]>?
@@ -419,7 +425,8 @@ struct SessionCatalog: Equatable, Sendable {
     statusView?.receivedAt = wrapper.syncedAt
     return SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,
-      machineIds: shape.machineIds.compactMap(\.value), machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
+      machineIds: shape.machineIds.compactMap(\.value), pendingMachineCatalogs: shape.pendingMachineCatalogs?.value,
+      machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
       machineEmulators: shape.machineEmulators?.value ?? [:], machineCapabilities: shape.machineCapabilities?.value ?? [:],
       statusView: statusView, pinSections: (shape.pinSections ?? []).compactMap(\.value)
     )

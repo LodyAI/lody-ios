@@ -301,11 +301,10 @@ final class PullRequestOverviewCell: UICollectionViewListCell {
 
     var specs: [(text: String, bg: UIColor, fg: UIColor)] = []
     if item.settledButUnmerged {
-      specs.append((
-        String(localized: "prs.badge.settledUnmerged", bundle: .lody),
-        LodyUIColor.warningSubtle,
-        LodyUIColor.warningOnSubtle
-      ))
+      let label = item.allLinkedArchived
+        ? String(localized: "prs.badge.archivedUnmerged", bundle: .lody)
+        : String(localized: "prs.badge.settledUnmerged", bundle: .lody)
+      specs.append((label, LodyUIColor.warningSubtle, LodyUIColor.warningOnSubtle))
     }
     if item.displayStatus.isOpenLike {
       if item.merge == "d" {

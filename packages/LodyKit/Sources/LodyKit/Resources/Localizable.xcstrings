@@ -175276,6 +175276,59 @@
         }
       }
     },
+    "prs.badge.archivedUnmerged": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived · unmerged"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话已归档 · 未合并"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對話已封存 · 未合併"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アーカイブ済み・未マージ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관됨 · 미병합"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivada · sin fusionar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivée · non fusionnée"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В архиве · не смержен"
+          }
+        }
+      }
+    },
     "prs.badge.settledUnmerged": {
       "extractionState": "manual",
       "localizations": {
@@ -175288,43 +175341,43 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已收尾 · 未合入"
+            "value": "对话已完成 · 未合并"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已收尾 · 未合併"
+            "value": "對話已結束 · 未合併"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "完了・未マージ"
+            "value": "会話完了・未マージ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "정리됨 · 미병합"
+            "value": "대화 정리됨 · 미병합"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cerrado · sin fusionar"
+            "value": "Resuelta · sin fusionar"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Terminé · non fusionné"
+            "value": "Réglée · non fusionnée"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Завершён · не слит"
+            "value": "Диалог завершён · не смержен"
           }
         }
       }
@@ -176348,43 +176401,43 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已收尾未合入"
+            "value": "已完成 · 未合并"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已收尾未合併"
+            "value": "已結束未合併"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "完了・未マージ"
+            "value": "完了済み・未マージ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "정리됨·미병합"
+            "value": "정리됨 · 미병합"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cerrados sin fusionar"
+            "value": "Resueltas sin fusionar"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Terminés non fusionnés"
+            "value": "Réglées non fusionnées"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Завершены без слияния"
+            "value": "Завершены, но не смержены"
           }
         }
       }

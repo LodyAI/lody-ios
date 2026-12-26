@@ -4,8 +4,20 @@ import Foundation
 struct CreateSessionSelection: Equatable {
   var chat: Bool { projectId.isEmpty }
   var projectId = ""
+  /// A selected checkout can temporarily lack a path on initial sync or runtime restart.
+  var awaitingCheckout = false
   var options: CreationOptions?
+  /// PR drafts follow live membership even if an old options read finishes later.
+  /// Other handoffs (including offline Share) may not have an authoritative catalog.
+  struct PullRequest: Equatable {
+    var machineIds: Set<String>
+    /// An explicit project pick replaces the suggestion. A computer without a checkout keeps it.
+    var repoKey: String?
+  }
+  var pullRequest: PullRequest?
   var machineId = ""
+  /// Losing a chosen computer must not redirect an in-progress draft to the first agent.
+  var requiresMachineChoice = false
   var agentKey = ""
   var choice = ModelChoice()
   /// The Agent Role last picked; it names the composer only while still applied (`activeRole`).
@@ -28,11 +40,16 @@ struct CreateSessionSelection: Equatable {
   var local: Bool { !chat && !projectId.isEmpty && !github && !group }
   static let groupPrefix = "group:"
 
+  func includesMachine(_ id: String) -> Bool {
+    pullRequest?.machineIds.contains(id) != false || options?.cloudMachineNames?[id] != nil
+  }
+
   // The workspace snapshot covers every machine; the selected project determines the target.
   var machines: [(id: String, name: String)] {
     var seen = Set<String>()
     var result: [(id: String, name: String)] = (options?.agents ?? []).compactMap { agent in
-      seen.insert(agent.machineId).inserted ? (agent.machineId, agent.machineName) : nil
+      guard includesMachine(agent.machineId), seen.insert(agent.machineId).inserted else { return nil }
+      return (agent.machineId, agent.machineName)
     }
     // Cloud inventory can arrive before this machine's agent snapshot.
     for (id, name) in (options?.cloudMachineNames ?? [:]).sorted(by: { $0.key < $1.key }) where seen.insert(id).inserted {
@@ -41,7 +58,9 @@ struct CreateSessionSelection: Equatable {
     return result
   }
   var machine: (id: String, name: String)? {
-    if machineId.isEmpty { return machines.first }
+    // A computer can appear after options were restored. Until a PR draft has chosen
+    // its machine, the first row must still be tappable so the user can bind an agent.
+    if machineId.isEmpty { return pullRequest == nil ? machines.first : nil }
     return machines.first { $0.id == machineId }
   }
   var unavailableMessage: String? {
@@ -148,6 +167,7 @@ struct CreateNavigationRequest {
   var userId: String?
   var projectId: String?
   var context: String?
+  var pullRequestRepoKey: String?
   var initialText: String?
   var initialAttachmentsJSON: String?
   var initialSelection: ShareSelectionSnapshot?
@@ -189,6 +209,8 @@ struct CreateCatalogUpdate: Equatable {
   var machineNames: [String: String]
   var machineOs: [String: String]
   var machineOwners: [String: String]
+  var pendingMachineCatalogs: Set<String>?
+  var checkoutRepoKeys: [String: String] = [:]
 }
 
 struct CreateSessionForm {
@@ -206,6 +228,7 @@ struct CreateSessionForm {
   var workspaceEncrypted = false
   /// Loaded shared-machine project visibility policy; nil while loading or in offline Share mode.
   var projectVisibility: CreateProjectVisibility?
+  var projectVisibilityFailed = false
   var prefs: CreatePrefs?
   /// The workspace's Agent Roles readable by this user; nil until listed (no Role row then).
   var roles: [RuntimeContract.AgentRoleItem]?
@@ -225,6 +248,7 @@ struct CreateSessionForm {
   /// Projects added or picked outside the synced catalog (folder browser, remote GitHub repo,
   /// seeded handoff) so live catalog refreshes preserve them until the catalog catches up.
   private var manualProjects: [CreateProject] = []
+  private var checkoutRepoKeys: [String: String] = [:]
   /// Preserves an explicit model choice seeded from Share Extension or failure recovery across
   /// async cached/live options loads so in-app `LocalStore` prefs never clobber it. Cleared once
   /// live options hydrate or the user explicitly changes any selection knob.
@@ -252,39 +276,59 @@ struct CreateSessionForm {
     return !project.rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
-  /// Whether a project may be picked in this workspace: creatable, and for local projects on
-  /// another member's personal computer, explicitly shared with the team.
-  func isProjectVisible(_ project: CreateProject) -> Bool {
-    guard Self.isCreatableProject(project) else { return false }
+  enum ProjectAccess { case allowed, pending, denied }
+
+  private func access(to project: CreateProject) -> ProjectAccess {
+    guard Self.isCreatableProject(project) else { return .denied }
     if project.id.hasPrefix("github:") || project.id.hasPrefix(CreateSessionSelection.groupPrefix) {
-      return true
+      return .allowed
     }
-    if deferUnresolved { return true }
-    let machineId = project.machineId
+    return localAccess(projectId: project.id, machineId: project.machineId)
+  }
+
+  private func localAccess(projectId: String, machineId: String) -> ProjectAccess {
+    if deferUnresolved { return .allowed }
+    if current.pullRequest?.machineIds.contains(machineId) == false { return .denied }
     let owner = machineOwners[machineId] ?? ""
     let encrypted = projectVisibility?.encrypted ?? workspaceEncrypted
     if (!userId.isEmpty && owner == userId) || projectVisibility?.ownedMachineIds.contains(machineId) == true {
-      return true
+      return .allowed
     }
     if !encrypted {
       let isSharedCloudOwner = !workspaceId.isEmpty && owner == "svc_ws_\(workspaceId)"
       if isSharedCloudOwner || projectVisibility?.sharedCloudMachineIds.contains(machineId) == true {
-        return true
+        return .allowed
       }
     }
     if let visibility = projectVisibility {
-      return visibility.sharedProjectIds.contains(project.id)
+      return visibility.sharedProjectIds.contains(projectId) ? .allowed : .denied
     }
-    if !owner.isEmpty && !userId.isEmpty {
-      // Another member's personal computer: fail closed until team-sharing visibility loads.
-      return false
+    return !owner.isEmpty && !userId.isEmpty ? .pending : .allowed
+  }
+
+  var canRetryVisibility: Bool { projectVisibilityFailed && waitingForVisibility }
+
+  var waitingForVisibility: Bool {
+    !locked && current.local && localAccess(projectId: current.projectId, machineId: current.machineId) == .pending
+  }
+
+  /// The folder and sharing policy arrive independently. Neither one alone authorizes Send.
+  var selectedProjectAccess: ProjectAccess {
+    guard !locked, current.local, !deferUnresolved else { return .allowed }
+    if let selected = projects.first(where: { $0.id == current.projectId }) {
+      if let expected = current.pullRequest?.repoKey, checkoutRepoKeys[selected.id] != expected {
+        return .denied
+      }
+      return access(to: selected)
     }
-    return true
+    guard current.awaitingCheckout, machineIds.contains(current.machineId),
+          localAccess(projectId: current.projectId, machineId: current.machineId) != .denied else { return .denied }
+    return .pending
   }
 
   /// Creatable, team-visible projects across all computers in this workspace.
   var selectableProjects: [CreateProject] {
-    projects.filter { isProjectVisible($0) }
+    projects.filter { access(to: $0) == .allowed }
   }
 
   /// Shared by recent, search and the full picker. Unbound groups and GitHub repositories
@@ -297,7 +341,21 @@ struct CreateSessionForm {
     }
   }
 
-  mutating func open(projectId: String?, context: String?, seeded: ShareSelectionSnapshot? = nil) {
+  mutating func open(
+    projectId: String?, context: String?, seeded: ShareSelectionSnapshot? = nil,
+    pullRequestRepoKey: String? = nil, liveCatalog: CreateCatalogUpdate? = nil
+  ) {
+    if let liveCatalog { syncCatalog(liveCatalog) }
+    if let pullRequestRepoKey {
+      // No matching repository means a project-free chat, never the last or first project.
+      locked = false
+      current = CreateSessionSelection(pullRequest: .init(machineIds: Set(machineIds), repoKey: pullRequestRepoKey))
+      if let seeded { applySeededSelection(seeded) }
+      // Reading preferences can span a catalog revision, including removal of the PR checkout.
+      revalidateSelectedLocalProject(in: liveCatalog)
+      clearUnpairedMachine()
+      return
+    }
     let selectable = selectableProjects
     let selected = context == "chat" ? nil : (projectId
       ?? CreateLogic.rememberedProject(prefs, selectable)
@@ -341,6 +399,8 @@ struct CreateSessionForm {
     }
     if let machineId = selection.machineId, !machineId.isEmpty {
       current.machineId = machineId
+      current.awaitingCheckout = selection.context == "local" && current.local
+        && !projects.contains { $0.id == current.projectId }
     } else if current.local, let localMachine = projects.first(where: { $0.id == current.projectId })?.machineId, !localMachine.isEmpty {
       current.machineId = localMachine
     }
@@ -433,7 +493,12 @@ struct CreateSessionForm {
     current.options = options
     current.loading = false
     current.failed = false
-    let restored = CreateLogic.restoreSelection(prefs, target: current.target, options: options)
+    guard !current.requiresMachineChoice else { return }
+    var available = options
+    if previous.machineId.isEmpty, current.pullRequest != nil {
+      available.agents.removeAll { !current.includesMachine($0.machineId) }
+    }
+    let restored = CreateLogic.restoreSelection(prefs, target: current.target, options: available)
     current.machineId = restored.machineId
     current.agentKey = restored.agentKey
     current.choice = restored.choice
@@ -484,17 +549,11 @@ struct CreateSessionForm {
   /// Applies live catalog updates (e.g. a shared machine's `:mf:` stream completing after New
   /// Session opened) while preserving loaded project groups and manually picked/browsed projects.
   @discardableResult
-  mutating func syncCatalog(
-    projects nextCatalogProjects: [CreateProject],
-    machineIds nextMachineIds: [String],
-    machineNames nextMachineNames: [String: String],
-    machineOs nextMachineOs: [String: String],
-    machineOwners nextMachineOwners: [String: String]
-  ) -> Bool {
+  mutating func syncCatalog(_ update: CreateCatalogUpdate) -> Bool {
     let existingGroups = projects.filter { $0.id.hasPrefix(CreateSessionSelection.groupPrefix) }
     var merged: [CreateProject] = []
     var seen = Set<String>()
-    for project in nextCatalogProjects where Self.isCreatableProject(project) {
+    for project in update.projects where Self.isCreatableProject(project) {
       if seen.insert(project.id).inserted { merged.append(project) }
     }
     for group in existingGroups {
@@ -510,11 +569,14 @@ struct CreateSessionForm {
     let previousMachineOwners = machineOwners
     let previousSelection = current
     projects = merged
-    machineIds = nextMachineIds
-    machineNames = nextMachineNames
-    machineOs = nextMachineOs
-    machineOwners = nextMachineOwners
-    revalidateSelectedLocalProject()
+    checkoutRepoKeys = update.checkoutRepoKeys
+    machineIds = update.machineIds
+    machineNames = update.machineNames
+    machineOs = update.machineOs
+    machineOwners = update.machineOwners
+    current.pullRequest?.machineIds = Set(update.machineIds)
+    revalidateSelectedLocalProject(in: update)
+    clearUnpairedMachine()
     return projects != previousProjects
       || machineIds != previousMachineIds
       || machineNames != previousMachineNames
@@ -529,21 +591,45 @@ struct CreateSessionForm {
     let previousVisibility = projectVisibility
     let previousSelection = current
     projectVisibility = visibility
+    projectVisibilityFailed = false
     revalidateSelectedLocalProject()
     return projectVisibility != previousVisibility || current != previousSelection
   }
 
-  private mutating func revalidateSelectedLocalProject() {
-    guard !locked, current.local, !current.projectId.isEmpty else { return }
-    guard let selected = projects.first(where: { $0.id == current.projectId }),
-          isProjectVisible(selected) else {
-      current.projectId = ""
-      current.worktree = false
-      return
+  private mutating func clearUnpairedMachine() {
+    guard !current.machineId.isEmpty, !current.includesMachine(current.machineId) else { return }
+    current.machineId = ""
+    current.requiresMachineChoice = true
+    current.roleId = ""
+    current.agentKey = ""
+    current.choice = ModelChoice()
+    pendingSeededChoice = nil
+  }
+
+  private mutating func revalidateSelectedLocalProject(in catalog: CreateCatalogUpdate? = nil) {
+    guard !locked, current.local, !deferUnresolved else { return }
+    if let pending = catalog?.pendingMachineCatalogs {
+      // After a restart :meta can omit the checkout entirely until its computer catches up.
+      current.awaitingCheckout = pending.contains(current.machineId)
+        && !projects.contains { $0.id == current.projectId }
+    } else if current.awaitingCheckout, let catalog {
+      // Older snapshots only identify an initially pending checkout via session history.
+      current.awaitingCheckout = catalog.projects.contains {
+        $0.id == current.projectId && $0.machineId == current.machineId && !Self.isCreatableProject($0)
+      }
     }
+    guard selectedProjectAccess == .denied else { return }
+    current.awaitingCheckout = false
+    current.projectId = ""
+    current.worktree = false
   }
 
   mutating func selectProject(_ picked: CreateProject?) {
+    current.pullRequest?.repoKey = picked.flatMap { checkoutRepoKeys[$0.id] }
+    setProject(picked)
+  }
+
+  private mutating func setProject(_ picked: CreateProject?) {
     if let picked, !projects.contains(where: { $0.id == picked.id }) {
       projects.append(picked)
       if !picked.id.hasPrefix(CreateSessionSelection.groupPrefix),
@@ -551,6 +637,7 @@ struct CreateSessionForm {
         manualProjects.append(picked)
       }
     }
+    current.awaitingCheckout = false
     let id = picked?.id ?? ""
     guard id != current.projectId else { return }
     let previousMcpKey = mcpProjectKey
@@ -562,9 +649,9 @@ struct CreateSessionForm {
     current.branchesLoading = false
     current.branchesFailed = false
     current.worktree = false
-    if current.local, let picked, picked.machineId != current.machineId { selectMachine(picked.machineId) }
+    if current.local, let picked, picked.machineId != current.machineId { bindMachine(picked.machineId) }
     // A group with local members runs on their computer.
-    if current.group, let picked, !picked.machineId.isEmpty, picked.machineId != current.machine?.id { selectMachine(picked.machineId) }
+    if current.group, let picked, !picked.machineId.isEmpty, picked.machineId != current.machine?.id { bindMachine(picked.machineId) }
     var value = prefs ?? CreatePrefs()
     value.context = current.chat ? "chat" : "project"
     if let picked { value.projectId = picked.id }
@@ -598,6 +685,23 @@ struct CreateSessionForm {
   }
 
   mutating func selectMachine(_ id: String) {
+    guard current.includesMachine(id) else { return }
+    if id != current.machineId, current.local || (current.chat && current.pullRequest?.repoKey != nil) {
+      // Ordinary drafts follow recency. A computer choice alone must never attach a different repo to a PR.
+      let next = selectableProjects.first { project in
+        guard project.machineId == id, !CreateProjectPicker.isGithub(project.id) else { return false }
+        guard let request = current.pullRequest else { return true }
+        return request.repoKey != nil && checkoutRepoKeys[project.id] == request.repoKey
+      }
+      setProject(next)
+      if next != nil { return }
+    }
+    bindMachine(id)
+  }
+
+  private mutating func bindMachine(_ id: String) {
+    guard current.includesMachine(id) else { return }
+    current.requiresMachineChoice = false
     pendingSeededChoice = nil
     // A Role binds one machine's agent exactly, so another computer clears it (web).
     current.roleId = ""
@@ -692,7 +796,7 @@ struct CreateSessionForm {
   }
 
   var canSend: Bool {
-    !userId.isEmpty && !current.loading &&
+    !userId.isEmpty && !current.loading && selectedProjectAccess == .allowed &&
       (deferUnresolved || (!current.failed && current.options?.availability != "unknown" && current.agent != nil && (!current.github || !current.branch.isEmpty)))
   }
 
@@ -732,7 +836,8 @@ struct CreateSessionForm {
 
   func draft(sessionId: String) -> CreateSessionDraft? {
     let page = current
-    guard let agent = page.agent, !userId.isEmpty, !page.github || !page.branch.isEmpty else { return nil }
+    guard let agent = page.agent, !userId.isEmpty, selectedProjectAccess == .allowed,
+          !page.github || !page.branch.isEmpty else { return nil }
     let project = projects.first { $0.id == page.projectId }
     return CreateSessionDraft(
       sessionId: sessionId,

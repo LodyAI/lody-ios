@@ -3,7 +3,7 @@ from pathlib import Path
 
 BATCHES = {
     'pages': ['navigation', 'home-grouping-crash', 'home-status-drag', 'morph', 'sheet-zoom-project'],
-    'send': ['create-keyboard', 'create-composer-resize', 'send-scroll-normal', 'send-scroll-guide', 'send-scroll-queue'],
+    'send': ['create-keyboard', 'create-overview', 'create-composer-resize', 'send-scroll-normal', 'send-scroll-guide', 'send-scroll-queue'],
 }
 SUITES = {
     'core-home': ['navigation', 'home-grouping-crash'],

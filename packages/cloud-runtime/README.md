@@ -362,6 +362,18 @@ Focus `orderKey` (`newSessionOrder`).
 
 ## Catalog recovery
 
+`pendingMachineCatalogs` lists the computers whose first `:mf:` catalog is
+still pending in the current runtime. Until a computer leaves this list,
+`:meta` may show a project without its folder path or omit it altogether.
+A confirmed missing stream counts as an empty catalog. An empty list means
+all computers have reported. Older snapshots can omit the field.
+
+Local folder rows carry `hasCheckoutRemote` from the machine's own registration
+(`:mf:` or legacy machine metadata). A non-Git folder or a folder without a
+recognized remote reports `false` even when a past session or the cache supplies
+a repository name for display. PR drafts use this distinction when matching
+checkouts. History placeholders and older snapshots omit the field.
+
 Each bootstrap/catch-up window has a 16 MiB input and 100-page catch-up budget.
 The bootstrap budget includes its snapshot; reaching `upToDate` resets both
 counters for the next window. Transient read retries retain the current budget

@@ -142,6 +142,33 @@ const remoteRepoOf = (value: unknown): Project['remoteRepo'] => {
     return undefined;
   return { provider, baseUrl, repoPath: segments.join('/') };
 };
+
+// Both :mf: and legacy machine metadata register local folders. Capture the
+// machine's answer before merging repository names from past sessions or cache.
+function localProject(
+  machineId: string,
+  id: string,
+  value: Record<string, unknown>,
+): Project {
+  let remoteRepo = remoteRepoOf(value.remoteRepo);
+  const githubRepo = text(value.githubRepoFullName).trim();
+  if (!remoteRepo && githubRepo) {
+    remoteRepo = {
+      provider: 'github',
+      baseUrl: 'https://github.com',
+      repoPath: githubRepo,
+    };
+  }
+  return {
+    id: `${machineId}:local:${id}`,
+    machineId,
+    name: text(value.name) || id,
+    rootPath: text(value.rootPath),
+    hasCheckoutRemote: value.git !== false && remoteRepo !== undefined,
+    ...(remoteRepo ? { remoteRepo } : {}),
+  };
+}
+
 const diffOf = (value: unknown) => {
   const change = object(object(value).allChange);
   const add = stamp(change.add) ?? 0,
@@ -224,25 +251,7 @@ export function projectRows(
       const value = object(row.value),
         id = text(row.key[1]);
       if (!id || deleted.has(id) || value.standaloneVisible === false) continue;
-      const remoteRepo = remoteRepoOf(value.remoteRepo);
-      const githubRepo = text(value.githubRepoFullName).trim();
-      projects.push({
-        id: `${mode}:local:${id}`,
-        machineId: mode,
-        name: text(value.name) || id,
-        rootPath: text(value.rootPath),
-        ...(remoteRepo
-          ? { remoteRepo }
-          : githubRepo
-            ? {
-                remoteRepo: {
-                  provider: 'github',
-                  baseUrl: 'https://github.com',
-                  repoPath: githubRepo,
-                },
-              }
-            : {}),
-      });
+      projects.push(localProject(mode, id, value));
     }
     return {
       projects,
@@ -304,25 +313,7 @@ export function projectRows(
       )) {
         const project = object(item);
         if (project.standaloneVisible === false) continue;
-        const remoteRepo = remoteRepoOf(project.remoteRepo);
-        const githubRepo = text(project.githubRepoFullName).trim();
-        projects.push({
-          id: `${machineId}:local:${localId}`,
-          machineId,
-          name: text(project.name) || localId,
-          rootPath: text(project.rootPath),
-          ...(remoteRepo
-            ? { remoteRepo }
-            : githubRepo
-              ? {
-                  remoteRepo: {
-                    provider: 'github',
-                    baseUrl: 'https://github.com',
-                    repoPath: githubRepo,
-                  },
-                }
-              : {}),
-        });
+        projects.push(localProject(machineId, localId, project));
       }
     }
     if (!id.startsWith('session-') || id.startsWith('session-comment-'))
