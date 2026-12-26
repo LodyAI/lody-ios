@@ -111,7 +111,7 @@ public struct E2EEPendingInvite: Equatable, Sendable, CustomStringConvertible, C
   }
 
   public var description: String {
-    "E2EEPendingInvite(workspace: \(workspace ?? "nil"), inviteId: \(inviteId), hasOffer: \(offerJson != nil), hasSecret: \(secret != nil))"
+    "E2EEPendingInvite(hasOffer: \(offerJson != nil), hasSecret: \(secret != nil))"
   }
 
   public var debugDescription: String { description }

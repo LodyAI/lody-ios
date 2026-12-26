@@ -248,6 +248,8 @@ final class WorkspaceModeTests: XCTestCase {
     store.receivePendingInvite(workspace: "ws_e2ee", inviteId: "inv_1", offerJson: "{}", secret: "super-secret")
     store.receivePendingPairing(code: "0123-4567-89AB-CDEF-GHJK-MNPR-STVW")
     XCTAssertFalse(String(describing: store.pendingInvite!).contains("super-secret"))
+    XCTAssertFalse(String(describing: store.pendingInvite!).contains("inv_1"))
+    XCTAssertFalse(String(reflecting: store.pendingInvite!).contains("inv_1"))
     XCTAssertFalse(String(describing: store.pendingPairing!).contains("0123"))
 
     store.clearAll()
