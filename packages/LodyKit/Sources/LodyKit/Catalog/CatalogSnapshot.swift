@@ -18,6 +18,10 @@ struct CatalogConnection: Encodable, Equatable, Sendable {
 struct CatalogPresence: Encodable, Equatable, Sendable {
   static let unknown = RuntimeContract.MachinePresence(state: .unknown, onlineMachineIds: [])
 
+  static func resets(on phase: String) -> Bool {
+    ["starting", "failed", "stopped", "background"].contains(phase)
+  }
+
   var workspaceId = ""
   var presence = CatalogPresence.unknown
 }

@@ -1107,8 +1107,16 @@ final class RustRuntimeBackend: DataRuntimeBackend {
           if DataRuntimeDiagnostics.webViewForbidden {
             Self.logger.notice("Rust e2eeStateChanged state=\(value.state.rawValue, privacy: .public)")
           }
-        } else if !state.attached || (envelope.workspaceId != nil && envelope.workspaceId != workspace) {
-          throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
+        } else {
+          if let id = envelope.workspaceId, id != workspace {
+            throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Different workspace")
+          }
+          // In-flight projections can arrive after suspend drained the attached client.
+          // Ready restores the catalog and open sessions. Security events still run above.
+          if case .suspended(let previous) = state, previous.attached { return }
+          guard state.attached else {
+            throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
+          }
         }
         if DataRuntimeDiagnostics.webViewForbidden {
           switch envelope.event {

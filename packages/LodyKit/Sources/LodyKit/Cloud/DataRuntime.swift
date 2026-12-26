@@ -667,6 +667,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func publish(_ state: String, reason: String, update: CatalogDelta.Update? = nil) {
     if state != phase { recordRuntime("runtime_phase", phase: state, reason: reason) }
     self.phase = state; self.reason = reason
+    // CatalogSession clears its visible list here. Forward the next live sample
+    // even if the same machines are online before and after suspension.
+    if CatalogPresence.resets(on: state) {
+      lastPresenceLiveness = nil
+      lastPresenceEvent = nil
+    }
     emitStatus()
     onCatalogUpdate?(owner, state, update)
     if state == "live", pendingEngineSwitchReopen {

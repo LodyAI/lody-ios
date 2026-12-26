@@ -295,7 +295,7 @@ final class CatalogSession {
       )
       persist(update.rows, watch: watch)
     }
-    if ["starting", "failed", "stopped", "background"].contains(phase) {
+    if CatalogPresence.resets(on: phase) {
       snapshot.presence = CatalogPresence(workspaceId: watch.workspaceId)
     }
     // Rust can accept calls before its first synced revision. Publishing an empty,

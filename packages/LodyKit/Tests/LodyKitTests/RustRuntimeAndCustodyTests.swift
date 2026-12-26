@@ -378,6 +378,41 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(backend.lastErrorCode, "runtime_scope_mismatch")
   }
 
+  func testSuspendDropsLatePresenceButStillProcessesRevocationAndResumesUpdates() async throws {
+    let dir = makeTempDirectory()
+    let client = RuntimeClientProbe()
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    let other = UUID().uuidString
+    defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(other) }
+    let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    let listener = try XCTUnwrap(client.eventListener)
+    try await waitForBridge { backend.phase == "live" }
+    var observed: [[String]] = []
+    runtime.onMachinePresence = { _, presence in
+      if let presence { observed.append(presence.onlineMachineIds) }
+    }
+    let current = RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["current"])
+    try sendRuntimeEvent(listener, seq: 4, method: "machinePresence", payload: current)
+    try sendRuntimeEvent(listener, seq: 5, method: "machinePresence", payload: current)
+    try await waitForBridge { observed == [["current"]] }
+    backend.suspend(drainTimeoutMs: 0)
+    try sendRuntimeEvent(listener, seq: 6, method: "machinePresence",
+      payload: RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["stale"]))
+    try sendRuntimeEvent(listener, seq: 7, method: "e2eeStateChanged",
+      payload: RuntimeContract.E2eeStateEvent(workspaceId: other, state: .revoked), workspace: other)
+    try await waitForBridge { E2EESessionStore.shared.state(for: other)?.kind == .revoked }
+    XCTAssertEqual(observed, [["current"]])
+    XCTAssertEqual(backend.errorCount, 0)
+    try sendRuntimeEvent(listener, seq: 8, method: "machinePresence",
+      payload: RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["foreign"]), workspace: other)
+    try await waitForBridge { backend.lastErrorCode == "runtime_scope_mismatch" }
+    backend.resume()
+    // Home clears its presence on suspend. The first live list can be identical.
+    try sendRuntimeEvent(listener, seq: 9, method: "machinePresence", payload: current)
+    try await waitForBridge { observed == [["current"], ["current"]] }
+    XCTAssertEqual(backend.errorCount, 1)
+  }
+
   func testRustRuntimeRejectsAttachmentWithMismatchedSecurityMode() async throws {
     let dir = makeTempDirectory()
     let client = RuntimeClientProbe()
