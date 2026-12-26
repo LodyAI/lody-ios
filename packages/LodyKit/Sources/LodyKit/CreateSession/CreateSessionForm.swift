@@ -252,39 +252,43 @@ struct CreateSessionForm {
     return !project.rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
-  /// Whether a project may be picked in this workspace: creatable, and for local projects on
-  /// another member's personal computer, explicitly shared with the team.
-  func isProjectVisible(_ project: CreateProject) -> Bool {
-    guard Self.isCreatableProject(project) else { return false }
+  enum ProjectAccess { case allowed, pending, denied }
+
+  private func access(to project: CreateProject) -> ProjectAccess {
+    guard Self.isCreatableProject(project) else { return .denied }
     if project.id.hasPrefix("github:") || project.id.hasPrefix(CreateSessionSelection.groupPrefix) {
-      return true
+      return .allowed
     }
-    if deferUnresolved { return true }
+    if deferUnresolved { return .allowed }
     let machineId = project.machineId
     let owner = machineOwners[machineId] ?? ""
     let encrypted = projectVisibility?.encrypted ?? workspaceEncrypted
     if (!userId.isEmpty && owner == userId) || projectVisibility?.ownedMachineIds.contains(machineId) == true {
-      return true
+      return .allowed
     }
     if !encrypted {
       let isSharedCloudOwner = !workspaceId.isEmpty && owner == "svc_ws_\(workspaceId)"
       if isSharedCloudOwner || projectVisibility?.sharedCloudMachineIds.contains(machineId) == true {
-        return true
+        return .allowed
       }
     }
     if let visibility = projectVisibility {
-      return visibility.sharedProjectIds.contains(project.id)
+      return visibility.sharedProjectIds.contains(project.id) ? .allowed : .denied
     }
-    if !owner.isEmpty && !userId.isEmpty {
-      // Another member's personal computer: fail closed until team-sharing visibility loads.
-      return false
-    }
-    return true
+    return !owner.isEmpty && !userId.isEmpty ? .pending : .allowed
+  }
+
+  /// Catalog and sharing updates arrive independently. Keep an editable local selection
+  /// while its sharing policy loads, without making it pickable or sendable.
+  var selectedProjectAccess: ProjectAccess {
+    guard !locked, current.local, !deferUnresolved else { return .allowed }
+    guard let selected = projects.first(where: { $0.id == current.projectId }) else { return .denied }
+    return access(to: selected)
   }
 
   /// Creatable, team-visible projects across all computers in this workspace.
   var selectableProjects: [CreateProject] {
-    projects.filter { isProjectVisible($0) }
+    projects.filter { access(to: $0) == .allowed }
   }
 
   /// Shared by recent, search and the full picker. Unbound groups and GitHub repositories
@@ -534,13 +538,9 @@ struct CreateSessionForm {
   }
 
   private mutating func revalidateSelectedLocalProject() {
-    guard !locked, current.local, !current.projectId.isEmpty else { return }
-    guard let selected = projects.first(where: { $0.id == current.projectId }),
-          isProjectVisible(selected) else {
-      current.projectId = ""
-      current.worktree = false
-      return
-    }
+    guard selectedProjectAccess == .denied else { return }
+    current.projectId = ""
+    current.worktree = false
   }
 
   mutating func selectProject(_ picked: CreateProject?) {
@@ -692,7 +692,7 @@ struct CreateSessionForm {
   }
 
   var canSend: Bool {
-    !userId.isEmpty && !current.loading &&
+    !userId.isEmpty && !current.loading && selectedProjectAccess == .allowed &&
       (deferUnresolved || (!current.failed && current.options?.availability != "unknown" && current.agent != nil && (!current.github || !current.branch.isEmpty)))
   }
 
@@ -732,7 +732,8 @@ struct CreateSessionForm {
 
   func draft(sessionId: String) -> CreateSessionDraft? {
     let page = current
-    guard let agent = page.agent, !userId.isEmpty, !page.github || !page.branch.isEmpty else { return nil }
+    guard let agent = page.agent, !userId.isEmpty, selectedProjectAccess == .allowed,
+          !page.github || !page.branch.isEmpty else { return nil }
     let project = projects.first { $0.id == page.projectId }
     return CreateSessionDraft(
       sessionId: sessionId,

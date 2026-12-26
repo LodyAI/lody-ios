@@ -126,13 +126,15 @@ enum CreateSessionContext {
 
     // Project, or chat only.
     let project = form.projects.first { $0.id == page.projectId }
+    let checkingProject = form.selectedProjectAccess == .pending
     var projectTitle = text("create.context.chat")
-    if !page.chat { projectTitle = project?.name ?? text("create.row.selectProject") }
+    if checkingProject { projectTitle = text("common.reading") }
+    else if !page.chat { projectTitle = project?.name ?? text("create.row.selectProject") }
     panel.cards.append(CreatePicker(
       id: "project",
       glyph: page.chat ? .symbol("circle.slash") : projectGlyph(page.projectId),
       title: projectTitle,
-      placeholder: !page.chat && project == nil,
+      placeholder: checkingProject || (!page.chat && project == nil), loading: checkingProject,
       options: form.locked ? [] : projectOptions(form, recent: true, canAddProject: canAddProject),
       searchOptions: form.locked ? nil : projectOptions(form, recent: false, canAddProject: canAddProject),
       searchPlaceholder: text("create.context.searchProjects")

@@ -425,7 +425,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
         try? await service.refreshCapability(params.workspaceId, agent.id)
       }
     }
-    guard let machineId = page.machine?.id, !machineId.isEmpty else {
+    guard form.selectedProjectAccess == .allowed, let machineId = page.machine?.id, !machineId.isEmpty else {
       mentions = nil
       input.composer.mentionStore = nil
       input.composer.setMentionItems("null")
