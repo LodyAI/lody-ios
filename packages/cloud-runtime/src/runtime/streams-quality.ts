@@ -55,6 +55,18 @@ export class StreamsQuality {
       this.slow(route, 'ack', now) || this.slow(route, 'http_ack', now);
     return Math.min(2, failures.length) * 2000 + (slow ? 1500 : 0);
   }
+
+  // True when the route has at least one recent, fast write confirmation and
+  // no active failure or slow-ACK penalty.
+  healthy(route: Route, windowMs: number, now = performance.now()) {
+    if (this.penalty(route, now) > 0) return false;
+    return this.samples[route].some(
+      (x) =>
+        (x.signal === 'ack' || x.signal === 'http_ack') &&
+        x.ms < 1500 &&
+        now - x.at < windowMs,
+    );
+  }
 }
 
 export type RouteSignal =
