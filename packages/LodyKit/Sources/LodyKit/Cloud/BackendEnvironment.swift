@@ -17,9 +17,9 @@ enum BackendEnvironment {
   static let worker = values["CF_WORKER_URL"] ?? "https://api.lody.ai"
   /// Official Lody Cloud Loro Streams gateway. `worker` (`https://api.lody.ai`) serves
   /// attachments and installer scripts, not Loro Streams (returning 404 on Streams routes),
-  /// whereas self-hosted builds route Streams through their custom `CF_WORKER_URL` origin.
+  /// whereas self-hosted builds can use a separate gateway or their Worker.
   static let defaultOfficialStreamsSync = "https://api.streams-api-x.loro.dev"
-  static let streamsSync = resolvedStreamsSync(worker: worker, site: site)
+  static let streamsSync = resolvedStreamsSync(worker: worker, site: site, gateway: values["LODY_MOBILE_STREAMS_URL"])
   /// True only for standard production builds targeting official Lody Cloud.
   static let isOfficialCloud: Bool = {
     let normalizedConvex = convex.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,7 +42,8 @@ enum BackendEnvironment {
 
   static func resolvedStreamsSync(
     worker: String = worker,
-    site: String = site
+    site: String = site,
+    gateway: String? = nil
   ) -> String {
     let trimmedWorker = worker.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedSite = site.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -58,6 +59,6 @@ enum BackendEnvironment {
       // nil and Rust uses the self-host grant's own sync_url instead of official Lody Cloud.
       return ""
     }
-    return trimmedWorker
+    return gateway ?? trimmedWorker
   }
 }

@@ -578,6 +578,12 @@ final class RustEngineRedGreenTests: XCTestCase {
       "https://127.0.0.1:3233"
     )
     XCTAssertEqual(
+      BackendEnvironment.resolvedStreamsSync(
+        worker: "https://127.0.0.1:3233", site: "https://127.0.0.1:3231", gateway: "https://127.0.0.1:18083"
+      ),
+      "https://127.0.0.1:18083"
+    )
+    XCTAssertEqual(
       BackendEnvironment.resolvedStreamsSync(worker: "https://selfhost.example", site: "https://selfhost.example"),
       "https://selfhost.example"
     )

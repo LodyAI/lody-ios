@@ -7,7 +7,10 @@ import plistlib
 
 def validate(info, configuration):
     values = info['LodyBackends']
-    if any(not values[key].startswith('https://') for key in ['CONVEX_URL', 'CONVEX_SITE_URL', 'CF_WORKER_URL']):
+    origins = [values[key] for key in ['CONVEX_URL', 'CONVEX_SITE_URL', 'CF_WORKER_URL']]
+    if 'LODY_MOBILE_STREAMS_URL' in values:
+        origins.append(values['LODY_MOBILE_STREAMS_URL'])
+    if any(not origin.startswith('https://') for origin in origins):
         raise ValueError('Backends require HTTPS in every configuration. Regenerate using public TLS origins.')
     posthog_host = values.get('POSTHOG_HOST', '')
     if posthog_host and not posthog_host.startswith('https://'):
