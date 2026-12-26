@@ -24,6 +24,7 @@ export interface E2eeExtensionHandlers {
   e2eeInviteListPending?: HandlerOf<'e2eeInviteListPending'>;
   e2eeInviteDecide?: HandlerOf<'e2eeInviteDecide'>;
   e2eeManageList?: HandlerOf<'e2eeManageList'>;
+  e2eeLedgerHistory?: HandlerOf<'e2eeLedgerHistory'>;
   e2eeManageAction?: HandlerOf<'e2eeManageAction'>;
   e2eeRecovery?: HandlerOf<'e2eeRecovery'>;
   e2eeReplaceCheckpoint?: HandlerOf<'e2eeReplaceCheckpoint'>;
@@ -106,6 +107,11 @@ export function registerE2ee(
   );
   channel.handle('e2eeManageList', async (params) =>
     resolved.e2eeManageList ? resolved.e2eeManageList(params) : failClosed(),
+  );
+  channel.handle('e2eeLedgerHistory', async (params) =>
+    resolved.e2eeLedgerHistory
+      ? resolved.e2eeLedgerHistory(params)
+      : failClosed(),
   );
   channel.handle('e2eeManageAction', async (params) =>
     resolved.e2eeManageAction

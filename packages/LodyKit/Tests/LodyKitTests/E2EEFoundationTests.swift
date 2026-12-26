@@ -860,6 +860,115 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNotNil(model.seatBillingNotice)
   }
 
+  func testLedgerHistorySparseRowsAndToggleCount() {
+    let genesisHash = String(repeating: "a", count: 64)
+    let headHash = String(repeating: "f", count: 64)
+    let sparse = RuntimeContract.E2eeLedgerHistoryResult(
+      workspaceId: "ws-sparse",
+      genesisHash: genesisHash,
+      headHash: headHash,
+      totalLength: 15,
+      records: [
+        RuntimeContract.E2eeLedgerHistoryRecord(
+          index: 0,
+          hash: genesisHash,
+          operationType: "genesis",
+          actorLabel: "Alice",
+          fields: []
+        ),
+        RuntimeContract.E2eeLedgerHistoryRecord(
+          index: 13,
+          hash: String(repeating: "d", count: 64),
+          operationType: "checkpoint",
+          actorLabel: "Alice",
+          parentPosition: 12,
+          fields: []
+        ),
+        RuntimeContract.E2eeLedgerHistoryRecord(
+          index: 14,
+          hash: headHash,
+          operationType: "admitDevice",
+          actorLabel: "Alice",
+          deviceId: String(repeating: "2", count: 64),
+          fields: []
+        ),
+      ],
+      auditedFullHistory: false,
+      stateDigest: String(repeating: "9", count: 64)
+    )
+
+    XCTAssertEqual(E2EELedgerHistory.toggleCountText(for: sparse), "3 / 15")
+    XCTAssertTrue(E2EELedgerHistory.hasOmittedRecords(sparse))
+
+    let rows = E2EELedgerHistory.rows(for: sparse)
+    XCTAssertEqual(rows.count, 4)
+    guard case .record(let first) = rows[0] else { return XCTFail("expected genesis record") }
+    XCTAssertEqual(first.index, 0)
+    guard case .omitted(let fromIdx, let toIdx) = rows[1] else { return XCTFail("expected omitted range") }
+    XCTAssertEqual(fromIdx, 1)
+    XCTAssertEqual(toIdx, 12)
+    XCTAssertEqual(E2EELedgerHistory.omittedRangeLabel(fromIndex: fromIdx, toIndex: toIdx), "2–13")
+    guard case .record(let fourteenth) = rows[2] else { return XCTFail("expected record 14") }
+    XCTAssertEqual(fourteenth.index, 13)
+    guard case .record(let fifteenth) = rows[3] else { return XCTFail("expected record 15") }
+    XCTAssertEqual(fifteenth.index, 14)
+
+    // Merging a verified full audit populates all 15 records and switches count to "15"
+    let fullRecords = (0..<15).map { idx in
+      RuntimeContract.E2eeLedgerHistoryRecord(
+        index: idx,
+        hash: idx == 0 ? genesisHash : (idx == 14 ? headHash : String(format: "%064x", idx + 1)),
+        operationType: idx == 0 ? "genesis" : "publishEpoch",
+        actorLabel: "Alice",
+        epoch: idx,
+        fields: []
+      )
+    }
+    let audited = RuntimeContract.E2eeLedgerHistoryResult(
+      workspaceId: "ws-sparse",
+      genesisHash: genesisHash,
+      headHash: headHash,
+      totalLength: 15,
+      records: fullRecords,
+      auditedFullHistory: true,
+      stateDigest: String(repeating: "9", count: 64)
+    )
+    let merged = E2EELedgerHistory.mergeAudited(current: sparse, audited: audited)
+    XCTAssertEqual(merged.records.count, 15)
+    XCTAssertEqual(E2EELedgerHistory.toggleCountText(for: merged), "15")
+    XCTAssertFalse(E2EELedgerHistory.hasOmittedRecords(merged))
+    XCTAssertEqual(E2EELedgerHistory.rows(for: merged).count, 15)
+
+    // Mismatched head or state digest must never merge into current history
+    var badHead = audited
+    badHead.headHash = String(repeating: "0", count: 64)
+    XCTAssertEqual(E2EELedgerHistory.mergeAudited(current: sparse, audited: badHead).records.count, 3)
+
+    var badDigest = audited
+    badDigest.stateDigest = String(repeating: "0", count: 64)
+    XCTAssertEqual(E2EELedgerHistory.mergeAudited(current: sparse, audited: badDigest).records.count, 3)
+
+    // Empty fields: only expiresAt renders noExpiry; other empty fields render "—"
+    XCTAssertEqual(
+      E2EELedgerHistory.fieldDisplayValue(for: .init(key: "capabilities", value: "")),
+      "—"
+    )
+    XCTAssertNotEqual(
+      E2EELedgerHistory.fieldDisplayValue(for: .init(key: "expiresAt", value: "")),
+      "—"
+    )
+
+    // Audit failure classification separates mismatch from network errors
+    XCTAssertEqual(
+      E2EELedgerHistory.classifyAuditFailureCode("e2ee_audit_state_conflict"),
+      .mismatch(code: "e2ee_audit_state_conflict")
+    )
+    XCTAssertEqual(
+      E2EELedgerHistory.classifyAuditFailureCode("e2ee_audit_fetch_failed"),
+      .networkFailed
+    )
+  }
+
   @MainActor
   private func waitUntilIdle(_ model: E2EEPairingModel) async {
     for _ in 0..<100 where model.isBusy { await Task.yield() }

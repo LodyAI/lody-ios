@@ -5,10 +5,14 @@ import UIKit
 @MainActor
 final class E2EESecuritySettingsModel: ObservableObject {
   @Published var summary: RuntimeContract.E2eeManageListResult?
+  @Published var ledgerHistory: RuntimeContract.E2eeLedgerHistoryResult?
   @Published var machineSharingPolicies: [RuntimeContract.E2eeMachineSharingPolicySummary] = []
   @Published var machineNames: [String: String] = [:]
   @Published var isLoading = false
   @Published var isMutating = false
+  @Published var isLoadingFullHistory = false
+  @Published var fullHistoryError: String?
+  @Published var auditState: E2EELedgerAuditState = .idle
   @Published var statusBanner: String?
   @Published var errorMessage: String?
 
@@ -23,6 +27,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
     self.previewMode = previewMode
     if previewMode {
       self.summary = Self.previewFixture(workspaceId: workspaceId)
+      self.ledgerHistory = Self.previewHistoryFixture(workspaceId: workspaceId)
     } else {
       let catalogWorkspace = CatalogSession.published.settings.workspace
       if catalogWorkspace.workspaceId == workspaceId {
@@ -73,6 +78,54 @@ final class E2EESecuritySettingsModel: ObservableObject {
     )
   }
 
+  static func previewHistoryFixture(workspaceId: String) -> RuntimeContract.E2eeLedgerHistoryResult {
+    let genesisHash = String(repeating: "a1b2c3d4", count: 8)
+    let headHash = String(repeating: "f5e6d7c8", count: 8)
+    return RuntimeContract.E2eeLedgerHistoryResult(
+      workspaceId: workspaceId,
+      genesisHash: genesisHash,
+      headHash: headHash,
+      totalLength: 15,
+      records: [
+        RuntimeContract.E2eeLedgerHistoryRecord(
+          index: 0,
+          hash: genesisHash,
+          operationType: "genesis",
+          actorLabel: "Alice Owner",
+          deviceId: String(repeating: "11", count: 32),
+          fields: [
+            RuntimeContract.E2eeLedgerHistoryRecordField(key: "signer", value: String(repeating: "11", count: 32)),
+          ]
+        ),
+        RuntimeContract.E2eeLedgerHistoryRecord(
+          index: 13,
+          hash: String(repeating: "d4c3b2a1", count: 8),
+          operationType: "checkpoint",
+          actorLabel: "Alice Owner",
+          parentPosition: 12,
+          fields: [
+            RuntimeContract.E2eeLedgerHistoryRecordField(key: "parentPosition", value: "12"),
+          ]
+        ),
+        RuntimeContract.E2eeLedgerHistoryRecord(
+          index: 14,
+          hash: headHash,
+          operationType: "admitDevice",
+          actorLabel: "Alice Owner",
+          deviceId: String(repeating: "22", count: 32),
+          deviceLabel: "MacBook-Pro · macOS 26.1",
+          deviceLabelFromNote: true,
+          deviceKind: "personal",
+          approvedAt: 1_765_396_020_000,
+          fields: [
+            RuntimeContract.E2eeLedgerHistoryRecordField(key: "deviceId", value: String(repeating: "22", count: 32)),
+          ]
+        ),
+      ],
+      auditedFullHistory: false
+    )
+  }
+
   func load() {
     if previewMode { return }
     guard !isLoading else { return }
@@ -86,6 +139,12 @@ final class E2EESecuritySettingsModel: ObservableObject {
           RuntimeContract.Calls.E2eeManageList.self,
           RuntimeContract.E2eeManageListParams(workspaceId: workspaceId)
         )
+        if let localHistory = try? await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeLedgerHistory.self,
+          RuntimeContract.E2eeLedgerHistoryParams(workspaceId: workspaceId, mode: .local)
+        ) {
+          ledgerHistory = E2EELedgerHistory.mergeAudited(current: localHistory, audited: ledgerHistory)
+        }
         machineSharingPolicies = (try? await sharing.list(userId, workspaceId)) ?? []
         var names: [String: String] = [:]
         let catalogWorkspace = CatalogSession.published.settings.workspace
@@ -114,6 +173,81 @@ final class E2EESecuritySettingsModel: ObservableObject {
         machineNames = names
       } catch {
         errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func loadFullHistory() {
+    guard !isLoadingFullHistory else { return }
+    isLoadingFullHistory = true
+    fullHistoryError = nil
+    Task { @MainActor in
+      defer { isLoadingFullHistory = false }
+      if previewMode {
+        if let current = ledgerHistory {
+          var filled = current
+          filled.records = (0..<current.totalLength).map { idx in
+            current.records.first(where: { $0.index == idx })
+              ?? RuntimeContract.E2eeLedgerHistoryRecord(
+                index: idx,
+                hash: String(format: "%064x", idx + 1),
+                operationType: "publishEpoch",
+                actorLabel: "Alice Owner",
+                epoch: idx,
+                fields: [
+                  RuntimeContract.E2eeLedgerHistoryRecordField(key: "epoch", value: "\(idx)"),
+                ]
+              )
+          }
+          filled.auditedFullHistory = true
+          ledgerHistory = filled
+          auditState = .verified(total: filled.totalLength)
+        }
+        return
+      }
+      do {
+        let runtime = try DataRuntime.requireCurrent()
+        let audited = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeLedgerHistory.self,
+          RuntimeContract.E2eeLedgerHistoryParams(workspaceId: workspaceId, mode: .audit),
+          timeout: RuntimeContract.Calls.E2eeLedgerHistory.timeout
+        )
+        if let current = ledgerHistory {
+          ledgerHistory = E2EELedgerHistory.mergeAudited(current: current, audited: audited)
+        } else {
+          ledgerHistory = audited
+        }
+        auditState = .verified(total: audited.totalLength)
+      } catch {
+        fullHistoryError = String(localized: "e2ee.history.loadFullFailed", bundle: .lody)
+      }
+    }
+  }
+
+  func verifyEveryRecord() {
+    guard auditState != .running else { return }
+    auditState = .running
+    fullHistoryError = nil
+    Task { @MainActor in
+      if previewMode {
+        loadFullHistory()
+        return
+      }
+      do {
+        let runtime = try DataRuntime.requireCurrent()
+        let audited = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeLedgerHistory.self,
+          RuntimeContract.E2eeLedgerHistoryParams(workspaceId: workspaceId, mode: .audit),
+          timeout: RuntimeContract.Calls.E2eeLedgerHistory.timeout
+        )
+        if let current = ledgerHistory {
+          ledgerHistory = E2EELedgerHistory.mergeAudited(current: current, audited: audited)
+        } else {
+          ledgerHistory = audited
+        }
+        auditState = .verified(total: audited.totalLength)
+      } catch {
+        auditState = E2EELedgerHistory.classifyAuditFailure(error)
       }
     }
   }
@@ -359,6 +493,7 @@ private struct E2EESecuritySettingsView: View {
 
       devicesSection
       if isOpen, let summary = model.summary { keySection(summary) }
+      if isOpen, let history = model.ledgerHistory { historySection(history) }
       recoverySection
 
       if let summary = model.summary {
@@ -660,6 +795,186 @@ private struct E2EESecuritySettingsView: View {
     } footer: {
       Text(String(localized: "e2ee.security.keyFooter", bundle: .lody))
     }
+  }
+
+  private func historySection(_ history: RuntimeContract.E2eeLedgerHistoryResult) -> some View {
+    let rows = E2EELedgerHistory.rows(for: history)
+    let countText = E2EELedgerHistory.toggleCountText(for: history)
+    return Section(header: Text(String(localized: "e2ee.history.header", bundle: .lody))) {
+      DisclosureGroup {
+        ForEach(rows) { row in
+          switch row {
+          case .omitted(let fromIndex, let toIndex):
+            omittedHistoryRow(fromIndex: fromIndex, toIndex: toIndex)
+          case .record(let record):
+            historyRecordRow(record)
+          }
+        }
+        if let loadError = model.fullHistoryError {
+          Text(loadError)
+            .font(.footnote)
+            .foregroundColor(.red)
+            .accessibilityIdentifier("e2ee-history-load-error")
+        }
+      } label: {
+        Text(
+          String.localizedStringWithFormat(
+            String(localized: "e2ee.history.toggle", bundle: .lody),
+            countText
+          )
+        )
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("e2ee-history-toggle")
+      }
+
+      Button(action: model.verifyEveryRecord) {
+        HStack {
+          Label(
+            String(localized: "e2ee.history.verifyAllButton", bundle: .lody),
+            systemImage: "checkmark.shield"
+          )
+          Spacer()
+          if model.auditState == .running { ProgressView() }
+        }
+        .frame(minHeight: 44)
+      }
+      .disabled(model.auditState == .running || model.isLoadingFullHistory)
+      .accessibilityIdentifier("e2ee-history-verify-all")
+
+      switch model.auditState {
+      case .idle, .running:
+        EmptyView()
+      case .verified(let total):
+        Text(
+          String.localizedStringWithFormat(
+            String(localized: "e2ee.history.auditVerified", bundle: .lody),
+            total
+          )
+        )
+        .font(.footnote)
+        .foregroundColor(.green)
+        .accessibilityIdentifier("e2ee-history-audit-verified")
+      case .networkFailed:
+        Text(String(localized: "e2ee.history.auditNetworkFailed", bundle: .lody))
+          .font(.footnote)
+          .foregroundColor(.orange)
+          .accessibilityIdentifier("e2ee-history-audit-network-failed")
+      case .mismatch(let code):
+        VStack(alignment: .leading, spacing: 4) {
+          Text(String(localized: "e2ee.history.auditMismatch", bundle: .lody))
+            .font(.footnote)
+            .foregroundColor(.red)
+          Text(code)
+            .font(.system(.caption2, design: .monospaced))
+            .foregroundColor(.secondary)
+            .textSelection(.enabled)
+        }
+        .accessibilityIdentifier("e2ee-history-audit-mismatch")
+      case .failed(let code):
+        VStack(alignment: .leading, spacing: 4) {
+          Text(String(localized: "e2ee.history.auditFailed", bundle: .lody))
+            .font(.footnote)
+            .foregroundColor(.red)
+          Text(code)
+            .font(.system(.caption2, design: .monospaced))
+            .foregroundColor(.secondary)
+            .textSelection(.enabled)
+        }
+        .accessibilityIdentifier("e2ee-history-audit-failed")
+      }
+    }
+  }
+
+  private func omittedHistoryRow(fromIndex: Int, toIndex: Int) -> some View {
+    let range = E2EELedgerHistory.omittedRangeLabel(fromIndex: fromIndex, toIndex: toIndex)
+    let count = toIndex - fromIndex + 1
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(range)
+          .font(.footnote.monospacedDigit())
+          .foregroundColor(.secondary)
+        Text(E2EELedgerHistory.omittedText(count: count))
+          .font(.footnote)
+          .foregroundColor(.secondary)
+      }
+      Button(action: model.loadFullHistory) {
+        HStack(spacing: 6) {
+          if model.isLoadingFullHistory {
+            ProgressView().controlSize(.small)
+            Text(String(localized: "e2ee.history.loadingFull", bundle: .lody))
+              .font(.footnote.weight(.medium))
+          } else {
+            Text(String(localized: "e2ee.history.loadFullButton", bundle: .lody))
+              .font(.footnote.weight(.medium))
+          }
+        }
+        .frame(minHeight: 32)
+      }
+      .buttonStyle(.borderless)
+      .disabled(model.isLoadingFullHistory || model.auditState == .running)
+      .accessibilityIdentifier("e2ee-history-load-full")
+    }
+    .padding(.vertical, 4)
+    .accessibilityIdentifier("e2ee-history-omitted-\(range)")
+  }
+
+  private func historyRecordRow(_ record: RuntimeContract.E2eeLedgerHistoryRecord) -> some View {
+    DisclosureGroup {
+      VStack(alignment: .leading, spacing: 6) {
+        supportRow(
+          String(localized: "e2ee.history.operationLabel", bundle: .lody),
+          E2EELedgerHistory.operationDisplayName(record.operationType),
+          id: "e2ee-history-op-\(record.index)"
+        )
+        if let label = record.deviceLabel, !label.isEmpty {
+          supportRow(
+            String(localized: "e2ee.history.deviceNoteLabel", bundle: .lody),
+            label,
+            id: "e2ee-history-note-\(record.index)"
+          )
+        }
+        supportRow(
+          String(localized: "e2ee.history.hashLabel", bundle: .lody),
+          record.hash,
+          id: "e2ee-history-hash-\(record.index)"
+        )
+        ForEach(record.fields, id: \.key) { field in
+          supportRow(
+            E2EELedgerHistory.fieldDisplayName(field.key),
+            E2EELedgerHistory.fieldDisplayValue(for: field),
+            id: "e2ee-history-field-\(record.index)-\(field.key)"
+          )
+        }
+        if let rawHex = record.rawHex, !rawHex.isEmpty {
+          DisclosureGroup(String(localized: "e2ee.history.rawRecord", bundle: .lody)) {
+            Text(rawHex)
+              .font(.system(.caption2, design: .monospaced))
+              .foregroundColor(.secondary)
+              .textSelection(.enabled)
+          }
+        }
+      }
+      .padding(.vertical, 4)
+    } label: {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text("\(record.index + 1)")
+          .font(.footnote.monospacedDigit())
+          .foregroundColor(.secondary)
+          .frame(minWidth: 24, alignment: .leading)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(E2EELedgerHistory.eventSummary(for: record))
+            .font(.subheadline)
+            .lineLimit(2)
+          if let approvedAt = record.approvedAt {
+            Text(E2EELedgerHistory.formattedApprovedAt(approvedAt))
+              .font(.caption)
+              .foregroundColor(.secondary)
+          }
+        }
+      }
+      .frame(minHeight: 40)
+    }
+    .accessibilityIdentifier("e2ee-history-record-\(record.index + 1)")
   }
 
   private var recoverySection: some View {
