@@ -1185,7 +1185,7 @@ export class StreamsRoutes {
         const transport = this.network?.transport;
         let owner = state;
         const end = (signal: SyncSignal) => {
-          if (ended) return;
+          if (ended || this.closingSockets.has(socket)) return;
           ended = true;
           this.openSockets.delete(socket);
           const sameNetwork =
@@ -1197,9 +1197,15 @@ export class StreamsRoutes {
           if (!opened && sameNetwork) {
             this.recordWsFailure(owner, route);
           }
-          if (state.three) this.observe(owner, route, signal);
-          else if (sameNetwork && this.state && this.state.selected === route)
+          if (sameNetwork && this.state?.three) {
+            this.observe(owner, route, signal);
+          } else if (
+            sameNetwork &&
+            this.state &&
+            this.state.selected === route
+          ) {
             this.fail(this.state);
+          }
         };
         if (state.three) {
           const measured = socket as SyncSocket;

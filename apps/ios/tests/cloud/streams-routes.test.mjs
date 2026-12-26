@@ -1446,6 +1446,21 @@ test('revoking only GCP keeps Tokyo sockets open and closes only GCP sockets wit
   assert.equal(gcpSocket.closed, 1000);
   assert.equal(tokyoSocket.closed, undefined);
   assert.equal(await selected(routes), tokyo + path);
+
+  // An SDK connect_timeout racing an intentional close must be ignored (no WS backoff).
+  gcpSocket.lodySyncSample('connect_timeout');
+  assert.equal(await selected(routes), tokyo + path);
+
+  // After downgrading from 3-route to 2-route mode, a retained Tokyo socket
+  // failing with 1006 must still fall back to direct instead of being dropped.
+  tokyoSocket.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+  assert.equal(await selected(routes), gateway + path);
+
+  // Re-offering GCP confirms the ignored connect_timeout on the intentionally
+  // closed socket did not put GCP into WS backoff.
+  times[gcp] = 40;
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), gcp + path);
 });
 
 test('resume skips immediate re-probe within 5 minutes unless a failure occurred', async (t) => {
