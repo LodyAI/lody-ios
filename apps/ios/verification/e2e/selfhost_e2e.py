@@ -831,6 +831,23 @@ def recovery_save_target(items):
     return None
 
 
+def stable_recovery_action():
+    # Files can move its navigation row during presentation and briefly
+    # disappear from the accessibility tree. A single frame can miss Save.
+    previous = None
+
+    def ready(items):
+        nonlocal previous
+        if (find_element(items, 'workspace-create-done-button') or {}).get('enabled'):
+            return 'done'
+        target = recovery_save_target(items)
+        stable = target == previous
+        previous = target
+        return target if stable else None
+
+    return ready
+
+
 def create_and_pair(ui, config, args, audit, resources, launch, start):
     timeout = args.reply_timeout
     root = args.lody_root.resolve()
@@ -862,15 +879,16 @@ def create_and_pair(ui, config, args, audit, resources, launch, start):
     ui.tap_id('workspace-create-submit-button', recover=False)
     ui.element('workspace-create-save-recovery-button', timeout=timeout)
     ui.tap_id('workspace-create-save-recovery-button')
-    x, y = ui.wait(recovery_save_target, 'Files did not present a save action', timeout=timeout)
-    save = ('tap', '-x', str(x), '-y', str(y), '--tap-style', 'simulator')
-    ui.axe(*save, recover=False)
-    # The first tap can leave the Files sheet open with Search focused.
-    # Retry only its unchanged action. Only the app's readback completes this step.
-    if recovery_save_target(ui.state()) == (x, y):
-        ui.axe(*save, recover=False)
-    ui.wait(lambda cur: (find_element(cur, 'workspace-create-done-button') or {}).get('enabled'),
-            'Recovery export was not verified', timeout=timeout)
+    # One retry if Files remains open. Only the app's readback completes the step.
+    for _ in range(2):
+        action = ui.wait(stable_recovery_action(), 'No stable Save action or verified export', timeout=timeout)
+        if action == 'done':
+            break
+        x, y = action
+        ui.axe('tap', '-x', str(x), '-y', str(y), '--tap-style', 'simulator', recover=False)
+    else:
+        ui.wait(lambda cur: (find_element(cur, 'workspace-create-done-button') or {}).get('enabled'),
+                'Recovery export was not verified', timeout=timeout)
     ui.tap_id('workspace-create-done-button', post_delay='1')
     ui.wait(lambda cur: name in ((find_element(cur, 'workspace-menu') or {}).get('AXLabel') or ''),
             'New workspace not selected', timeout=timeout)
