@@ -316,7 +316,7 @@ struct CreateSessionForm {
   var selectedProjectAccess: ProjectAccess {
     guard !locked, current.local, !deferUnresolved else { return .allowed }
     if let selected = projects.first(where: { $0.id == current.projectId }) {
-      if let expected = current.pullRequest?.repoKey, let actual = checkoutRepoKeys[selected.id], actual != expected {
+      if let expected = current.pullRequest?.repoKey, checkoutRepoKeys[selected.id] != expected {
         return .denied
       }
       return access(to: selected)

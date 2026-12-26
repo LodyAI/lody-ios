@@ -301,6 +301,8 @@ struct SessionProject: Decodable, Equatable, Sendable {
   var machineId = ""
   var repoFullName: String?
   var remoteRepo: SessionProjectRemoteRepo?
+  /// A machine can report a plain folder while history still supplies a repository name.
+  var hasCheckoutRemote: Bool?
   /// A multi-repository project's GitHub members (`projectRun`), in member order.
   var repositories: [String] = []
   /// A Project group (`group:<id>`): its member count, from the workspace's group list.
@@ -308,7 +310,7 @@ struct SessionProject: Decodable, Equatable, Sendable {
 
   var isGroup: Bool { id.hasPrefix("group:") }
 
-  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, remoteRepo, machineId, repositories }
+  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, remoteRepo, hasCheckoutRemote, machineId, repositories }
 
   init(id: String, name: String = "", rootPath: String = "", repoFullName: String? = nil, remoteRepo: SessionProjectRemoteRepo? = nil) {
     self.id = id
@@ -326,6 +328,7 @@ struct SessionProject: Decodable, Equatable, Sendable {
     machineId = (try? values.decodeIfPresent(String.self, forKey: .machineId)) ?? ""
     repoFullName = (try? values.decodeIfPresent(String.self, forKey: .repoFullName)) ?? nil
     remoteRepo = (try? values.decodeIfPresent(SessionProjectRemoteRepo.self, forKey: .remoteRepo)) ?? nil
+    hasCheckoutRemote = try? values.decodeIfPresent(Bool.self, forKey: .hasCheckoutRemote)
     repositories = (try? values.decodeIfPresent([String].self, forKey: .repositories)) ?? []
   }
 

@@ -1103,7 +1103,8 @@ enum PullRequestsOverviewModel {
 
   /// Opening a PR and moving its draft to another computer must use the same repository identity.
   static func checkoutRepoKey(_ project: SessionProject) -> String? {
-    guard !project.isGroup, !project.id.hasPrefix("github:"), !project.machineId.isEmpty else { return nil }
+    guard !project.isGroup, !project.id.hasPrefix("github:"), !project.machineId.isEmpty,
+          project.hasCheckoutRemote != false else { return nil }
     if let remote = project.remoteRepo {
       guard let provider = PullRequestOverviewProvider(rawValue: remote.provider) else { return nil }
       return remoteRepoKey(provider: provider, baseUrl: remote.baseUrl, repoPath: remote.repoPath)

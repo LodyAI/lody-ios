@@ -33,14 +33,39 @@ test('persistent runtime applies live increments to the existing replica and adv
     },
     1,
   );
-  flock.set(['m', 'session-s1'], { title: 'Before', machineId: 'm1' }, 2);
+  flock.set(
+    ['m', 'session-s1'],
+    { title: 'Before', machineId: 'm1', createdAt: '2026-01-02' },
+    2,
+  );
+  const remoteRepo = {
+    provider: 'gitlab',
+    baseUrl: 'https://git.example.org',
+    repoPath: 'acme/widget',
+  };
+  flock.set(['e', 'session-old'], true, 2);
+  flock.set(
+    ['m', 'session-old'],
+    {
+      title: 'Before moving the checkout',
+      createdAt: '2026-01-01',
+      machineId: 'm1',
+      project: { kind: 'local', localProjectId: 'old', remoteRepo },
+    },
+    2,
+  );
   const snapshot = flock.exportFile(),
     version = flock.version();
   const machineFlock = new Flock('machine');
   machineFlock.importFile(snapshot);
   machineFlock.set(
     ['localProject', 'p2'],
-    { name: 'Machine only', rootPath: '/b' },
+    { name: 'Machine only', rootPath: '/b', remoteRepo },
+    3,
+  );
+  machineFlock.set(
+    ['localProject', 'old'],
+    { name: 'Old', rootPath: '/old', git: false },
     3,
   );
   const machineSnapshot = machineFlock.exportFile();
@@ -288,8 +313,8 @@ test('persistent runtime applies live increments to the existing replica and adv
   assert.equal(metaOnly.sessions[0].title, 'Before');
   assert.deepEqual(metaOnly.pendingMachineCatalogs, ['m1']);
   assert.equal(
-    metaOnly.projects.length,
-    1,
+    metaOnly.projects.find((p) => p.id === 'm1:local:p1').rootPath,
+    '/a',
     'metadata projects remain available while machine sync is pending',
   );
   const machineReady = catalogEvent();
@@ -301,7 +326,20 @@ test('persistent runtime applies live increments to the existing replica and adv
     false,
   );
   assert.equal(initial.sessions[0].title, 'Before');
-  assert.ok(initial.projects.some((p) => p.id === 'm1:local:p2'));
+  // The history entry and cached GitHub name still serve the list. Only the
+  // machine's current checkout can become the target of a PR conversation.
+  const old = initial.projects.find((p) => p.id === 'm1:local:old');
+  assert.equal(old.rootPath, '/old');
+  assert.deepEqual(old.remoteRepo, remoteRepo);
+  assert.equal(old.hasCheckoutRemote, false);
+  assert.equal(
+    initial.projects.find((p) => p.id === 'm1:local:p1').hasCheckoutRemote,
+    false,
+  );
+  assert.deepEqual(
+    initial.projects.filter((p) => p.hasCheckoutRemote).map((p) => p.id),
+    ['m1:local:p2'],
+  );
   assert.equal(
     initial.projects.find((p) => p.id === 'm1:local:p1').repoFullName,
     'Afilmory/afilmory',
@@ -399,6 +437,7 @@ test('persistent runtime applies live increments to the existing replica and adv
     creationOptionsTrial: {
       'm1:local:p1': 'ok agents=0 capabilities=0',
       'm1:local:p2': 'ok agents=0 capabilities=0',
+      'm1:local:old': 'ok agents=0 capabilities=0',
     },
     machines: {
       m1: { otherKeys: ['e', 'localProject', 'm'], capabilities: [] },

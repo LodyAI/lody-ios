@@ -12,6 +12,8 @@ export type Project = {
   repoFullName?: string;
   /** Canonical remote repository (GitHub or GitLab) detected on a local or GitLab project. */
   remoteRepo?: ProjectRemoteRepo;
+  /** Whether this folder's own machine record identifies a remote, independent of history. */
+  hasCheckoutRemote?: boolean;
   /** A multi-repository project's GitHub members (`projectRun`), in member order. */
   repositories?: string[];
 };

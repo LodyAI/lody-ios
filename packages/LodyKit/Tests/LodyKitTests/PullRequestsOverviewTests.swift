@@ -514,6 +514,55 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertEqual(try submitPR(page).projectId, orders.id)
   }
 
+  func testPRMachinePickerDoesNotUseTheRemoteOfAPastSession() async throws {
+    // Moving a checkout leaves the old path registered as a perfectly usable plain folder.
+    let saved = #"""
+    {"catalog":{"machineIds":["one","two"],"machineOwners":{"one":"user","two":"user"},
+    "projects":[{"id":"one:local:old","machineId":"one","name":"Old","rootPath":"/old",
+      "repoFullName":"acme/widget","remoteRepo":{"provider":"github","baseUrl":"https://github.com","repoPath":"acme/widget"},
+      "hasCheckoutRemote":false}],"sessions":[]}}
+    """#
+    var catalog = try XCTUnwrap(SessionCatalog.decode(saved: Data(saved.utf8)))
+    let old = try XCTUnwrap(catalog.projects.first)
+    XCTAssertEqual(PullRequestsOverviewModel.knownRepos(from: catalog).map(\.repoFullName), ["acme/widget"])
+    let noMatch = try openPRChat(catalog, mode: .e2ee)
+    XCTAssertNil(try XCTUnwrap(noMatch.draft(sessionId: "new")).projectId)
+
+    // The folder can also lose its remote after it was selected, without changing its ID.
+    var previous = catalog
+    previous.projects[0].hasCheckoutRemote = true
+    var editing = try openPRChat(previous)
+    try assertPRCheckout(editing, old)
+    editing.current.worktree = true
+    editing.syncCatalog(catalog.createCatalogUpdate)
+    let refreshed = try XCTUnwrap(editing.draft(sessionId: "new"))
+    XCTAssertNil(refreshed.projectId)
+    XCTAssertNil(refreshed.useWorktree)
+
+    let source = try XCTUnwrap(prCatalog(owner: "user").projects.first)
+    catalog.projects.insert(source, at: 0)
+    catalog.sessions = [
+      SessionItem(id: "recent", title: "Earlier work", status: "idle", projectId: old.id, lastMessageAt: 2_000, machineId: "one")
+    ]
+    let form = try openPRChat(catalog)
+    try assertPRCheckout(form, source)
+    let (page, panel) = try await prPage(form)
+    panel.onPick("machine", "one")
+    XCTAssertTrue(page.form.current.chat)
+    panel.onPick("project", old.id)
+    XCTAssertEqual(try submitPR(page).projectId, old.id)
+
+    var moved = source
+    moved.machineId = "one"
+    moved.id = "one:local:moved"
+    moved.rootPath = "/moved"
+    catalog.projects.append(moved)
+    let (other, picker) = try await prPage(openPRChat(catalog))
+    picker.onPick("machine", "one")
+    try assertPRCheckout(other.form, moved)
+    XCTAssertEqual(try submitPR(other).projectId, moved.id)
+  }
+
   func testMRMachineSwitchDistinguishesServersAndRespectsNoProject() async throws {
     var catalog = prCatalog(owner: "user")
     catalog.projects[0].repoFullName = nil
