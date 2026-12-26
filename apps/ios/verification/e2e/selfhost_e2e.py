@@ -514,13 +514,14 @@ def _first_session_row(items):
     reserved = {
         'home', 'ipad-home', 'home-chat-list', 'ipad-inbox-list', 'home-tab-chats',
         'home-tab-today', 'home-tab-pullRequests', 'home-tab-schedules', 'home-tab-settings',
+        'home-bottom-pill', 'home-navigation-menu', 'home-menu-customize',
         'home-new-session',
         'home-create', 'home-sync-status', 'workspace-menu', 'project-index', 'archive-delete',
         'LodyKit.LodyPage',
     }
     for item in items:
         uid = item.get('AXUniqueId') or ''
-        if not uid or uid in reserved or uid.startswith(('label:', 'label-menu:', 'home-tab-', 'card:', 'LodyKit.')):
+        if not uid or uid in reserved or uid.startswith(('label:', 'label-menu:', 'home-tab-', 'home-menu-item-', 'card:', 'LodyKit.')):
             continue
         if item.get('type') not in (None, 'Button', 'Cell'):
             continue
@@ -557,6 +558,35 @@ def _wait_clearing_system_alerts(ui, predicate, message, timeout=30.0):
         return predicate(cur)
 
     return ui.wait(wrapped, message, timeout=timeout)
+
+
+def open_home_tab(ui, destination, *, post_delay='.6', timeout=15.0):
+    """Select a Home destination directly if pinned, or via home-tab-more when collapsed."""
+    tab_id = f'home-tab-{destination}'
+    menu_item_id = f'home-menu-item-{destination}'
+
+    def ready(items):
+        if find_element(items, tab_id):
+            return 'pinned'
+        if find_element(items, menu_item_id):
+            return 'menu-open'
+        if find_element(items, 'home-tab-more'):
+            return 'collapsed'
+        return None
+
+    mode = _wait_clearing_system_alerts(
+        ui,
+        ready,
+        f'Neither {tab_id} nor home-tab-more became visible',
+        timeout=timeout,
+    )
+    if mode == 'pinned':
+        ui.tap_id(tab_id, post_delay=post_delay)
+        return
+    if mode == 'collapsed':
+        ui.tap_id('home-tab-more', post_delay='.5')
+        ui.element(menu_item_id, timeout=timeout)
+    ui.tap_id(menu_item_id, post_delay=post_delay)
 
 
 def history_bubbles(items, nonce):
@@ -733,11 +763,56 @@ def stop_child(process):
         process.wait()
 
 
+def resolve_rust_binaries(lody_root, env=None, *, cwd=None):
+    """Resolve Rust CLI and scripted ACP binaries, respecting env overrides and CARGO_TARGET_DIR."""
+    env = os.environ if env is None else env
+    root = Path(lody_root).expanduser().resolve()
+    cli_dir = root / 'apps/cli-rs'
+    base_cwd = Path.cwd() if cwd is None else Path(cwd).expanduser().resolve()
+    cargo_target = (env.get('CARGO_TARGET_DIR') or '').strip()
+    if cargo_target:
+        target_path = Path(cargo_target).expanduser()
+        if target_path.is_absolute():
+            target_debug_dir = target_path.resolve() / 'debug'
+        else:
+            candidates = [
+                (base_cwd / target_path).resolve() / 'debug',
+                (root / target_path).resolve() / 'debug',
+                (cli_dir / target_path).resolve() / 'debug',
+            ]
+            target_debug_dir = next((path for path in candidates if path.is_dir()), candidates[-1])
+    else:
+        target_debug_dir = cli_dir / 'target/debug'
+
+    cli_override = (env.get('LODY_RUST_CLI_BIN') or '').strip()
+    if cli_override:
+        cli_path = Path(cli_override).expanduser()
+        lody_bin = (cli_path if cli_path.is_absolute() else base_cwd / cli_path).resolve()
+    else:
+        lody_bin = target_debug_dir / 'lody'
+
+    acp_override = (env.get('LODY_SCRIPTED_ACP_BIN') or '').strip()
+    if acp_override:
+        acp_path = Path(acp_override).expanduser()
+        acp_bin = (acp_path if acp_path.is_absolute() else base_cwd / acp_path).resolve()
+    elif cargo_target:
+        acp_bin = target_debug_dir / 'lody-scripted-acp'
+    elif cli_override and (lody_bin.parent / 'lody-scripted-acp').is_file():
+        acp_bin = lody_bin.parent / 'lody-scripted-acp'
+    else:
+        acp_bin = target_debug_dir / 'lody-scripted-acp'
+
+    return lody_bin, acp_bin
+
+
 def create_and_pair(ui, config, args, audit, resources, launch, start):
     timeout = args.reply_timeout
     root = args.lody_root.resolve()
-    binaries = root / 'apps/cli-rs/target/debug'
-    require(all((binaries / name).is_file() for name in ('lody', 'lody-scripted-acp')), 'Missing connected CLI or ACP')
+    lody_bin, acp_bin = resolve_rust_binaries(root)
+    require(
+        lody_bin.is_file() and acp_bin.is_file(),
+        f'Missing connected CLI or ACP (lody={lody_bin}, lody-scripted-acp={acp_bin})',
+    )
     ui.tap_id('workspace-menu')
     ui.tap_id('workspace-create-row', post_delay='.55')
     ui.element('workspace-create-name-field')
@@ -805,8 +880,8 @@ def create_and_pair(ui, config, args, audit, resources, launch, start):
                LODY_AUTH_SITE_URL=config['convexSiteUrl'], LODY_SERVER_URL=config['cfWorkerUrl'],
                LODY_LORO_STREAMS_BASE_URL=config['cfWorkerUrl'], LODY_CA_BUNDLE=config['caPath'],
                LODY_LORO_STREAMS_WS_ENABLED='1', LODY_SCRIPTED_ACP_LOG=str(audit.acp),
-               ACP_BIN=str(binaries / 'lody-scripted-acp'))
-    pair = subprocess.Popen([binaries / 'lody', 'machine', 'pair', '--e2ee-offer', '-', '--json'],
+               LODY_RUST_CLI_BIN=str(lody_bin), ACP_BIN=str(acp_bin))
+    pair = subprocess.Popen([lody_bin, 'machine', 'pair', '--e2ee-offer', '-', '--json'],
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env=env, cwd=machine)
     resources.callback(stop_child, pair)
@@ -848,7 +923,7 @@ def today_roundtrip(ui, audit, args, launch, start):
             if re.fullmatch('today-row-[^@]+@.+', identifier) and nonce in UI.visible_texts(UI._walk(item)):
                 return identifier
     ui.tap_id('BackButton')
-    ui.tap_id('home-tab-today')
+    open_home_tab(ui, 'today', timeout=args.reply_timeout)
     ui.tap_id('today-append-' + day, post_delay='.6')
     ui.element('today-nav-done')
     before = audit.today_offset(day)
@@ -863,7 +938,7 @@ def today_roundtrip(ui, audit, args, launch, start):
     require(restart['stdout'] != launch['stdout'], 'Today did not cold restart')
     ui.invalidate_axe()
     check_mode(ui, restart, since, True, args.reply_timeout)
-    ui.tap_id('home-tab-today')
+    open_home_tab(ui, 'today', timeout=args.reply_timeout)
     ui.wait(lambda items: row(items) == saved, 'Restored Today row or note differs', timeout=args.reply_timeout)
     ui.capture('today-restored')
     return dict(row=saved, before=before, after=audit.today_offset(day), restart=restart, restartStart=since)
@@ -1169,7 +1244,7 @@ def perform_electron_vault_restore(ui, udid, config, args, launch, start, seed):
             time.sleep(0.5)
     _wait_clearing_system_alerts(ui, is_home_visible, 'Did not return to Home after recovery restore', timeout=timeout)
     mode_info = check_mode(ui, launch, start, True, timeout)
-    ui.tap_id('home-tab-today', post_delay='.6')
+    open_home_tab(ui, 'today', post_delay='.6', timeout=timeout)
     ui.wait_for_text(seed['canary'], timeout=timeout)
     ui.capture('10-today-canary', reuse_state=True)
     submit_log = collect_simulator_log(udid, submit_at, ui.output / 'restore-submit.log')
@@ -1388,7 +1463,7 @@ def main(argv=None):
                         if args.scenario in ('e2ee-today', 'e2ee-all'):
                             today = run_step('today', lambda: today_roundtrip(ui, audit, args, restart, since))
                             restart, since = today['restart'], today['restartStart']
-                            ui.tap_id('home-tab-chats')
+                            open_home_tab(ui, 'chats', timeout=args.reply_timeout)
                             ui.tap_id(sid)
                         if args.scenario in ('e2ee-files', 'e2ee-all'):
                             run_step('files', lambda: files_roundtrip(ui, audit, args, sid))

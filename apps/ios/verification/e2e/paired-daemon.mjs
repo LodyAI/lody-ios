@@ -8,7 +8,13 @@ const [root, machineId, workspaceId] = process.argv.slice(2);
 const cli = join(process.cwd(), 'apps/cli-rs');
 const { startDaemon } = await import(join(cli, 'parity-e2e/harness.mts'));
 const { journeyDeps } = await import(join(cli, 'parity-e2e/e2ee-rig.mts'));
-const bin = join(cli, 'target/debug/lody');
+const bin = process.env.LODY_RUST_CLI_BIN?.trim();
+if (!bin) {
+  throw new Error('Missing LODY_RUST_CLI_BIN');
+}
+if (!process.env.ACP_BIN?.trim()) {
+  throw new Error('Missing ACP_BIN');
+}
 const { LODY_DATA_DIR: dataDir, LODY_HOME: homeDir } = process.env;
 const handle = await startDaemon({
   target: 'rust',
