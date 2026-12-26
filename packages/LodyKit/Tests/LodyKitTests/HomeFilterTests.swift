@@ -262,4 +262,14 @@ final class HomeFilterTests: XCTestCase {
     )
     XCTAssertEqual(archivedFiltered.flatMap(\.rows).map(\.id), ["a1"])
   }
+
+  func testHomeScopeDefaultsToTeamAndPersistsExplicitChoice() {
+    XCTAssertEqual(HomeScope.stored(in: defaults), .team)
+
+    HomeScope.store(.mine, in: defaults)
+    XCTAssertEqual(HomeScope.stored(in: defaults), .mine)
+
+    HomeScope.store(.team, in: defaults)
+    XCTAssertEqual(HomeScope.stored(in: defaults), .team)
+  }
 }
