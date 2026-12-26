@@ -897,24 +897,31 @@ def paste_attachment(ui, name, content):
                 provider.terminate()
 
 
+def attachment_card(items, name):
+    # The identifier may end in a local UUID even after upload. The cell
+    # exposes upload progress as its accessibility value while loading.
+    label = catalog.format_value(catalog.text('native.chat.attachment.preview'), [name])
+    cards = [n for n in items if ':attachment:' in (n.get('AXUniqueId') or '')
+             and n.get('AXLabel') == label]
+    if len(cards) == 1 and not cards[0].get('AXValue'):
+        return cards[0]
+
+
 def files_roundtrip(ui, audit, args, sid):
     name = 'Live-' + uuid.uuid4().hex[:8] + '.txt'
     content = 'ATTACH' + audit.register('attachment')
+    before = len(audit.events())
     paste_attachment(ui, name, content)
     send_text(ui, '[MARK:' + audit.register('caption') + ']')
-    def sent(items):
-        return next((n for n in items if ':attachment:' in (n.get('AXUniqueId') or '')
-                     and name in (n.get('AXLabel') or '')), None)
-    item = ui.wait(sent, 'Missing uploaded attachment', timeout=args.reply_timeout)
-    digest = item['AXUniqueId'].split(':')[-1]
-    require(re.fullmatch('[0-9a-f]{64}', digest), 'Missing uploaded ciphertext digest')
+    item = ui.wait(lambda items: attachment_card(items, name), 'Missing unique uploaded attachment',
+                   timeout=args.reply_timeout)
     temp = Path(ui.simctl('get_app_container', ui.udid, BUNDLE_ID, 'data').stdout.strip()) / 'tmp'
     original = set(temp.rglob(name))
     ui.tap_frame(item['frame'])
     ui.element('QLPreviewControllerView', timeout=args.reply_timeout)
     poll(lambda: any(p.read_bytes() == content.encode() for p in set(temp.rglob(name)) - original),
          args.reply_timeout, 'Downloaded file bytes differ')
-    evidence = audit.attachment(sid, digest, len(content.encode()))
+    evidence = audit.attachment(sid, len(content.encode()), after=before)
     ui.capture('decrypted-preview')
     ui.tap_id('QLOverlayDoneButtonAccessibilityIdentifier', post_delay='.6')
     filename = 'RPC' + audit.register('directory') + '.txt'

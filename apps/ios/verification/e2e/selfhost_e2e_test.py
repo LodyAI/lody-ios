@@ -360,28 +360,63 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 audit.routes(True)
 
+    def test_attachment_card_keeps_local_uuid_after_upload(self):
+        name = 'Live-abcd1234.txt'
+        entry = '30F8CF9C-D74A-4549-98E6-8BD17202610B:attachment:'
+        card = dict(AXUniqueId=entry + '667F8970-0149-4EE1-9833-293EF0C03447',
+                    AXLabel='Preview attachment ' + name, AXValue=None, type='Button')
+        find = self.driver.attachment_card
+        unrelated = [dict(card, AXUniqueId='session-input'), dict(card, AXLabel=card['AXLabel'] + '.bak')]
+        self.assertIs(find([*unrelated, card], name), card)
+        remote = dict(card, AXUniqueId=entry + 'a' * 64)
+        self.assertIs(find([remote], name), remote)
+        self.assertIsNone(find([card, remote], name))
+        self.assertIsNone(find(unrelated, name))
+        self.assertIsNone(find([dict(card, AXValue='Uploading 50%')], name))
+
     def test_attachment_requires_matching_authenticated_download_and_real_ciphertext(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / 'http'
-            payload = bytes(range(32))
+            size = 59
+            payload = bytes(range(size + 16))
             digest = hashlib.sha256(payload).hexdigest()
             captured = Path(str(log) + '.' + digest)
             captured.write_bytes(payload)
             audit = Mock(log=log, ports=self.ports, workspace='w', needles=['secret'])
             base = '/api/workspaces/w/session-encrypted-files/'
-            upload = dict(method='POST', port=1002, path=base + 'upload', code=200, matchedIssuedToken=True,
+            common = dict(tls=True, port=1002, code=200, matchedIssuedToken=True,
                           sha256=digest, cipherBytes=len(payload))
-            download = dict(upload, method='GET', path=base + 'sid/' + digest)
-            def verify(events):
+            upload = dict(common, method='POST', path=base + 'upload', sessionId='sid')
+            download = dict(common, method='GET', path=base + 'sid/' + digest)
+            def verify(events, after=0):
                 audit.events.return_value = events
-                return self.driver.Evidence.attachment(audit, 'sid', digest, 16)
-            self.assertEqual(verify([upload, download])['sha256'], digest)
-            for rows in ([download], [upload], [upload, dict(download, matchedIssuedToken=False)],
-                         [upload, dict(download, port=1001)], [upload, dict(download, sha256='unrelated')]):
-                with self.assertRaises(AssertionError):
-                    verify(rows)
-            captured.write_bytes(b'wrong')
+                return self.driver.Evidence.attachment(audit, 'sid', size, after=after)
+            self.assertEqual(verify([upload, download, download, download]),
+                             dict(sha256=digest, cipherBytes=75))
+            other = 'a' * 64
             with self.assertRaises(AssertionError):
+                verify([upload, download, download], after=2)
+            for rows in ([download], [upload], [download, upload],
+                         [dict(upload, sessionId='other'), download],
+                         [dict(upload, path=base + 'other/upload'), download],
+                         [upload, dict(download, path=base + 'other/' + digest)],
+                         [upload, dict(download, path=base + 'sid/' + other)],
+                         [upload, dict(upload, sha256=other), download],
+                         [dict(route='encrypted-attachment', method='POST', status=201),
+                          dict(route='encrypted-attachment', method='GET', status=200)]):
+                with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                    verify(rows)
+            for change in (dict(matchedIssuedToken=False), dict(port=1001), dict(tls=False), dict(code=201),
+                           dict(cipherBytes=74), dict(sha256=other), dict(sha256='invalid')):
+                for rows in ([dict(upload, **change), download], [upload, dict(download, **change)]):
+                    with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                        verify(rows)
+            captured.write_bytes(bytes(len(payload)))
+            with self.assertRaises(AssertionError):
+                verify([upload, download])
+            captured.write_bytes(payload)
+            audit.needles = ['ABC']
+            with self.assertRaisesRegex(AssertionError, 'leaked plaintext'):
                 verify([upload, download])
 
     def test_rpc_response_cannot_precede_its_request_or_use_another_id(self):
