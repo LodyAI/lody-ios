@@ -8,6 +8,8 @@ const bundle = await build({
   stdin: {
     contents: `export { registerProjects } from './packages/cloud-runtime/src/runtime/handlers/projects.ts';
     export { registerSessions } from './packages/cloud-runtime/src/runtime/handlers/sessions.ts';
+    export { MachineRows } from './packages/cloud-runtime/src/runtime/machine-rows.ts';
+    export { projectRows } from './packages/cloud-runtime/src/protocol/catalog.ts';
     export { creationOptions } from './packages/cloud-runtime/src/runtime/create-session.ts';`,
     resolveDir: process.cwd(),
   },
@@ -31,7 +33,13 @@ const bundle = await build({
     },
   ],
 });
-const { registerProjects, registerSessions, creationOptions } = await import(
+const {
+  registerProjects,
+  registerSessions,
+  creationOptions,
+  MachineRows,
+  projectRows,
+} = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text + '\n//# sourceURL=creation-availability-bundle.mjs').toString('base64')}`
 );
 function fixture() {
@@ -612,4 +620,151 @@ test('createTab waits for active meta and parent machine catch-ups before creati
   await Promise.resolve();
   finishOnline();
   assert.equal((await pending).state, 'created');
+});
+
+test('live machine catalog and options share prefix reads without sharing caller policy or session IDs', (t) => {
+  const { meta, machine, state } = fixture();
+  machine.set(['localProject', 'p'], { name: 'App', rootPath: '/app' });
+  const capability = {
+    cliType: 'builtin',
+    agentType: 'codex',
+    fetchedAt: 1,
+    configOptions: [
+      { id: 'flag', name: 'Flag', type: 'boolean', currentValue: true },
+    ],
+  };
+  machine.set(['acpCapability', 'coder'], capability);
+  const scan = machine.scan.bind(machine);
+  const reads = [];
+  machine.scan = (options) => {
+    assert.ok(options.prefix);
+    reads.push(options.prefix.join('/'));
+    return scan(options);
+  };
+  const cache = new MachineRows(machine);
+  t.after(() => cache.dispose());
+  const catalog = cache.project('online');
+  assert.ok(cache.changedProviderRows());
+  const options = (...args) =>
+    creationOptions(undefined, meta, state.machineReplicas, ...args);
+  const first = options();
+  assert.equal(first.capabilities[0].configOptions[0].id, 'flag');
+  assert.equal(reads.length, new Set(reads).size);
+  reads.length = 0;
+  assert.notEqual(first.sessionId, options().sessionId);
+  assert.deepEqual(
+    options([], (key) => key === 'flag').capabilities[0].configOptions,
+    [],
+  );
+  assert.equal(
+    options([
+      {
+        machineId: 'online',
+        configId: 'coder',
+        value: { ...capability, fetchedAt: 2, configOptions: [] },
+      },
+    ]).capabilities[0].configOptions.length,
+    0,
+  );
+  assert.equal(options().capabilities[0].configOptions.length, 1);
+  machine.set(['cmd', 'other', 'p'], true);
+  assert.equal(cache.project('online'), catalog);
+  assert.equal(
+    creationOptions('online:local:p', meta, state.machineReplicas).project.name,
+    'App',
+  );
+  machine.set(['agentConfig', 'coder'], {
+    ...machine.get(['agentConfig', 'coder']),
+    name: 'New',
+  });
+  assert.equal(options().agents[0].name, 'New');
+  assert.equal(
+    cache.project('online').agentUsage.online.configs[0].name,
+    'New',
+  );
+  assert.ok(cache.changedProviderRows());
+  machine.delete(['acpCapability', 'coder']);
+  assert.deepEqual(options().capabilities, []);
+  assert.ok(cache.changedProviderRows());
+  assert.deepEqual(reads, []);
+  machine.set(['rateLimit', 'codex', 'monthly'], { fiveHour: 5 });
+  assert.equal(cache.project('online').agentUsage.online.quotas.length, 1);
+  assert.equal(cache.changedProviderRows(), undefined);
+  assert.deepEqual(reads, ['rateLimit']);
+  machine.set(['cmd', 'deleteLocalProject', 'p'], true);
+  assert.throws(
+    () => creationOptions('online:local:p', meta, state.machineReplicas),
+    /project_unavailable/,
+  );
+  assert.deepEqual(cache.project('online').projects, []);
+  machine.delete(['cmd', 'deleteLocalProject', 'p']);
+  assert.equal(cache.project('online').projects[0].name, 'App');
+  machine.set(['providerSetupCancellation', 'coder'], true);
+  assert.ok(cache.changedProviderRows());
+});
+
+test('machine projections follow imports, replacements, new keys and tombstones in Flock order', (t) => {
+  const { meta, machine, state } = fixture();
+  const remote = new Flock('remote');
+  remote.merge(machine);
+  const cache = new MachineRows(machine);
+  t.after(() => cache.dispose());
+  const options = () =>
+    creationOptions(undefined, meta, state.machineReplicas).agents;
+  const compare = () => {
+    assert.deepEqual(
+      cache.project('online'),
+      projectRows(machine.scan({ includeRaw: false }), 'online'),
+    );
+    const fresh = new Flock('fresh');
+    fresh.importFile(machine.exportFile());
+    assert.deepEqual(
+      options(),
+      creationOptions(undefined, meta, new Map([['online', fresh]])).agents,
+    );
+  };
+  compare();
+  const coder = machine.get(['agentConfig', 'coder']);
+  remote.set(['agentConfig', 'aaa'], { ...coder, id: 'aaa' });
+  remote.set(['localProject', 'p'], { rootPath: '/p' });
+  machine.merge(remote);
+  compare();
+  remote.delete(['agentConfig', 'coder']);
+  remote.set(['localProject', 'p'], { rootPath: '/moved' });
+  machine.importJson(remote.exportJson());
+  compare();
+  assert.deepEqual(
+    options().map((a) => a.id),
+    ['aaa'],
+  );
+  const next = new MachineRows(machine);
+  t.after(() => next.dispose());
+  cache.dispose();
+  machine.set(['agentConfig', 'coder'], coder);
+  assert.equal(options().length, 2);
+  next.dispose();
+  machine.delete(['agentConfig', 'aaa']);
+  assert.deepEqual(
+    options().map((a) => a.id),
+    ['coder'],
+  );
+});
+
+test('legacy capability keys preserve all builtin agent types', () => {
+  const { meta, machine, state } = fixture();
+  for (const id of ['grok', 'codex']) {
+    machine.set(['acpCapability', 'builtin', id], {
+      cliType: 'builtin',
+      agentType: id,
+      models: [{ modelId: id, name: id }],
+      fetchedAt: 1,
+    });
+  }
+  const result = creationOptions(undefined, meta, state.machineReplicas);
+  assert.equal(result.capabilities.length, 2);
+  for (const id of ['grok', 'codex']) {
+    const capability = result.capabilities.find((c) => c.agentType === id);
+    assert.equal(capability.agentConfigId, undefined);
+    assert.equal(capability.models[0].id, id);
+  }
 });

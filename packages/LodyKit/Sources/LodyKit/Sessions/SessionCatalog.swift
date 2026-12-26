@@ -187,7 +187,8 @@ extension SessionItem {
     CatalogSessionWatermarks(
       latestUserMsgId: latestUserMsgId,
       lastHandledUserMsgId: lastHandledUserMsgId,
-      lastFailedUserMsgId: lastFailedUserMsgId
+      lastFailedUserMsgId: lastFailedUserMsgId,
+      archived: archived
     )
   }
 }
@@ -341,9 +342,91 @@ struct SessionProject: Decodable, Equatable, Sendable {
   }
 }
 
+/// Positions only. The lookup always reads the current rows, including local
+/// viewed watermarks. Copies of a confirmed revision can share this metadata.
+struct SessionIndex: Sendable {
+  let positions: [String: Int]
+  let tabs: [Int]
+  let linked: [Int]
+  // Only positions, never lock-screen content. Local viewed/failed overlays
+  // affect emphasis, not the running, attention or unread criteria.
+  private(set) var activityPositions = IndexSet()
+
+  mutating func updateActivity(at index: Int, for row: SessionItem) {
+    let eligible = ConversationActivityPolicy.status(for: row) != nil
+    guard eligible != activityPositions.contains(index) else { return }
+    if eligible { activityPositions.insert(index) }
+    else { activityPositions.remove(index) }
+  }
+
+  let hasPending: Bool
+  let active: HomeFilterCounts
+  let archived: HomeFilterCounts
+
+  init(_ rows: [SessionItem]) {
+    var positions: [String: Int] = [:]
+    positions.reserveCapacity(rows.count)
+    var tabs: [Int] = []
+    var linked: [Int] = []
+    var pending = false
+    var active = HomeFilterCounts()
+    var archived = HomeFilterCounts()
+    for i in rows.indices {
+      let row = rows[i]
+      if positions[row.id] == nil { positions[row.id] = i }
+      if Self.hasPullRequest(row) { linked.append(i) }
+      if ConversationActivityPolicy.status(for: row) != nil { activityPositions.insert(i) }
+      if row.pending && !row.archived { pending = true }
+      if SessionRows.isTab(row) {
+        if !row.archived && row.childSessionPlacement != "side-panel" { tabs.append(i) }
+      } else if row.archived {
+        archived.include(row)
+      } else {
+        active.include(row)
+      }
+    }
+    self.positions = positions
+    self.tabs = tabs
+    self.linked = linked
+    self.hasPending = pending
+    self.active = active
+    self.archived = archived
+  }
+
+  static func hasPullRequest(_ row: SessionItem) -> Bool {
+    !row.pullRequests.isEmpty || row.projectRun?.members.contains { $0.pullRequest != nil } == true
+  }
+
+  static func sameMembership(_ a: SessionItem, _ b: SessionItem) -> Bool {
+    a.id == b.id && a.archived == b.archived && a.pending == b.pending &&
+      a.machineId == b.machineId && a.userId == b.userId &&
+      a.parentSessionId == b.parentSessionId && a.childSessionPlacement == b.childSessionPlacement &&
+      hasPullRequest(a) == hasPullRequest(b)
+  }
+}
+
+protocol SessionLookup {
+  subscript(_ id: String) -> SessionItem? { get }
+}
+
+extension Dictionary: SessionLookup where Key == String, Value == SessionItem {}
+
+struct IndexedSessions: SessionLookup {
+  let rows: [SessionItem]
+  let positions: [String: Int]
+  subscript(_ id: String) -> SessionItem? { positions[id].map { rows[$0] } }
+}
+
 struct SessionCatalog: Equatable, Sendable {
   var projects: [SessionProject] = []
-  var sessions: [SessionItem] = []
+  var sessions: [SessionItem] = [] {
+    didSet { preparedIndex.value = nil }
+  }
+  private(set) var preparedIndex = SessionItem.IgnoredInEquality<SessionIndex?>(nil)
+
+  mutating func prepareIndex(reusing previous: SessionIndex? = nil) {
+    preparedIndex.value = previous ?? SessionIndex(sessions)
+  }
   var machineIds: [String] = []
   /// Computers still waiting for their first :mf: snapshot. Older catalogs omit this signal.
   var pendingMachineCatalogs: Set<String>?
@@ -383,6 +466,19 @@ struct SessionCatalog: Equatable, Sendable {
   func viewed(_ views: [String: Double], seenFailures: [String: String] = [:]) -> SessionCatalog {
     guard !views.isEmpty || !seenFailures.isEmpty else { return self }
     var next = self
+    if let index = preparedIndex.value, index.positions.count == sessions.count,
+       views.count + seenFailures.count < sessions.count {
+      // Usually only a few local overrides exist. Avoid mapping the directory
+      // and avoid copying the array at all when none of these ids are present.
+      for (id, value) in views {
+        if let i = index.positions[id] { next.sessions[i].lastViewedMessageAt = value }
+      }
+      for (id, value) in seenFailures {
+        if let i = index.positions[id] { next.sessions[i].localSeenFailedUserMsgId = value }
+      }
+      next.preparedIndex = preparedIndex
+      return next
+    }
     next.sessions = sessions.map { session in
       var session = session
       if let viewedAt = views[session.id] {
@@ -393,6 +489,7 @@ struct SessionCatalog: Equatable, Sendable {
       }
       return session
     }
+    next.preparedIndex = preparedIndex
     return next
   }
 

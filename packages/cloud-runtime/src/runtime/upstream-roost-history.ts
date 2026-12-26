@@ -1,3 +1,4 @@
+import { traceHistory } from './trace-history.ts';
 import type {
   PayloadProtectionOpenInput,
   PayloadProtectionProvider,
@@ -571,6 +572,7 @@ function acquireMobileRoostReplicaInternal(
   release: () => void;
   getTerminalError: () => ContractError | undefined;
 } {
+  traceHistory('acquire', options.sessionId);
   const isEncrypted = resolveMode(options);
   const scopedAccount = options.accountId
     ? roostStorageAccount(options.accountId)
@@ -670,6 +672,7 @@ function acquireMobileRoostReplicaInternal(
         options.deviceSeed ?? mobileRoostDeviceSeed(options.accountId),
       disableWebLocks: true,
       onSyncState: ({ checkpoint }) => {
+        traceHistory('checkpoint', options.sessionId);
         for (const activeHolder of holders) {
           if (!activeHolder.onSyncCheckpoint) continue;
           try {
@@ -884,6 +887,7 @@ function acquireMobileRoostReplicaInternal(
         options.deviceSeed ?? mobileRoostDeviceSeed(options.accountId),
       disableWebLocks: true,
       onSyncState: ({ checkpoint }) => {
+        traceHistory('checkpoint', options.sessionId);
         for (const activeHolder of holders) {
           if (!activeHolder.onSyncCheckpoint) continue;
           try {
@@ -952,6 +956,7 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
   replica: RoostHistoryReplica;
   release: () => void;
 } {
+  traceHistory('acquire_prefetch', options.sessionId);
   const { replica, release } = acquireMobileRoostReplicaInternal(options);
   return { replica, release };
 }
@@ -972,6 +977,7 @@ export async function readMobileRoostSnapshot(
     }
     assertWorkspaceUnlocked(options.e2eeSession, options.workspaceId);
   }
+  traceHistory('share', options.sessionId);
   const initialGrant = await options.getGrant();
   options.signal.throwIfAborted();
   if (isEncrypted) {
@@ -1092,6 +1098,7 @@ function restoreTrackedChanges(
 
 /** Observe a Roost 0.5.0 bidirectional Streams replica in the mobile transcript window format. */
 export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
+  traceHistory('reader', options.sessionId);
   let forceCleanup: (() => void) | undefined;
   let onTerminal: ((error: ContractError) => void) | undefined;
   const { replica, release, getTerminalError } =
@@ -1401,6 +1408,7 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     replica,
     syncStatus: () => replica.syncStatus(),
     wake() {
+      traceHistory('wake', options.sessionId);
       if (sharedEntry) wakeSharedReplicaEntry(sharedEntry);
       if (!disposed) replica.refresh();
     },
@@ -1445,6 +1453,7 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
       return this.consumeMetadataRefresh(metadata) !== 'none';
     },
     async metadata() {
+      traceHistory('metadata', options.sessionId);
       return withTerminalPropagation(async () => {
         await waitWhileSuspended();
         return readSessionHistoryMetadata(replica.history);
@@ -1577,8 +1586,13 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     }) {
       return withTerminalPropagation(() => replica.acceptUserTurn(entry));
     },
-    lookupUserTurnById(turnId: string): Promise<RoostUserTurnLookupResult> {
-      return withTerminalPropagation(() => replica.lookupUserTurnById(turnId));
+    lookupUserTurnById(
+      turnId: string,
+      options?: { indexedOnly?: boolean },
+    ): Promise<RoostUserTurnLookupResult> {
+      return withTerminalPropagation(() =>
+        replica.lookupUserTurnById(turnId, options),
+      );
     },
     respondPermission(
       requestId: string,

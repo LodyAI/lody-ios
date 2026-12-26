@@ -252,6 +252,11 @@ test(
       deviceSeed: new Uint8Array(32).fill(11),
       disableWebLocks: true,
     });
+    assert.deepEqual(
+      await plainReplica.lookupUserTurnById('absent', { indexedOnly: true }),
+      { status: 'unobserved' },
+    );
+    assert.equal(plainServer.requestedUrls.length, 0);
     await plainReplica.prepareLatestWindow();
 
     // 2. Open a custom openStorage replica on the SAME dbName: must NOT alias plainReplica's storage.
@@ -642,6 +647,12 @@ test(
       assert.equal(lookedUp.status, 'confirmed');
       assert.equal(lookedUp.turn.id, 'user-turn-local');
       assert.equal(lookedUp.turn.e2eeIntent, validIntent);
+      assert.deepEqual(
+        await replica.lookupUserTurnById('user-turn-local', {
+          indexedOnly: true,
+        }),
+        lookedUp,
+      );
     } finally {
       await replica.close();
       server.closeSse();

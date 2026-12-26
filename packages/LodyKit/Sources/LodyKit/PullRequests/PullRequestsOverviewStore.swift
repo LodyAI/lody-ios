@@ -1,5 +1,6 @@
 import Foundation
 import LodyCore
+import UIKit
 
 extension WorkspaceContentError: AutoRefreshClassifiableError {
   var isAutoRefreshRetryable: Bool { false }
@@ -74,7 +75,7 @@ final class PullRequestsOverviewStore {
   private(set) var groups: [PullRequestOverviewGroup] = []
   private(set) var repoOptions: [PullRequestOverviewRepoOption] = []
   private(set) var hostedRepoKeys: Set<String> = []
-  private(set) var loadingRemote = false
+  var loadingRemote: Bool { loadingSignature != nil }
   private(set) var remoteError: String?
   private(set) var archivingKeys: Set<String> = []
 
@@ -82,9 +83,17 @@ final class PullRequestsOverviewStore {
   private var hostedReposSettled = false
   private var discoveredGitLabRepos: [PullRequestOverviewKnownRepo] = []
   private var remotePrs: [RemotePullRequestSummary] = []
+  private var indexedRevision: Int?
+  private var indexedLinks: [PullRequestsOverviewModel.SessionLink]?
+  private var nextSessionChange = Double.infinity
+  private var knownRepos: [PullRequestOverviewKnownRepo] = []
+  private var knownRepoKeys = ""
+  private var loadingSignature: String?
   private var lastFetchedSignature: String?
   private var generation: UInt64 = 0
   private var suppressFilterDidSet = false
+  private var projectedMode: WorkspaceContentMode = .unknown
+  private var paused = UIApplication.shared.applicationState == .background
 
   init(
     source: SessionSource = .live,
@@ -94,9 +103,25 @@ final class PullRequestsOverviewStore {
     self.source = source
     self.service = service
     self.loader = AutoRefreshLoader(policy: .transientRead, sleep: retrySleep)
-    observers = (source.changes + [.lodyWorkspaceEncryptionObserved]).map { name in
+    observers = (source.changes + [.lodyWorkspaceEncryptionObserved, UIApplication.didEnterBackgroundNotification,
+                                   UIApplication.didBecomeActiveNotification]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.catalogChanged() }
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          if name == UIApplication.didEnterBackgroundNotification {
+            self.paused = true
+            self.generation &+= 1
+            self.loader.cancel()
+            if self.loadingRemote { self.lastFetchedSignature = nil }
+            self.loadingSignature = nil
+          } else if name == UIApplication.didBecomeActiveNotification {
+            guard self.paused else { return }
+            self.paused = false
+            self.catalogChanged(forceProjection: true)
+          } else {
+            self.catalogChanged()
+          }
+        }
       }
     }
     catalogChanged()
@@ -141,19 +166,29 @@ final class PullRequestsOverviewStore {
     return (open, merged, closed, scopedByRepo.count, settled, attention)
   }
 
-  func catalogChanged() {
+  func catalogChanged(forceProjection: Bool = false) {
     let state = source.state
-    if state.key != scopeKey {
+    // While suspended, drop inaccessible data immediately, but defer the
+    // expensive projection and any new reads until the app is active again.
+    let mode = state.workspace?.resolvedMode ?? .unknown
+    if paused && state.key == scopeKey && mode == projectedMode {
+      if mode == .plaintext || (mode == .e2ee && E2EESessionStore.shared.isUnlocked(state.workspaceId)) { return }
+      if indexedLinks == nil && remotePrs.isEmpty { return }
+    }
+    projectedMode = mode
+    if state.key != scopeKey || paused {
       generation &+= 1
       loader.cancel()
       scopeKey = state.key
+      indexedRevision = nil
+      indexedLinks = nil
+      loadingSignature = nil
       hostedRepos = []
       hostedRepoKeys = []
       hostedReposSettled = false
       discoveredGitLabRepos = []
       remotePrs = []
       remoteError = nil
-      loadingRemote = false
       lastFetchedSignature = nil
       archivingKeys = []
       if filter.repoKey != "all" {
@@ -161,8 +196,20 @@ final class PullRequestsOverviewStore {
         filter.repoKey = "all"
         suppressFilterDidSet = false
       }
+      if paused {
+        sessionItems = []
+        mergedItems = []
+        filteredItems = []
+        groups = []
+        repoOptions = []
+        knownRepos = []
+        knownRepoKeys = ""
+        publish()
+        return
+      }
     }
-    recomputeProjection()
+    recomputeProjection(onlyIfCatalogChanged: !forceProjection)
+    // Presence and workspace mode still govern remote reads and revocation.
     refreshRemote(force: false)
   }
 
@@ -178,7 +225,7 @@ final class PullRequestsOverviewStore {
     discoveredGitLabRepos = []
     remotePrs = []
     remoteError = nil
-    loadingRemote = false
+    loadingSignature = nil
     lastFetchedSignature = nil
     if hadState {
       recomputeProjection()
@@ -188,6 +235,7 @@ final class PullRequestsOverviewStore {
   }
 
   func refreshRemote(force: Bool = true) {
+    guard !paused else { return }
     let state = source.state
     guard !state.userId.isEmpty, !state.workspaceId.isEmpty else {
       resetRemoteForRestrictedMode()
@@ -205,14 +253,8 @@ final class PullRequestsOverviewStore {
       hostedReposSettled = false
       recomputeProjection()
     }
-    let knownRepoKeys = Set(
-      PullRequestsOverviewModel.knownRepos(from: state.catalog).map(\.repoKey)
-      + sessionItems.map(\.repoKey)
-    ).sorted().joined(separator: ",")
-    let signature = "\(state.key)|\(mode)|\(filter.state.rawValue)|\(filter.repoKey)|\(state.presence.onlineMachineIds.sorted().joined(separator: ","))|\(knownRepoKeys)"
-    if !force && signature == lastFetchedSignature && !loadingRemote {
-      return
-    }
+    let signature = "\(state.key)|\(state.presence.state)|\(mode)|\(filter.state.rawValue)|\(filter.repoKey)|\(state.presence.onlineMachineIds.sorted().joined(separator: ","))|\(knownRepoKeys)"
+    if !force, signature == (loadingSignature ?? lastFetchedSignature) { return }
     generation &+= 1
     let currentGen = generation
     let targetScope = state.key
@@ -246,7 +288,11 @@ final class PullRequestsOverviewStore {
             requestedState: requestedState,
             service: svc
           )
-        } catch is WorkspaceContentError {
+        } catch is WorkspaceContentError, is CancellationError {
+          if self.generation == currentGen {
+            self.loadingSignature = nil
+            self.publish()
+          }
           throw CancellationError()
         }
         guard self.source.state.key == targetScope && self.generation == currentGen else {
@@ -256,13 +302,13 @@ final class PullRequestsOverviewStore {
       },
       onLoading: { [weak self] in
         guard let self, self.source.state.key == targetScope, self.generation == currentGen else { return }
-        self.loadingRemote = true
+        self.loadingSignature = signature
         self.remoteError = nil
         self.publish()
       },
       onComplete: { [weak self] result, _ in
         guard let self, self.source.state.key == targetScope, self.generation == currentGen else { return }
-        self.loadingRemote = false
+        self.loadingSignature = nil
         switch result {
         case .success(let batch):
           self.hostedRepos = batch.hostedRepos
@@ -317,20 +363,37 @@ final class PullRequestsOverviewStore {
     return allSucceeded
   }
 
-  func recomputeProjection() {
-    let state = source.state
-    let nowMs = LodyRelativeTime.now()
-    let defaultTitle = String(localized: "session.operation.untitled", bundle: .lody)
-    sessionItems = PullRequestsOverviewModel.buildSessionPullRequestIndex(
-      catalog: state.catalog,
-      nowMs: nowMs,
-      defaultSessionTitle: defaultTitle
+  private func updateSessionIndex(_ state: SessionListState, nowMs: Double) -> Bool {
+    // Pending rows can change independently of a committed catalog revision.
+    let revision = state.listRevision
+    if let revision, indexedRevision == revision, nowMs < nextSessionChange { return false }
+    let inputs = PullRequestsOverviewModel.sessionInputs(
+      catalog: state.catalog, nowMs: nowMs,
+      defaultSessionTitle: String(localized: "session.operation.untitled", bundle: .lody)
     )
+    indexedRevision = revision
+    nextSessionChange = inputs.nextChange
+    let repos = PullRequestsOverviewModel.knownRepos(from: state.catalog)
+    let linksChanged = indexedLinks != inputs.links
+    guard linksChanged || repos != knownRepos else { return false }
+    if linksChanged {
+      indexedLinks = inputs.links
+      sessionItems = PullRequestsOverviewModel.buildSessionPullRequestIndex(links: inputs.links)
+    }
+    knownRepos = repos
+    knownRepoKeys = Set(repos.map(\.repoKey) + sessionItems.map(\.repoKey)).sorted().joined(separator: ",")
+    return true
+  }
+
+  private func recomputeProjection(onlyIfCatalogChanged: Bool = false) {
+    guard !paused else { return }
+    let changed = updateSessionIndex(source.state, nowMs: LodyRelativeTime.now())
+    if onlyIfCatalogChanged && !changed { return }
     mergedItems = PullRequestsOverviewModel.mergeRemotePullRequests(
       sessionItems: sessionItems,
       remotePrs: remotePrs
     )
-    var known = PullRequestsOverviewModel.knownRepos(from: state.catalog)
+    var known = knownRepos
     for hosted in hostedRepos {
       known.append(PullRequestOverviewKnownRepo(
         provider: .github,

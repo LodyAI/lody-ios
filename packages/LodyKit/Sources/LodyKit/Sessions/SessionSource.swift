@@ -10,6 +10,12 @@ struct SessionListState: Equatable, Sendable {
   var workspaces: [AuthWorkspace] = []
   var catalog = SessionCatalog()
   var catalogRevision: Int?
+  // The complete revision still versions raw session lookups and settings.
+  // Only lists using the decoded SessionCatalog can reuse this narrower key.
+  var listContentRevision: Int?
+  var listRevision: Int? {
+    pendingSessionIds.isEmpty ? (listContentRevision ?? catalogRevision) : nil
+  }
   var syncedAt: Int?
   var pendingSessionIds: [String] = []
 
@@ -211,12 +217,16 @@ final class SessionSource {
 
 @MainActor
 enum SessionPublished {
-  private static var cache: (key: String, catalog: SessionCatalog)?
+  private static var cache: (key: String, catalog: SessionCatalog, listRevision: Int?)?
   private static var stateCache: (authJSON: String, catalogJSON: String, state: SessionListState)?
 
   @MainActor
-  static func seed(userId: String, workspaceId: String, revision: Int, catalog: SessionCatalog) {
-    cache = ("\(userId):\(workspaceId):\(revision)", catalog)
+  static func seed(userId: String, workspaceId: String, revision: Int, catalog: SessionCatalog, listChanged: Bool = true) {
+    var listRevision = revision
+    if !listChanged, revision > 0, let cache, cache.key == "\(userId):\(workspaceId):\(revision - 1)" {
+      listRevision = cache.listRevision ?? revision
+    }
+    cache = ("\(userId):\(workspaceId):\(revision)", catalog, listRevision)
     stateCache = nil
   }
 
@@ -272,14 +282,15 @@ enum SessionPublished {
       base = cache.catalog
     } else {
       base = SessionCatalog.decode(saved: Data(CatalogSession.published.raw.utf8)) ?? SessionCatalog()
-      cache = (key, base)
+      cache = (key, base, published.catalogRevision)
     }
     state.catalog = base
     state.catalogRevision = published.catalogRevision
+    state.listContentRevision = cache?.listRevision
     state.syncedAt = published.syncedAt
     let pending = (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
     state.pendingSessionIds = pending.map(\.id)
-    state.catalog.sessions += pending
+    if !pending.isEmpty { state.catalog.sessions += pending }
     stateCache = (authJSON, catalogJSON, state)
     return state
   }

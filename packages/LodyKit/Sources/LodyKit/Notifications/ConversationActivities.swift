@@ -440,31 +440,25 @@ final class ConversationActivities {
   ) -> Attributes.ContentState {
     var counts = Attributes.ContentState.StatusCounts(permission: 0, question: 0, running: 0, unread: 0)
     var candidates: [ConversationActivityPolicy.CandidateRow] = []
-    var sessionsById: [String: (SessionItem, LodyConversationActivityStatus)] = [:]
+    let sessions = list.catalog.sessions
+    let index = list.catalog.preparedIndex.value
+    let unique = index?.positions.count == sessions.count
+    var fallback: [String: (Int, LodyConversationActivityStatus)] = [:]
 
     func stamp(_ session: SessionItem) -> Double { session.activityAt.isFinite ? session.activityAt : 0 }
 
-    for session in list.catalog.sessions where !session.archived && session.userId == list.userId {
+    // The catalog decoder maintains these positions on the serial catalog
+    // queue. Pending rows and older snapshots have no index.
+    for i in index?.activityPositions ?? IndexSet(integersIn: sessions.indices) {
+      let session = sessions[i]
+      guard session.userId == list.userId,
+            let status = ConversationActivityPolicy.status(for: session) else { continue }
       let priority: Int
-      let status: LodyConversationActivityStatus
-      switch SessionState(session) {
-      case .attention where session.status == "requestPermission":
-        counts.permission += 1
-        priority = 1
-        status = .permission
-      case .attention:
-        counts.question += 1
-        priority = 0
-        status = .question
-      case .live:
-        counts.running += 1
-        priority = 2
-        status = .running
-      default:
-        guard SessionRows.isUnread(session) else { continue }
-        counts.unread += 1
-        priority = 3
-        status = .unread
+      switch status {
+      case .permission: counts.permission += 1; priority = 1
+      case .question: counts.question += 1; priority = 0
+      case .running: counts.running += 1; priority = 2
+      case .unread: counts.unread += 1; priority = 3
       }
       candidates.append(
         ConversationActivityPolicy.CandidateRow(
@@ -474,7 +468,7 @@ final class ConversationActivities {
           activityAt: stamp(session)
         )
       )
-      sessionsById[session.id] = (session, status)
+      if !unique { fallback[session.id] = (i, status) }
     }
 
     let ordered = ConversationActivityPolicy.stabilizeOrder(
@@ -483,7 +477,9 @@ final class ConversationActivities {
       limit: 4
     )
     let items: [Attributes.ConversationItem] = ordered.compactMap { row in
-      guard let (session, status) = sessionsById[row.id] else { return nil }
+      guard let i = fallback[row.id]?.0 ?? index?.positions[row.id],
+            let status = fallback[row.id]?.1 ?? LodyConversationActivityStatus(rawValue: row.status) else { return nil }
+      let session = sessions[i]
       let kind = LodyAgentIcon.liveActivityLogoKind(for: session.agentType)
       return Attributes.ConversationItem(
         id: session.id,

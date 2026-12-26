@@ -23,6 +23,9 @@ Mobile preserves three thin direct-write/reconciliation methods on `RoostHistory
 `roost-replica/direct-writes.ts`, `roost-replica/leader-runtime.ts`, and
 `roost-history-replica.ts` so mobile Outbox reconciliation and proposal-notice decisions
 run directly over `{workspaceId}:sh:{sessionId}` without legacy owner history RPC tokens.
+Mobile's optional `lookupUserTurnById(id, { indexedOnly: true })` reads the
+local business-ID index and upload marker without starting a leader, paging
+backward or waiting for an upload. An unobserved ID is inconclusive in this mode.
 In encrypted mode, `writeNoticeState` enforces `assertWritable()`, rejects unsafe
 prototype/`__proto__` payloads, and validates both `preservesImmutableEncryptedUserFields`
 and `isValidEncryptedProposalOutcomeUpdate` against the authoritative primary entry.

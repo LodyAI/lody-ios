@@ -69,7 +69,9 @@ enum SessionRows {
     return nil
   }
 
-  static func row(_ session: SessionItem, projectName: String = "", now: Double = LodyRelativeTime.now()) -> LodyListRow {
+  static func row(
+    _ session: SessionItem, projectName: String = "", now: Double = LodyRelativeTime.now(), includeTime: Bool = true
+  ) -> LodyListRow {
     let state = SessionState(session)
     var row = LodyListRow()
     row.id = session.id
@@ -78,7 +80,9 @@ enum SessionRows {
     row.subtitleMono = !(session.branchName ?? "").isEmpty
     row.modelName = session.modelNeverRan ? String(localized: "session.notRun", bundle: .lody) : session.modelName ?? ""
     row.diff = session.diff
-    (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(session.activityAt, now: now)
+    if includeTime {
+      (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(session.activityAt, now: now)
+    }
     row.unread = needsEmphasis(session)
     row.pinned = session.pinned
     row.badge = state.badge
@@ -114,17 +118,23 @@ enum SessionRows {
     return conversationAttention(sessions, indexed: indexed)
   }
 
-  static func conversationAttention(_ sessions: [SessionItem], indexed: [String: SessionItem]) -> [String: ListAttention] {
+  static func conversationAttention(
+    _ sessions: [SessionItem], indexed: some SessionLookup, tabs: [SessionItem]? = nil, tabsOnly: Bool = false
+  ) -> [String: ListAttention] {
     var result: [String: ListAttention] = [:]
-    result.reserveCapacity(sessions.count)
-    for session in sessions where !isTab(session) && result[session.id] == nil {
-      result[session.id] = ListAttention(session)
+    // Status rows already compute their own badges and unread marks. Only
+    // owners of internal Tabs need an override, even for a collapsed family.
+    if !tabsOnly {
+      result.reserveCapacity(sessions.count)
+      for session in sessions where !isTab(session) && result[session.id] == nil {
+        result[session.id] = ListAttention(session)
+      }
     }
     let priority: [SessionState] = [.attention, .live, .failed]
-    for tab in sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
+    for tab in tabs ?? sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
       let id = DirectoryTabs.root(tab, indexed: indexed)
-      guard let owner = indexed[id], !isTab(owner), !owner.archived, owner.machineId == tab.machineId,
-        var summary = result[id] else { continue }
+      guard let owner = indexed[id], !isTab(owner), !owner.archived, owner.machineId == tab.machineId else { continue }
+      var summary = result[id] ?? ListAttention(owner)
       let state = SessionState(tab)
       if let rank = priority.firstIndex(of: state), rank < (priority.firstIndex(of: summary.state) ?? priority.count) {
         summary.state = state
@@ -215,7 +225,7 @@ enum SessionRows {
   }
 
   /// Runtime parents take precedence, including explicit detachments (no entry).
-  static func tree(_ sessions: [SessionItem], indexed: [String: SessionItem], parents: [String: String]? = nil) -> [Family] {
+  static func tree(_ sessions: [SessionItem], indexed: some SessionLookup, parents: [String: String]? = nil) -> [Family] {
     // Keep positions, not a second copy of every catalog record. The first
     // visible occurrence still owns the family, including for filtered lists.
     var visible: [String: Int] = [:]
@@ -396,7 +406,7 @@ enum DirectoryTabs {
     return rootId(for: current.id, parentById: parentIndex(all))
   }
 
-  static func root(_ current: SessionItem, indexed: [String: SessionItem]) -> String {
+  static func root(_ current: SessionItem, indexed: some SessionLookup) -> String {
     var id = current.id
     var seen = Set<String>()
     while seen.insert(id).inserted {

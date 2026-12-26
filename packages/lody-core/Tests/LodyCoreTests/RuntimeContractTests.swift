@@ -468,6 +468,26 @@ final class RuntimeContractTests: XCTestCase {
     }
   }
 
+  func testCancellingEnsureStopsWaitingAndIgnoresLateReplies() async throws {
+    try await Self.onMainActor {
+      let harness = Harness(ids: ["req-ensure"])
+      let channel = Self.channel(harness)
+      let ensure = Task { try await channel.call(Contract.Calls.EnsureSession.self, .init(sessionId: "session-1")) }
+      await Self.posted(harness, count: 1)
+      ensure.cancel()
+      do {
+        _ = try await ensure.value
+        XCTFail("expected cancellation")
+      } catch let failure as RuntimeFailure {
+        XCTAssertEqual(failure.code, "cancelled")
+      }
+      XCTAssertEqual(channel.pendingCount, 0)
+      harness.timers.forEach { $0() }
+      channel.receive(try Self.fixtures("to-host")[1])
+      XCTAssertEqual(channel.pendingCount, 0)
+    }
+  }
+
   func testTimeoutFailsCallAndIgnoresLateResult() async throws {
     try await Self.onMainActor {
       let replies = try Self.fixtures("to-host")

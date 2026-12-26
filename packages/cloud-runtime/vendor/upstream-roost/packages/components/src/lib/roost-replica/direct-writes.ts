@@ -546,15 +546,21 @@ export function createDirectWriteOperations(
     core.channel.post({ kind: 'local-write', fromTabId: core.channel.tabId, turnId });
   };
 
-  const lookupUserTurnById = async (turnId: string): Promise<RoostUserTurnLookupResult> => {
+  const lookupUserTurnById = async (
+    turnId: string,
+    options?: { indexedOnly?: boolean }
+  ): Promise<RoostUserTurnLookupResult> => {
     core.assertNotRefused();
-    await core.prepareLatestWindow();
+    // A background Outbox probe must never start a history subscription or backfill.
+    if (!options?.indexedOnly) await core.prepareLatestWindow();
+    if (!core.isSyncAllowed()) throw new RoostCloudHistoryTransportError();
     core.assertNotRefused();
     const local = await core.ensureLocal();
     let latest = selectAuthoritativeVisibleEntry(
       local,
       await local.history.readVisibleByBusinessId(turnId)
     );
+    if (!latest && options?.indexedOnly) return { status: 'unobserved' };
     if (!latest) {
       await syncLatestOnLeader();
       core.assertNotRefused();
@@ -605,7 +611,7 @@ export function createDirectWriteOperations(
       turnId,
       latest.primary.turnId
     );
-    if (!confirmed) {
+    if (!confirmed && !options?.indexedOnly) {
       const acked = await waitForUploadAck(5_000, undefined, { resumeWriteBlocked: true });
       core.assertNotRefused();
       if (acked) {

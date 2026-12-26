@@ -85,11 +85,12 @@ final class InboxController: UIViewController {
   private var observers: [NSObjectProtocol] = []
   private var lastCatalogPaint: ContinuousClock.Instant?
   private var catalogPaint: Task<Void, Never>?
-  private var renderedInput: (userId: String, workspaceId: String, catalogRevision: Int?, pendingEmpty: Bool, catalog: SessionCatalog, filter: HomeChatFilter)?
+  private var renderedInput: (userId: String, workspaceId: String, revision: Int?, fallback: SessionCatalog?, filter: HomeChatFilter)?
   /// Account/workspace whose catalog has loaded empty once; later resyncs or reconnects keep the guide.
   private var onboardingSettledKey: String?
   private var leaving = false
   private var needsRender = false
+  private var renderingPaused = false
 
   init(
     source: SessionSource = .live,
@@ -123,6 +124,7 @@ final class InboxController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    renderingPaused = UIApplication.shared.applicationState == .background
     list.frame = view.bounds
     list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     list.accessibilityIdentifier = "ipad-inbox-list"
@@ -156,13 +158,19 @@ final class InboxController: UIViewController {
     e2eeGateView.isHidden = true
     view.addSubview(e2eeGateView)
     wireChrome()
-    observers = (source.changes + [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification, .lodyWorkspaceEncryptionObserved, .lodyHomeGroupingChanged, .lodyHomeFilterChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
+    observers = (source.changes + [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification, .lodyWorkspaceEncryptionObserved, .lodyHomeGroupingChanged, .lodyHomeFilterChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
-          if name == UIApplication.willResignActiveNotification {
+          if name == UIApplication.willResignActiveNotification || name == UIApplication.didEnterBackgroundNotification {
+            self?.renderingPaused = true
+            self?.catalogPaint?.cancel()
+            self?.catalogPaint = nil
+            self?.countdownTimer?.invalidate()
+            self?.countdownTimer = nil
             self?.list.setAppActive(false)
             return
           }
+          if name == UIApplication.didBecomeActiveNotification { self?.renderingPaused = false }
           let catalogChange = name == .lodyCatalogDidChange || name == .lodySessionCatalogPreviewDidChange
           self?.render(onlyIfContentChanged: catalogChange, coalesceCatalog: catalogChange)
           if name == UIApplication.didBecomeActiveNotification { self?.list.setAppActive(true) }
@@ -222,7 +230,7 @@ final class InboxController: UIViewController {
   func render(onlyIfContentChanged: Bool = false, coalesceCatalog: Bool = false) {
     guard isViewLoaded else { return }
     // A hidden tab defers drawing, but must retire the old account's request immediately.
-    if leaving && pairing == nil {
+    if (leaving || renderingPaused) && pairing == nil {
       needsRender = true
       return
     }
@@ -233,7 +241,7 @@ final class InboxController: UIViewController {
       active.model.dismiss()
       pairing = nil
     }
-    if leaving {
+    if leaving || renderingPaused {
       needsRender = true
       return
     }
@@ -260,8 +268,9 @@ final class InboxController: UIViewController {
     }
     let archived = HomeArchive.shown
     let identities = resolvedIdentities(for: state)
-    let machineCandidates = HomeMachineCandidate.list(from: state.catalog, presence: state.presence, archived: archived)
-    let ownerCandidates = HomeOwnerCandidate.list(from: state.catalog, members: identities, currentUserId: state.userId, archived: archived)
+    let counts = HomeFilterCounts(state.catalog, archived: archived)
+    let machineCandidates = HomeMachineCandidate.list(from: state.catalog, presence: state.presence, counts: counts.machines)
+    let ownerCandidates = HomeOwnerCandidate.list(members: identities, currentUserId: state.userId, counts: counts.owners)
     let catalogLoaded = !state.key.isEmpty && !state.loading && state.connected && (!state.catalog.machineIds.isEmpty || !state.catalog.sessions.isEmpty)
     let selectedMachineIds = HomeFilterStore.pruneMachines(
       for: state.key,
@@ -326,15 +335,23 @@ final class InboxController: UIViewController {
     )
     // Presence and connection updates still refresh chrome and machine presence indicators,
     // but skip rebuilding unchanged conversation rows unless the effective filter changed.
+    // A published revision identifies the whole base catalog. Pending rows
+    // are a local overlay and can change independently of that revision.
+    if let view = state.catalog.statusView, let receivedAt = view.receivedAt {
+      StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: receivedAt)
+    }
+    let revision = state.listRevision
     if onlyIfContentChanged, let renderedInput,
       renderedInput.userId == state.userId, renderedInput.workspaceId == state.workspaceId,
       renderedInput.filter == activeFilter {
-      let sameRevision = state.catalogRevision != nil && renderedInput.catalogRevision == state.catalogRevision
-        && renderedInput.pendingEmpty && state.pendingSessionIds.isEmpty
-      if sameRevision || renderedInput.catalog == state.catalog { return }
+      if let revision {
+        if renderedInput.revision == revision { return }
+      } else if let fallback = renderedInput.fallback, fallback == state.catalog {
+        return
+      }
       // Keep chrome live, but project at most one full catalog per interval during a burst.
       // Never postpone a local mutation, a filter/scope change or a lock transition.
-      if coalesceCatalog, renderedInput.pendingEmpty, state.pendingSessionIds.isEmpty,
+      if coalesceCatalog, renderedInput.revision != nil, revision != nil,
         !locked, term.isEmpty, let lastCatalogPaint {
         let deadline = lastCatalogPaint.advanced(by: .milliseconds(250))
         if ContinuousClock.now < deadline {
@@ -353,7 +370,7 @@ final class InboxController: UIViewController {
     catalogPaint?.cancel()
     catalogPaint = nil
     lastCatalogPaint = .now
-    renderedInput = (state.userId, state.workspaceId, state.catalogRevision, state.pendingSessionIds.isEmpty, state.catalog, activeFilter)
+    renderedInput = (state.userId, state.workspaceId, revision, revision == nil ? state.catalog : nil, activeFilter)
     loadViews(state)
     let showE2eeGate: Bool = {
       guard source === SessionSource.live,
@@ -411,9 +428,8 @@ final class InboxController: UIViewController {
       )
     }
     list.chats.archivedStyle = archived
-    if let view = state.catalog.statusView {
-      // `nowMs` belongs with the instant the catalog arrived, not with this render.
-      StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: view.receivedAt ?? LodyRelativeTime.now())
+    if let view = state.catalog.statusView, view.receivedAt == nil {
+      StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: LodyRelativeTime.now())
     }
     let effectiveScope: HomeScope = activeFilter.ownerIds.isEmpty ? storedScope : .team
     let publishedLayout = state.catalog.statusView?.layout(
@@ -434,24 +450,13 @@ final class InboxController: UIViewController {
     }, uniquingKeysWith: { _, new in new }) : [:]
     list.chats.owners = owners
     list.chats.pinsGroupLabels = term.isEmpty
-    let indexedSessions = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let filteredLayout = archived ? nil : layout.map { activeFilter.filtered($0, sessions: indexedSessions) }
-    shownLayout = term.isEmpty ? filteredLayout : nil
+    let input = archived ? nil : InboxSections.HomeInput(catalog, layout: layout, filter: activeFilter)
+    shownLayout = term.isEmpty ? input?.layout : nil
     list.chats.status = shownLayout == nil ? nil : statusHooks
     scheduleCountdown(shownLayout)
     let owner = effectiveScope == .mine ? state.userId : nil
-    if archived {
-      markAllReadPlan = .init()
-      chrome.canMarkAllRead = false
-    } else {
-      markAllReadPlan = InboxSections.markAllReadPlan(
-        catalog,
-        owner: owner,
-        layout: filteredLayout,
-        filter: activeFilter
-      )
-      chrome.canMarkAllRead = !markingAllRead && !markAllReadPlan.isEmpty
-    }
+    markAllReadPlan = input.map { InboxSections.markAllReadPlan($0, owner: owner) } ?? .init()
+    chrome.canMarkAllRead = !markingAllRead && !markAllReadPlan.isEmpty
     guard term.isEmpty else {
       renderSearch(term, state: state, catalog: catalog, archived: archived)
       onRender?()
@@ -460,7 +465,7 @@ final class InboxController: UIViewController {
     searchTask?.cancel()
     searchTask = nil
     requested = nil
-    if archived {
+    guard let input else {
       setSections(InboxSections.archived(
         catalog,
         owner: owner,
@@ -472,10 +477,9 @@ final class InboxController: UIViewController {
     // Every size class groups by the view menu's choice (time / project / status).
     // Layout times are on the server clock, so its rows age and count down against it.
     setSections(InboxSections.home(
-      catalog, grouping: HomeGrouping.stored, owner: owner, layout: layout, settledExpanded: settledExpanded,
+      input, grouping: HomeGrouping.stored, owner: owner, settledExpanded: settledExpanded,
       now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now,
-      projects: list.chats.projectGroups,
-      filter: activeFilter
+      projects: list.chats.projectGroups
     ), for: state)
     onRender?()
   }

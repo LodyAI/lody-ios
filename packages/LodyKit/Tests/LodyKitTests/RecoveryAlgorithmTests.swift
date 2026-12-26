@@ -185,6 +185,34 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     }
   }
 
+  func testArchivedRecoveryKeepsOriginalUntilUnarchivedWithoutOpeningHistory() async {
+    let store = await memoryStore(initial: [
+      record(sessionId: "old", startedAt: 1, phase: .unknown),
+      record(sessionId: "active", sendId: "turn-2", startedAt: 2, phase: .uploaded),
+    ])
+    var probes: [String] = []
+    var services = makeServices(
+      now: 100, ensureSession: { _ in XCTFail("unexpected reserve") },
+      reconcile: { _, _, _ in XCTFail("unexpected foreground recovery"); return .pending }
+    )
+    services.reconcileBackgroundInput = { id, input in
+      probes.append(id + "/" + input)
+      return .settled
+    }
+    let dispatcher = OutboxDispatcher(services: services, inflight: OutboxInflight()) { $0 }
+    var inputs = OutboxDispatcher.Inputs(userId: "u1", connected: true,
+      sessionWatermarks: ["old": .init(archived: true)])
+    dispatcher.update(store: store, inputs: inputs)
+    await waitUntil(store) { $0.count == 1 }
+    XCTAssertEqual(probes, ["active/turn-2"])
+    XCTAssertEqual(store.snapshot.records.first?.sendId, "turn-1")
+    XCTAssertEqual(store.snapshot.records.first?.typedPhase, .unknown)
+    inputs.sessionWatermarks["old"]?.archived = false
+    dispatcher.update(store: store, inputs: inputs)
+    await waitUntil(store) { $0.isEmpty }
+    XCTAssertEqual(probes, ["active/turn-2", "old/turn-1"])
+  }
+
   func testOutboxDispatcherBackgroundWatermarkRemovesSettledRecord() async {
     let baseNow: Double = 1_700_000_000_000
     let oldStartedAt = baseNow - 21 * 3_600 * 1_000

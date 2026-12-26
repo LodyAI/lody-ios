@@ -986,6 +986,122 @@ test('Loro recovery coalesces the same input and local removal fences a late ser
   }
 });
 
+test('cold Outbox checks one exact input without subscriptions, Roost paging or replay', async () => {
+  const f = await openTestSession({});
+  const prev = globalThis.fetch;
+  const server = createMockRoostStreamsServer();
+  globalThis.fetch = server.fetch;
+  try {
+    f.runtime.stopSessions();
+    const flock = new Flock('cold');
+    const state = {
+      workspace: 'w1',
+      userId: 'u1',
+      metaReplica: { flock },
+      unhealthy: new Set(),
+    };
+    const handlers = new Map();
+    const marks = [];
+    let grants = 0;
+    f.runtime.registerSessions({
+      state,
+      channel: { handle: (k, v) => handlers.set(k, v) },
+      getGrant: async () => {
+        grants++;
+        return { token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' };
+      },
+      markDispatch: async (...args) => marks.push(args),
+    });
+    const check = (inputId) =>
+      handlers.get('retryPendingInput')({
+        sessionId: 's1',
+        inputId,
+        background: true,
+      });
+    flock.set(['m', 'session-s1'], {
+      machineId: 'm1',
+      historyBackend: 'roost',
+      isArchived: true,
+    });
+    await assert.rejects(check('missing'), /session_not_ready/);
+    assert.equal(grants, 0);
+    flock.set(['m', 'session-s1', 'isArchived'], false);
+    assert.deepEqual(await check('missing'), { state: 'pending' });
+    f.server.getMovableList('mq').push({ userTurnId: 'queued', userId: 'u1' });
+    assert.deepEqual(await check('queued'), { state: 'queued' });
+    assert.deepEqual(marks, [['s1', 'queued', true]]);
+    assert.deepEqual(server.requestedUrls, []);
+    flock.set(['m', 'session-s1', 'historyBackend'], 'loro');
+    assert.deepEqual(await check('missing'), { state: 'not_saved' });
+    f.runtime.appendUserTurn(
+      f.server,
+      'done',
+      'Synthetic',
+      'u1',
+      {},
+      '2026-01-01',
+    );
+    f.server.getList('history').get(0).set('status', 'handled');
+    assert.deepEqual(await check('done'), { state: 'settled' });
+    assert.deepEqual(f.runtime.retainedSessionIds(), []);
+    assert.deepEqual(f.runtime.reservedSessionIds(), []);
+    assert.equal(f.appends.length, 0);
+  } finally {
+    globalThis.fetch = prev;
+    server.closeSse();
+    await f.close();
+  }
+});
+
+test('forgetting an exact input during cold readback cancels later dispatch', async () => {
+  const started = Promise.withResolvers();
+  const unblock = Promise.withResolvers();
+  let checking = false;
+  const fixture = await openTestSession({
+    beforeBootstrap: async () => {
+      if (!checking) return;
+      started.resolve();
+      await unblock.promise;
+    },
+  });
+  try {
+    const { runtime, server } = fixture;
+    runtime.stopSessions();
+    server.getMovableList('mq').push({ userTurnId: 'q1', userId: 'u1' });
+    checking = true;
+    const marks = [];
+    const reading = runtime.actOnPendingInput(
+      's1',
+      'q1',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1', historyBackend: 'loro' }),
+      {
+        background: {
+          workspace: 'w1',
+          getGrant: async () => ({
+            token: 'synthetic',
+            gatewayBaseUrl: 'https://x.invalid',
+          }),
+          markDispatch: async (...args) => marks.push(args),
+          encrypted: false,
+          workspaceReadOnly: false,
+        },
+      },
+    );
+    await started.promise;
+    const rejected = assert.rejects(reading);
+    await runtime.actOnPendingInput('s1', 'q1', 'forget');
+    unblock.resolve();
+    await rejected;
+    assert.deepEqual(marks, []);
+    assert.deepEqual(runtime.retainedSessionIds(), []);
+    assert.deepEqual(runtime.reservedSessionIds(), []);
+  } finally {
+    unblock.resolve();
+    await fixture.close();
+  }
+});
+
 test('the recovery handler uses current metadata and fences account or machine changes after readback', async () => {
   let readStarted, releaseRead;
   let recovering = false;

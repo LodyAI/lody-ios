@@ -12,11 +12,17 @@ const tables = ['projects', 'sessions', 'metadata'] as const;
 // Splitting before object keys keeps individual Status rows reusable. This
 // is only a compression hint. Joining the fragments must restore the exact
 // JSON, including new fields and nested layouts, without a second schema.
-function metadata({ projects, sessions, statusView, ...fields }: Catalog) {
-  return JSON.stringify({
-    ...fields,
-    statusView: statusView && { ...statusView, nowMs: undefined },
-  }).split(/(?=\{")/);
+function fragments(text: string) {
+  const rows: string[] = [];
+  let start = 0;
+  for (;;) {
+    const end = text.indexOf('{"', start + 1);
+    if (end < 0) break;
+    rows.push(text.slice(start, end));
+    start = end;
+  }
+  rows.push(text.slice(start));
+  return rows;
 }
 
 function same(a: string[], b: string[]) {
@@ -31,9 +37,25 @@ function appendTable(
   rows: string[],
   old: string[],
 ) {
+  // Most revisions replace a few rows. Copy equal ends directly and only
+  // index the middle, keeping source ranges disjoint even for duplicate rows.
+  let start = 0;
+  const limit = Math.min(rows.length, old.length);
+  while (start < limit && rows[start] === old[start]) start++;
+  let end = rows.length;
+  let oldEnd = old.length;
+  while (start < end && start < oldEnd && rows[end - 1] === old[oldEnd - 1]) {
+    end--;
+    oldEnd--;
+  }
+  // A single Status edit often changes the same slot in both mine and team.
+  // Reserve aligned rows before matching moves so duplicates still consume
+  // each source at most once. Avoid hashing the long unchanged middle.
+  const aligned = end === oldEnd;
   const positions = new Map<string, number[]>();
-  for (let i = old.length - 1; i >= 0; i--) {
+  for (let i = oldEnd - 1; i >= start; i--) {
     const row = old[i]!;
+    if (aligned && rows[i] === row) continue;
     const indices = positions.get(row);
     if (indices) indices.push(i);
     else positions.set(row, [i]);
@@ -41,8 +63,10 @@ function appendTable(
   let part: Part = { table, runs: [] };
   parts.push(part);
   let units = 0;
-  for (const row of rows) {
-    const source = positions.get(row)?.pop();
+  if (start) part.runs.push({ type: 'copy', source: 0, count: start });
+  for (let i = start; i < end; i++) {
+    const row = rows[i]!;
+    const source = aligned && old[i] === row ? i : positions.get(row)?.pop();
     const cost = source === undefined ? row.length + 4 : 0;
     if ((units && units + cost > 128 * 1024) || part.runs.length >= 512) {
       part = { table, runs: [] };
@@ -68,7 +92,42 @@ function appendTable(
     }
     units += cost;
   }
+  if (end < rows.length) {
+    if (part.runs.length >= 512) {
+      part = { table, runs: [] };
+      parts.push(part);
+    }
+    part.runs.push({ type: 'copy', source: oldEnd, count: rows.length - end });
+  }
   return parts.length <= 4096;
+}
+
+// The meta projector preserves source order on edits. Reuse the permutation
+// only when every sort key matches by position, including stable ties.
+export class SessionCreationOrder {
+  private last?: { input: Catalog['sessions']; output: Catalog['sessions'] };
+  private keys: string[] = [];
+  private order: number[] = [];
+
+  sorted(rows: Catalog['sessions']) {
+    // Projectors replace edited arrays. Preserve identity on machine-only ticks.
+    if (this.last?.input === rows) return this.last.output;
+    if (
+      this.keys.length !== rows.length ||
+      !rows.every((row, i) => row.createdAt === this.keys[i])
+    ) {
+      const keys = rows.map((row) => row.createdAt);
+      this.order = rows
+        .map((_, i) => i)
+        .sort((a, b) =>
+          keys[b]! < keys[a]! ? -1 : keys[b]! > keys[a]! ? 1 : 0,
+        );
+      this.keys = keys;
+    }
+    const output = this.order.map((i) => rows[i]!);
+    this.last = { input: rows, output };
+    return output;
+  }
 }
 
 export class CatalogPublication {
@@ -86,6 +145,36 @@ export class CatalogPublication {
     return text;
   };
 
+  // The two scopes commonly share the same immutable layout. Encode its
+  // fragments once, including across machine updates that leave it unchanged.
+  private readonly layouts = new WeakMap<object, string[]>();
+  private layoutRows(layout: object) {
+    let rows = this.layouts.get(layout);
+    if (!rows) {
+      rows = fragments(JSON.stringify(layout));
+      this.layouts.set(layout, rows);
+    }
+    return rows;
+  }
+
+  private metadata({ projects, sessions, statusView, ...fields }: Catalog) {
+    if (!statusView) return fragments(JSON.stringify(fields));
+    const { mine, team, nowMs, ...options } = statusView;
+    // JSON.stringify owns all data, including any future fields. Only the
+    // delimiters joining the two nested objects are supplied here.
+    const tail = (value: object) => {
+      const json = JSON.stringify(value);
+      return json === '{}' ? ['}'] : fragments(',' + json.slice(1));
+    };
+    return ['{"statusView":{"mine":'].concat(
+      this.layoutRows(mine),
+      ',"team":',
+      this.layoutRows(team),
+      tail(options),
+      tail(fields),
+    );
+  }
+
   reset() {
     this.previous = undefined;
   }
@@ -100,7 +189,7 @@ export class CatalogPublication {
     const next: Projection = {
       projects: catalog.projects.map(this.encode),
       sessions: catalog.sessions.map(this.encode),
-      metadata: metadata(catalog),
+      metadata: this.metadata(catalog),
     };
     const changed = tables.filter(
       (key) => !previous || !same(previous[key], next[key]),

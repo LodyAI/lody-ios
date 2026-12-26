@@ -63,6 +63,26 @@ final class HomeMarkAllReadTests: XCTestCase {
     XCTAssertEqual(plan.receipts, [InboxSections.MarkAllReadPlan.Receipt(sessionId: "woken", lastReadAt: 500)])
   }
 
+  func testStatusPlanKeepsNestedOrderAndFirstOccurrenceAndSkipsPendingRows() {
+    let catalog = SessionCatalog(sessions: [
+      SessionItem(id: "child", title: "Child", lastMessageAt: 100, machineId: "m"),
+      SessionItem(id: "root", title: "Root", lastMessageAt: 120, machineId: "m"),
+      SessionItem(id: "tab", title: "Tab", parentSessionId: "child", lastMessageAt: 130, machineId: "m"),
+      SessionItem(id: "new", title: "Pending", lastMessageAt: 140, machineId: "m", pending: true),
+    ])
+    let child = StatusViewRow(id: "child", tier: .focus)
+    let layout = StatusViewLayout(
+      focus: [StatusViewRow(id: "root", tier: .focus, children: [child])],
+      settled: [StatusViewRow(id: "child", tier: .settled, activityAt: 200, unread: true)]
+    )
+    let input = InboxSections.HomeInput(catalog, layout: layout, filter: HomeChatFilter())
+    XCTAssertTrue(input.hasPending)
+    let plan = InboxSections.markAllReadPlan(input, owner: nil)
+    XCTAssertEqual(plan.conversationCount, 2)
+    XCTAssertEqual(plan.receipts.map(\.sessionId), ["root", "tab", "child"])
+    XCTAssertEqual(plan.receipts.map(\.lastReadAt), [120, 130, 100])
+  }
+
   func testPlanHonorsScopeAndFilters() {
     let catalog = SessionCatalog(
       sessions: [

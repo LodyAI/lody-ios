@@ -284,14 +284,14 @@ final class CatalogSession {
       let rawById = update.sessionRawById
       setCatalog(
         update.saved,
-        watermarks: catalog.sessionWatermarks,
+        watermarks: update.sessionWatermarks,
         sessionRaw: { rawById[$0] },
         settingsCatalog: update.settingsCatalog,
         agentUsage: update.agentUsage
       )
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
-        revision: snapshot.catalogRevision, catalog: catalog
+        revision: snapshot.catalogRevision, catalog: catalog, listChanged: update.listChanged
       )
       persist(update.rows, watch: watch)
     }
@@ -393,7 +393,7 @@ final class CatalogSession {
   private func publish() {
     let outbox = OutboxSession.shared
     let allowPending = OutboxSession.allowsSend(snapshot.workspaceId)
-    snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: Set(sessionWatermarks.keys)) : []
+    snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: sessionWatermarks.keys) : []
     let workspacePresence: SettingsMachinePresence = snapshot.presence.workspaceId == snapshot.workspaceId
       ? SettingsMachinePresence(snapshot.presence.presence)
       : .unknown

@@ -46,6 +46,7 @@ struct CatalogSessionWatermarks: Equatable, Sendable {
   var latestUserMsgId: String?
   var lastHandledUserMsgId: String?
   var lastFailedUserMsgId: String?
+  var archived = false
 
   func matchesLatest(_ sendId: String) -> Bool {
     !sendId.isEmpty && latestUserMsgId == sendId
@@ -156,7 +157,8 @@ struct CatalogDigest: Decodable, Sendable {
           CatalogSessionWatermarks(
             latestUserMsgId: session.latestUserMsgId,
             lastHandledUserMsgId: session.lastHandledUserMsgId,
-            lastFailedUserMsgId: session.lastFailedUserMsgId
+            lastFailedUserMsgId: session.lastFailedUserMsgId,
+            archived: session.archived == true
           )
         )
       }

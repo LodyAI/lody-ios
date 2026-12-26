@@ -136,7 +136,7 @@ final class OutboxSession {
     return await store.existingRecord(sessionId: sessionId, sendId: sendId)
   }
 
-  func pendingSessions(user: String, workspace: String, excluding serverIds: Set<String>) -> [OutboxValue] {
+  func pendingSessions(user: String, workspace: String, excluding serverIds: some Collection<String>) -> [OutboxValue] {
     guard let store = store(user: user, workspace: workspace) else { return [] }
     return store.snapshot.records.filter { !serverIds.contains($0.sessionId) }.map { .object($0.session) }
   }
@@ -218,6 +218,17 @@ final class OutboxSession {
             inputId: inputId,
             readOnly: readOnly ? true : nil
           )
+        }
+        return result.state
+      },
+      reconcileBackgroundInput: { [weak self] sessionId, inputId in
+        guard let runtime = self?.runtime, runtime.sessionCallsReady,
+              !runtime.quarantinedSessions.contains(sessionId) else { throw OutboxError.scopeExpired }
+        let web = runtime.backendKind == .webview
+        if !web { try await runtime.ensureSession(sessionId) }
+        defer { if !web { runtime.releaseReserve(sessionId) } }
+        let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
+          .init(sessionId: sessionId, inputId: inputId, background: web ? true : nil)
         }
         return result.state
       },

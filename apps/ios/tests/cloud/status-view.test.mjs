@@ -670,3 +670,118 @@ test('sessionPermissions allows managing local-project sessions on shared plaint
     { canManage: false, canPrefer: false },
   );
 });
+
+test('catalog layouts agree with both command scopes, including hidden pinned and archived relatives', () => {
+  for (const owner of ['u1', 'u2']) {
+    for (const readOnly of [true, false]) {
+      const input = sources(
+        [
+          session('p', { pinned: true, userId: owner }),
+          session('a', { archived: true, openedBySessionId: 'p' }),
+          session('child', { openedBySessionId: 'a' }),
+          session('tab', { parentSessionId: 'child', status: 'running' }),
+          session('other', { userId: owner, snoozedUntil: NOW + 100 }),
+        ],
+        { readOnly },
+      );
+      const result = catalogStatusView(input);
+      for (const scope of ['mine', 'team']) {
+        const { related, ...layout } = statusViewState(input, scope);
+        assert.ok(related.some((row) => row.id === 'a'));
+        assert.deepEqual(result[scope], buildStatusViewLayout(layout));
+      }
+    }
+  }
+});
+
+test('catalog layout cache respects permissions, changed rows, clocks and pin idle marks', async () => {
+  const { StatusViewProjection } =
+    await import('../../../../packages/cloud-runtime/src/runtime/status-view.ts');
+  const projector = new StatusViewProjection();
+  const state = sources([
+    session('p', {
+      pinned: true,
+      userId: 'other',
+      projectId: 'm1:github:org/repo',
+    }),
+    session('b', { snoozedUntil: NOW + 100 }),
+  ]);
+  const check = () => {
+    const layout = projector.project(state);
+    assert.deepEqual(layout, catalogStatusView(state));
+    return layout;
+  };
+  const first = check();
+  state.nowMs += 10;
+  state.machineCatalogs = new Map([['m1', { projects: [{ id: 'new' }] }]]);
+  assert.equal(check().team, first.team);
+  state.nowMs = NOW + 100;
+  assert.notEqual(check().team, first.team);
+  state.nowMs = NOW;
+  check();
+  state.readOnly = true;
+  check();
+  state.readOnly = false;
+  state.machineCatalogs = new Map();
+  check();
+  state.userId = 'other';
+  check();
+  state.sectionsLoaded = false;
+  check();
+  state.catalog = {
+    ...state.catalog,
+    sessions: [session('new', { pinned: true, lastMessageAt: NOW })],
+  };
+  check();
+  state.nowMs = NOW + 7 * 24 * 3600 * 1000;
+  check();
+  state.nowMs = NOW;
+  check();
+});
+
+test('sparse status inputs reuse unchanged layouts and preserve scope, tree, Tab and unread semantics', async () => {
+  const { StatusViewProjection } =
+    await import('../../../../packages/cloud-runtime/src/runtime/status-view.ts');
+  const cache = new StatusViewProjection();
+  const state = sources([
+    session('root'),
+    session('child', { openedBySessionId: 'root' }),
+    session('other', { userId: 'other' }),
+    session('tab', { parentSessionId: 'root', status: 'running' }),
+    session('arch', { archived: true }),
+  ]);
+  const check = () => {
+    const result = cache.project(state);
+    assert.deepEqual(result, catalogStatusView(state));
+    return result;
+  };
+  const edit = (i, patch) => {
+    const rows = state.catalog.sessions.slice();
+    rows[i] = { ...rows[i], ...patch };
+    state.catalog = { ...state.catalog, sessions: rows };
+    state.nowMs++;
+    return check();
+  };
+  const initial = check();
+  assert.equal(edit(0, { branchName: 'topic' }).team, initial.team);
+  assert.equal(edit(4, { title: 'hidden' }).mine, initial.mine);
+  edit(0, { lastMessageAt: NOW + 10 });
+  edit(0, { unreadMessageAt: null });
+  edit(0, { unreadMessageAt: undefined });
+  edit(1, { parentConversationId: null });
+  edit(3, { status: 'waiting', lastMessageAt: NOW + 20 });
+  edit(0, { status: 'idle', pinned: true });
+  edit(2, { userId: 'u1' });
+  edit(3, { childSessionPlacement: 'side-panel' });
+  edit(0, { archived: true });
+  edit(4, { archived: false });
+  edit(0, { archived: false, machineId: 'm2' });
+  state.catalog = { ...state.catalog, machineOwners: { m2: 'other' } };
+  check();
+  edit(1, { parentConversationId: 'root' });
+  state.catalog = {
+    ...state.catalog,
+    sessions: state.catalog.sessions.slice().reverse(),
+  };
+  check();
+});
