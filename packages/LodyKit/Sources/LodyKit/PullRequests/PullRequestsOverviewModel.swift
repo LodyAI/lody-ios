@@ -1101,6 +1101,17 @@ enum PullRequestsOverviewModel {
     return selectedHosted + selectedMachine + selectedPublic
   }
 
+  /// Opening a PR and moving its draft to another computer must use the same repository identity.
+  static func checkoutRepoKey(_ project: SessionProject) -> String? {
+    guard !project.isGroup, !project.id.hasPrefix("github:"), !project.machineId.isEmpty else { return nil }
+    if let remote = project.remoteRepo {
+      guard let provider = PullRequestOverviewProvider(rawValue: remote.provider) else { return nil }
+      return remoteRepoKey(provider: provider, baseUrl: remote.baseUrl, repoPath: remote.repoPath)
+    }
+    guard let repo = project.repoFullName, !repo.isEmpty else { return nil }
+    return remoteRepoKey(provider: .github, baseUrl: defaultGitHubBaseUrl, repoPath: repo)
+  }
+
   /// Resolves which project / context to seed when opening "Start conversation" for a PR/repo.
   /// Prefers an online local checkout matching the repo, falling back to `github:<repoFullName>`
   /// strictly when `allowHostedGitHub` is true (plaintext workspaces only).
@@ -1115,19 +1126,10 @@ enum PullRequestsOverviewModel {
     // Presence only ranks paired computers: an offline checkout can still be the right one.
     let paired = Set(catalog.machineIds)
     let localCandidates = catalog.projects.filter { project in
-      guard !project.isGroup, !project.id.hasPrefix("github:"), !project.machineId.isEmpty,
-            paired.contains(project.machineId) else { return false }
+      guard paired.contains(project.machineId), checkoutRepoKey(project) == targetKey else { return false }
       if let pending = catalog.pendingMachineCatalogs, !pending.contains(project.machineId),
          project.rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
-      if let remote = project.remoteRepo,
-         let provider = PullRequestOverviewProvider(rawValue: remote.provider)
-      {
-        return remoteRepoKey(provider: provider, baseUrl: remote.baseUrl, repoPath: remote.repoPath) == targetKey
-      }
-      if item.provider == .github, let repo = project.repoFullName {
-        return remoteRepoKey(provider: .github, baseUrl: defaultGitHubBaseUrl, repoPath: repo) == targetKey
-      }
-      return false
+      return true
     }
     if let checkout = localCandidates.first(where: { onlineMachineIds.contains($0.machineId) }) ?? localCandidates.first {
       return (checkout.id, "local", checkout.machineId)

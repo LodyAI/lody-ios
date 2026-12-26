@@ -244,7 +244,8 @@ extension SessionCatalog {
   var createCatalogUpdate: CreateCatalogUpdate {
     CreateCatalogUpdate(
       projects: createProjects(sort: .activity), machineIds: machineIds, machineNames: machineNames,
-      machineOs: machineOs, machineOwners: machineOwners, pendingMachineCatalogs: pendingMachineCatalogs
+      machineOs: machineOs, machineOwners: machineOwners, pendingMachineCatalogs: pendingMachineCatalogs,
+      checkoutRepoKeys: projects.reduce(into: [:]) { $0[$1.id] = PullRequestsOverviewModel.checkoutRepoKey($1) }
     )
   }
 }

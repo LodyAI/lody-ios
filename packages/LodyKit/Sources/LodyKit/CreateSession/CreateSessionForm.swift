@@ -7,9 +7,14 @@ struct CreateSessionSelection: Equatable {
   /// A selected checkout can temporarily lack a path on initial sync or runtime restart.
   var awaitingCheckout = false
   var options: CreationOptions?
-  /// PR drafts follow workspace membership even if an old options read finishes later.
+  /// PR drafts follow live membership even if an old options read finishes later.
   /// Other handoffs (including offline Share) may not have an authoritative catalog.
-  var liveMachineIds: Set<String>?
+  struct PullRequest: Equatable {
+    var machineIds: Set<String>
+    /// An explicit project pick replaces the suggestion. A computer without a checkout keeps it.
+    var repoKey: String?
+  }
+  var pullRequest: PullRequest?
   var machineId = ""
   /// Losing a chosen computer must not redirect an in-progress draft to the first agent.
   var requiresMachineChoice = false
@@ -36,7 +41,7 @@ struct CreateSessionSelection: Equatable {
   static let groupPrefix = "group:"
 
   func includesMachine(_ id: String) -> Bool {
-    liveMachineIds?.contains(id) != false || options?.cloudMachineNames?[id] != nil
+    pullRequest?.machineIds.contains(id) != false || options?.cloudMachineNames?[id] != nil
   }
 
   // The workspace snapshot covers every machine; the selected project determines the target.
@@ -55,7 +60,7 @@ struct CreateSessionSelection: Equatable {
   var machine: (id: String, name: String)? {
     // A computer can appear after options were restored. Until a PR draft has chosen
     // its machine, the first row must still be tappable so the user can bind an agent.
-    if machineId.isEmpty { return liveMachineIds == nil ? machines.first : nil }
+    if machineId.isEmpty { return pullRequest == nil ? machines.first : nil }
     return machines.first { $0.id == machineId }
   }
   var unavailableMessage: String? {
@@ -158,12 +163,11 @@ struct ShareSelectionSnapshot: Codable, Equatable {
 /// (Share Extension edit handoff, permanent-creation failure recovery, etc.), avoiding untyped
 /// dictionary assembly and closure smuggling through `SessionNavigation.handle`.
 struct CreateNavigationRequest {
-  static let pullRequestContext = "pullRequest"
-
   var workspaceId: String?
   var userId: String?
   var projectId: String?
   var context: String?
+  var pullRequestRepoKey: String?
   var initialText: String?
   var initialAttachmentsJSON: String?
   var initialSelection: ShareSelectionSnapshot?
@@ -206,6 +210,7 @@ struct CreateCatalogUpdate: Equatable {
   var machineOs: [String: String]
   var machineOwners: [String: String]
   var pendingMachineCatalogs: Set<String>?
+  var checkoutRepoKeys: [String: String] = [:]
 }
 
 struct CreateSessionForm {
@@ -243,6 +248,7 @@ struct CreateSessionForm {
   /// Projects added or picked outside the synced catalog (folder browser, remote GitHub repo,
   /// seeded handoff) so live catalog refreshes preserve them until the catalog catches up.
   private var manualProjects: [CreateProject] = []
+  private var checkoutRepoKeys: [String: String] = [:]
   /// Preserves an explicit model choice seeded from Share Extension or failure recovery across
   /// async cached/live options loads so in-app `LocalStore` prefs never clobber it. Cleared once
   /// live options hydrate or the user explicitly changes any selection knob.
@@ -282,7 +288,7 @@ struct CreateSessionForm {
 
   private func localAccess(projectId: String, machineId: String) -> ProjectAccess {
     if deferUnresolved { return .allowed }
-    if let paired = current.liveMachineIds, !paired.contains(machineId) { return .denied }
+    if current.pullRequest?.machineIds.contains(machineId) == false { return .denied }
     let owner = machineOwners[machineId] ?? ""
     let encrypted = projectVisibility?.encrypted ?? workspaceEncrypted
     if (!userId.isEmpty && owner == userId) || projectVisibility?.ownedMachineIds.contains(machineId) == true {
@@ -310,6 +316,9 @@ struct CreateSessionForm {
   var selectedProjectAccess: ProjectAccess {
     guard !locked, current.local, !deferUnresolved else { return .allowed }
     if let selected = projects.first(where: { $0.id == current.projectId }) {
+      if let expected = current.pullRequest?.repoKey, let actual = checkoutRepoKeys[selected.id], actual != expected {
+        return .denied
+      }
       return access(to: selected)
     }
     guard current.awaitingCheckout, machineIds.contains(current.machineId),
@@ -333,13 +342,14 @@ struct CreateSessionForm {
   }
 
   mutating func open(
-    projectId: String?, context: String?, seeded: ShareSelectionSnapshot? = nil, liveCatalog: CreateCatalogUpdate? = nil
+    projectId: String?, context: String?, seeded: ShareSelectionSnapshot? = nil,
+    pullRequestRepoKey: String? = nil, liveCatalog: CreateCatalogUpdate? = nil
   ) {
     if let liveCatalog { syncCatalog(liveCatalog) }
-    if context == CreateNavigationRequest.pullRequestContext {
+    if let pullRequestRepoKey {
       // No matching repository means a project-free chat, never the last or first project.
       locked = false
-      current = CreateSessionSelection(liveMachineIds: Set(machineIds))
+      current = CreateSessionSelection(pullRequest: .init(machineIds: Set(machineIds), repoKey: pullRequestRepoKey))
       if let seeded { applySeededSelection(seeded) }
       // Reading preferences can span a catalog revision, including removal of the PR checkout.
       revalidateSelectedLocalProject(in: liveCatalog)
@@ -485,7 +495,7 @@ struct CreateSessionForm {
     current.failed = false
     guard !current.requiresMachineChoice else { return }
     var available = options
-    if previous.machineId.isEmpty, current.liveMachineIds != nil {
+    if previous.machineId.isEmpty, current.pullRequest != nil {
       available.agents.removeAll { !current.includesMachine($0.machineId) }
     }
     let restored = CreateLogic.restoreSelection(prefs, target: current.target, options: available)
@@ -559,11 +569,12 @@ struct CreateSessionForm {
     let previousMachineOwners = machineOwners
     let previousSelection = current
     projects = merged
+    checkoutRepoKeys = update.checkoutRepoKeys
     machineIds = update.machineIds
     machineNames = update.machineNames
     machineOs = update.machineOs
     machineOwners = update.machineOwners
-    if current.liveMachineIds != nil { current.liveMachineIds = Set(update.machineIds) }
+    current.pullRequest?.machineIds = Set(update.machineIds)
     revalidateSelectedLocalProject(in: update)
     clearUnpairedMachine()
     return projects != previousProjects
@@ -614,6 +625,11 @@ struct CreateSessionForm {
   }
 
   mutating func selectProject(_ picked: CreateProject?) {
+    current.pullRequest?.repoKey = picked.flatMap { checkoutRepoKeys[$0.id] }
+    setProject(picked)
+  }
+
+  private mutating func setProject(_ picked: CreateProject?) {
     if let picked, !projects.contains(where: { $0.id == picked.id }) {
       projects.append(picked)
       if !picked.id.hasPrefix(CreateSessionSelection.groupPrefix),
@@ -633,9 +649,9 @@ struct CreateSessionForm {
     current.branchesLoading = false
     current.branchesFailed = false
     current.worktree = false
-    if current.local, let picked, picked.machineId != current.machineId { selectMachine(picked.machineId) }
+    if current.local, let picked, picked.machineId != current.machineId { bindMachine(picked.machineId) }
     // A group with local members runs on their computer.
-    if current.group, let picked, !picked.machineId.isEmpty, picked.machineId != current.machine?.id { selectMachine(picked.machineId) }
+    if current.group, let picked, !picked.machineId.isEmpty, picked.machineId != current.machine?.id { bindMachine(picked.machineId) }
     var value = prefs ?? CreatePrefs()
     value.context = current.chat ? "chat" : "project"
     if let picked { value.projectId = picked.id }
@@ -670,9 +686,23 @@ struct CreateSessionForm {
 
   mutating func selectMachine(_ id: String) {
     guard current.includesMachine(id) else { return }
+    if id != current.machineId, current.local || (current.chat && current.pullRequest?.repoKey != nil) {
+      // Ordinary drafts follow recency. A computer choice alone must never attach a different repo to a PR.
+      let next = selectableProjects.first { project in
+        guard project.machineId == id, !CreateProjectPicker.isGithub(project.id) else { return false }
+        guard let request = current.pullRequest else { return true }
+        return request.repoKey != nil && checkoutRepoKeys[project.id] == request.repoKey
+      }
+      setProject(next)
+      if next != nil { return }
+    }
+    bindMachine(id)
+  }
+
+  private mutating func bindMachine(_ id: String) {
+    guard current.includesMachine(id) else { return }
     current.requiresMachineChoice = false
     pendingSeededChoice = nil
-    if current.awaitingCheckout, id != current.machineId { selectProject(nil) }
     // A Role binds one machine's agent exactly, so another computer clears it (web).
     current.roleId = ""
     // A group pinned to another computer cannot run here.

@@ -383,15 +383,19 @@ final class PullRequestsOverviewTests: XCTestCase {
     )
     form.open(
       projectId: request.projectId, context: request.context, seeded: request.initialSelection,
-      liveCatalog: (latest ?? catalog).createCatalogUpdate
+      pullRequestRepoKey: request.pullRequestRepoKey, liveCatalog: (latest ?? catalog).createCatalogUpdate
     )
     form.applyOptions(options)
     return form
   }
 
+  private var orders: SessionProject {
+    var project = SessionProject(id: "one:local:orders", name: "Orders", rootPath: "/orders", repoFullName: "acme/orders")
+    project.machineId = "one"
+    return project
+  }
+
   func testPRWithoutCheckoutNeverSubmitsAnUnrelatedProject() async throws {
-    var orders = SessionProject(id: "one:local:orders", name: "Orders", rootPath: "/orders", repoFullName: "acme/orders")
-    orders.machineId = "one"
     for provider in [PullRequestOverviewProvider.gitlab, .github] {
       var catalog = prCatalog(owner: "user", rootPath: "")
       catalog.pendingMachineCatalogs = []
@@ -465,11 +469,70 @@ final class PullRequestsOverviewTests: XCTestCase {
     return (page, panel)
   }
 
-  private func submitPR(_ page: CreateSessionController) throws -> CreateSessionDraft {
+  private func submitPR(
+    _ page: CreateSessionController, url: String = "https://github.com/acme/widget/pull/19"
+  ) throws -> CreateSessionDraft {
     var submitted: CreateSessionDraft?
     page.onSubmit = { draft, _ in submitted = draft }
-    XCTAssertTrue(page.submit(["id": "draft", "text": "https://github.com/acme/widget/pull/19"]))
+    XCTAssertTrue(page.submit(["id": "draft", "text": url]))
     return try XCTUnwrap(submitted)
+  }
+
+  func testPRMachinePickerMatchesTheRepositoryOrUsesNoProject() async throws {
+    var catalog = prCatalog(owner: "user")
+    catalog.projects.append(orders)
+    catalog.sessions = [SessionItem(id: "recent", title: "Orders", status: "idle", projectId: orders.id, lastMessageAt: 2_000, machineId: "one")]
+
+    let (chat, picker) = try await prPage(openPRChat(catalog))
+    picker.onPick("machine", "one")
+    XCTAssertTrue(chat.form.current.chat)
+    let draft = try submitPR(chat)
+    XCTAssertEqual(draft.agent.machineId, "one")
+    XCTAssertNil(draft.projectId)
+
+    var match = catalog.projects[0]
+    match.machineId = "one"
+    match.id = "one:local:widget-mac"
+    match.rootPath = "/mac/widget-mac"
+    match.remoteRepo = .init(provider: "github", baseUrl: "https://github.com/", repoPath: "Acme/Widget")
+    match.repoFullName = nil
+    catalog.projects.append(match)
+    let (page, panel) = try await prPage(openPRChat(catalog, mode: .e2ee))
+    panel.onPick("machine", "one")
+    try assertPRCheckout(page.form, match)
+    // The same project ID can acquire a different remote while the draft is open.
+    var retargeted = catalog
+    retargeted.projects[2].remoteRepo?.repoPath = "acme/orders"
+    page.form.syncCatalog(retargeted.createCatalogUpdate)
+    XCTAssertNil(try XCTUnwrap(page.form.draft(sessionId: "new")).projectId)
+    page.form.syncCatalog(catalog.createCatalogUpdate)
+    panel.onPick("machine", "two")
+    try assertPRCheckout(page.form, catalog.projects[0])
+    panel.onPick("machine", "one")
+    panel.onPick("project", orders.id)
+    page.form.syncCatalog(catalog.createCatalogUpdate)
+    XCTAssertEqual(try submitPR(page).projectId, orders.id)
+  }
+
+  func testMRMachineSwitchDistinguishesServersAndRespectsNoProject() async throws {
+    var catalog = prCatalog(owner: "user")
+    catalog.projects[0].repoFullName = nil
+    catalog.projects[0].remoteRepo = .init(provider: "gitlab", baseUrl: "https://git.example.org", repoPath: "acme/widget")
+    var other = catalog.projects[0]
+    other.id = "one:local:widget"
+    other.machineId = "one"
+    other.remoteRepo?.baseUrl = "https://other.example.org"
+    catalog.projects.append(other)
+
+    let (page, panel) = try await prPage(openPRChat(catalog, provider: .gitlab))
+    panel.onPick("machine", "one")
+    XCTAssertTrue(page.form.current.chat)
+    panel.onPick("machine", "two")
+    XCTAssertEqual(page.form.current.projectId, "two:local:widget")
+    panel.onPick("machine", "one")
+    panel.onPick("project", CreateSessionContext.chatOption)
+    panel.onPick("machine", "two")
+    XCTAssertNil(try submitPR(page, url: "https://git.example.org/acme/widget/-/merge_requests/19").projectId)
   }
 
   func testPRChatCanChooseTheOnlyComputerAfterUnpairing() async throws {

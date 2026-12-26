@@ -451,7 +451,6 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     guard !sending else { return render() }
     switch (id, option) {
     case ("project", CreateSessionContext.chatOption):
-      guard !form.current.chat else { return }
       form.selectProject(nil)
       branchTask?.cancel()
       branchPicker = nil
@@ -757,23 +756,14 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     changed(prefs: persistPrefs)
   }
 
-  /// A local project belongs to one computer: picking another moves to that computer's most
-  /// recent project, or to a chat there when it has none. Chats and GitHub projects just switch.
   private func pickMachine(_ id: String) {
-    let page = form.current
-    guard page.local, page.machineId != id else {
-      form.selectMachine(id)
-      return changed()
-    }
-    if let next = form.selectableProjects.first(where: { $0.machineId == id && !CreateProjectPicker.isGithub($0.id) }) {
-      apply(next)
-    } else {
-      form.selectProject(nil)
-      form.selectMachine(id)
+    let previous = form.current.projectId
+    form.selectMachine(id)
+    if previous != form.current.projectId {
       branchTask?.cancel()
       branchPicker = nil
-      changed()
     }
+    changed(prefs: previous == form.current.projectId || form.current.chat)
   }
 
   private func pickMachine() {
@@ -783,8 +773,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       placeholder: String(localized: "create.picker.machine.placeholder", bundle: .lody),
       options: page.machines.map { ($0.id, $0.name, "") }, selected: page.machine?.id
     ) { [weak self] id in
-      self?.form.selectMachine(id)
-      self?.changed()
+      self?.pickMachine(id)
     })
   }
 

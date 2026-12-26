@@ -596,7 +596,7 @@ final class PullRequestsOverviewController: UIViewController, UICollectionViewDe
     return CreateNavigationRequest(
       workspaceId: state.workspaceId,
       userId: state.userId,
-      context: CreateNavigationRequest.pullRequestContext,
+      pullRequestRepoKey: item.repoKey,
       initialText: item.url,
       initialSelection: target.projectId.map {
         ShareSelectionSnapshot(machineId: target.machineId, projectId: $0, context: target.context)

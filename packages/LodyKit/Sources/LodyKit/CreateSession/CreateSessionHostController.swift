@@ -11,6 +11,7 @@ struct CreateSessionHostParams: Decodable {
   var machineOwners: [String: String] = [:]
   var projectId: String?
   var context: String?
+  var pullRequestRepoKey: String?
   var initialText: String?
   var initialAttachmentsJSON: String?
   var initialSelection: ShareSelectionSnapshot?
@@ -374,7 +375,8 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       prefs: prefs
     )
     controller.form.open(
-      projectId: params.projectId, context: params.context, seeded: params.initialSelection, liveCatalog: controller.liveCatalog?()
+      projectId: params.projectId, context: params.context, seeded: params.initialSelection,
+      pullRequestRepoKey: params.pullRequestRepoKey, liveCatalog: controller.liveCatalog?()
     )
     if let text = params.initialText, !text.isEmpty { input.composer.setInitialDraft(text) }
     if let attachments = params.initialAttachmentsJSON, !attachments.isEmpty { input.composer.setInitialAttachments(attachments) }
