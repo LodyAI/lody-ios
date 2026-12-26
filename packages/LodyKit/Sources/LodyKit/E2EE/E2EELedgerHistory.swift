@@ -132,6 +132,25 @@ public enum E2EELedgerHistory {
     return .merged(next)
   }
 
+  /// Derives the post-merge audit state. A stale audit (`audited.totalLength < next.totalLength`)
+  /// still fills the verified prefix in memory, but keeps `.idle` instead of claiming the
+  /// newer `next.totalLength` tip was verified.
+  public static func auditStateAfterMerge(
+    result: E2EELedgerHistoryMergeResult,
+    audited: RuntimeContract.E2eeLedgerHistoryResult
+  ) -> E2EELedgerAuditState {
+    switch result {
+    case .merged(let next):
+      return audited.totalLength == next.totalLength
+        ? .verified(total: next.totalLength)
+        : .idle
+    case .advanced(let next):
+      return .verified(total: next.totalLength)
+    case .conflict:
+      return .mismatch(code: "e2ee_audit_state_conflict")
+    }
+  }
+
   public static func shortId(_ id: String) -> String {
     String(id.prefix(8))
   }

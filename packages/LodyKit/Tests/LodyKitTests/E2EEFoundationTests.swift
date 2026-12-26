@@ -970,6 +970,35 @@ final class E2EEFoundationTests: XCTestCase {
     }
     XCTAssertEqual(advanced.totalLength, 16)
     XCTAssertEqual(advanced.records.count, 16)
+    XCTAssertEqual(
+      E2EELedgerHistory.auditStateAfterMerge(result: .advanced(advanced), audited: advancedAudited),
+      .verified(total: 16)
+    )
+
+    // Stale audit (length 15) arriving after view refreshed to length 16 merges prefix
+    // but keeps auditState as .idle (never claims all 16 were verified).
+    let refreshedSparse16 = RuntimeContract.E2eeLedgerHistoryResult(
+      workspaceId: "ws-sparse",
+      genesisHash: genesisHash,
+      headHash: newHead,
+      totalLength: 16,
+      records: [
+        sparse.records[0],
+        sparse.records[2],
+        advancedRecords[15],
+      ],
+      auditedFullHistory: false
+    )
+    let staleMerge = E2EELedgerHistory.mergeAudited(current: refreshedSparse16, audited: audited)
+    guard case .merged(let mergedPrefix16) = staleMerge else {
+      return XCTFail("expected .merged for stale prefix audit")
+    }
+    XCTAssertEqual(mergedPrefix16.totalLength, 16)
+    XCTAssertEqual(mergedPrefix16.records.count, 16)
+    XCTAssertEqual(
+      E2EELedgerHistory.auditStateAfterMerge(result: staleMerge, audited: audited),
+      .idle
+    )
 
     // Mismatched head, state digest, or forked advancement must return .conflict
     var badHead = audited
