@@ -137914,49 +137914,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Free workspace limit reached (%1$d/%2$d). Create additional workspaces on the web."
+            "value": "You’ve reached the shared free limit for standard and encrypted workspaces (%1$d/%2$d). To create more workspaces, use the web app."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已达免费工作区数量上限（%1$d/%2$d）。如需创建更多工作区，请前往网页端操作。"
+            "value": "普通和加密工作区共用的免费名额已用完（%1$d/%2$d）。如需创建更多工作区，请前往网页端。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已達免費工作區數量上限（%1$d/%2$d）。如需建立更多工作區，請前往網頁端操作。"
+            "value": "一般和加密工作區共用的免費名額已用完（%1$d/%2$d）。如需建立更多工作區，請前往網頁版。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "無料ワークスペースの上限に達しました（%1$d/%2$d）。追加の作成は Web から行ってください。"
+            "value": "標準と暗号化のワークスペースに共通の無料枠を使い切りました（%1$d/%2$d）。追加するには Web 版をご利用ください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "무료 워크스페이스 한도에 도달했습니다(%1$d/%2$d). 추가 워크스페이스는 웹에서 만들어 주세요."
+            "value": "일반 워크스페이스와 암호화된 워크스페이스가 공유하는 무료 한도에 도달했습니다 (%1$d/%2$d). 더 만들려면 웹 앱을 이용해 주세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Se alcanzó el límite de espacios de trabajo gratuitos (%1$d/%2$d). Crea espacios adicionales en la web."
+            "value": "Has alcanzado el límite gratuito compartido por los espacios de trabajo estándar y cifrados (%1$d/%2$d). Para crear más, usa la versión web."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Limite d’espaces de travail gratuits atteinte (%1$d/%2$d). Créez-en d’autres sur le web."
+            "value": "Vous avez atteint la limite gratuite commune aux espaces de travail standard et chiffrés (%1$d/%2$d). Pour en créer davantage, utilisez la version web."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Достигнут лимит бесплатных рабочих пространств (%1$d/%2$d). Создайте дополнительные в веб-версии."
+            "value": "Достигнут общий лимит бесплатных рабочих пространств обоих типов, обычных и зашифрованных (%1$d/%2$d). Чтобы создать ещё одно, откройте веб-версию."
           }
         }
       }
@@ -137967,49 +137967,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Free workspace limit reached. Create additional workspaces on the web."
+            "value": "You’ve reached the shared free limit for standard and encrypted workspaces. To create more workspaces, use the web app."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已达免费工作区数量上限。如需创建更多工作区，请前往网页端操作。"
+            "value": "普通和加密工作区共用的免费名额已用完。如需创建更多工作区，请前往网页端。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已達免費工作區數量上限。如需建立更多工作區，請前往網頁端操作。"
+            "value": "一般和加密工作區共用的免費名額已用完。如需建立更多工作區，請前往網頁版。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "無料ワークスペースの上限に達しました。追加の作成は Web から行ってください。"
+            "value": "標準と暗号化のワークスペースに共通の無料枠を使い切りました。追加するには Web 版をご利用ください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "무료 워크스페이스 한도에 도달했습니다. 추가 워크스페이스는 웹에서 만들어 주세요."
+            "value": "일반 워크스페이스와 암호화된 워크스페이스가 공유하는 무료 한도에 도달했습니다. 더 만들려면 웹 앱을 이용해 주세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Se alcanzó el límite de espacios de trabajo gratuitos. Crea espacios adicionales en la web."
+            "value": "Has alcanzado el límite gratuito compartido por los espacios de trabajo estándar y cifrados. Para crear más, usa la versión web."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Limite d’espaces de travail gratuits atteinte. Créez-en d’autres sur le web."
+            "value": "Vous avez atteint la limite gratuite commune aux espaces de travail standard et chiffrés. Pour en créer davantage, utilisez la version web."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Достигнут лимит бесплатных рабочих пространств. Создайте дополнительные в веб-версии."
+            "value": "Достигнут общий лимит бесплатных рабочих пространств обоих типов, обычных и зашифрованных. Чтобы создать ещё одно, откройте веб-версию."
           }
         }
       }

@@ -20,6 +20,113 @@ final class WorkspaceModeTests: XCTestCase {
   }
 
   @MainActor
+  func testForegroundAndNetworkRecoveryReadWithoutASubscriptionFrame() async {
+    let fence = AuthSession.SessionFence(accountId: "a", credential: "session", generation: 1, attempt: 1)
+    let first = MembershipRefresh(fence: fence)
+    var iterator = first.requests.makeAsyncIterator()
+    let foreground: Void? = await iterator.next()
+    XCTAssertNotNil(foreground)
+    first.pathChanged(reachable: true)
+    first.pathChanged(reachable: true)
+    first.stop()
+    let extra: Void? = await iterator.next()
+    XCTAssertNil(extra, "A healthy path does not re-read the list")
+
+    let resumed = MembershipRefresh(fence: fence)
+    var resumedIterator = resumed.requests.makeAsyncIterator()
+    let resume: Void? = await resumedIterator.next()
+    XCTAssertNotNil(resume)
+    resumed.pathChanged(reachable: false)
+    resumed.pathChanged(reachable: true)
+    let recovery: Void? = await resumedIterator.next()
+    XCTAssertNotNil(recovery)
+    resumed.invalidate()
+    resumed.invalidate()
+    resumed.stop()
+    var pending = 0
+    while await resumedIterator.next() != nil { pending += 1 }
+    XCTAssertEqual(pending, 1)
+  }
+
+  @MainActor
+  func testLateMembershipResponsesAreDiscardedAcrossForegroundAndAccountChanges() async {
+    let fence = AuthSession.SessionFence(accountId: "a", credential: "session", generation: 1, attempt: 1)
+    let old = MembershipRefresh(fence: fence)
+    let current = MembershipRefresh(fence: fence)
+    defer { old.stop(); current.stop() }
+    XCTAssertTrue(current.isCurrent(current, fence: fence))
+    XCTAssertFalse(old.isCurrent(nil, fence: fence))
+    XCTAssertFalse(old.isCurrent(current, fence: fence))
+    XCTAssertFalse(current.isCurrent(current, fence: .init(accountId: "b", credential: "other", generation: 2, attempt: 2)))
+    XCTAssertFalse(current.isCurrent(current, fence: .init(accountId: "a", credential: "session", generation: 1, attempt: 2)))
+    let task = Task { @MainActor in current.isCurrent(current, fence: fence) }
+    task.cancel()
+    let accepted = await task.value
+    XCTAssertFalse(accepted)
+  }
+
+  func testSelfHostMembershipUsesAuthenticatedWSSOnlyOnLoopback() throws {
+    typealias Socket = LoopbackMembershipSocket
+    XCTAssertEqual(Socket.endpoint("https://127.0.0.1:15330")?.absoluteString, "wss://127.0.0.1:15330/api/1.33.1/sync")
+    for other in ["https://convex.lody.ai", "https://localhost.example", "http://localhost", "https://user@localhost"] {
+      XCTAssertNil(Socket.endpoint(other))
+    }
+    XCTAssertThrowsError(try Socket.handshake(token: ""))
+    let messages = try Socket.handshake(token: "synthetic").map {
+      try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+    }
+    XCTAssertEqual(messages.compactMap { $0["type"] as? String }, ["Connect", "Authenticate", "ModifyQuerySet"])
+    XCTAssertEqual(messages[1]["tokenType"] as? String, "User")
+    XCTAssertEqual(messages[1]["value"] as? String, "synthetic")
+    let queries = try XCTUnwrap(messages[2]["modifications"] as? [[String: Any]])
+    XCTAssertEqual(queries.compactMap { $0["udfPath"] as? String }, ["auth:getMyWorkspaceMembershipFingerprint", "e2eeMembers:workspaces"])
+    XCTAssertEqual(queries.compactMap { $0["queryId"] as? Int }, [0, 1])
+  }
+
+  func testSelfHostOnlyQueryChangesInvalidateMembership() throws {
+    func invalidates(_ text: String) throws -> Bool {
+      try LoopbackMembershipSocket.invalidates(Data(text.utf8))
+    }
+    XCTAssertFalse(try invalidates(#"{"type":"Ping"}"#))
+    XCTAssertFalse(try invalidates(#"{"type":"Transition","modifications":[]}"#))
+    XCTAssertTrue(try invalidates(#"{"type":"Transition","endVersion":{"identity":1,"querySet":1},"modifications":[{"type":"QueryUpdated","queryId":1,"value":[]}]}"#))
+    XCTAssertTrue(try invalidates(#"{"type":"Transition","endVersion":{"identity":1,"querySet":1},"modifications":[{"type":"QueryUpdated","queryId":0,"value":""}]}"#))
+    for frame in [
+      #"{"type":"AuthError"}"#,
+      #"{"type":"Transition","endVersion":{"identity":0,"querySet":1},"modifications":[{"type":"QueryUpdated","queryId":1,"value":[]}]}"#,
+      #"{"type":"Transition","endVersion":{"identity":1,"querySet":1},"modifications":[{"type":"QueryUpdated","queryId":0,"value":null}]}"#,
+      #"{"type":"Transition","endVersion":{"identity":1,"querySet":1},"modifications":[{"type":"QueryFailed","queryId":1}]}"#,
+    ] { XCTAssertThrowsError(try invalidates(frame)) }
+  }
+
+  func testForegroundDirectoryRequiresBothMembershipSourcesForEncryptedRemoval() async throws {
+    let secret = AuthWorkspace(id: "secret", name: "Private", slug: nil, image: nil, contentMode: .e2ee)
+    for failure in ["organizations", "token", "malformed", "none"] {
+      var api = AuthAPI()
+      api.transport = { request in
+        XCTAssertEqual(request.url?.scheme, "https")
+        if request.url?.path == "/api/query" {
+          XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-jwt")
+          let reply = failure == "malformed" ? #"{"status":"success","value":[{}]}"# : #"{"status":"success","value":[]}"#
+          return (Data(reply.utf8), 200)
+        }
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+        if request.url?.path.hasSuffix("/convex/token") == true {
+          return (Data(#"{"token":"synthetic-jwt"}"#.utf8), failure == "token" ? 401 : 200)
+        }
+        return (Data("[]".utf8), failure == "organizations" ? 503 : 200)
+      }
+      do {
+        let rows = try await api.joinedWorkspaces(token: "synthetic", previous: [secret])
+        XCTAssertNotEqual(failure, "organizations")
+        XCTAssertEqual(rows, failure == "none" ? [] : [secret])
+      } catch {
+        XCTAssertEqual(failure, "organizations")
+      }
+    }
+  }
+
+  @MainActor
   func testLongOutageDoesNotExhaustReconnectsAndSuccessResetsBackoff() {
     let retry = MembershipReconnect()
     XCTAssertEqual((0..<9).map { _ in retry.nextDelay() }, [1, 2, 4, 8, 16, 32, 60, 60, 60].map { .seconds($0) })
@@ -248,6 +355,8 @@ final class WorkspaceModeTests: XCTestCase {
     store.receivePendingInvite(workspace: "ws_e2ee", inviteId: "inv_1", offerJson: "{}", secret: "super-secret")
     store.receivePendingPairing(code: "0123-4567-89AB-CDEF-GHJK-MNPR-STVW")
     XCTAssertFalse(String(describing: store.pendingInvite!).contains("super-secret"))
+    XCTAssertFalse(String(describing: store.pendingInvite!).contains("inv_1"))
+    XCTAssertFalse(String(reflecting: store.pendingInvite!).contains("inv_1"))
     XCTAssertFalse(String(describing: store.pendingPairing!).contains("0123"))
 
     store.clearAll()

@@ -113,6 +113,11 @@ struct AuthAPI: Sendable {
     return URLSession(configuration: configuration, delegate: RedirectPolicy(), delegateQueue: nil)
   }()
 
+  /// Use the same system trust, no-redirect and no-cookie policy as credential requests.
+  static func membershipSocket(_ url: URL) -> URLSessionWebSocketTask {
+    session.webSocketTask(with: url)
+  }
+
   var modePins = WorkspaceModePins.shared
 
   var transport: Transport = { request in

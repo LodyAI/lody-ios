@@ -78,6 +78,36 @@ Site 410 and 403 responses and correct RPC and Streams routing. A missing
 access log, absent traffic or missing canary evidence fails verification.
 The observer is required for split mode and all encrypted scenarios.
 
+### Recheck an encrypted attachment
+
+Start a fresh isolated server as above with this revision of `observe.cjs`.
+Older logs lack the upload's `x-session-id`. From the iOS root run
+
+```sh
+LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
+  --engine rust --scenario e2ee-files --split-origins \
+  --ready-file "$RUN/ready.json" --access-log "$RUN/http.jsonl" \
+  --lody-root "$LODY_ROOT" --output "$RUN/ios"
+```
+
+Check the `files` step in `$RUN/ios/report.json`. The card ID may end in a
+local UUID. Quick Look must create a new file with the original name and
+identical bytes. The step reports the ciphertext SHA-256, byte count and
+directory RPC request ID. Compare the digest with `shasum -a 256` on
+`$RUN/http.jsonl.<sha256>`.
+
+The dedicated server requires authenticated Worker HTTPS POST and GET
+responses of 200 under `/api/workspaces/<workspace>/session-encrypted-files/`.
+The POST to `upload` must carry the target session ID. A subsequent GET of
+`<session>/<sha256>` must return the same ciphertext digest and length
+(plaintext bytes plus 16 for this single chunk).
+
+A separate self-hosted Relay can return POST 201 and GET 200. Its route and
+status log alone cannot establish this check. On an isolated Relay, compare
+the same session, authenticated requests, body hashes, sizes and captured
+upload independently, using that server's status contract. Repeat Quick Look
+after a cold launch to check restored history. Keep tokens out of logs.
+
 ## Targeted diagnostics
 
 Use `--scenario login-smoke` for sign-in only, `chat-roundtrip --reset-app`

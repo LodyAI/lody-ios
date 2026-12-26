@@ -389,6 +389,26 @@ final class EncryptedLocalStoreTests: XCTestCase {
     XCTAssertEqual(OutboxRecord.restore(stored, awaitingConfirmation: "").map(\.sessionId), ["first", "second"])
   }
 
+  func testMissingMembershipClosesOnlyItsOpenContentAndPreservesSealedRows() throws {
+    let other = workspace + "-other"
+    states.apply(.init(workspaceId: other, state: .unlocked))
+    report(.unlocked)
+    try store.write(catalogKey, "sealed catalog")
+    final class Closures: @unchecked Sendable { var ids: [String] = [] }
+    let closed = Closures()
+    let observer = NotificationCenter.default.addObserver(forName: .lodyE2EEWorkspaceDidClose, object: states, queue: nil) {
+      if let id = $0.userInfo?["workspaceId"] as? String { closed.ids.append(id) }
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    states.clearWorkspace(workspace, closeContent: true)
+    states.clearWorkspace(workspace, closeContent: true)
+    XCTAssertEqual(closed.ids, [workspace])
+    XCTAssertTrue(states.isUnlocked(other))
+    XCTAssertNil(try store.read(catalogKey))
+    report(.unlocked)
+    XCTAssertEqual(try store.read(catalogKey), "sealed catalog")
+  }
+
   func testARefusalClosesAnOpenedWorkspaceOnce() {
     final class Counter: @unchecked Sendable { var value = 0 }
     let closed = Counter()
