@@ -408,7 +408,6 @@ struct ChatRow: Equatable {
   var treeChild = false
   var treeLast = false
   var treeDown = false
-  var shines: Bool { running && kind != "duration" }
   /// `only` / `first` / `middle` / `last` for consecutive file rows in one group.
   var group = ""
   /// A "Worked for …" row whose folded work is open in place (its chevron points down).
