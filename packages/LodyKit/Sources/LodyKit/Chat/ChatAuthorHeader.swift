@@ -468,7 +468,7 @@ final class ChatMessageAuthorPopoverController: UIViewController, UIPopoverPrese
           String(localized: "native.chat.messageAuthor.reasoning", bundle: .lody),
           key: "native.chat.messageAuthor.reasoning",
           fallbackPrefix: "Reasoning",
-          value: effort
+          value: RunConfigLabels.effortLabel(id: effort)
         ),
         id: "message-author-reasoning"
       ))

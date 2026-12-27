@@ -9,7 +9,7 @@ Read before changing push registration, the Notification Service Extension or no
   selects direct APNs. OneSignal uses the original verified `userId`, unchanged, as does native ownership.
 
 - `project.yml` and `App` persist the NSE, App Group,
-  SDK pin and entitlements across prebuild. Never fix only generated `ios/` files.
+  SDK pin and entitlements across prebuild. Never fix only the generated `Lody.xcodeproj` or `.generated` files.
 
 - Notification navigation accepts only the legacy workspace/session route and resolves
   against the signed-in user's catalog. `recipientUserId` fences clicks after an
@@ -18,4 +18,4 @@ Read before changing push registration, the Notification Service Extension or no
 - Debug's offline notification fixture never initializes OneSignal or requests real
   permission. See `apps/ios/PUSH_NOTIFICATIONS.md` for setup and verification limits.
 
-- The conversation Live Activity uses the signed-in user and selected plaintext workspace. Keep permission actions bound to the displayed request and use the app Keychain when the intent executes. The Notifications page's Live Activities switch (`LodyPreferences.liveActivitiesEnabled`, on by default) ends the activity when turned off and lets reconciliation start it again when turned on; the iOS Settings permission still applies.
+- The conversation Live Activity uses the signed-in user and selected workspace. An encrypted workspace shows it once unlocked (`ConversationActivityPolicy.contentAccess`): `clearsNotifications` states and the lock-screen content switch end it, and a pending unlock leaves it unchanged. With that switch off the widget also hides titles as it draws, because a push can start an activity while the app is not running; it shows them only for workspaces in the App Group list of verified standard workspaces (`setPlaintext`), so an unread workspace fails closed. Judge each activity by its own workspace, also while the selected one is loading, and never reconcile before `AuthSession` is `localReady`. Permission approvals happen in the app. The Notifications page's Live Activities switch (`LodyPreferences.liveActivitiesEnabled`, on by default) ends the activity when turned off and lets reconciliation start it again when turned on; the iOS Settings permission still applies.

@@ -156,6 +156,75 @@ final class AppRoutingTests: XCTestCase {
     )
   }
 
+  func testDesktopMemberOfferV2SuppliesJoinTokenAndRedactsInvitation() throws {
+    // Public v2 fields from e2ee-members.ts, without the signature or genesis record.
+    let token = String(repeating: "ab", count: 32)
+    let genesis = String(repeating: "12", count: 32)
+    let endorser = String(repeating: "34", count: 32)
+    let secret = "AAECAwQFBgcICQoLDA0ODw"
+    let offer = """
+      {"version":2,"workspaceId":"ws_test","genesisHash":"\(genesis)","endorser":"\(endorser)",\
+      "token":"\(token)","mode":"link","expiresAt":1893456000000,"checkpointPosition":0,"checkpointHash":"\(genesis)"}
+      """
+    let encoded = AppLink.encodeURIComponent(offer)
+    let desktop = "lody://invite/open?memberOffer=\(encoded)"
+    for url in [
+      "\(desktop)#s=\(secret)",
+      "\(desktop)&inviteId=\(token)&workspace=ws_test#s=\(secret)",
+      "https://lody.ai/join/\(token)#e2ee=\(encoded)&s=\(secret)",
+    ] {
+      let link = try XCTUnwrap(AppLink.parse(url))
+      XCTAssertEqual(link, .e2eeInvite(workspace: "ws_test", inviteId: token, offerJson: offer, secret: secret))
+      XCTAssertEqual(AppLink.parseInviteInput(url), link)
+      for text in [String(describing: link), String(reflecting: link), AppLink.redactURL(url)] {
+        XCTAssertFalse(text.contains(token))
+        XCTAssertFalse(text.contains(genesis))
+        XCTAssertFalse(text.contains(secret))
+      }
+    }
+  }
+
+  func testInviteRejectsMissingUnsafeAndConflictingIdentifiers() {
+    let desktop = "lody://invite/open?"
+    let token = String(repeating: "ab", count: 32)
+    let offer = AppLink.encodeURIComponent(#"{"version":2,"token":"\#(token)","workspaceId":"ws_test"}"#)
+    for query in [
+      "inviteId=other&memberOffer=\(offer)", "workspace=other&memberOffer=\(offer)",
+      "token=a&inviteId=b", "token=a&token=b", "token=a%2Fb&memberOffer=\(offer)",
+      "memberOffer=\(offer)#e2ee=other", "memberOffer=\(offer)#s=one&s=two",
+    ] {
+      XCTAssertNil(AppLink.parse(desktop + query))
+      XCTAssertNil(AppLink.parseInviteInput(desktop + query + "#s=private"))
+    }
+    XCTAssertNil(AppLink.parse("https://lody.ai/join/other#e2ee=\(offer)"))
+    for invalid in [
+      "{}", "not-json", #"{"token":42}"#, #"{"token":""}"#, #"{"token":"a/b"}"#,
+      #"{"version":2,"token":"too-short"}"#,
+      #"{"token":"\#(token)","invitationId":"other"}"#,
+      #"{"token":"\#(token)","workspaceId":"a/b"}"#,
+    ] {
+      XCTAssertNil(AppLink.parse(desktop + "memberOffer=" + AppLink.encodeURIComponent(invalid)))
+    }
+  }
+
+  func testLegacyInviteIdentifiersAndBase64URL() {
+    XCTAssertEqual(AppLink.parseInviteInput("invite-token"),
+                   .e2eeInvite(workspace: nil, inviteId: "invite-token", offerJson: nil, secret: nil))
+    for key in ["invitationId", "inviteId", "requestId"] {
+      let json = #"{"\#(key)":"legacy_1"}"#
+      let encoded = Data(json.utf8).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+      XCTAssertEqual(AppLink.parse("lody://invite/open#e2ee=\(encoded)"),
+                     .e2eeInvite(workspace: nil, inviteId: "legacy_1", offerJson: encoded, secret: nil))
+    }
+    for key in ["inviteId", "token", "id"] {
+      XCTAssertEqual(AppLink.parse("lody://invite/open?\(key)=legacy_1"),
+                     .e2eeInvite(workspace: nil, inviteId: "legacy_1", offerJson: nil, secret: nil))
+    }
+  }
+
   func testE2EEInviteAndPairingLinksParseAndNeverLeakSecretsInDescriptions() {
     let secret = "top-secret-share-key-999"
     let offer = #"{"workspaceId":"ws_e2ee","invitationId":"inv_42"}"#

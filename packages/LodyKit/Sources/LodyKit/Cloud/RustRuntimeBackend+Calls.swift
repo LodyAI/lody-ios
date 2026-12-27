@@ -2,21 +2,127 @@ import Foundation
 import LodyCore
 
 extension RustRuntimeBackend {
+  private static let readOnlyCallMethods: Set<String> = [
+    "agentProviderDetail",
+    "agentProviderProbe",
+    "agentProviders",
+    "agentRoles",
+    "checkTurnQuota",
+    "conversationMarkdown",
+    "conversationShareMessages",
+    "creationOptions",
+    "e2eeInviteListPending",
+    "e2eeLedgerHistory",
+    "e2eeMachineSharingList",
+    "e2eeManageList",
+    "e2eePairListPending",
+    "e2eePairPoll",
+    "e2eeStatus",
+    "fileDiff",
+    "gitHosts",
+    "hello",
+    "inspectProposal",
+    "itemDetail",
+    "listDir",
+    "loadOlderSession",
+    "localProjects",
+    "machineSettings",
+    "mcpCatalog",
+    "mentionCatalog",
+    "openSession",
+    "parentConversationCandidates",
+    "ping",
+    "probeSchema",
+    "projectGroups",
+    "projectSettings",
+    "promptShortcuts",
+    "readFile",
+    "readFileChunk",
+    "remoteSettings",
+    "requestCatalog",
+    "scheduleDetail",
+    "schedules",
+    "sessionLiveStatus",
+    "sessionPreview",
+    "sessionWorkspacePath",
+    "snoozePresets",
+    "todayExtract",
+    "todayGetSubtree",
+    "todayListDates",
+    "todayOpenPage",
+    "todayResolveImage",
+    "turnDiff",
+    "workspaceChanges",
+  ]
+
+  private static func isMutatingCall<C: RuntimeCall>(_ call: C.Type, params: C.Params) -> Bool {
+    if readOnlyCallMethods.contains(C.method) { return false }
+    if let offer = params as? RuntimeContract.Calls.E2eeMachineOffer.Params, offer.operation == .poll {
+      return false
+    }
+    return true
+  }
+
   var callsReady: Bool { isStarted && state.ledger != nil }
 
   func performRuntimeCall<C: RuntimeCall>(
     _ call: C.Type, _ params: C.Params, timeout: Double? = nil, e2ee: Bool = false
   ) async throws -> C.Result {
     // UniFFI owns its deadlines. Pairing and recovery may run before a workspace is attached.
+    if activeClient == nil, isStartingRoute {
+      let expectedUser = userId
+      let expectedWorkspace = workspace
+      let expectedGeneration = generation
+      await awaitRouteStartupIfNeeded()
+      guard !Task.isCancelled,
+            userId == expectedUser,
+            workspace == expectedWorkspace,
+            generation == expectedGeneration else {
+        throw DataRuntime.notReady
+      }
+    }
     if e2ee { prepareLockedClientIfNeeded() }
     guard let client = activeClient else { throw DataRuntime.notReady }
     if !e2ee {
       guard callsReady, let workspace, modePins.allowsRuntime(workspace) else { throw DataRuntime.notReady }
     }
+    let scope = generation
+    let tracksWrite = Self.isMutatingCall(call, params: params)
+    if tracksWrite { beginInFlightWriteCall(generation: scope) }
+    defer {
+      if tracksWrite { endInFlightWriteCall(generation: scope) }
+    }
     if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params, client: client) {
       return todayResult
     }
     let result = try await performJsonBackedCall(call, params, client: client)
+    // An ambiguous write must go through Outbox reconciliation. A receipt for
+    // another session, turn or client generation cannot acknowledge this input.
+    if let receipt = result as? RuntimeContract.CreateSessionResult {
+      let requested = (params as? RuntimeContract.CreateSessionParams)?.sessionId
+        ?? (params as? RuntimeContract.CreateTabParams)?.sessionId
+      let id: String?
+      switch receipt {
+      case .created(let value): id = value.session.id
+      case .unknown(let value): id = value.session?.id
+      case .rejected: id = nil
+      }
+      guard scope == generation, activeClient === client,
+            id == nil || id == requested else { throw DataRuntime.failure("invalid_reply", C.method) }
+    }
+    if let turn = params as? RuntimeContract.SendTurnParams,
+       let receipt = result as? RuntimeContract.SendTurnResult {
+      let id: String?
+      switch receipt {
+      case .notSent(let value): id = value.id
+      case .unknown(let value): id = value.id
+      case .accepted(let value): id = value.id
+      case .uploaded(let value): id = value.id
+      case .queued(let value): id = value.id
+      }
+      guard scope == generation, activeClient === client,
+            turn.id == nil || id == nil || id == turn.id else { throw DataRuntime.failure("invalid_reply", C.method) }
+    }
     #if DEBUG
     traceWriteResult(C.method, result)
     #endif

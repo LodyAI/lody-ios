@@ -11,36 +11,132 @@ const MAX_LINKS = 32;
 const LINK_PREFIX = 'prLink:';
 const CHECK_PREFIX = 'prLinkCheck:';
 const STATUSES = ['draft', 'open', 'closed', 'merged'] as const;
+const GITHUB_SEGMENT_OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const GITHUB_SEGMENT_REPO = /^[A-Za-z0-9_.-]{1,100}$/;
+const GITLAB_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+export type PullRequestUrlParts = {
+  provider: 'github' | 'gitlab';
+  baseUrl: string;
+  repository: string;
+  number: number;
+  url: string;
+  key: string;
+};
+
+function knownGitLabBaseUrls(meta?: Fields): string[] {
+  const urls: string[] = [];
+  const project =
+    meta?.project && typeof meta.project === 'object'
+      ? (meta.project as Fields)
+      : undefined;
+  const remoteRepo =
+    project?.remoteRepo && typeof project.remoteRepo === 'object'
+      ? (project.remoteRepo as Fields)
+      : undefined;
+  if (
+    remoteRepo?.provider === 'gitlab' &&
+    typeof remoteRepo.baseUrl === 'string' &&
+    remoteRepo.baseUrl.trim()
+  ) {
+    urls.push(remoteRepo.baseUrl.trim().replace(/\/+$/, ''));
+  }
+  return urls;
+}
 
 /**
- * Lody `parsePullRequestUrl` (GitHub, the only provider): the case-folded canonical URL is
+ * Lody `parsePullRequestUrl` (GitHub PRs and GitLab MRs): the case-folded canonical URL is
  * the identity of every link record (`prLink:<key>`).
  */
 export function pullRequestUrlParts(
   url: string,
-): { repository: string; number: number; url: string; key: string } | null {
+  meta?: Fields,
+): PullRequestUrlParts | null {
+  const trimmed = url.trim();
   let parsed: URL;
   try {
-    parsed = new URL(url.trim());
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }
-  if (
-    parsed.protocol !== 'https:' ||
-    parsed.hostname.toLowerCase() !== 'github.com'
-  )
-    return null;
-  const match = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/.exec(
+  if (parsed.username || parsed.password) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === 'https:' && host === 'github.com') {
+    const match = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/.exec(
+      parsed.pathname,
+    );
+    const owner = match?.[1]?.trim();
+    const repo = match?.[2]?.trim();
+    const number = Number(match?.[3]);
+    if (
+      !owner ||
+      !repo ||
+      !GITHUB_SEGMENT_OWNER.test(owner) ||
+      !GITHUB_SEGMENT_REPO.test(repo) ||
+      repo === '.' ||
+      repo === '..' ||
+      !Number.isSafeInteger(number) ||
+      number <= 0
+    )
+      return null;
+    const canonical = `https://github.com/${owner}/${repo}/pull/${number}`;
+    return {
+      provider: 'github',
+      baseUrl: 'https://github.com',
+      repository: `${owner}/${repo}`,
+      number,
+      url: canonical,
+      key: canonical.toLowerCase(),
+    };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const mrMatch = /^(\/.+?)\/-\/merge_requests\/([1-9]\d*)(?:\/|$)/.exec(
     parsed.pathname,
   );
-  const owner = match?.[1]?.trim();
-  const repo = match?.[2]?.trim();
-  const number = Number(match?.[3]);
-  if (!owner || !repo || !Number.isSafeInteger(number) || number <= 0)
+  if (!mrMatch) return null;
+  const rawFullPath = mrMatch[1]!.replace(/^\/+|\/+$/g, '');
+  const number = Number(mrMatch[2]);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  const origin = `${parsed.protocol}//${parsed.host.toLowerCase()}`;
+  let baseUrl = origin;
+  let repoPath = rawFullPath;
+  for (const known of knownGitLabBaseUrls(meta)) {
+    let knownUrl: URL;
+    try {
+      knownUrl = new URL(known);
+    } catch {
+      continue;
+    }
+    if (
+      knownUrl.protocol !== parsed.protocol ||
+      knownUrl.host.toLowerCase() !== parsed.host.toLowerCase()
+    )
+      continue;
+    const basePath = knownUrl.pathname.replace(/^\/+|\/+$/g, '');
+    if (
+      basePath &&
+      rawFullPath.toLowerCase().startsWith(`${basePath.toLowerCase()}/`)
+    ) {
+      baseUrl = `${origin}/${basePath}`;
+      repoPath = rawFullPath.slice(basePath.length + 1);
+      break;
+    }
+  }
+  const segments = repoPath.split('/').filter(Boolean);
+  if (
+    segments.length < 2 ||
+    segments.some(
+      (segment) =>
+        segment === '.' || segment === '..' || !GITLAB_SEGMENT.test(segment),
+    )
+  )
     return null;
-  const canonical = `https://github.com/${owner}/${repo}/pull/${number}`;
+  const normalizedRepo = segments.join('/');
+  const canonical = `${baseUrl}/${normalizedRepo}/-/merge_requests/${number}`;
   return {
-    repository: `${owner}/${repo}`,
+    provider: 'gitlab',
+    baseUrl,
+    repository: normalizedRepo,
     number,
     url: canonical,
     key: canonical.toLowerCase(),
@@ -59,7 +155,7 @@ function linkRecord(value: unknown): LinkRecord | null {
 }
 
 const linkOf = (meta: Fields | undefined, url: string) => {
-  const key = pullRequestUrlParts(url)?.key;
+  const key = pullRequestUrlParts(url, meta)?.key;
   return key ? linkRecord(meta?.[LINK_PREFIX + key]) : null;
 };
 
@@ -69,10 +165,9 @@ const linkOf = (meta: Fields | undefined, url: string) => {
  */
 function lifecycleStatus(
   meta: Fields | undefined,
-  repository: string,
-  number: number,
+  canonicalUrl: string,
 ): PullRequestReference['status'] | undefined {
-  const url = `https://github.com/${repository.toLowerCase()}/pull/${number}`;
+  const url = canonicalUrl.toLowerCase();
   let best: { s: PullRequestReference['status']; u: number } | undefined;
   for (const source of ['machine', 'webhook']) {
     const raw = meta?.[`prLifecycle:${source}:${url}`] as
@@ -111,26 +206,31 @@ export function pullRequestReferences(
       !['open', 'closed', 'merged', 'draft'].includes(raw.status)
     )
       return [];
-    const match =
-      /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/([A-Za-z0-9_.-]{1,100}))\/pull\/([1-9]\d*)\/?$/.exec(
-        raw.url.trim(),
-      );
-    if (!match || ['.', '..'].includes(match[2])) return [];
-    const number = Number(match[3]);
-    if (!Number.isSafeInteger(number)) return [];
-    const url = `https://github.com/${match[1]}/pull/${number}`;
-    if (seen.has(url.toLowerCase())) return [];
-    seen.add(url.toLowerCase());
-    if (linkOf(meta, url)?.k === 'u') return [];
-    const state =
+    const trimmed = raw.url.trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return [];
+    }
+    if (parsed.search || parsed.hash) return [];
+    const parts = pullRequestUrlParts(trimmed, meta);
+    if (!parts) return [];
+    // Associated URLs must be canonical PR/MR paths without trailing subpaths.
+    const cleanRawPath = parsed.pathname.replace(/\/+$/, '');
+    const expectedPath = new URL(parts.url).pathname;
+    if (cleanRawPath.toLowerCase() !== expectedPath.toLowerCase()) return [];
+    if (seen.has(parts.key)) return [];
+    seen.add(parts.key);
+    if (linkOf(meta, parts.url)?.k === 'u') return [];
+    const stateRecord =
       states && typeof states === 'object'
-        ? (states as Record<string, { s?: unknown }>)[raw.url]?.s
+        ? ((states as Record<string, { s?: unknown; m?: unknown }>)[raw.url] ??
+          (states as Record<string, { s?: unknown; m?: unknown }>)[parts.url])
         : undefined;
-    const mergeState =
-      states && typeof states === 'object'
-        ? (states as Record<string, { m?: unknown }>)[raw.url]?.m
-        : undefined;
-    const status = lifecycleStatus(meta, match[1], number) ?? raw.status;
+    const state = stateRecord?.s;
+    const mergeState = stateRecord?.m;
+    const status = lifecycleStatus(meta, parts.url) ?? raw.status;
     // Lody `resolveSessionPullRequestDisplayStatus`: the merge queue mark describes only an open
     // PR; a merged, closed or draft status wins over a stale `q`.
     const merge =
@@ -143,7 +243,19 @@ export function pullRequestReferences(
       typeof state === 'string' && ['s', 'f', 'p', 'e', 'x'].includes(state)
         ? (state as PullRequestReference['ci'])
         : undefined;
-    return [{ url, repository: match[1], number, status, ci, merge }];
+    return [
+      {
+        url: parts.url,
+        repository: parts.repository,
+        number: parts.number,
+        status,
+        ...(parts.provider === 'gitlab'
+          ? { provider: 'gitlab' as const, baseUrl: parts.baseUrl }
+          : {}),
+        ci,
+        merge,
+      },
+    ];
   });
 }
 
@@ -162,7 +274,7 @@ export function pullRequestLinks(
     const key = field.slice(LINK_PREFIX.length);
     const link = linkRecord(value);
     if (!key || link?.k !== 'l' || known.has(key)) continue;
-    const parts = pullRequestUrlParts(key);
+    const parts = pullRequestUrlParts(key, meta);
     const check = meta?.[CHECK_PREFIX + key] as
       { r?: unknown; t?: unknown } | undefined;
     const unreadable =
@@ -192,7 +304,7 @@ export function planPullRequestUnlink(
   url: string,
   nowMs: number,
 ): { field: string; value: LinkRecord } | null {
-  const parts = pullRequestUrlParts(url);
+  const parts = pullRequestUrlParts(url, meta);
   if (!parts) return null;
   const field = LINK_PREFIX + parts.key;
   const existing = Object.entries(meta ?? {}).filter(

@@ -2104,6 +2104,20 @@ export class E2eeSessionController {
     return this.activeMaterial;
   }
 
+  /** Returns the locally retained verified ledger for the unlocked workspace without mutating state. */
+  async getKnownLedger(workspaceId: string): Promise<KnownLedger | undefined> {
+    const material = this.requireUnlocked(workspaceId);
+    const inMemory = this.ledgers.getMemory(material.accountId, workspaceId);
+    if (inMemory) return inMemory;
+    const upstream = await loadUpstreamE2ee();
+    return this.ledgers.load(
+      upstream,
+      material.accountId,
+      workspaceId,
+      material.genesisHash,
+    );
+  }
+
   /**
    * Gives the native notification extension the subkeys of the newest epochs (an empty list
    * removes them). Best effort: a failure only means pushes show their generic text.
@@ -2962,10 +2976,7 @@ export class E2eeSessionController {
       ...(val.attachmentToken ? { attachmentToken: val.attachmentToken } : {}),
       bucketId,
       gatewayBaseUrl: val.gatewayBaseUrl,
-      ...(Array.isArray(val.routeCandidates) &&
-      val.routeCandidates.includes('tokyo')
-        ? { routeCandidates: ['tokyo'] }
-        : {}),
+      ...knownRoutes(val.routeCandidates),
       expiresIn: val.expiresIn,
       expiresAt: val.expiresAt ?? Date.now() + val.expiresIn * 1000,
     };
@@ -3929,4 +3940,11 @@ export function readFreshEpochKey(
     });
   }
   return Effect.fail(new ContractError('e2ee_epoch_unavailable', false));
+}
+
+/** Route names the selector understands; anything else is ignored. */
+function knownRoutes(value: unknown): { routeCandidates?: string[] } {
+  if (!Array.isArray(value)) return {};
+  const routes = ['tokyo', 'gcp'].filter((route) => value.includes(route));
+  return routes.length > 0 ? { routeCandidates: routes } : {};
 }

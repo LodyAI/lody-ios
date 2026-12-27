@@ -156,6 +156,27 @@ final class E2EERecoveryTests: XCTestCase {
     )
   }
 
+  func testSettingUpAPasskeyTellsHowManyTimesItIsConfirmed() {
+    // Creating a passkey backup: create the passkey, then prove it opens the backup.
+    var first = draft(.backUp, plan(hasVault: false, hasPassword: false))
+    XCTAssertEqual(first.passkeyConfirmations, 2)
+    first.newMethod = .password
+    XCTAssertNil(first.passkeyConfirmations)
+
+    var replace = draft(.replace, plan())
+    replace.newMethod = .passkey
+    XCTAssertEqual(replace.passkeyConfirmations, 2)
+
+    // Adding a passkey opens the backup first; a passkey used for that is one more sheet.
+    var add = draft(.addPasskey, plan(passkeys: 1))
+    XCTAssertEqual(add.openMethod, .passkey)
+    XCTAssertEqual(add.passkeyConfirmations, 3)
+    add.openMethod = .password
+    XCTAssertEqual(add.passkeyConfirmations, 2)
+
+    XCTAssertNil(draft(.backUp, plan(passkeys: 1)).passkeyConfirmations, "Opening an existing backup sets nothing up")
+  }
+
   func testOnlyWaysThisDeviceCanUseAreOffered() {
     XCTAssertEqual(draft(.backUp, plan(hasFile: true, passkeyUnconfirmed: true)).openMethods, [.passkey, .password, .file])
     XCTAssertEqual(draft(.backUp, plan(hasPassword: false, passkeys: 1, passkeySupported: false)).openMethods, [])

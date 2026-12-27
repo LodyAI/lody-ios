@@ -160,7 +160,13 @@ final class UIAnimationThermalTests: XCTestCase {
     let baseline = try XCTUnwrap(view.workDurationBaselines[durationID])
     let indexPath = try XCTUnwrap(view.dataSource.indexPath(for: durationID))
     let cell = try XCTUnwrap(view.collection.cellForItem(at: indexPath) as? ChatCell)
-    XCTAssertEqual(cell.processTitle.text, initialRow.text)
+    let title = try XCTUnwrap(cell.processTitle)
+    XCTAssertEqual(title.attributedText.string, initialRow.text)
+    let shineTimer = title.timer
+    if UIApplication.shared.applicationState == .active && !UIAccessibility.isReduceMotionEnabled {
+      XCTAssertNotNil(shineTimer)
+      XCTAssertEqual(title.timerInterval, 1.0 / 30, accuracy: 0.0001)
+    }
 
     if UIApplication.shared.applicationState == .active {
       XCTAssertNotNil(view.workDurationTimer)
@@ -171,11 +177,43 @@ final class UIAnimationThermalTests: XCTestCase {
     XCTAssertTrue(changed)
     let updatedRow = try XCTUnwrap(view.rows[durationID])
     XCTAssertNotEqual(updatedRow.text, initialRow.text)
-    XCTAssertEqual(cell.processTitle.text, updatedRow.text)
+    XCTAssertEqual(title.attributedText.string, updatedRow.text)
+    XCTAssertTrue(title.timer === shineTimer)
     XCTAssertEqual(spyLayout.invalidationCount, 0)
 
     NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
     XCTAssertNil(view.workDurationTimer)
+  }
+
+  func testDurationShinesOnlyWhileRunningAndVisible() throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+    let cell = ChatCell(frame: window.bounds)
+    window.addSubview(cell)
+    window.makeKeyAndVisible()
+    var row = ChatRow(id: "u1:duration", entryID: "a1", kind: "duration", text: "Working for 2s", running: true)
+    cell.configure(row, text: NSAttributedString())
+    let title = try XCTUnwrap(cell.processTitle)
+    let animates = UIApplication.shared.applicationState == .active && !UIAccessibility.isReduceMotionEnabled
+    XCTAssertEqual(title.timer != nil, animates)
+    XCTAssertTrue(cell.label.isHidden)
+    XCTAssertNil(cell.messageContent.numericTextIfLoaded)
+
+    cell.setDisplayActive(false)
+    XCTAssertNil(title.timer)
+    cell.setDisplayActive(true)
+    XCTAssertEqual(title.timer != nil, animates)
+
+    row.running = false
+    row.text = "Worked for 2s"
+    cell.configure(row, text: NSAttributedString())
+    XCTAssertNil(title.timer)
+    XCTAssertEqual(title.attributedText.string, row.text)
+    XCTAssertFalse(title.isHidden)
+
+    row.running = true
+    cell.configure(row, text: NSAttributedString())
+    cell.prepareForReuse()
+    XCTAssertNil(title.timer)
   }
 
   func testChatFadeLabelViewCapsShineAt30FpsAndPausesOffscreenOrInactive() {

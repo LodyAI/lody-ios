@@ -9,6 +9,18 @@ extension DataRuntime {
     if let code = value.code { fields["syncCode"] = code }
     if let age = Self.whole(value.ageMs) { fields["ageMs"] = age }
     if let attempts = Self.whole(value.attempts) { fields["attempts"] = attempts }
+    Self.appendErrorFields(
+      to: &fields,
+      failureKind: value.failureKind,
+      errorSource: value.errorSource,
+      errorStage: value.errorStage,
+      errorOp: value.errorOp,
+      originalCode: value.originalCode,
+      httpStatus: value.httpStatus,
+      retryable: value.retryable,
+      errorName: value.errorName,
+      errorDetail: value.errorDetail
+    )
     let store = DiagnosticsStore.shared
     switch value.event {
     case .retry: store.record("session-sync", "read_retry", fields: fields)
@@ -74,7 +86,42 @@ extension DataRuntime {
     } else if let code = value.code, DiagnosticsStore.syncCode(code) == code {
       fields["syncCode"] = code
     }
+    Self.appendErrorFields(
+      to: &fields,
+      failureKind: value.failureKind,
+      errorSource: value.errorSource,
+      errorStage: value.errorStage,
+      errorOp: value.errorOp,
+      originalCode: value.originalCode,
+      httpStatus: value.httpStatus,
+      retryable: value.retryable,
+      errorName: value.errorName,
+      errorDetail: value.errorDetail
+    )
     DiagnosticsStore.shared.record("runtime", "runtime_diagnostic", fields: fields)
+  }
+
+  private static func appendErrorFields(
+    to fields: inout [String: String],
+    failureKind: String?,
+    errorSource: String?,
+    errorStage: String?,
+    errorOp: String?,
+    originalCode: String?,
+    httpStatus: Int?,
+    retryable: Bool?,
+    errorName: String?,
+    errorDetail: String?
+  ) {
+    if let failureKind { fields["failureKind"] = failureKind }
+    if let errorSource { fields["errorSource"] = errorSource }
+    if let errorStage { fields["errorStage"] = errorStage }
+    if let errorOp { fields["errorOp"] = errorOp }
+    if let originalCode { fields["originalCode"] = originalCode }
+    if let httpStatus { fields["httpStatus"] = String(httpStatus) }
+    if let retryable { fields["retryable"] = retryable ? "true" : "false" }
+    if let errorName { fields["errorName"] = errorName }
+    if let errorDetail { fields["errorDetail"] = errorDetail }
   }
 
   private static func whole(_ value: Double?) -> String? {

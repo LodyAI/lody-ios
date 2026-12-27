@@ -198,9 +198,10 @@ enum AgentRoleSections {
     guard hasPinned else { return "" }
 
     var parts: [String] = []
+    let labels = RunConfigLabels(capability)
     let chosenModel = CreateLogic.chosenModelId(capability, choice)
     if let chosenModel, !chosenModel.isEmpty {
-      parts.append(capability?.models.first { $0.id == chosenModel }?.name ?? chosenModel)
+      parts.append(capability?.models.first { $0.id == chosenModel }.map { labels.modelTitle($0) } ?? chosenModel)
     }
 
     let effective = CreateLogic.effectiveConfigOptions(capability, modelId: chosenModel)
@@ -210,32 +211,26 @@ enum AgentRoleSections {
 
     for (key, value) in sorted where effortKeys.contains(key) {
       if case .string(let id) = value, !id.isEmpty, id.lowercased() != "default" {
-        let label = effective.first { $0.id == key }?.options.first { $0.id == id }?.name ?? formatEffort(id)
-        parts.append(label)
+        let name = effective.first { $0.id == key }?.options.first { $0.id == id }?.name
+        parts.append(labels.effortTitle(id: id, name: name))
       }
     }
     if let modeId = choice.modeId, !modeId.isEmpty {
       let modes = capability?.legacyModes ?? capability?.modes ?? []
-      parts.append(modes.first { $0.id == modeId }?.name ?? modeId)
+      parts.append(modes.first { $0.id == modeId }.map { labels.modeTitle($0) } ?? labels.modeTitle(id: modeId) ?? modeId)
     }
     for (key, value) in sorted where !effortKeys.contains(key) && key != modelOptId {
       let opt = effective.first { $0.id == key }
       switch value {
       case .bool(true):
-        parts.append(opt?.name ?? key)
+        parts.append(opt.map { labels.optionTitle($0) } ?? labels.optionTitle(id: key) ?? key)
       case .string(let str) where !str.isEmpty && str != "off" && str != "default":
-        parts.append(opt?.options.first { $0.id == str }?.name ?? str)
+        parts.append(opt.map { labels.valueTitle($0, str) } ?? str)
       default:
         continue
       }
     }
     return parts.joined(separator: " · ")
-  }
-
-  static func formatEffort(_ id: String) -> String {
-    if id == "xhigh" { return "X-High" }
-    guard let first = id.first else { return id }
-    return String(first).uppercased() + id.dropFirst()
   }
 
   static func text(_ key: String) -> String {

@@ -3,7 +3,9 @@ import test from 'node:test';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import {
   gitHostControl,
+  gitHostControlDirect,
   gitHostMachines,
+  pullRequestList,
 } from '../../../../packages/cloud-runtime/src/runtime/git-hosts.ts';
 import {
   createRpcSecretRecipient,
@@ -145,7 +147,7 @@ test('GitLab settings list only the user’s own personal computers, online firs
     meta.set(['e', `machine-${id}`], true);
     meta.set(['m', `machine-${id}`], fields);
   };
-  const current = { gitHostControl: 2, rpcSecretV2: 1 };
+  const current = { gitHostControl: 3, rpcSecretV2: 1, e2eeRemoteControl: 1 };
   machine('a', {
     name: 'Zed Mac',
     ownerUserId: 'u1',
@@ -164,7 +166,92 @@ test('GitLab settings list only the user’s own personal computers, online firs
   machine('d', { name: 'Cloud', ownerUserId: 'svc_ws_ws1', hostType: 'cloud' });
   meta.commit();
   assert.deepEqual(gitHostMachines(meta, 'u1', ['a']), [
-    { id: 'a', name: 'Zed Mac', os: '', online: true, outdated: false },
-    { id: 'b', name: 'Alpha Box', os: '', online: false, outdated: true },
+    {
+      id: 'a',
+      name: 'Zed Mac',
+      os: '',
+      online: true,
+      outdated: false,
+      prListSupported: true,
+      e2eeRemoteControl: true,
+    },
+    {
+      id: 'b',
+      name: 'Alpha Box',
+      os: '',
+      online: false,
+      outdated: true,
+      prListSupported: false,
+      e2eeRemoteControl: false,
+    },
   ]);
+  assert.equal(
+    gitHostMachines(meta, 'u1', ['a'], { encrypted: true })[0].prListSupported,
+    true,
+  );
+});
+
+test('gitHostControlDirect and pullRequestList sanitize canonical URLs and reject unsafe schemes', async () => {
+  const outcome = await gitHostControlDirect(
+    {
+      action: 'list-github-prs',
+      repoFullName: 'LodyAI/Lody',
+      states: 'open',
+      limit: 20,
+    },
+    async (method, params) => {
+      assert.equal(method, 'machine/git-host-control');
+      assert.equal(params.action, 'list-github-prs');
+      return {
+        result: {
+          type: 'machine/git-host-control',
+          ok: true,
+          pullRequests: [
+            {
+              provider: 'gitlab',
+              baseUrl: 'https://git.example.com/sub/',
+              repoFullName: 'team/app',
+              number: 42,
+              url: 'javascript:alert(1)',
+              title: 'Fix MR',
+              status: 'open',
+              displayStatus: 'open',
+              authorAvatarUrl: '//evil.example/avatar.png',
+              updatedAtMs: 1700000000000,
+              ci: 'f',
+              merge: 'd',
+            },
+            {
+              provider: 'github',
+              baseUrl: 'https://github.com',
+              repoFullName: 'LodyAI/Lody',
+              number: 99,
+              url: 'https://github.com/LodyAI/Lody/pull/99',
+              title: 'Merged PR',
+              status: 'merged',
+              displayStatus: 'queued',
+              authorAvatarUrl: 'https://avatars.githubusercontent.com/u/1',
+              updatedAtMs: 1700000001000,
+              ci: 's',
+              merge: 'q',
+            },
+          ],
+        },
+      };
+    },
+  );
+  assert.equal(outcome.ok, true);
+  const parsed = pullRequestList(outcome.result.pullRequests);
+  assert.equal(parsed.length, 2);
+  assert.equal(
+    parsed[0].url,
+    'https://git.example.com/sub/team/app/-/merge_requests/42',
+  );
+  assert.equal(parsed[0].authorAvatarUrl, undefined);
+  assert.equal(parsed[1].displayStatus, 'merged');
+  assert.equal(parsed[1].merge, undefined);
+  assert.equal(
+    parsed[1].authorAvatarUrl,
+    'https://avatars.githubusercontent.com/u/1',
+  );
 });

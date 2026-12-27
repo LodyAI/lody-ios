@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { requireRotation } from './e2ee-rotation-helper.mjs';
 import { Effect } from 'effect';
-import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
+import {
+  createE2eeManagementController,
+  projectLedgerHistoryRecords,
+} from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
 import { createRuntimeMemberHandlers } from '../../../../packages/cloud-runtime/src/runtime/e2ee-members.ts';
 import { createE2eeOnboardingController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-onboarding.ts';
 import {
@@ -118,6 +121,7 @@ test('all 14 e2ee* runtimeCalls have real handlers wired (zero e2ee_not_implemen
     'e2eeInviteListPending',
     'e2eeInviteDecide',
     'e2eeManageList',
+    'e2eeLedgerHistory',
     'e2eeManageAction',
     'e2eeRecovery',
     'e2eeReplaceCheckpoint',
@@ -537,4 +541,105 @@ test('recovery bundle handles decomposed Unicode (NFD) password round-trip and l
   });
   assert.equal(legacyVerified.ok, true);
   assert.equal(legacyVerified.workspaceId, created.workspaceId);
+});
+
+test('e2eeLedgerHistory returns local records and verifies full audit from genesis without mutating local custody', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const { e2eeProtocol } = upstream;
+  let workspaceId = '';
+  let genesisHash = '';
+  let storedRecordsHex = [];
+  let conflictMode = false;
+
+  const { session, onboarding, management, slots } = makeHarness(
+    async (params) => {
+      if (params.path === 'e2eeWorkspaces:create') {
+        workspaceId = 'ws-ledger-history-1';
+        genesisHash = bytesToHex(
+          e2eeProtocol
+            .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
+            .toBytes(),
+        );
+        storedRecordsHex = [params.args.genesisRecordHex];
+        return { ok: true, value: { workspaceId, genesisHash } };
+      }
+      if (params.path === 'e2eeWorkspaces:memberProfiles') {
+        return { ok: true, value: { workspaceId, profiles: [] } };
+      }
+      if (params.path === 'e2eeWorkspaces:history') {
+        const headHash = bytesToHex(
+          e2eeProtocol
+            .hashRecordBytes(hexToBytes(storedRecordsHex.at(-1)))
+            .toBytes(),
+        );
+        return {
+          ok: true,
+          value: {
+            workspaceId,
+            genesisHash,
+            checkpoint: {
+              length: conflictMode
+                ? storedRecordsHex.length + 1
+                : storedRecordsHex.length,
+              headHash,
+            },
+            recordsHex: storedRecordsHex,
+            nextCursor: null,
+          },
+        };
+      }
+      return { ok: true, value: {} };
+    },
+  );
+
+  const created = await onboarding.handlers.e2eeCreateWorkspace({
+    name: 'Audit Test Workspace',
+    recoveryPassword: 'audit-test-recovery-passphrase-2026',
+  });
+  assert.equal(created.workspaceId, workspaceId);
+
+  const slotsBefore = new Map(slots);
+
+  // Local mode reads without calling e2eeWorkspaces:history
+  const local = await management.handlers.e2eeLedgerHistory({
+    workspaceId,
+    mode: 'local',
+  });
+  assert.equal(local.workspaceId, workspaceId);
+  assert.equal(local.genesisHash, genesisHash);
+  assert.equal(local.totalLength, 1);
+
+  // Audit mode replays from genesis, verifies state digest, and leaves custody untouched
+  const audited = await management.handlers.e2eeLedgerHistory({
+    workspaceId,
+    mode: 'audit',
+  });
+  assert.equal(audited.workspaceId, workspaceId);
+  assert.equal(audited.totalLength, 1);
+  assert.equal(audited.auditedFullHistory, true);
+  assert.equal(audited.records.length, 1);
+  assert.equal(audited.records[0].index, 0);
+  assert.equal(audited.records[0].operationType, 'genesis');
+  assert.equal(audited.records[0].hash, genesisHash);
+  assert.deepEqual([...slots.entries()], [...slotsBefore.entries()]);
+
+  // Server returning a conflicting checkpoint is rejected fail-closed
+  conflictMode = true;
+  await assert.rejects(
+    () => management.handlers.e2eeLedgerHistory({ workspaceId, mode: 'audit' }),
+    /e2ee_audit_endpoint_conflict/,
+  );
+
+  // Sparse recordPositions are preserved verbatim on projected records
+  const material = session.requireUnlocked(workspaceId);
+  const sparseProjected = projectLedgerHistoryRecords(upstream, {
+    view: material.verifiedLedger,
+    records: [hexToBytes(storedRecordsHex[0])],
+    recordsHex: [storedRecordsHex[0]],
+    recordPositions: [13],
+    profiles: new Map(),
+    notes: new Map(),
+  });
+  assert.equal(sparseProjected.length, 1);
+  assert.equal(sparseProjected[0].index, 13);
 });

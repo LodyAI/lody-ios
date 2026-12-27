@@ -1,7 +1,49 @@
 import ConvexMobile
 import Foundation
+import Network
 
-/// Convex owns socket reconnects and token renewal. Neither query grants workspace access.
+/// One reader per foreground/account lifetime. A change during a read needs one
+/// follow-up, even if both queries and the network report it together.
+@MainActor
+final class MembershipRefresh {
+  let requests: AsyncStream<Void>
+  private let continuation: AsyncStream<Void>.Continuation
+  private let monitor = NWPathMonitor()
+  private var reachable: Bool?
+  let fence: AuthSession.SessionFence
+
+  init(fence: AuthSession.SessionFence) {
+    self.fence = fence
+    (requests, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    invalidate()
+  }
+
+  // A new foreground can have the very same credential, generation and attempt.
+  func isCurrent(_ active: MembershipRefresh?, fence current: AuthSession.SessionFence?) -> Bool {
+    !Task.isCancelled && self === active && fence == current
+  }
+
+  func invalidate() { continuation.yield(()) }
+
+  func pathChanged(reachable next: Bool) {
+    if reachable == false && next { invalidate() }
+    reachable = next
+  }
+
+  func observeNetwork() {
+    monitor.pathUpdateHandler = { [weak self] path in
+      MainActor.assumeIsolated { self?.pathChanged(reachable: path.status == .satisfied) }
+    }
+    monitor.start(queue: .main)
+  }
+
+  func stop() {
+    monitor.cancel()
+    continuation.finish()
+  }
+}
+
+/// Neither subscription grants workspace access. Only authenticated HTTPS reads supply rows.
 final class WorkspaceMembershipWatch: QuerySubscriber, AuthTokenProvider, Sendable {
   enum Failure: Error { case unavailable }
 
@@ -31,7 +73,15 @@ final class WorkspaceMembershipWatch: QuerySubscriber, AuthTokenProvider, Sendab
     events.finish(throwing: Failure.unavailable)
   }
 
+  static let queries = ["auth:getMyWorkspaceMembershipFingerprint", "e2eeMembers:workspaces"]
+
   func run(refresh: @MainActor @Sendable () async -> Void) async throws {
+    if let url = LoopbackMembershipSocket.endpoint(BackendEnvironment.convex) {
+      let token = try await jwt()
+      try Task.checkCancellation()
+      try await LoopbackMembershipSocket.listen(url: url, token: token, refresh: refresh)
+      return
+    }
     let client = MobileConvexClient(
       deploymentUrl: BackendEnvironment.convex, clientId: "lody-ios-0.9.0", webSocketStateSubscriber: nil)
     var handles: [SubscriptionHandle] = []
@@ -41,12 +91,11 @@ final class WorkspaceMembershipWatch: QuerySubscriber, AuthTokenProvider, Sendab
       withExtendedLifetime(client) {}
     }
     try await client.setAuthCallback(provider: self)
-    for path in ["auth:getMyWorkspaceMembershipFingerprint", "e2eeMembers:workspaces"] {
+    for path in Self.queries {
       try Task.checkCancellation()
       handles.append(try await client.subscribe(name: path, args: [:], subscriber: self))
     }
-    // The initial snapshot catches changes missed while backgrounded. During a slow read
-    // one buffered invalidation is sufficient to fetch the latest complete list.
+    // Include initial snapshots to cover changes since the foreground read.
     for try await _ in changes {
       try Task.checkCancellation()
       await refresh()

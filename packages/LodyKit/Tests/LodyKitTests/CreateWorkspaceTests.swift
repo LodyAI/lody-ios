@@ -67,7 +67,17 @@ final class CreateWorkspaceTests: XCTestCase {
     }
   }
 
-  func testWorkspaceCreationAvailabilityParsing() {
+  func testWorkspaceCreationAvailabilityParsing() throws {
+    for current in [1, 2] {
+      let json = try JSONSerialization.data(withJSONObject: [
+        "canCreateFree": current < 2, "current": current, "limit": 2,
+      ])
+      let value = try JSONSerialization.jsonObject(with: json)
+      XCTAssertEqual(
+        WorkspaceCreationAvailability.parse(value),
+        .init(canCreateFree: current < 2, current: current, limit: 2, hasPendingWorkspace: false)
+      )
+    }
     let blocked = WorkspaceCreationAvailability.parse([
       "canCreateFree": false,
       "current": 2,
@@ -79,6 +89,7 @@ final class CreateWorkspaceTests: XCTestCase {
       WorkspaceCreationAvailability(canCreateFree: false, current: 2, limit: 2, hasPendingWorkspace: true)
     )
     XCTAssertNil(WorkspaceCreationAvailability.parse(["canCreateFree": true]))
+    XCTAssertNil(WorkspaceCreationAvailability.parse(["canCreateFree": false, "current": true, "limit": 2]))
   }
 
   @MainActor
@@ -98,7 +109,7 @@ final class CreateWorkspaceTests: XCTestCase {
       createStandardAction: { name in
         AuthWorkspace(id: "ws-default", name: name, slug: "ws-default", image: nil, contentMode: .plaintext)
       },
-      createEncryptedAction: { _, _ in fatalError("Encrypted creation disabled by default") },
+      createEncryptedAction: { _ in fatalError("Encrypted creation disabled by default") },
       onExportRecovery: { _, _, _ in },
       onStandardComplete: { _ in },
       onEncryptedComplete: { _ in }
@@ -116,8 +127,9 @@ final class CreateWorkspaceTests: XCTestCase {
         createdStandardNames.append(name)
         return AuthWorkspace(id: "ws-std", name: name, slug: "ws-std", image: nil, contentMode: .plaintext)
       },
-      createEncryptedAction: { _, password in
-        XCTAssertEqual(password, "secret-passphrase")
+      createEncryptedAction: { params in
+        XCTAssertEqual(params.recoveryPassword, "secret-passphrase")
+        XCTAssertNil(params.resumeOnly)
         return RuntimeContract.E2eeCreateWorkspaceResult(
           workspaceId: "ws-e2ee",
           genesisHash: String(repeating: "a", count: 64),
@@ -137,12 +149,25 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertTrue(model.canSubmit)
 
     await model.loadAvailability()
-    XCTAssertTrue(model.isStandardBlockedByLimit)
+    XCTAssertTrue(model.isBlockedByLimit)
     XCTAssertFalse(model.canSubmit)
+    model.submit()
+    XCTAssertFalse(model.isSubmitting)
 
-    // Switching to encrypted unblocks creation despite the free standard workspace limit.
     model.kind = .encrypted
-    XCTAssertFalse(model.isStandardBlockedByLimit)
+    model.recoveryPassword = "secret-passphrase"
+    model.confirmPassword = model.recoveryPassword
+    XCTAssertTrue(model.isBlockedByLimit)
+    XCTAssertFalse(model.canSubmit)
+    model.submit()
+    XCTAssertFalse(model.isSubmitting)
+    XCTAssertEqual(model.step, .form)
+
+    model.availability = .init(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
+    XCTAssertFalse(model.isBlockedByLimit)
+    XCTAssertTrue(model.canSubmit)
+    model.recoveryPassword = ""
+    model.confirmPassword = ""
     XCTAssertFalse(model.canSubmit, "Without a password no recovery file can be unlocked")
     model.recoveryPassword = "  "
     model.confirmPassword = "  "
@@ -176,6 +201,8 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertTrue(model.recoveryPassword.isEmpty)
     XCTAssertTrue(model.confirmPassword.isEmpty)
 
+    // Creating the last workspace must not prevent saving its recovery file.
+    model.availability = blockedAvailability
     // Done remains gated until recovery bundle is exported and verified.
     model.finish()
     XCTAssertTrue(completedEncrypted.isEmpty)
@@ -200,13 +227,101 @@ final class CreateWorkspaceTests: XCTestCase {
   }
 
   @MainActor
+  func testUnknownAndAvailableQuotaAllowBothKindsAndOfflineRetry() async {
+    for kind in WorkspaceCreationKind.allCases {
+      var attempts: [WorkspaceCreationKind] = []
+      var availability: WorkspaceCreationAvailability?
+      let model = CreateWorkspaceModel(
+        initialKind: kind,
+        allowEncrypted: true,
+        checkAvailability: { availability },
+        createStandardAction: { _ in
+          attempts.append(.standard)
+          throw URLError(.notConnectedToInternet)
+        },
+        createEncryptedAction: { params in
+          XCTAssertNil(params.resumeOnly)
+          attempts.append(.encrypted)
+          throw URLError(.notConnectedToInternet)
+        },
+        onExportRecovery: { _, _, _ in },
+        onStandardComplete: { _ in XCTFail() },
+        onEncryptedComplete: { _ in XCTFail() }
+      )
+      model.workspaceName = "New Team"
+      model.recoveryPassword = "secret-passphrase"
+      model.confirmPassword = model.recoveryPassword
+      for current in [nil, 1] {
+        availability = current.map { .init(canCreateFree: true, current: $0, limit: 2, hasPendingWorkspace: false) }
+        await model.loadAvailability()
+        XCTAssertTrue(model.canSubmit)
+        model.submit()
+        XCTAssertFalse(model.canSubmit)
+        for _ in 0..<20 where model.isSubmitting { await Task.yield() }
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertTrue(model.canSubmit)
+      }
+      XCTAssertEqual(attempts, [kind, kind])
+    }
+  }
+
+  @MainActor
+  func testFullQuotaOnlyAllowsMatchingEncryptedRetry() async {
+    // Same slot as the lost-response case in e2ee-members.test.mjs.
+    let slot = "workspace.create.pending.v1.7658f1f2e24c347d748944891d712aff"
+    var requests: [RuntimeContract.E2eeCreateWorkspaceParams] = []
+    let model = CreateWorkspaceModel(
+      initialKind: .encrypted,
+      allowEncrypted: true,
+      initialAvailability: .init(canCreateFree: false, current: 2, limit: 2, hasPendingWorkspace: true),
+      hasPendingCreation: { $0 == slot },
+      createStandardAction: { _ in fatalError("No standard submission expected") },
+      createEncryptedAction: { params in
+        requests.append(params)
+        if requests.count == 1 { throw URLError(.notConnectedToInternet) }
+        throw DataRuntime.failure("free_workspace_limit_reached", "Limit reached")
+      },
+      onExportRecovery: { _, _, _ in },
+      onStandardComplete: { _ in XCTFail() },
+      onEncryptedComplete: { _ in XCTFail() }
+    )
+    model.workspaceName = "Another Team"
+    model.recoveryPassword = "secret-passphrase"
+    model.confirmPassword = model.recoveryPassword
+    await model.checkPendingCreation()
+    XCTAssertFalse(model.canSubmit, "A pending billing workspace does not identify a retry")
+    model.workspaceName = "  Acme Encrypted "
+    await model.checkPendingCreation()
+    XCTAssertTrue(model.canSubmit)
+    model.kind = .standard
+    XCTAssertFalse(model.canSubmit)
+    model.kind = .encrypted
+    model.workspaceName = "New Team"
+    XCTAssertFalse(model.canSubmit)
+    model.submit()
+    XCTAssertFalse(model.isSubmitting)
+    model.workspaceName = "Acme Encrypted"
+    model.submit()
+    for _ in 0..<20 where model.isSubmitting { await Task.yield() }
+    XCTAssertEqual(requests, [.init(name: "Acme Encrypted", recoveryPassword: "secret-passphrase", resumeOnly: true)])
+    XCTAssertTrue(model.canSubmit)
+
+    // If the runtime can no longer recover the original request, stay on the quota notice.
+    model.submit()
+    for _ in 0..<20 where model.isSubmitting { await Task.yield() }
+    XCTAssertTrue(model.isBlockedByLimit)
+    XCTAssertFalse(model.canSubmit)
+    XCTAssertNil(model.errorMessage)
+  }
+
+  @MainActor
   func testCreateWorkspaceModelMapsStandardServerLimitError() async {
     var standardCompletions = 0
     let model = CreateWorkspaceModel(
       createStandardAction: { _ in
         throw AuthFailure(message: "Forbidden", code: "free_workspace_limit_reached")
       },
-      createEncryptedAction: { _, _ in
+      createEncryptedAction: { _ in
         fatalError("Unused")
       },
       onExportRecovery: { _, _, _ in },
@@ -214,12 +329,16 @@ final class CreateWorkspaceTests: XCTestCase {
       onEncryptedComplete: { _ in }
     )
 
+    // A page closed while it waits still has to report the refusal.
+    var reported: [String] = []
+    model.onStandardFailed = { reported.append($0) }
     model.workspaceName = "Another Workspace"
     model.submit()
     for _ in 0..<20 where model.isSubmitting {
       await Task.yield()
     }
     XCTAssertEqual(model.errorMessage, String(localized: "workspace.create.freeLimitGeneric", bundle: .lody))
+    XCTAssertEqual(reported, [String(localized: "workspace.create.freeLimitGeneric", bundle: .lody)])
     XCTAssertEqual(standardCompletions, 0)
   }
 

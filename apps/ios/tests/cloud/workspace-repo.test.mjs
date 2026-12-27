@@ -3153,3 +3153,414 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
     hydrated.free();
   }
 });
+
+test('openWorkspaceRepo surfaces SessionLimitError when remote snapshot exceeds MAX_MOBILE_SNAPSHOT_BYTES', async (t) => {
+  // Silence expected loro-repo/streams-crdt join failure logs so data: URI stack
+  // frames from the bundled test module are not dumped to stdout/stderr.
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+  const mod = await loadWorkspaceRepoModules();
+  const oversized = Buffer.alloc(mod.MAX_MOBILE_SNAPSHOT_BYTES + 1, 0x61);
+  const boundary = 'oversized-boundary';
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const tail = decodeURIComponent(
+      parsed.pathname.split('/ds/lody/')[1] ?? '',
+    );
+    if (tail === 'w1:s:s-huge/bootstrap') {
+      res.writeHead(200, {
+        Connection: 'close',
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '00000000000000000001',
+        'Stream-Next-Offset': '00000000000000000001',
+        'Stream-Up-To-Date': 'true',
+      });
+      res.write(
+        `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      );
+      res.write(oversized);
+      res.end(`\r\n--${boundary}--\r\n`);
+      return;
+    }
+    if (tail === 'w1:s:s-huge' && req.method === 'HEAD') {
+      res.writeHead(200, {
+        Connection: 'close',
+        'Stream-Snapshot-Offset': '00000000000000000001',
+        'Stream-Next-Offset': '00000000000000000001',
+      });
+      res.end();
+      return;
+    }
+    res.writeHead(404, { Connection: 'close' });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-oversized',
+    workspaceId: 'w1',
+    getGrant: async () => ({
+      token: 'tok-oversized',
+      gatewayBaseUrl: baseUrl,
+      expiresIn: 3600,
+    }),
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+  t.after(() => repo.destroy());
+
+  // 1. Live joinSessionDoc records SessionLimitError on the room even though
+  // streams-crdt classifies snapshotCodec.decompress throws as internal_error.
+  const joined = await repo.joinSessionDoc('s-huge');
+  try {
+    const waited = await joined.subscription.waitFor({ phase: 'caught-up' });
+    assert.notEqual(waited.status, 'complete');
+    const failure = repo.getRoomFailure('doc:session-s-huge');
+    assert.ok(failure, 'oversized snapshot records a room failure');
+    assert.equal(
+      mod.isSessionLimitError(failure.error),
+      true,
+      'room failure preserves SessionLimitError even though streams-crdt classifies codec throws as internal_error',
+    );
+    assert.equal(failure.details?.errorSource, 'snapshot_codec');
+    assert.equal(failure.details?.errorStage, 'snapshot_decompress');
+    assert.equal(failure.details?.errorName, 'SessionLimitError');
+    assert.match(
+      failure.details?.errorDetail ?? '',
+      /snapshot_compressed_limit bytes=33554433/,
+    );
+  } finally {
+    joined.subscription.unsubscribe();
+    await repo.unloadSessionDoc('s-huge');
+  }
+
+  // 2. One-shot prefetch syncSessionDocOnce surfaces SessionLimitError directly.
+  await assert.rejects(
+    () => repo.syncSessionDocOnce('s-huge'),
+    (error) =>
+      mod.isSessionLimitError(error) && !mod.isWorkspaceRepoStorageError(error),
+  );
+});
+
+test('sanitizeDiagnosticErrorDetail preserves concrete reasons and redacts secrets, URLs, paths and IDs', async () => {
+  const mod = await loadWorkspaceRepoModules();
+
+  assert.equal(
+    mod.sanitizeDiagnosticErrorDetail(
+      'RangeError: Array buffer allocation failed',
+    ),
+    'RangeError: Array buffer allocation failed',
+  );
+  assert.equal(
+    mod.sanitizeDiagnosticErrorDetail('memory access out of bounds'),
+    'memory access out of bounds',
+  );
+
+  const redacted = mod.sanitizeDiagnosticErrorDetail(
+    'Failed fetch https://streams.lody.ai/ds/lody/ws123456:s:abc?token=secret123 with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig for user@example.com at /Users/alice/private.txt uuid 123e4567-e89b-12d3-a456-426614174000 doc:session-abcdef123456',
+  );
+  assert.ok(redacted, 'sanitized detail should remain non-empty');
+  assert.equal(redacted.includes('streams.lody.ai'), false);
+  assert.equal(redacted.includes('secret123'), false);
+  assert.equal(redacted.includes('Bearer'), false);
+  assert.equal(redacted.includes('eyJhbGci'), false);
+  assert.equal(redacted.includes('user@example.com'), false);
+  assert.equal(redacted.includes('/Users/alice'), false);
+  assert.equal(redacted.includes('123e4567-e89b'), false);
+  assert.equal(redacted.includes('abcdef123456'), false);
+  assert.ok(redacted.includes('<url>'));
+  assert.ok(redacted.includes('<redacted>'));
+  assert.ok(redacted.includes('<email>'));
+  assert.ok(redacted.includes('<path>'));
+  assert.ok(redacted.includes('<uuid>'));
+  assert.ok(redacted.includes('<doc>'));
+
+  const long = mod.sanitizeDiagnosticErrorDetail(`Error: ${'x'.repeat(260)}`);
+  assert.ok(long.length <= 200);
+  assert.ok(long.endsWith('...'));
+});
+
+test('openWorkspaceRepo captures concrete corrupt-zstd and CRDT import details on roomFailure and restores console.error', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const baselineConsoleError = console.error;
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+  const mod = await loadWorkspaceRepoModules();
+
+  // Corrupt zstd payload (valid 4-byte zstd magic followed by garbage bytes).
+  const corruptZstd = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xff, 0xff, 0x00]);
+  // Non-zstd invalid Loro snapshot bytes to trigger CRDT apply failure.
+  const corruptLoro = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]);
+  const payloads = {
+    'w1:s:s-zstd/bootstrap': corruptZstd,
+    'w1:s:s-crdt/bootstrap': corruptLoro,
+  };
+  const boundary = 'diag-boundary';
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const tail = decodeURIComponent(
+      parsed.pathname.split('/ds/lody/')[1] ?? '',
+    );
+    const body = payloads[tail];
+    if (body) {
+      res.writeHead(200, {
+        Connection: 'close',
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '00000000000000000001',
+        'Stream-Next-Offset': '00000000000000000001',
+        'Stream-Up-To-Date': 'true',
+      });
+      res.write(
+        `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      );
+      res.write(body);
+      res.end(`\r\n--${boundary}--\r\n`);
+      return;
+    }
+    res.writeHead(404, { Connection: 'close' });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-diag',
+    workspaceId: 'w1',
+    getGrant: async () => ({
+      token: 'tok-diag',
+      gatewayBaseUrl: baseUrl,
+      expiresIn: 3600,
+    }),
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+
+  try {
+    // 1. Corrupt zstd snapshot captures fzstd decompress failure + input byte size.
+    const joinedZstd = await repo.joinSessionDoc('s-zstd');
+    try {
+      const waited = await joinedZstd.subscription.waitFor({
+        phase: 'caught-up',
+      });
+      assert.notEqual(waited.status, 'complete');
+      const failure = repo.getRoomFailure('doc:session-s-zstd');
+      assert.equal(failure?.details?.errorSource, 'snapshot_codec');
+      assert.equal(failure?.details?.errorStage, 'snapshot_decompress');
+      assert.match(
+        failure?.details?.errorDetail ?? '',
+        /^fzstd_decompress:.*\(in=7B\)$/,
+      );
+    } finally {
+      joinedZstd.subscription.unsubscribe();
+      await repo.unloadSessionDoc('s-zstd');
+    }
+
+    // 2. Corrupt Loro snapshot captures crdt_apply provenance + concrete streams-crdt error detail.
+    const joinedCrdt = await repo.joinSessionDoc('s-crdt');
+    try {
+      const waited = await joinedCrdt.subscription.waitFor({
+        phase: 'caught-up',
+      });
+      assert.notEqual(waited.status, 'complete');
+      const failure = repo.getRoomFailure('doc:session-s-crdt');
+      assert.equal(failure?.details?.failureKind, 'local_crdt');
+      assert.equal(failure?.details?.errorSource, 'crdt');
+      assert.equal(failure?.details?.errorStage, 'crdt_apply');
+      assert.equal(failure?.details?.retryable, false);
+      assert.ok(
+        failure?.details?.errorDetail &&
+          failure.details.errorDetail.length > 0 &&
+          !failure.details.errorDetail.includes('127.0.0.1'),
+        `expected sanitized concrete CRDT detail, got: ${JSON.stringify(failure?.details)}`,
+      );
+    } finally {
+      joinedCrdt.subscription.unsubscribe();
+      await repo.unloadSessionDoc('s-crdt');
+    }
+  } finally {
+    await repo.destroy();
+  }
+
+  assert.equal(
+    console.error,
+    baselineConsoleError,
+    'destroying the last WorkspaceRepoSession restores console.error',
+  );
+});
+
+test('native session transfers reassemble complete frames and restart after a concurrent compaction', async () => {
+  const { withSessionDocTransfers } =
+    await import('../../../../packages/cloud-runtime/src/runtime/session-doc-transfer.ts');
+  const scope = { workspaceId: 'w1', accountId: 'a', docId: 'session-large' };
+  const data = Buffer.alloc(2 * 1024 * 1024 + 1, 219).toString('base64');
+  const chunks = [];
+  let attempts = 0;
+  const call = withSessionDocTransfers(async (request) => {
+    if (request.operation === 'stageDocChunk') {
+      assert.equal(request.totalBytes, 2 * 1024 * 1024 + 1);
+      assert.equal(request.offset, chunks.length * 768 * 1024);
+      assert.ok(request.data.length <= 1024 * 1024);
+      chunks.push(request);
+      return {};
+    }
+    if (request.operation === 'saveMany') {
+      assert.equal(request.payloads[0].data, '');
+      assert.equal(request.payloads[1].data, 'AA==');
+      assert.ok(
+        chunks.every(
+          (chunk) => chunk.transferId === request.payloads[0].transferId,
+        ),
+      );
+      assert.equal(chunks.map((chunk) => chunk.data).join(''), data);
+      return {};
+    }
+    assert.equal(request.operation, 'loadDoc');
+    const cursor = { firstId: 1, lastId: 1, rowId: 0, offset: 3 };
+    if (!request.page) {
+      attempts++;
+      if (attempts === 1) return { snapshot: 'AAAA', nextPage: cursor };
+      return { snapshot: chunks[0].data, nextPage: cursor };
+    }
+    if (attempts === 1)
+      throw Object.assign(new Error('replaced'), { code: 'doc_page_changed' });
+    if (request.page.rowId === 0)
+      return {
+        snapshot: chunks[1].data + chunks[2].data,
+        updates: [{ id: 1, data: 'YWJj' }],
+        nextPage: { ...cursor, rowId: 1 },
+      };
+    return { updates: [{ id: 1, data: 'ZA==' }] };
+  });
+  await call({
+    operation: 'saveMany',
+    workspaceId: 'w1',
+    accountId: 'a',
+    payloads: [
+      { type: 'doc-snapshot', docId: scope.docId, data },
+      { type: 'doc-update', docId: scope.docId, data: 'AA==' },
+    ],
+  });
+  const result = await call({ operation: 'loadDoc', ...scope });
+  assert.equal(result.snapshot, data);
+  assert.deepEqual(result.updates, [{ id: 1, data: 'YWJjZA==' }]);
+  assert.equal(attempts, 2);
+});
+
+test('a large session update log stays readable without a larger snapshot on reopen', async (t) => {
+  const { NativeSqliteRepoStore } = await loadWorkspaceRepoModules();
+  const source = new LoroDoc();
+  const history = source.getList('history');
+  const output = crypto
+    .createHash('shake256', { outputLength: 512 * 1024 })
+    .update('long-history-tool')
+    .digest('base64');
+  const updates = [];
+  for (let i = 0; i < 25; i++) {
+    const from = source.version();
+    history.push({
+      id: 'reply-' + i,
+      role: 'assistant',
+      items: [{ type: 'tool_call', rawOutput: output }],
+    });
+    source.commit();
+    updates.push(
+      Buffer.from(source.export({ mode: 'update', from })).toString('base64'),
+    );
+  }
+  source.free();
+  assert.ok(
+    updates.reduce(
+      (bytes, data) => bytes + Buffer.byteLength(data, 'base64'),
+      0,
+    ) >
+      16 * 1024 * 1024,
+  );
+  const store = new NativeSqliteRepoStore({
+    accountId: 'test',
+    workspaceId: 'w',
+    async callHost(params) {
+      assert.equal(
+        params.operation,
+        'loadDoc',
+        'Reopening large history must leave the durable log intact',
+      );
+      return { updates: updates.map((data, i) => ({ id: i + 1, data })) };
+    },
+  });
+  t.after(() => store.close());
+  const loaded = await store.storage.loadDoc('session-above-16-mib');
+  try {
+    assert.equal(loaded.getList('history').length, 25);
+    assert.equal(loaded.getList('history').get(24).items[0].rawOutput, output);
+  } finally {
+    loaded.free();
+  }
+});
+
+test('fragmented session logs above 16 MiB can shrink and a busy snapshot transfer leaves replay usable', async (t) => {
+  const { NativeSqliteRepoStore } = await loadWorkspaceRepoModules();
+  const source = new LoroDoc();
+  const message = source.getMap('message');
+  const updates = [];
+  const text = crypto
+    .createHash('shake256', { outputLength: 19 * 1024 })
+    .update('fragment')
+    .digest('base64');
+  // A writer can persist overlapping updates before a checkpoint advances.
+  let from = source.version();
+  for (let i = 0; i < 500; i++) {
+    if (i % 2 === 0) from = source.version();
+    message.set('reply', text + i);
+    source.commit();
+    updates.push(
+      Buffer.from(source.export({ mode: 'update', from })).toString('base64'),
+    );
+  }
+  source.free();
+  const bytes = updates.reduce(
+    (sum, u) => sum + Buffer.byteLength(u, 'base64'),
+    0,
+  );
+  assert.ok(bytes > 16 * 1024 * 1024);
+  let attempts = 0;
+  const store = new NativeSqliteRepoStore({
+    accountId: 'test',
+    workspaceId: 'w',
+    onWriteFailure() {
+      assert.fail('optional staging contention must not invalidate the repo');
+    },
+    async callHost(params) {
+      if (params.operation === 'loadDoc')
+        return { updates: updates.map((data, i) => ({ id: i + 1, data })) };
+      assert.equal(params.operation, 'saveDocSnapshot');
+      assert.equal(params.deleteUpdatesUpTo, updates.length);
+      const snapshot = Buffer.from(params.snapshot, 'base64');
+      assert.ok(snapshot.length < bytes);
+      if (++attempts === 1)
+        throw Object.assign(new Error('busy'), { code: 'doc_transfer_busy' });
+      const restored = LoroDoc.fromSnapshot(snapshot);
+      assert.equal(restored.getMap('message').get('reply'), text + 499);
+      restored.free();
+      return {};
+    },
+  });
+  t.after(() => store.close());
+  for (let i = 0; i < 2; i++) {
+    const doc = await store.storage.loadDoc('session-fragmented');
+    assert.equal(doc.getMap('message').get('reply'), text + 499);
+    doc.free();
+  }
+  assert.equal(attempts, 2);
+});

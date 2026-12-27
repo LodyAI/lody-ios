@@ -898,12 +898,14 @@ final class SessionComposerModel {
   func describeQueuedRunConfig(_ runConfig: QueuedMessageRunConfig?) -> DescribedQueuedRunConfig {
     let frozenChoice = Self.modelChoice(from: runConfig, fallback: active)
     let resolved = CreateLogic.resolveRunConfig(capability, frozenChoice)
+    let labels = RunConfigLabels(capability)
     let modelId = resolved.resolvedModelId ?? runConfig?.modelId
-    let modelLabel = modelId.flatMap { id in capability?.models.first(where: { $0.id == id })?.name } ?? modelId
-    let reasoningLabel = resolved.resolvedEffortName ?? runConfig?.effort
+    let modelLabel = modelId.flatMap { id in capability?.models.first(where: { $0.id == id }).map { labels.modelTitle($0) } } ?? modelId
+    let reasoningLabel = labels.resolvedEffortTitle(resolved) ?? runConfig?.effort.map { labels.effortTitle(id: $0) }
     let modeLabel: String?
     if let modeId = runConfig?.modeId {
-      modeLabel = resolved.permission?.options.first(where: { $0.id == modeId })?.name ?? modeId
+      let choices = resolved.permission.map { labels.permissionChoices($0) } ?? []
+      modeLabel = choices.first(where: { $0.id == modeId })?.name ?? labels.modeTitle(id: modeId) ?? modeId
     } else {
       modeLabel = nil
     }

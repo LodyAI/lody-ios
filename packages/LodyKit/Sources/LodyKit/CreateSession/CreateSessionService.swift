@@ -229,12 +229,23 @@ struct CreateSessionService {
 }
 
 extension SessionCatalog {
-  /// Creatable projects sorted for New Session / Share pickers, excluding `:unassigned` sentinels
-  /// and pathless local project placeholders synthesized from `:meta` session history.
-  func creatableCreateProjects(sort: InboxSort = .activity) -> [CreateProject] {
+  private func createProjects(sort: InboxSort) -> [CreateProject] {
     InboxSections.sortProjects(projects, sessions: sessions, sort: sort)
       .filter { !SessionRows.isChat($0.id) }
       .map { CreateProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath) }
-      .filter(CreateSessionForm.isCreatableProject)
+  }
+
+  /// New Session and Share pickers exclude local placeholders synthesized from session history.
+  func creatableCreateProjects(sort: InboxSort = .activity) -> [CreateProject] {
+    createProjects(sort: sort).filter(CreateSessionForm.isCreatableProject)
+  }
+
+  /// Keep history rows for catalogs that predate per-computer sync status.
+  var createCatalogUpdate: CreateCatalogUpdate {
+    CreateCatalogUpdate(
+      projects: createProjects(sort: .activity), machineIds: machineIds, machineNames: machineNames,
+      machineOs: machineOs, machineOwners: machineOwners, pendingMachineCatalogs: pendingMachineCatalogs,
+      checkoutRepoKeys: projects.reduce(into: [:]) { $0[$1.id] = PullRequestsOverviewModel.checkoutRepoKey($1) }
+    )
   }
 }

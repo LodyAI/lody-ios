@@ -29,14 +29,16 @@ final class StatusViewActions {
   /// The layout Home shows in the current scope.
   var layout: StatusViewLayout? {
     let state = source.state
-    if let held = holds?.layout(in: state.key, scope: HomeScope.stored) { return held }
-    return state.catalog.statusView?.layout(team: HomeScope.stored == .team, readOnly: Self.readOnly(state))
+    let scope = HomeScope.stored(for: state.key)
+    if let held = holds?.layout(in: state.key, scope: scope) { return held }
+    return state.catalog.statusView?.layout(team: scope == .team, readOnly: Self.readOnly(state))
   }
 
   func row(_ id: String) -> StatusViewRow? {
     let state = source.state
-    if let held = holds?.layout(in: state.key, scope: HomeScope.stored)?.index[id] { return held }
-    return state.catalog.statusView?.row(id, team: HomeScope.stored == .team, readOnly: Self.readOnly(state))
+    let scope = HomeScope.stored(for: state.key)
+    if let held = holds?.layout(in: state.key, scope: scope)?.index[id] { return held }
+    return state.catalog.statusView?.row(id, team: scope == .team, readOnly: Self.readOnly(state))
   }
 
   // MARK: Menus
@@ -44,8 +46,8 @@ final class StatusViewActions {
   /// Only the default section offers Unpin. Named sections share the storage flag.
   private func isPinned(_ row: StatusViewRow) -> Bool {
     let state = source.state
-    let flag = holds?.pinned(of: row.id, in: state.key, scope: HomeScope.stored) ?? state.catalog.session(row.id)?.pinned
-    return row.tier == .pinned && layout?.root(of: row.id)?.area == .pinned(nil) && flag != false
+    let flag = holds?.pinned(of: row.id, in: state.key, scope: HomeScope.stored(for: state.key)) ?? state.catalog.session(row.id)?.pinned
+    return row.tier == .pinned && !row.followsParent && layout?.root(of: row.id)?.area == .pinned(nil) && flag != false
   }
 
   /// A Home row's status menu, laid out cleanly below the conversation tail preview:
@@ -85,18 +87,18 @@ final class StatusViewActions {
         }
         switch row.tier {
         case .focus, .later:
-          quickItems.append(laterMenu(row, from: controller))
+          if row.canSnooze { quickItems.append(laterMenu(row, from: controller)) }
           quickItems.append(settle)
         case .settled:
-          quickItems.append(laterMenu(row, from: controller))
+          if row.canSnooze { quickItems.append(laterMenu(row, from: controller)) }
           quickItems.append(focusAction(id, from: controller, compact: true))
         case .pinned:
           // A named section can be replaced with another status.
-          quickItems.append(laterMenu(row, from: controller, includeFocus: true))
+          if row.canSnooze { quickItems.append(laterMenu(row, from: controller, includeFocus: true)) }
           quickItems.append(settle)
         }
       }
-      if row.canPrefer {
+      if row.canPin {
         quickItems.append(UIAction(
           title: text("session.action.pin"), image: UIImage(systemName: "pin")
         ) { [weak self] _ in self?.run(.setPinned(sessionId: id, pinned: true)) })
@@ -125,7 +127,8 @@ final class StatusViewActions {
     return sections
   }
 
-  /// Later / Settle / Move to Focus for the row's tier; the conversation page's More menu uses these alone.
+  /// Later / Settle / Move to Focus for the row's tier; the conversation page's More menu uses these
+  /// alone. A row its parent places has no Later of its own, and restores only out of Settled.
   func tierItems(_ row: StatusViewRow, from controller: UIViewController) -> [UIMenuElement] {
     guard row.canManage else { return [] }
     let id = row.id
@@ -133,15 +136,15 @@ final class StatusViewActions {
       guard let controller else { return }
       self?.settle(id, from: controller)
     }
+    let later = row.canSnooze ? [laterMenu(row, from: controller)] : []
     switch row.tier {
-    case .focus: return [laterMenu(row, from: controller), settle]
-    case .later: return [laterMenu(row, from: controller), settle]
+    case .focus, .later: return later + [settle]
     // Spec: Later is offered on every tier; Settled adds Move to Focus instead of Settle.
-    case .settled: return [laterMenu(row, from: controller), focusAction(id, from: controller)]
+    case .settled: return later + [focusAction(id, from: controller)]
     case .pinned:
       // Named sections offer the same status actions as other active conversations.
       guard !isPinned(row) else { return [settle] }
-      return [laterMenu(row, from: controller), settle, focusAction(id, from: controller)]
+      return later + [settle] + (row.canSnooze ? [focusAction(id, from: controller)] : [])
     }
   }
 
@@ -295,7 +298,7 @@ final class StatusViewActions {
     case InboxSections.statusActions.focus: moveToFocus(id, from: controller)
     case "pin":
       guard let row = row(id) else { return false }
-      if row.canPrefer { run(.setPinned(sessionId: id, pinned: !isPinned(row))) }
+      if row.canPin { run(.setPinned(sessionId: id, pinned: !isPinned(row))) }
     default: return false
     }
     return true
@@ -430,7 +433,7 @@ final class StatusViewActions {
     let workspaceId = state.workspaceId
     guard !workspaceId.isEmpty, !Self.readOnly(state) else { return nil }
     do {
-      return try await source.statusCommand(workspaceId, command, HomeScope.stored)
+      return try await source.statusCommand(workspaceId, command, HomeScope.stored(for: state.key))
     } catch {
       if source.state.workspaceId == workspaceId {
         LodyToastOverlay.shared.show(message: text("home.status.toast.failed"), kind: .error)
@@ -494,9 +497,13 @@ final class StatusViewActions {
 
   /// Desktop's "apply to opened sub-conversations too?" question, asked only when the conversation
   /// has matching sub-conversations (visible same-partition children for Settle and Later; active
-  /// opened sub-conversations for Move to Focus). `done` receives whether they follow.
+  /// opened sub-conversations for Move to Focus). Those that go where the conversation goes need no
+  /// question about Later or Focus. `done` receives whether the others are included.
   private func askOpened(_ id: String, action: String, from controller: UIViewController, done: @escaping (Bool) -> Void) {
-    let opened = (action == "settle" || action == "snooze") ? visibleChildSessions(id) : openedSessions(id)
+    var opened = (action == "settle" || action == "snooze") ? visibleChildSessions(id) : openedSessions(id)
+    if action != "settle" {
+      opened.removeAll { session in row(session.id).map { $0.followsParent && $0.tier != .settled } ?? false }
+    }
     guard !opened.isEmpty else { return done(false) }
     let working = opened.filter { SessionState($0) == .live }.count
     let key = "home.status.opened." + action

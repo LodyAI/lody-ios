@@ -66,6 +66,7 @@ extension LodyChatView {
     if row.kind == "duration", row.processStartID == "__work__" {
       // Open or close the turn's folded work in place; the row stays put while rows animate below.
       if !expandedWork.insert(row.entryID).inserted { expandedWork.remove(row.entryID) }
+      deferredRows.removeValue(forKey: row.entryID)
       UISelectionFeedbackGenerator().selectionChanged()
       cancelUnreadEntryAnchor()
       toggleAnchor = row.id
@@ -82,6 +83,7 @@ extension LodyChatView {
       } else {
         expandedThoughts.remove(row.id)
       }
+      deferredRows.removeValue(forKey: row.entryID)
       UISelectionFeedbackGenerator().selectionChanged()
       cancelUnreadEntryAnchor()
       toggleAnchor = row.id
@@ -104,8 +106,7 @@ extension LodyChatView {
       return
     }
     if let pendingSend, ["unknown", "uploaded"].contains(pendingSend.phase ?? ""), id == pendingSend.id + ":delivery" {
-      let recoverable = pendingSend.guide != true
-      onRetrySend([recoverable ? "pendingActions" : "forget": true, "id": pendingSend.id])
+      onRetrySend([pendingSend.isRecoverable ? "pendingActions" : "forget": true, "id": pendingSend.id])
       return
     }
     if let pendingSend, pendingSend.failed == true, id == pendingSend.id + ":pending" {

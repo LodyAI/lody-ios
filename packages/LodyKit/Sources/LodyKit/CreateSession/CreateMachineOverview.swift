@@ -180,14 +180,16 @@ extension CreateMachineOverview {
         kind: .cpu,
         fraction: cpuRatio,
         value: "\(cpuDisplayPercent)%",
-        accessibilityLabel: "CPU \(cpuDisplayPercent)% (\(cores)c)",
+        accessibilityLabel: String.localizedStringWithFormat(
+          String(localized: "create.machine.a11y.cpu", bundle: .lody), cpuDisplayPercent, cores),
         tone: cpuTone
       ),
       MachineTelemetryMetric(
         kind: .memory,
         fraction: memRatio,
         value: "\(memDisplayPercent)%",
-        accessibilityLabel: "RAM \(memDisplayPercent)% (\(memPair))",
+        accessibilityLabel: String.localizedStringWithFormat(
+          String(localized: "create.machine.a11y.memory", bundle: .lody), memDisplayPercent, memPair),
         tone: memTone
       ),
     ]
@@ -203,7 +205,8 @@ extension CreateMachineOverview {
         kind: .disk,
         fraction: usedRatio,
         value: "\(diskUsedPercent)%",
-        accessibilityLabel: "Disk \(diskUsedPercent)% used, \(freeText) free (\(pairText))",
+        accessibilityLabel: String.localizedStringWithFormat(
+          String(localized: "create.machine.a11y.disk", bundle: .lody), diskUsedPercent, freeText, pairText),
         tone: diskTone
       ))
     }

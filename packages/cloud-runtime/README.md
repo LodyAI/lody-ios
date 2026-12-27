@@ -1,6 +1,6 @@
 # Shared Cloud runtime
 
-Browser-only Lody Cloud protocol used by the iOS and macOS offscreen WebViews.
+Browser-only Lody Cloud protocol used by the iOS and Android offscreen WebViews.
 There is no root export: mobile imports verified pure helpers and types through
 explicit public subpaths; native asset builders bundle `src/runtime/index.ts`.
 This package imports no application, React Native, Expo or platform bridge code.
@@ -14,8 +14,8 @@ Mobile attachment drafts and the durable send scheduler remain mobile-owned.
 HTML document with the existing CSP and inline WASM and copies dependency license
 text alongside it. Platform builders supply their own output directory.
 
-The runtime and native decoder pin Flock 0.5.0, Loro Repo 0.29.2, Streams Client 0.17.1,
-Streams CRDT 0.26.2 and Loro 1.21.2, matching the Lody workspace.
+The runtime pins Flock 0.5.0, Loro Repo 0.29.2, Streams Client 0.17.1,
+Streams CRDT 0.26.2 and Loro 1.21.2.
 When IndexedDB is available, `src/runtime/workspace-repo.ts` opens one workspace-scoped
 `LoroRepo` backed by `IndexedDBStorageAdaptor`, `ResilientRemoteCursorStore`,
 `IncompleteRecoveryStore`, and `StreamsTransportAdapter` so `:meta`, `:wf:workspace`,
@@ -112,7 +112,7 @@ The existing encrypted transport and legacy hosts keep their own read paths.
 
 The session's metadata selects its history backend. A remote plaintext Roost
 session syncs bidirectionally over its Loro Streams session-history stream
-`{workspaceId}:sh:{sessionId}` in bucket `lody` through `@loro-dev/roost@0.4.0`
+`{workspaceId}:sh:{sessionId}` in bucket `lody` through `@loro-dev/roost@0.5.0`
 and Native Effect `@loro-dev/streams-crdt/effect`, reusing the workspace Streams
 grant and pooled `loro-ds-v1` WebSocket (`workspaceSocketPoolKey`). No separate
 `historyToken`, `lody-rh` read-grant, or owner history RPC exists. Each account
@@ -136,6 +136,18 @@ replies and proposal-notice outcomes write directly to the Roost CRDT and wait
 for upload confirmation. HTTP 403 with `space_read_only` latches `writeBlocked`
 in `historySync` without interrupting reads. Sharing snapshots read the full
 history through the shared replica.
+
+For automatic iOS Outbox checks, the catalog skips archived sessions while
+preserving uncertain records. `retryPendingInput(background: true)` checks a
+closed session without opening or reserving its transcript. Loro
+uses a one-shot authoritative document read. Roost looks up the exact indexed
+turn and its upload marker, then checks the control queue when needed. Only
+an exact pending upload for the current user can restart upload sync. Wait for
+acknowledgement and verify the marker again before repairing dispatch. Never
+append a replacement turn. Read-only inspections never resume uploads. A miss
+or an unresolved pointer order stays pending for explicit recovery. Opening
+the session, forgetting that input, or leaving the workspace cancels the
+detached check.
 
 The iOS runtime package holds the authoring source in `vendor/upstream-roost`.
 The iOS asset build verifies the generated `src/runtime/upstream-roost.js` against
@@ -168,8 +180,7 @@ discriminator; `z.unknown()` becomes `RuntimeContract.JSONValue`.
 To add a method: define its schemas in a domain file and its table entry,
 register the runtime side in the matching handler module (`channel.handle`) or
 call the host with `channel.request` / `channel.emit`, handle it in the host
-through `RuntimeChannel` (iOS: `DataRuntime+*.swift`, using `callForRN` when
-the result goes to RN), run `pnpm contract`, and add its envelopes to
+through `RuntimeChannel` (iOS: `DataRuntime+*.swift`), run `pnpm contract`, and add its envelopes to
 `contract/fixtures/to-runtime.json` / `to-host.json`. Both
 `apps/ios/tests/cloud/contract.test.mjs` and
 `swift test --package-path packages/lody-core` check the same fixtures.
@@ -264,8 +275,8 @@ The operation result contains no cached provider/quota snapshot.
 
 Sorbet credential/provider remote management remains explicitly disabled with
 `encrypted_feature_transport_unavailable` when advertised. Its Web facade uses
-`requestEncryptedFeature` in `workspace-machine-rpc-facade.ts`, whose encrypted
-feature transport is not exposed by the standalone native runtime. Ordinary ACP
+`requestEncryptedFeature` in `workspace-machine-rpc-facade.ts`; the standalone
+native runtime does not connect Sorbet management to such a transport. Ordinary ACP
 authentication does not have that limitation. Do not substitute plaintext or
 invent RPC methods for the Sorbet-specific feature boundary.
 
@@ -305,7 +316,10 @@ detaches), else `openedBySessionId` (the recorded `openedByRootSessionId` when
 that opener is unknown), Tabs resolving to their owner and archived ancestors
 passed over; an archived conversation nests nowhere. `parents` maps each open
 conversation to that parent row, so hosts build their time and project trees and
-the opened sub-conversation question from the same rule. Only an explicit
+the opened sub-conversation question from the same rule. A sub-conversation is
+placed by that parent unless either is settled (`followsParent`): it has no Later,
+pin, section or order of its own, and the planner refuses to give it one. Settled
+siblings of an unsettled parent stay together (`placeholderParentId`). Only an explicit
 `settledAt` settles; seven quiet days set the display-only `idle` mark. My
 tasks lists each conversation the user owns (`session.userId`, desktop
 `isSessionInMyScope`), not whole families, and counts every Pinned-area row it
@@ -360,6 +374,18 @@ Focus `orderKey` (`newSessionOrder`).
 
 ## Catalog recovery
 
+`pendingMachineCatalogs` lists the computers whose first `:mf:` catalog is
+still pending in the current runtime. Until a computer leaves this list,
+`:meta` may show a project without its folder path or omit it altogether.
+A confirmed missing stream counts as an empty catalog. An empty list means
+all computers have reported. Older snapshots can omit the field.
+
+Local folder rows carry `hasCheckoutRemote` from the machine's own registration
+(`:mf:` or legacy machine metadata). A non-Git folder or a folder without a
+recognized remote reports `false` even when a past session or the cache supplies
+a repository name for display. PR drafts use this distinction when matching
+checkouts. History placeholders and older snapshots omit the field.
+
 Each bootstrap/catch-up window has a 16 MiB input and 100-page catch-up budget.
 The bootstrap budget includes its snapshot; reaching `upToDate` resets both
 counters for the next window. Transient read retries retain the current budget
@@ -388,6 +414,18 @@ record must preserve its slot for future offsets. The publisher caches row
 JSON by object identity, so changes must replace the row object. Metadata
 fragment boundaries carry no meaning. Only the concatenation is JSON.
 
+The iOS decoder may reuse a complete personal or team layout when the
+confirmed fragments match byte for byte. Unknown boundaries fall back to
+decoding the full metadata. A reset discards both cached layouts.
+
+`CatalogSnapshot` advances the full revision on every replacement. A quota
+update can change settings while leaving the list revision unchanged.
+Use `SessionListState.listKey` for list projections only. It includes the
+account and workspace and becomes unavailable while local rows are pending.
+If a field affects list content, include it in the decoded model and its
+equality check. If it changes index membership, update
+`SessionIndex.sameMembership` or rebuild the index.
+
 Healthy `:meta` publishes independently of machine streams. Machine projections remain at their last synchronized value while
 pending or failed; a machine with no projection contributes no projects.
 `syncError` describes metadata unavailability, while machine failures emit
@@ -409,4 +447,9 @@ macrotasks between slices, checking cancellation before further imports. Binary
 snapshot imports yield before execution; a single JSON parse or Wasm call cannot
 be preempted. Machine initialization has two slots through first sync; metadata
 and live reads bypass them. A 16 ms publication window coalesces bursts using the
-current scope. Machine catalog and provider projections reuse one Flock scan.
+current scope. Each live machine replica owns a `MachineRows` cache. Its
+Flock subscription sees local changes, imports, merges and deletions. Only
+`takeChanges()` at publication consumes pending invalidations. Opening a picker
+must not consume them. A pending machine update can join an earlier publication
+once the room has caught up. Reconnecting or disposing the room cancels both
+the timer and its entry in the pending set.

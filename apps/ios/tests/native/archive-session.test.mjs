@@ -615,9 +615,22 @@ test("unlinking a PR writes only the user's case-folded link record after acknow
   assert.deepEqual(remote.get(['m', 'session-s1']).pullRequests, [
     { url, status: 'open' },
   ]);
+  // GitLab MRs are supported and unlinkable with canonicalized lowercase URL keys.
+  const glUrl = 'https://gitlab.com/Org/App/-/merge_requests/1';
+  const glField = 'prLink:https://gitlab.com/org/app/-/merge_requests/1';
+  await unlinkPullRequest(
+    { sessionId: 's1', url: `${glUrl}/diffs` },
+    meta,
+    () => 1000,
+  );
+  assert.deepEqual(remote.get(['m', 'session-s1', glField]), {
+    k: 'u',
+    o: 'u',
+    t: 1000,
+  });
   await assert.rejects(
     unlinkPullRequest(
-      { sessionId: 's1', url: 'https://gitlab.com/a/b/-/merge_requests/1' },
+      { sessionId: 's1', url: 'https://bitbucket.org/a/b/pull-requests/1' },
       meta,
     ),
     /pull_request_unlink_unavailable/,

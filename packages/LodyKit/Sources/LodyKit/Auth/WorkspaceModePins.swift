@@ -77,7 +77,7 @@ final class WorkspaceModePins: @unchecked Sendable {
   }
 
   /// True strictly for `.plaintext` workspaces. Plaintext-only surfaces (LocalStore display caches,
-  /// Share Extension App Group snapshots, Live Activities, public cloud sharing, remote previews)
+  /// Share Extension App Group snapshots, public cloud sharing, remote previews)
   /// must gate on this helper.
   func allowsPlaintextOnlyFeature(_ id: String) -> Bool {
     mode(id) == .plaintext

@@ -1077,6 +1077,61 @@ test('a workspace approved later in the same request is still added', async (t) 
   );
 });
 
+test('joining with a code a new device shows says it needs approval here', async () => {
+  const { env, devices } = pairingDevices('k97newdacc0001', [
+    'phone',
+    'laptop',
+    'tablet',
+  ]);
+  const [phone, laptop, tablet] = devices;
+  const { workspaceId } = await phone.pairing.e2eeCreateWorkspace({
+    name: 'Only',
+    recoveryPassword: 'test-recovery-password',
+  });
+  const shown = await laptop.pairing.e2eePairStart({ mode: 'requester' });
+  const relayed = env.pairingSessions.get(shown.pairingSessionId);
+  const { requestHex } = relayed;
+
+  // Neither a phone that is already in nor another new device can join with this code.
+  for (const device of [phone, tablet]) {
+    await assert.rejects(
+      device.pairing.e2eePairStart({
+        mode: 'requester',
+        pairingCode: shown.qrPayload,
+      }),
+      { code: 'e2ee_pairing_shown_by_new_device' },
+    );
+  }
+  assert.equal(relayed.requestHex, requestHex);
+  assert.notEqual(
+    (
+      await laptop.pairing.e2eePairPoll({
+        pairingSessionId: shown.pairingSessionId,
+      })
+    ).status,
+    'completed',
+    'scanning alone approves nothing',
+  );
+
+  // The same code then goes on as an approval, which still needs the person's decision.
+  const incoming = await phone.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+    pairingCode: shown.qrPayload,
+  });
+  assert.equal(incoming.status, 'request_received');
+  assert.equal(incoming.safetyNumber, shown.safetyNumber);
+  await phone.pairing.e2eePairApprove({
+    pairingSessionId: incoming.pairingSessionId,
+    workspaceId,
+    approve: true,
+  });
+  const joined = await laptop.pairing.e2eePairPoll({
+    pairingSessionId: shown.pairingSessionId,
+  });
+  assert.equal(joined.status, 'completed');
+});
+
 for (const kind of ['not-sent', 'reply-lost']) {
   test(`an approval that could not be published can be tried again (${kind})`, async () => {
     const { env, devices } = pairingDevices(

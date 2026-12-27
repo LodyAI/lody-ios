@@ -19,6 +19,7 @@ enum LodyNativePages {
       return page
     },
     "pull-request-native-preview": { params in PullRequestPreviewController(params: params) },
+    "pull-requests-overview": { _ in PullRequestsOverviewController() },
     "files": { params in
       FilesController(params: .init(workspaceId: params["workspaceId"] as! String, sessionId: params["sessionId"] as! String,
         relativePath: params["path"] as! String, userId: params["userId"] as! String))

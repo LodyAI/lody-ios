@@ -1,9 +1,19 @@
+export type ProjectRemoteRepo = {
+  provider: 'github' | 'gitlab';
+  baseUrl: string;
+  repoPath: string;
+};
+
 export type Project = {
   id: string;
   machineId: string;
   name: string;
   rootPath: string;
   repoFullName?: string;
+  /** Canonical remote repository (GitHub or GitLab) detected on a local or GitLab project. */
+  remoteRepo?: ProjectRemoteRepo;
+  /** Whether this folder's own machine record identifies a remote, independent of history. */
+  hasCheckoutRemote?: boolean;
   /** A multi-repository project's GitHub members (`projectRun`), in member order. */
   repositories?: string[];
 };
@@ -131,6 +141,8 @@ export type Catalog = {
   projects: Project[];
   sessions: Session[];
   machineIds: string[];
+  /** Computers whose first project catalog has not arrived in this runtime. */
+  pendingMachineCatalogs?: string[];
   machineNames?: Record<string, string>;
   /** Each computer's OS (`darwin` / `win32` / `linux`), for its icon. */
   machineOs?: Record<string, string>;

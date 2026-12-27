@@ -114,6 +114,10 @@ final class CatalogSession {
 
   func selectWorkspace(_ id: String) {
     guard let account = AuthSession.shared.catalogScope.account else { return }
+    let switching = snapshot.workspaceId != id && choice.workspace != id
+    if switching {
+      LodyToastOverlay.shared.dismiss()
+    }
     if let selected = account.workspaces.first(where: { $0.id == id }), selected.resolvedMode == .unknown {
       Task { await AuthSession.shared.refreshWorkspaceModes() }
     }
@@ -199,14 +203,14 @@ final class CatalogSession {
     snapshot.loading = true
     snapshot.connected = true
     snapshot.connection = CatalogConnection(state: watch.state, machines: watch.machines, syncedAt: watch.syncedAt)
-    publish()
-    readLocalIfAllowed()
     runtime.start(
       workspace: selected.id,
       owner: watch.owner,
       userId: account.user.id,
       genesisHash: selected.genesisHash
     )
+    publish()
+    readLocalIfAllowed()
   }
 
   private static func allowsCache(_ workspaceId: String, mode: WorkspaceContentMode) -> Bool {
@@ -280,10 +284,10 @@ final class CatalogSession {
       let rawById = update.sessionRawById
       setCatalog(
         update.saved,
-        watermarks: catalog.sessionWatermarks,
+        watermarks: update.sessionWatermarks,
         sessionRaw: { rawById[$0] },
         settingsCatalog: update.settingsCatalog,
-        agentUsage: update.agentUsage
+        agentUsage: update.agentUsage, listChanged: update.listChanged
       )
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
@@ -291,7 +295,7 @@ final class CatalogSession {
       )
       persist(update.rows, watch: watch)
     }
-    if ["starting", "failed", "stopped", "background"].contains(phase) {
+    if CatalogPresence.resets(on: phase) {
       snapshot.presence = CatalogPresence(workspaceId: watch.workspaceId)
     }
     // Rust can accept calls before its first synced revision. Publishing an empty,
@@ -372,14 +376,15 @@ final class CatalogSession {
     watermarks: [String: CatalogSessionWatermarks],
     sessionRaw: (@Sendable (String) -> String?)? = nil,
     settingsCatalog: SettingsCatalog = SettingsCatalog(),
-    agentUsage: [String: AgentUsage] = [:]
+    agentUsage: [String: AgentUsage] = [:],
+    listChanged: Bool = true
   ) {
     raw = value
     self.sessionRaw = sessionRaw
     sessionWatermarks = watermarks
     self.settingsCatalog = settingsCatalog
     self.agentUsage = agentUsage
-    snapshot.catalogRevision += 1
+    snapshot.advance(listChanged: listChanged)
   }
 
   func outboxChanged() {
@@ -389,7 +394,7 @@ final class CatalogSession {
   private func publish() {
     let outbox = OutboxSession.shared
     let allowPending = OutboxSession.allowsSend(snapshot.workspaceId)
-    snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: Set(sessionWatermarks.keys)) : []
+    snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: sessionWatermarks.keys) : []
     let workspacePresence: SettingsMachinePresence = snapshot.presence.workspaceId == snapshot.workspaceId
       ? SettingsMachinePresence(snapshot.presence.presence)
       : .unknown

@@ -126,6 +126,11 @@
       "result": "E2eeInviteRevokeResult",
       "timeoutMs": 30000
     },
+    "e2eeLedgerHistory": {
+      "params": "E2eeLedgerHistoryParams",
+      "result": "E2eeLedgerHistoryResult",
+      "timeoutMs": 90000
+    },
     "e2eeMachineOffer": {
       "params": "E2eeMachineOfferParams",
       "result": "E2eeMachineOfferResult",
@@ -2313,7 +2318,16 @@
       "properties": {
         "stage": { "type": "string", "minLength": 1 },
         "stream": { "type": "string", "minLength": 1 },
-        "code": { "type": "string", "minLength": 1 }
+        "code": { "type": "string", "minLength": 1 },
+        "failureKind": { "type": "string", "minLength": 1 },
+        "errorSource": { "type": "string", "minLength": 1 },
+        "errorStage": { "type": "string", "minLength": 1 },
+        "errorOp": { "type": "string", "minLength": 1 },
+        "originalCode": { "type": "string", "minLength": 1 },
+        "httpStatus": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "retryable": { "type": "boolean" },
+        "errorName": { "type": "string", "minLength": 1 },
+        "errorDetail": { "type": "string", "minLength": 1 }
       },
       "required": ["stage", "stream"]
     },
@@ -2618,7 +2632,8 @@
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "slug": { "type": "string", "minLength": 1 },
-        "recoveryPassword": { "type": "string" }
+        "recoveryPassword": { "type": "string" },
+        "resumeOnly": { "type": "boolean" }
       },
       "required": ["name"]
     },
@@ -2868,6 +2883,96 @@
         "revoked": { "type": "boolean" }
       },
       "required": ["ok", "revoked"]
+    },
+    "E2eeLedgerHistoryParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "enum": ["local", "audit"] }
+      },
+      "required": ["workspaceId"]
+    },
+    "E2eeLedgerHistoryRecord": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hash": { "type": "string", "minLength": 1 },
+        "operationType": { "type": "string", "minLength": 1 },
+        "actorLabel": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceLabel": { "type": "string" },
+        "deviceLabelFromNote": { "type": "boolean" },
+        "role": { "type": "string" },
+        "deviceKind": { "type": "string" },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "baseEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "parentPosition": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "machineId": { "type": "string" },
+        "rekey": { "type": "boolean" },
+        "capabilities": { "type": "string" },
+        "approvedAt": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "fields": {
+          "type": "array",
+          "items": { "$ref": "E2eeLedgerHistoryRecordField" }
+        },
+        "rawHex": { "type": "string" }
+      },
+      "required": ["index", "hash", "operationType", "fields"]
+    },
+    "E2eeLedgerHistoryRecordField": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "value": { "type": "string" }
+      },
+      "required": ["key", "value"]
+    },
+    "E2eeLedgerHistoryResult": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "genesisHash": { "type": "string", "minLength": 1 },
+        "headHash": { "type": "string", "minLength": 1 },
+        "totalLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "E2eeLedgerHistoryRecord" }
+        },
+        "auditedFullHistory": { "type": "boolean" },
+        "stateDigest": { "type": "string" }
+      },
+      "required": [
+        "workspaceId",
+        "genesisHash",
+        "headHash",
+        "totalLength",
+        "records"
+      ]
     },
     "E2eeMachineOfferParams": {
       "type": "object",
@@ -3953,9 +4058,101 @@
         "name": { "type": "string" },
         "os": { "type": "string" },
         "online": { "type": "boolean" },
-        "outdated": { "type": "boolean" }
+        "outdated": { "type": "boolean" },
+        "prListSupported": { "type": "boolean" },
+        "e2eeRemoteControl": { "type": "boolean" }
       },
       "required": ["id", "name", "os", "online", "outdated"]
+    },
+    "GitHostPullRequestListState": {
+      "type": "string",
+      "enum": ["open", "merged", "closed", "all"]
+    },
+    "GitHostPullRequestSummary": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "enum": ["github", "gitlab"] },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "repoFullName": { "type": "string", "minLength": 1 },
+        "repoKey": { "type": "string", "minLength": 1 },
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "url": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["open", "draft", "merged", "closed"]
+        },
+        "displayStatus": {
+          "type": "string",
+          "enum": ["open", "draft", "queued", "merged", "closed"]
+        },
+        "authorLogin": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "headRefName": { "type": "string" },
+        "baseRefName": { "type": "string" },
+        "updatedAtMs": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "ci": { "type": "string", "enum": ["s", "f", "p", "e", "x"] },
+        "merge": { "type": "string", "enum": ["c", "b", "d", "h", "u", "q"] },
+        "reviewDecision": {
+          "type": "string",
+          "enum": ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]
+        },
+        "commentCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "additions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deletions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "key",
+        "provider",
+        "baseUrl",
+        "repoFullName",
+        "repoKey",
+        "number",
+        "url",
+        "title",
+        "status",
+        "displayStatus",
+        "updatedAtMs"
+      ]
+    },
+    "GitHostPullRequestsUnavailableReason": {
+      "type": "string",
+      "enum": [
+        "gh_missing",
+        "gh_not_authenticated",
+        "gitlab_unconfigured",
+        "gitlab_unauthenticated",
+        "permission_denied"
+      ]
+    },
+    "GitHostRepositorySummary": {
+      "type": "object",
+      "properties": {
+        "instanceId": { "type": "string", "minLength": 1 },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "repoPath": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "defaultBranch": { "type": "string" }
+      },
+      "required": ["instanceId", "baseUrl", "repoPath", "name"]
     },
     "GitHostsParams": {
       "oneOf": [
@@ -3964,7 +4161,8 @@
           "properties": {
             "workspaceId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string" },
-            "action": { "type": "string", "const": "machines" }
+            "action": { "type": "string", "const": "machines" },
+            "includeEncrypted": { "type": "boolean" }
           },
           "required": ["workspaceId", "userId", "action"]
         },
@@ -4022,6 +4220,61 @@
             "machineId",
             "instanceId"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list-repos" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "perPage": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          "required": ["workspaceId", "userId", "action", "machineId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list-github-prs" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "repoFullName": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 256
+            },
+            "states": { "$ref": "GitHostPullRequestListState" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "repoFullName"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list-gitlab-mrs" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "baseUrl": { "type": "string", "minLength": 1, "maxLength": 512 },
+            "repoPath": { "type": "string", "minLength": 3, "maxLength": 1024 },
+            "states": { "$ref": "GitHostPullRequestListState" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "baseUrl",
+            "repoPath"
+          ]
         }
       ]
     },
@@ -4036,6 +4289,17 @@
         },
         "host": { "$ref": "GitHostSummary" },
         "testResult": { "$ref": "GitHostTestResult" },
+        "repos": {
+          "type": "array",
+          "items": { "$ref": "GitHostRepositorySummary" }
+        },
+        "pullRequests": {
+          "type": "array",
+          "items": { "$ref": "GitHostPullRequestSummary" }
+        },
+        "pullRequestsUnavailableReason": {
+          "$ref": "GitHostPullRequestsUnavailableReason"
+        },
         "error": { "type": "string" }
       }
     },
@@ -6211,6 +6475,33 @@
       },
       "required": ["workspaceId", "sessionId", "title"]
     },
+    "RepoDocPage": {
+      "type": "object",
+      "properties": {
+        "snapshotDigest": { "type": "string" },
+        "firstId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lastId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "rowId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["firstId", "lastId", "rowId", "offset"]
+    },
     "RepoStorageCheckpoint": {
       "type": "object",
       "properties": {
@@ -6225,6 +6516,7 @@
           "type": "object",
           "properties": {
             "operation": { "type": "string", "const": "loadDoc" },
+            "page": { "$ref": "RepoDocPage" },
             "workspaceId": { "type": "string", "minLength": 1 },
             "accountId": { "type": "string" },
             "docId": { "type": "string", "minLength": 1 }
@@ -6234,7 +6526,39 @@
         {
           "type": "object",
           "properties": {
+            "operation": { "type": "string", "const": "stageDocChunk" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 },
+            "transferId": { "type": "string", "minLength": 1 },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "totalBytes": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "data": { "type": "string" }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "docId",
+            "transferId",
+            "offset",
+            "totalBytes",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "operation": { "type": "string", "const": "saveDocSnapshot" },
+            "transferId": { "type": "string" },
             "workspaceId": { "type": "string", "minLength": 1 },
             "accountId": { "type": "string" },
             "docId": { "type": "string", "minLength": 1 },
@@ -6468,6 +6792,7 @@
           "type": "array",
           "items": { "$ref": "RepoStorageUpdateRow" }
         },
+        "nextPage": { "$ref": "RepoDocPage" },
         "checkpoint": { "$ref": "RepoStorageCheckpoint" },
         "applied": { "type": "boolean" },
         "digests": {
@@ -6496,6 +6821,7 @@
             "type": { "type": "string", "const": "doc-snapshot" },
             "docId": { "type": "string", "minLength": 1 },
             "data": { "type": "string" },
+            "transferId": { "type": "string" },
             "expectedDigest": { "type": "string" }
           },
           "required": ["type", "docId", "data"]
@@ -6505,7 +6831,8 @@
           "properties": {
             "type": { "type": "string", "const": "doc-update" },
             "docId": { "type": "string", "minLength": 1 },
-            "data": { "type": "string" }
+            "data": { "type": "string" },
+            "transferId": { "type": "string" }
           },
           "required": ["type", "docId", "data"]
         },
@@ -6597,6 +6924,7 @@
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "inputId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "background": { "type": "boolean" },
         "readOnly": { "type": "boolean" }
       },
       "required": ["sessionId", "inputId"]
@@ -7204,7 +7532,16 @@
         "status": { "type": "string" },
         "code": { "type": "string" },
         "ageMs": { "type": "number" },
-        "attempts": { "type": "number" }
+        "attempts": { "type": "number" },
+        "failureKind": { "type": "string", "minLength": 1 },
+        "errorSource": { "type": "string", "minLength": 1 },
+        "errorStage": { "type": "string", "minLength": 1 },
+        "errorOp": { "type": "string", "minLength": 1 },
+        "originalCode": { "type": "string", "minLength": 1 },
+        "httpStatus": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "retryable": { "type": "boolean" },
+        "errorName": { "type": "string", "minLength": 1 },
+        "errorDetail": { "type": "string", "minLength": 1 }
       },
       "required": ["sessionId", "event"]
     },
@@ -7888,7 +8225,9 @@
         "woken": { "type": "boolean" },
         "idle": { "type": "boolean" },
         "canManage": { "type": "boolean" },
-        "canPrefer": { "type": "boolean" }
+        "canPrefer": { "type": "boolean" },
+        "followsParent": { "type": "boolean" },
+        "placeholderParentId": { "type": ["string", "null"] }
       },
       "required": [
         "id",
@@ -7900,7 +8239,9 @@
         "woken",
         "idle",
         "canManage",
-        "canPrefer"
+        "canPrefer",
+        "followsParent",
+        "placeholderParentId"
       ]
     },
     "StatusViewTier": {

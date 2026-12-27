@@ -197,6 +197,12 @@ extension SessionController {
   }
 
   func openPullRequest(_ reference: SessionPullRequest) {
+    if reference.isGitLab {
+      if let target = PullRequestsOverviewModel.safeHttpURL(reference.resolvedURL) {
+        UIApplication.shared.open(target)
+      }
+      return
+    }
     // One tap on a transcript link can be delivered twice (as with file links); keep one
     // page per PR until it closes, while a different PR still opens normally.
     let key = "\(reference.repository.lowercased())#\(reference.number)"

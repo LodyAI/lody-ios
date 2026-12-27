@@ -53,13 +53,8 @@ extension ChatComposerOptions {
   }
   func effortTitle(for effort: String) -> String {
     guard !effort.isEmpty else { return String(localized: "create.runConfig.notSet", bundle: .lody) }
-    if let matched = efforts.first(where: { $0.id == effort })?.title, !matched.isEmpty {
-      return matched.lowercased() == "xhigh" ? "Extra High" : matched
-    }
-    switch effort.lowercased() {
-    case "xhigh": return "Extra High"
-    default: return effort.replacingOccurrences(of: "_", with: " ").capitalized
-    }
+    // Titles arrive localized by id; a bare id still reads through the shared effort ladder.
+    return RunConfigLabels.effortLabel(id: effort, name: efforts.first { $0.id == effort }?.title)
   }
 
   var orderedEfforts: [ChatComposerOption] {

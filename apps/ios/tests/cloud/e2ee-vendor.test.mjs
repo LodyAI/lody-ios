@@ -15,8 +15,8 @@ test('vendored E2EE 0.21 files match provenance.json SHA-256 digests', async () 
   const provenance = JSON.parse(
     await readFile(path.join(vendorDir, 'provenance.json'), 'utf8'),
   );
-  assert.equal(provenance.commit, '7f428f1517cfa1093865af7a4ec35f2d50ee2010');
-  assert.equal(provenance.branch, 'arch/code-collab-v3');
+  assert.equal(provenance.commit, '400bbecb9914329f24fcf75489cab35689e43df1');
+  assert.equal(provenance.branch, 'main');
   assert.ok(provenance.files.length > 200);
   for (const entry of provenance.files) {
     const buf = await readFile(path.join(vendorDir, entry.path));
@@ -92,7 +92,11 @@ test('upstream-e2ee.js loads without instantiating PQ WASM eagerly', async () =>
     );
     assert.equal(
       mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-save'),
-      false,
+      true,
+    );
+    assert.equal(
+      mod.e2eeRpcShared.isE2eeFeatureMethod('machine/git-host-control'),
+      true,
     );
     assert.equal(
       mod.e2eeRpcShared.isE2eeFeatureMethod('code-collab/v3-context'),

@@ -40,6 +40,7 @@ Use the public TLS origins reported by the native stack, with its port offset:
 CONVEX_URL=https://127.0.0.1:3230 \
 CONVEX_SITE_URL=https://127.0.0.1:3231 \
 CF_WORKER_URL=https://127.0.0.1:3233 \
+LODY_MOBILE_STREAMS_URL=https://127.0.0.1:18083 \
 pnpm prebuild
 pnpm verify:build --skip-assets
 ```
@@ -48,6 +49,12 @@ The app's `CONVEX_SITE_URL` is the **public HTTPS site**, not the server-interna
 HTTP `CONVEX_SITE_URL` used for OIDC/JWKS self-access. Consult your local stack documentation for its selected endpoints. Worker ingress is separate from Convex site; its local
 relay does not implement every upload/share route.
 
+For the Rust engine, use the `worker` and `streams` origins from `selfhost config`
+for `CF_WORKER_URL` and `LODY_MOBILE_STREAMS_URL` respectively. Machine pairing
+and file transfers use the Worker. Omit the optional Streams origin if the
+same Worker also serves Streams. A separate gateway requires all three
+self-host origins and the companion Lody mobile resolver with this option.
+
 HTTPS is required in Debug and Release. Certificate validation stays enabled;
 configure appropriate device trust separately. No ATS bypass or trust-all
 handler is installed. Do not copy server secrets or internal environment files
@@ -55,7 +62,9 @@ into the mobile configuration.
 
 ## Isolation
 
-All three canonical origins participate in a deterministic SHA-256 namespace.
+The three canonical origins and any separate Streams origin participate in a
+deterministic SHA-256 namespace. Omitting the gateway or repeating the
+self-host Worker origin preserves the existing namespace.
 The exact production tuple retains the original Keychain service, SQLite path,
 Share App Group directory, avatar cache and Tab preference keys. Nonproduction
 tuples use separate namespaces, even when only one endpoint changes. SQLite

@@ -39,8 +39,6 @@ import {
 import { ContractError } from './channel.ts';
 import {
   assertDistinctDeviceSeeds,
-  base64ToBytes,
-  bytesToBase64,
   bytesToHex,
   hexToBytes,
   loadUpstreamE2ee,
@@ -49,6 +47,7 @@ import {
   type UpstreamE2eeModule,
   type WorkspaceKeyMaterial,
 } from './e2ee-session.ts';
+import { base64ToBytes, bytesToBase64 } from './repo-storage-base64.ts';
 import type { NativeRepoStorageCall } from './native-sqlite-repo-store.ts';
 import { getLoroSessionHistoryStreamId } from './upstream-roost.js';
 
@@ -1309,6 +1308,19 @@ function classifyRepoResource(
   return { resource, purpose: 'doc-update' };
 }
 
+// Bound simultaneous plaintext and ciphertext buffers on a long replay.
+// Keep input order so the native save remains a single atomic transaction.
+async function mapStorageFrames<T, R>(
+  rows: readonly T[],
+  map: (row: T) => Promise<R>,
+): Promise<R[]> {
+  const output: R[] = [];
+  for (let i = 0; i < rows.length; i += 4) {
+    output.push(...(await Promise.all(rows.slice(i, i + 4).map(map))));
+  }
+  return output;
+}
+
 /**
  * Wraps the native SQLite `repoStorage` host call so encrypted workspaces ONLY
  * persist authentic upstream 0.21 `sealDocument` ciphertext frames to
@@ -1353,6 +1365,9 @@ export function createCiphertextRepoStorageCall(
 
   return async (params: RepoStorageParams): Promise<RepoStorageResult> => {
     switch (params.operation) {
+      case 'stageDocChunk':
+        // Only the bridge below this adapter can split an already sealed frame.
+        throw new ContractError('invalid_doc_chunk', false);
       case 'saveDocSnapshot':
         return inner({
           ...params,
@@ -1368,8 +1383,9 @@ export function createCiphertextRepoStorageCall(
           ),
         });
       case 'saveMany': {
-        const sealedPayloads = await Promise.all(
-          params.payloads.map(async (item) => {
+        const sealedPayloads = await mapStorageFrames(
+          params.payloads,
+          async (item) => {
             switch (item.type) {
               case 'doc-snapshot':
               case 'doc-update':
@@ -1390,7 +1406,7 @@ export function createCiphertextRepoStorageCall(
                   data: await sealB64('meta', undefined, item.data),
                 };
             }
-          }),
+          },
         );
         return inner({ ...params, payloads: sealedPayloads });
       }
@@ -1400,12 +1416,10 @@ export function createCiphertextRepoStorageCall(
           ? await openB64('doc', params.docId, result.snapshot)
           : undefined;
         const updates = result.updates
-          ? await Promise.all(
-              result.updates.map(async (row) => ({
-                ...row,
-                data: await openB64('doc', params.docId, row.data),
-              })),
-            )
+          ? await mapStorageFrames(result.updates, async (row) => ({
+              ...row,
+              data: await openB64('doc', params.docId, row.data),
+            }))
           : undefined;
         return { ...result, snapshot, updates };
       }

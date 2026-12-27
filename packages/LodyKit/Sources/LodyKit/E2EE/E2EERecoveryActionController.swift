@@ -323,6 +323,13 @@ private struct E2EERecoveryActionView: View {
         Text(String(localized: "e2ee.recovery.passwordHint", bundle: .lody))
       } else if model.draft.settingUp == .file {
         Text(String(localized: "e2ee.recovery.fileBody", bundle: .lody))
+      } else if let count = model.draft.passkeyConfirmations {
+        Text(
+          count == 3
+            ? String(localized: "e2ee.recovery.passkeyConfirmThrice", bundle: .lody)
+            : String(localized: "e2ee.recovery.passkeyConfirmTwice", bundle: .lody)
+        )
+        .accessibilityIdentifier("e2ee-recovery-passkey-confirmations")
       }
     }
   }

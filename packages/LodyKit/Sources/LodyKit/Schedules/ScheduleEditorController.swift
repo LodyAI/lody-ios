@@ -545,16 +545,18 @@ final class ScheduleEditorController: LodyFormController {
     machineButton.menu = menu(machines.map { ($0.name, $0.id == machineId, $0.id) }) { [weak self] id in self?.pickMachine(id) }
     agentButton.configuration?.title = agentName
     agentButton.menu = menu(agents.map { ($0.name, $0.id == agentId, $0.id) }) { [weak self] id in self?.pickAgent(id) }
+    let labels = RunConfigLabels(capability)
     let models = capability?.models ?? []
-    modelButton.configuration?.title = models.first { $0.id == modelId }?.name ?? modelId ?? text("defaultOption")
-    modelButton.menu = menu([(text("defaultOption"), modelId == nil, "")] + models.map { ($0.name, $0.id == modelId, $0.id) }) {
+    modelButton.configuration?.title = models.first { $0.id == modelId }.map { labels.modelTitle($0) } ?? modelId ?? text("defaultOption")
+    modelButton.menu = menu([(text("defaultOption"), modelId == nil, "")] + models.map { (labels.modelTitle($0), $0.id == modelId, $0.id) }) {
       [weak self] id in
       self?.modelId = id.isEmpty ? nil : id
       self?.edited()
     }
     let modes = capability?.modes ?? []
-    modeButton.configuration?.title = modes.first { $0.id == modeId }?.name ?? modeId ?? text("defaultOption")
-    modeButton.menu = menu([(text("defaultOption"), modeId == nil, "")] + modes.map { ($0.name, $0.id == modeId, $0.id) }) {
+    modeButton.configuration?.title = modes.first { $0.id == modeId }.map { labels.modeTitle($0) }
+      ?? modeId.flatMap { labels.modeTitle(id: $0) } ?? modeId ?? text("defaultOption")
+    modeButton.menu = menu([(text("defaultOption"), modeId == nil, "")] + modes.map { (labels.modeTitle($0), $0.id == modeId, $0.id) }) {
       [weak self] id in
       self?.modeId = id.isEmpty ? nil : id
       self?.edited()
@@ -811,7 +813,7 @@ final class ScheduleEditorController: LodyFormController {
   }
 
   private func save() {
-    guard cache.valid, !cache.pending.contains(scheduleId), canSaveDraft, !busy, !locked, supported, let draft = draft() else { return }
+    guard cache.valid, !cache.pending.contains(scheduleId), canSaveDraft, !busy, !writing, !locked, supported, let draft = draft() else { return }
     let requestId = pendingSave.flatMap { $0.draft == draft ? $0.requestId : nil } ?? ScheduleService.requestId()
     let params = RuntimeContract.ScheduleCommandParams(
       workspaceId: workspaceId, action: isNew ? .create : .edit, scheduleId: scheduleId, requestId: requestId, draft: draft
@@ -819,11 +821,11 @@ final class ScheduleEditorController: LodyFormController {
     stateRevision += 1
     cache.pending.insert(scheduleId)
     cache.details[scheduleId] = nil
-    busy = true
     failure = ""
-    render()
-    view.endEditing(true)
-    Task { [weak self, service = service, cache = cache] in
+    closeAndWrite(
+      close: { [self] in LodyShell.shared.close(from: self) },
+      failure: { ScheduleFailure.message($0, write: true) }
+    ) { [self] in
       guard cache.valid else { return }
       do {
         _ = try await service.command(params)
@@ -839,23 +841,20 @@ final class ScheduleEditorController: LodyFormController {
           cache.result = nil
         }
         cache.pending.remove(params.scheduleId)
-        guard let self else { return }
-        self.pendingSave = nil
-        self.busy = false
-        self.changed?()
-        LodyShell.shared.close(from: self)
+        pendingSave = nil
+        changed?()
       } catch {
         guard cache.valid else { return }
         cache.details[params.scheduleId] = nil
         cache.pending.remove(params.scheduleId)
-        guard let self else { return }
-        self.busy = false
-        self.pendingSave = ScheduleFailure.unknown(error) ? (requestId, draft) : nil
-        self.changed?()
-        self.failure = ScheduleFailure.message(error, write: true)
-        self.render()
+        pendingSave = ScheduleFailure.unknown(error) ? (requestId, draft) : nil
+        changed?()
+        failure = ScheduleFailure.message(error, write: true)
+        render()
+        throw error
       }
     }
+    changed?()
   }
 
   private func confirmDelete() {
@@ -922,6 +921,10 @@ final class ScheduleEditorController: LodyFormController {
       cache.update(optimistic)
       changed?()
     }
+    if action == .delete {
+      deleteAndClose(params, item)
+      return
+    }
     render()
     Task { [weak self, service = service, cache = cache] in
       guard cache.valid else { return }
@@ -929,14 +932,11 @@ final class ScheduleEditorController: LodyFormController {
         _ = try await service.command(params)
         guard cache.valid else { return }
         cache.details[params.scheduleId] = nil
-        if action == .delete { cache.remove(params.scheduleId) }
         cache.pending.remove(params.scheduleId)
         guard let self else { return }
         self.busy = false
         self.changed?()
         switch action {
-        case .delete:
-          LodyShell.shared.close(from: self)
         case .run:
           LodyToastOverlay.shared.show(message: String(format: self.text("runStarted"), item.title), kind: .neutral)
           self.render()
@@ -956,6 +956,28 @@ final class ScheduleEditorController: LodyFormController {
         self.failure = ScheduleFailure.message(error, write: true)
         self.render()
       }
+    }
+  }
+
+  /// The page leaves with the confirmation; a deletion is confirmed again rather than retried.
+  private func deleteAndClose(_ params: RuntimeContract.ScheduleCommandParams, _ item: ScheduleItem) {
+    let changed = changed
+    LodyShell.shared.close(from: self)
+    changed?()
+    Task { @MainActor [service, cache] in
+      guard cache.valid else { return }
+      do {
+        _ = try await service.command(params)
+        guard cache.valid else { return }
+        cache.remove(params.scheduleId)
+      } catch {
+        guard cache.valid else { return }
+        cache.update(item)
+        LodyToastOverlay.shared.show(message: ScheduleFailure.message(error, write: true), kind: .error)
+      }
+      cache.details[params.scheduleId] = nil
+      cache.pending.remove(params.scheduleId)
+      changed?()
     }
   }
 

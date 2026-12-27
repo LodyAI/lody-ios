@@ -22,7 +22,7 @@ final class AboutController: UIViewController {
     let version = info?["CFBundleShortVersionString"] as? String ?? "0.0.0"
     let build = info?["CFBundleVersion"] as? String ?? "1"
     list.setSections([.group("about", [
-      .item("app-version", "Lody for iOS", subtitle: "\(version) (\(build))", image: "info.circle", action: false),
+      .item("app-version", String(localized: "settings.about.appName", bundle: .lody), subtitle: "\(version) (\(build))", image: "info.circle", action: false),
       .item("licenses", String(localized: "settings.licenses.title", bundle: .lody), image: "doc.text", disclosure: true, navigates: true),
     ])])
   }

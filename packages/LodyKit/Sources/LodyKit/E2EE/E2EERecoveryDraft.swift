@@ -150,6 +150,14 @@ struct E2EERecoveryDraft {
     }
   }
 
+  /// How many system passkey sheets the action shows, so the user can expect them. Setting up a
+  /// passkey creates it and then proves it opens the backup; opening the backup with a passkey
+  /// first adds one more.
+  var passkeyConfirmations: Int? {
+    guard settingUp == .passkey else { return nil }
+    return opensBackup && openMethod == .passkey ? 3 : 2
+  }
+
   /// A `.lodykey.json` file, written when a workspace is created on iOS, is locked with a password.
   var fileNeedsPassword: Bool {
     guard openMethod == .file, let openFile,

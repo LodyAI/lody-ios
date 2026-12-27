@@ -11,7 +11,6 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
   private let userId: String
   private let workspaceId: String
   private var mode: GitHostAuthMode
-  private var busy = false
   /// The computer's new list and the saved instance.
   var saved: (@MainActor ([GitHostSummary], GitHostSummary?) -> Void)?
 
@@ -107,11 +106,11 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
   }
 
   func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {
-    !hasUnsavedChanges && !busy
+    !hasUnsavedChanges
   }
 
   func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
-    if !busy { attemptClose() }
+    attemptClose()
   }
 
   private func attemptClose() {
@@ -144,16 +143,15 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
     LodyFormGroup.setRow(clearToken, hidden: !tokenShown)
     hint.text = GitLabSettingsSections.text("authHint." + mode.rawValue)
     for view: UIControl in [urlField, nameField, tokenField, envField, authPicker, clearToken.toggle] {
-      view.isEnabled = !busy && (view !== urlField || !editingExistingHost)
+      view.isEnabled = view !== urlField || !editingExistingHost
     }
-    cancelItem.isEnabled = !busy
-    saveItem.isEnabled = !busy && !urlField.trimmed.isEmpty && hasUnsavedChanges
+    saveItem.isEnabled = !urlField.trimmed.isEmpty && hasUnsavedChanges
       && (mode != .env || !envField.trimmed.isEmpty)
-    navigationController?.isModalInPresentation = hasUnsavedChanges || busy
+    navigationController?.isModalInPresentation = hasUnsavedChanges
   }
 
   private func save() {
-    guard !busy, saveItem.isEnabled else { return }
+    guard !writing, saveItem.isEnabled else { return }
     view.endEditing(true)
     let name = nameField.trimmed
     let env = envField.trimmed
@@ -168,30 +166,13 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
       token: tokenShown && !clearToken.toggle.isOn && !token.isEmpty ? token : nil,
       clearToken: clearToken.toggle.isOn ? true : nil
     )
-    busy = true
-    render()
-    Task { [weak self, service, workspaceId, userId, machine] in
-      var result: RuntimeContract.GitHostsResult?
-      var message: String?
-      do {
-        result = try await service.call(
-          workspaceId, .upsert(.init(workspaceId: workspaceId, userId: userId, machineId: machine.id, input: input))
-        )
-        message = result?.error
-      } catch {
-        message = GitLabSettingsSections.failure(error)
-      }
-      guard let self else { return }
-      self.busy = false
-      if let message {
-        self.render()
-        let alert = UIAlertController(title: GitLabSettingsSections.text("failedTitle"), message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
-        self.present(alert, animated: true)
-        return
-      }
-      self.saved?(result?.hosts ?? [], result?.host)
-      self.finish()
+    closeAndWrite(failure: GitLabSettingsSections.failure) { [self] in
+      let result = try await service.call(
+        workspaceId, .upsert(.init(workspaceId: workspaceId, userId: userId, machineId: machine.id, input: input))
+      )
+      if let message = result.error { throw SettingsError(message) }
+      tokenField.text = nil
+      saved?(result.hosts ?? [], result.host)
     }
   }
 }

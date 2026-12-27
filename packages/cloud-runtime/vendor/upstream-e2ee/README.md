@@ -4,7 +4,7 @@ Browser-safe E2EE 0.21 modules (`@lody/e2ee-core`, `@lody/e2ee-client`,
 `@lody/client-e2ee`, `@lody/cloud-api`, `@lody/e2ee-machine-sharing`,
 `@lody/loro-streams-rpc/e2ee-client`, `@lody/platform`, and E2EE subpaths of
 `@lody/shared`) copied verbatim from public Lody commit
-[`7f428f1517cfa1093865af7a4ec35f2d50ee2010`](https://github.com/LodyAI/Lody/commit/7f428f1517cfa1093865af7a4ec35f2d50ee2010).
+[`400bbecb9914329f24fcf75489cab35689e43df1`](https://github.com/LodyAI/Lody/commit/400bbecb9914329f24fcf75489cab35689e43df1).
 
 File-level SHA-256 digests and embedded post-quantum WASM digests (ML-DSA-65 and
 X-Wing HPKE, both base64-inlined inside `@lody/e2ee-core`) are recorded in
@@ -25,8 +25,7 @@ Electron imports.
 `apps/ios/tests/cloud/e2ee-vendor-vectors.test.mjs` loads the generated bundle and checks it
 against byte-identical copies of the shared vectors in `apps/ios/tests/cloud/e2ee-vectors/`
 (hashes in `shared-vectors.json`; refresh the copies and hashes together from
-`LodyAI/Lody packages/e2ee-core/test/`). The current snapshot (`0108e8ab…`) predates the
-exported device-local byte builders (`clientCustodyAad`, `installedEpochKeyHeader`,
-`rotationCandidateBindingPrefix`), so the bundle is checked there through the deviceId it
-derives, content-v1 and notification-v1. A re-vendor from a newer commit must export those
-builders from `entry.ts` as `e2eeInternal`; the test fails until it does and then pins their bytes.
+`LodyAI/Lody packages/e2ee-core/test/`). It covers the deviceId the bundle derives, content-v1,
+notification-v1 and the device-local byte builders (`clientCustodyAad`, `installedEpochKeyHeader`,
+`rotationCandidateBindingPrefix`). `entry.ts` exports those builders as `e2eeInternal`; a re-vendor
+must keep that export, or the test fails.

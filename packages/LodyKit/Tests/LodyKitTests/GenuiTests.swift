@@ -668,4 +668,137 @@ final class GenuiTests: XCTestCase {
       }
     }
   }
+
+  func testFullWebCatalogParityComponentsLocalFunctionsAndUnifiedControls() throws {
+    let bridge = try bridge()
+    let source = """
+      const PLANS = [
+        { value: 'starter', label: 'Starter', price: 24 },
+        { value: 'pro', label: 'Pro', price: 68 },
+      ]
+      const [plan, setPlan] = useState('starter')
+      const [seats, setSeats] = useState(4)
+      const [annual, setAnnual] = useState(false)
+      function PlanPill({ item }) {
+        return <Badge tone={item.value === plan ? 'success' : 'neutral'}>{item.label}</Badge>
+      }
+      <Card title="Parity Workbench">
+        <Column gap={10}>
+          <Flow title="Release Flow">
+            <Flow:Node variant="subtle" title="Level 1" subtitle="Basics" />
+            <Flow:Arrow label="next" />
+            <Flow:Split labels={['No', 'Yes']}>
+              <Flow:Node variant="tinted" tone="success" title="Ship" />
+              <Flow:Node variant="outlined" tone="warning" title="Fix" />
+            </Flow:Split>
+          </Flow>
+          <Grid cols={2} gap={8}>
+            <Stat label="Latency" value="18 ms" tone="success" progress={82} />
+            <Progress label="Coverage" value={90} max={100} showValue tone="accent" />
+          </Grid>
+          <Alert tone="warning" title="Heads up"><Text>Preview active</Text></Alert>
+          <Tabs defaultValue="bar">
+            <Tabs:Panel value="bar" label="Bar">
+              <BarChart title="Throughput" items={[{ label: 'Build', value: 78 }]} unit="%" />
+            </Tabs:Panel>
+            <Tabs:Panel value="time" label="Schedule">
+              <Timeline columns={['D1', 'D2']} rows={[{ label: 'Core', start: 'D1', end: 'D2', tone: 'teal' }]} />
+            </Tabs:Panel>
+          </Tabs>
+          <Row gap={8}>
+            <SegmentedControl value={plan} onChange={setPlan} options={PLANS} />
+            {PLANS.map((p) => <PlanPill key={p.value} item={p} />)}
+          </Row>
+          <NumberField label="Seats" value={seats} min={1} max={20} onChange={setSeats} />
+          <Select label="Plan" value={plan} options={PLANS} onChange={setPlan} />
+          <Switch checked={annual} onChange={setAnnual}>Annual billing</Switch>
+          <Checkbox checked={annual} onChange={setAnnual} label="Confirm" />
+          <RadioGroup label="Tier" value={plan} onChange={setPlan} options={PLANS} />
+          <Slider label="Seats" value={seats} min={1} max={20} unit=" seats" onChange={setSeats} />
+          <Input label="Note" value={plan} onChange={setPlan} />
+          <Textarea label="Details" value="hello" rows={3} onChange={() => {}} />
+          <Chart
+            type="bar"
+            title="Cost"
+            xKey="name"
+            series={[{ dataKey: 'cost', label: 'Cost', valuePrefix: '$' }]}
+            data={PLANS.map((p) => ({ name: p.label, cost: p.price * seats }))}
+          />
+          <Table compact caption="Pricing">
+            <Table:Row header>
+              <Table:Cell>Tier</Table:Cell>
+              <Table:Cell align="end">Total</Table:Cell>
+            </Table:Row>
+            {PLANS.map((p) => (
+              <Table:Row key={p.value} selected={p.value === plan} onClick={() => setPlan(p.value)}>
+                <Table:Cell><Text weight="medium">{p.label}</Text></Table:Cell>
+                <Table:Cell align="end"><Text tabular>{'$' + (p.price * seats)}</Text></Table:Cell>
+              </Table:Row>
+            ))}
+          </Table>
+          <Accordion defaultValue="faq">
+            <Accordion:Item value="faq" title="FAQ">
+              <List marker="number">
+                <List:Item><Text>Item <Span weight="semibold" tone="accent">one</Span></Text></List:Item>
+              </List>
+            </Accordion:Item>
+          </Accordion>
+          <CodeBlock language="swift" title="Snippet" code="let x = 1" />
+          <Diff title="Draft" before="old value" after="new value" />
+          <Link href="https://lody.ai">Docs</Link>
+          <svg viewBox="0 0 100 40" width="100" height="40">
+            <defs>
+              <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#3b82f6" />
+                <stop offset="100%" stop-color="#10b981" />
+              </linearGradient>
+            </defs>
+            <rect x="0" y="0" width="100" height="40" fill="url(#g1)" />
+          </svg>
+        </Column>
+      </Card>
+      """
+
+    var copied: [String] = []
+    let runtime = GenuiSurfaceRuntime(
+      id: "parity#0.0",
+      source: source,
+      streaming: false,
+      capabilities: GenuiCapabilities(copy: { copied.append($0) }),
+      bridge: bridge
+    )
+    let values = runtime.render()
+    XCTAssertFalse(runtime.isFatal)
+    XCTAssertTrue(runtime.diagnostics.isEmpty, "Unexpected runtime diagnostics: \(runtime.diagnostics)")
+
+    var catalogDiagnostics: [GenuiDiagnostic] = []
+    let nodes = GenuiRenderedTree.nodes(from: values, diagnostics: &catalogDiagnostics)
+    XCTAssertTrue(catalogDiagnostics.isEmpty, "Unexpected catalog diagnostics: \(catalogDiagnostics)")
+
+    let context = GenuiRenderContext()
+    let host = GenuiSurfaceHost(runtime: runtime, context: context)
+    let height = host.measure(360)
+    XCTAssertGreaterThan(height, 400)
+    host.frame = CGRect(x: 0, y: 0, width: 360, height: height)
+    host.layoutSubtreeIfNeeded()
+
+    // Zero GenuiUnknownView placeholders anywhere in the rendered view hierarchy.
+    let unknowns = descendants(of: GenuiUnknownView.self, in: host)
+    XCTAssertTrue(unknowns.isEmpty, "Found unexpected unknown placeholder views: \(unknowns)")
+    XCTAssertEqual(descendants(of: GenuiFlowView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiFlowNodeView.self, in: host).count, 3)
+    XCTAssertEqual(descendants(of: GenuiFlowArrowView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiFlowSplitView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiChartView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiTableView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiAccordionView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiSegmentedControlView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiNumberFieldView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiRadioGroupView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiCodeBlockView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiDiffView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiLinkView.self, in: host).count, 1)
+    XCTAssertEqual(descendants(of: GenuiListView.self, in: host).count, 1)
+    XCTAssertFalse(nodes.isEmpty)
+  }
 }

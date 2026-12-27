@@ -151,7 +151,6 @@ final class AgentProviderEditorController: LodyFormController {
   private let errorNotice = LodyFormGroup.caption(color: .systemRed, size: 13.5)
   private var errorContainer: UIView?
 
-  private var saving = false
   private var invalid = false
   private var uncertain = false
   private var failureMessage = AgentProviderSections.text("writeFailed")
@@ -387,13 +386,14 @@ final class AgentProviderEditorController: LodyFormController {
     super.viewDidDisappear(animated)
     if SettingsPage.leaving(self) {
       detailRetryTask?.cancel()
-      draft.clearSecrets()
+      // A failed save reopens this form with its secrets still entered.
+      if !writing { draft.clearSecrets() }
     }
   }
 
   /// Refreshing and signing in need only ownership; changing configuration also needs the machine to accept it.
   private var operable: Bool {
-    !saving && !draft.detailLoading && !draft.detailFailed && !invalid && !uncertain && !draft.isReadOnly
+    !writing && !draft.detailLoading && !draft.detailFailed && !invalid && !uncertain && !draft.isReadOnly
   }
 
   private var editable: Bool { operable && draft.machine.agentBlock == nil }
@@ -463,7 +463,7 @@ final class AgentProviderEditorController: LodyFormController {
     LodyFormGroup.setRow(presetModeSegment, hidden: !showPresetModes)
     if showPresetModes, let preset = draft.preset {
       presetModeSegment.update(
-        options: preset.modes.map { ($0.id, $0.name) },
+        options: preset.modes.map { ($0.id, $0.displayName) },
         selectedID: draft.activePresetMode?.id
       )
       presetModeSegment.isEnabled = canEdit
@@ -565,10 +565,10 @@ final class AgentProviderEditorController: LodyFormController {
     if !clusterEndpoints.isEmpty {
       let currentURL = draft.currentEndpointText
       endpointChoiceButton.isEnabled = canEdit
-      endpointChoiceButton.configuration?.title = clusterEndpoints.first { $0.url == currentURL }?.name
+      endpointChoiceButton.configuration?.title = clusterEndpoints.first { $0.url == currentURL }?.displayName
         ?? AgentProviderSections.text("chooseEndpoint")
       endpointChoiceButton.menu = UIMenu(children: clusterEndpoints.map { endpoint in
-        UIAction(title: endpoint.name, state: endpoint.url == currentURL ? .on : .off) { [weak self] _ in
+        UIAction(title: endpoint.displayName, state: endpoint.url == currentURL ? .on : .off) { [weak self] _ in
           guard let self else { return }
           self.draft.presetChanged = true
           self.draft.endpointValue = endpoint.url
@@ -640,8 +640,7 @@ final class AgentProviderEditorController: LodyFormController {
 
     // Delete
     deleteGroup?.isHidden = draft.isNew || draft.isReadOnly || draft.machine.agentBlock != nil
-    deleteRow.isEnabled = !saving && !invalid && !uncertain
-    isModalInPresentation = saving
+    deleteRow.isEnabled = !invalid && !uncertain
   }
 
   // MARK: Level 3 Navigation
@@ -784,8 +783,6 @@ final class AgentProviderEditorController: LodyFormController {
   private func save() {
     guard saveItem.isEnabled, scope.key == scopeKey, let fields = draft.buildFields() else { return }
     view.endEditing(true)
-    saving = true
-    render()
     let request = AgentProviderRequest(
       workspaceId: scope.workspaceId,
       action: "save",
@@ -807,22 +804,17 @@ final class AgentProviderEditorController: LodyFormController {
       brandId: draft.item?.brandId,
       account: draft.listAccount
     ))
-    Task { [weak self, service] in
+    closeAndWrite(close: { [self] in finishAndReturn() }, failure: AgentProviderSections.writeMessage) { [self] in
       do {
         let next = try await service(request)
-        guard let self, self.scope.key == self.scopeKey else { return }
-        self.saving = false
-        self.saved?(next)
-        self.draft.clearSecrets()
-        self.finishAndReturn()
+        if scope.key == scopeKey { saved?(next) }
+        draft.clearSecrets()
       } catch {
-        guard let self else { return }
-        self.saving = false
-        self.uncertain = true
-        self.failureMessage = AgentProviderSections.writeMessage(error)
-        self.saveFailed?()
-        LodyToastOverlay.shared.show(message: self.failureMessage, kind: .error)
-        self.render()
+        uncertain = true
+        failureMessage = AgentProviderSections.writeMessage(error)
+        saveFailed?()
+        render()
+        throw error
       }
     }
   }
@@ -839,7 +831,7 @@ final class AgentProviderEditorController: LodyFormController {
   }
 
   private func confirmDelete() {
-    guard let item = draft.item, !saving else { return }
+    guard let item = draft.item, !writing else { return }
     SettingsPage.confirm(
       from: self,
       title: AgentProviderSections.text("delete"),

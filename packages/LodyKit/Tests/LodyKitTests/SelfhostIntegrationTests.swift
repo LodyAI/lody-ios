@@ -240,6 +240,7 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
   var resumeError: MobileClientError?
   var callError: MobileClientError?
   var runtimeReplies: [String: String] = [:]
+  var runtimeCallHandler: (@Sendable (String, String) throws -> String)?
   var jsonReplyProvider: ((String) throws -> String)?
   var started = false
   var suspendDrainTimeouts: [UInt64] = []
@@ -275,8 +276,14 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
     return try reply?(commandJson) ?? "{}"
   }
   func runtimeCall(method: String, paramsJson: String) throws -> String {
-    try lock.withLock {
+    let handler = lock.withLock {
       calls.append((method, paramsJson))
+      return runtimeCallHandler
+    }
+    if let handler {
+      return try handler(method, paramsJson)
+    }
+    return try lock.withLock {
       if let callError { throw callError }
       return runtimeReplies[method] ?? "{}"
     }

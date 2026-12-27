@@ -60,6 +60,7 @@ enum LodyToastOverlay {
     }
 
     var hostedWindow: UIWindow? { window }
+    var pillCount: Int { canvas.pillCount }
 
     func performFrontAction() {
       canvas.performFrontAction()
@@ -88,6 +89,7 @@ enum LodyToastOverlay {
 
   fileprivate final class Canvas: UIView {
     private var pills: [LodyToastPillView] = []
+    var pillCount: Int { pills.count }
     private var timer: Timer?
     private var bannerTimer: Timer?
     private var banner: LodySessionBannerView?
@@ -116,11 +118,17 @@ enum LodyToastOverlay {
       actionTitle: String? = nil,
       action: (() -> Void)? = nil
     ) {
-      if action == nil, pills.last?.message == message {
+      if let front = pills.last, front.message == message, front.kind == kind, front.actionTitle == actionTitle {
+        if actionTitle != nil {
+          front.onAction = { [weak self] in
+            action?()
+            self?.dismiss()
+          }
+        }
         restartTimer()
         return
       }
-      let pill = LodyToastPillView(message: message, symbol: kind.symbol, tint: kind.tint, actionTitle: actionTitle)
+      let pill = LodyToastPillView(message: message, kind: kind, actionTitle: actionTitle)
       pill.onAction = { [weak self] in
         action?()
         self?.dismiss()

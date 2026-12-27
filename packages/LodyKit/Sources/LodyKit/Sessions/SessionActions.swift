@@ -67,7 +67,10 @@ final class SessionActions {
     if ["archive", "delete", "pin", "rename"].contains(actionId), StatusViewActions.readOnly(state) { return }
     switch actionId {
     case "delete":
-      confirmDeletion(session, in: state, from: controller)
+      authorizeDeletion([session.id], in: state, denied: "session.delete.denied") { [weak self, weak controller] state in
+        guard let self, let controller, let current = state.catalog.session(session.id) else { return }
+        self.confirmDeletion(current, in: state, from: controller)
+      }
     case "archive":
       let archived = !(archivedState?(session.id) ?? session.archived)
       if let runArchive {
@@ -145,9 +148,48 @@ final class SessionActions {
     controller.present(sheet, animated: true)
   }
 
+  private static func canDelete(_ id: String, in state: SessionListState) -> Bool {
+    SessionRows.canPermanentlyDelete(
+      state.catalog.sessions, id: id, userId: state.userId,
+      role: WorkspaceMembers.role(userId: state.userId, workspaceId: state.workspaceId)
+    )
+  }
+
+  /// Continues at once when every conversation may be deleted. Otherwise the role is read again first, so a
+  /// role not loaded yet or changed since does not refuse an admin; one refused conversation refuses them all.
+  private func authorizeDeletion(
+    _ ids: Set<String>, in state: SessionListState, denied: String, proceed: @escaping @MainActor (SessionListState) -> Void
+  ) {
+    if ids.allSatisfy({ Self.canDelete($0, in: state) }) {
+      proceed(state)
+      return
+    }
+    Task { [source] in
+      await WorkspaceMembers.load(userId: state.userId, workspaceId: state.workspaceId) { _ in }
+      let current = source.state
+      guard current.key == state.key, !StatusViewActions.readOnly(current) else { return }
+      if ids.allSatisfy({ Self.canDelete($0, in: current) }) {
+        proceed(current)
+        return
+      }
+      let known = WorkspaceMembers.role(userId: state.userId, workspaceId: state.workspaceId) != nil
+      let key = known ? denied : "session.delete.failed"
+      LodyToastOverlay.shared.show(message: String(localized: String.LocalizationValue(key), bundle: .lody), kind: .error)
+    }
+  }
+
   func deleteArchives(_ ids: Set<String>, from controller: UIViewController, confirmed: @escaping @MainActor () -> Void) {
     let state = source.state
     guard !ids.isEmpty, !state.key.isEmpty, !StatusViewActions.readOnly(state) else { return }
+    authorizeDeletion(ids, in: state, denied: "home.batch.denied") { [weak self, weak controller] state in
+      guard let self, let controller else { return }
+      self.confirmArchiveDeletion(ids, in: state, from: controller, confirmed: confirmed)
+    }
+  }
+
+  private func confirmArchiveDeletion(
+    _ ids: Set<String>, in state: SessionListState, from controller: UIViewController, confirmed: @escaping @MainActor () -> Void
+  ) {
     let roots = state.catalog.sessions.filter { ids.contains($0.id) && $0.archived && !SessionRows.isTab($0) }
     guard roots.count == ids.count else { return }
     let plan = roots.map { root in
@@ -172,7 +214,7 @@ final class SessionActions {
           guard current.key == state.key, !StatusViewActions.readOnly(current) else { return }
           let targets = SessionRows.deletionTargets(current.catalog.sessions, id: id)
           guard targets.contains(where: { $0.id == id && $0.archived && !SessionRows.isTab($0) }),
-            !SessionRows.deletionBlocked(targets), Set(targets.map(\.id)) == Set(expected) else { continue }
+            Self.canDelete(id, in: current), !SessionRows.deletionBlocked(targets), Set(targets.map(\.id)) == Set(expected) else { continue }
           do {
             try await source.write(state.workspaceId, id, .delete(expected))
             remaining -= 1

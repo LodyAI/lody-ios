@@ -466,3 +466,19 @@ struct ProviderPreset: Codable, Equatable, Sendable {
   var modes: [Mode]
 }
 
+// Lody's own preset modes and clusters read localized by id, as desktop; brand names
+// (bigmodel.cn, z.ai) and unknown ids keep the preset's text.
+extension ProviderPreset.Mode {
+  var displayName: String {
+    let keys = ["pay-as-you-go": "presetMode.payAsYouGo", "token-plan": "presetMode.tokenPlan"]
+    return keys[id].map(AgentProviderSections.text) ?? name
+  }
+}
+
+extension ProviderPreset.Endpoint {
+  var displayName: String {
+    let keys = ["cn": "presetEndpoint.cn", "sgp": "presetEndpoint.sgp", "ams": "presetEndpoint.ams"]
+    return keys[id].map(AgentProviderSections.text) ?? name
+  }
+}
+

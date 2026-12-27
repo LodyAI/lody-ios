@@ -235,6 +235,7 @@ enum SealedNotificationPreference {
 enum SealedNotificationWorkspaces {
   private static let idsKey = "encryptedWorkspaceIds"
   private static let slugHashesKey = "encryptedWorkspaceSlugHashes"
+  private static let plaintextIdsKey = "plaintextWorkspaceIds"
   private static var defaults: UserDefaults? { UserDefaults(suiteName: SealedNotificationKeys.accessGroup) }
 
   static func slugHash(_ slug: String) -> String? {
@@ -256,6 +257,26 @@ enum SealedNotificationWorkspaces {
 
   static func isEncrypted(_ workspaceId: String) -> Bool {
     !workspaceId.isEmpty && encryptedIds.contains(workspaceId)
+  }
+
+  /// The signed-in account's verified standard workspaces, replaced as a whole.
+  static func setPlaintext(_ workspaceIds: Set<String>) {
+    guard let defaults, Set(defaults.stringArray(forKey: plaintextIdsKey) ?? []) != workspaceIds else { return }
+    defaults.set(workspaceIds.sorted(), forKey: plaintextIdsKey)
+  }
+
+  static func isPlaintext(_ workspaceId: String) -> Bool {
+    !isEncrypted(workspaceId) && defaults?.stringArray(forKey: plaintextIdsKey)?.contains(workspaceId) == true
+  }
+
+  /// A Live Activity push has no encryption mark, and it can arrive for a workspace this phone has
+  /// not read yet. With the lock-screen switch off, only a known standard workspace shows its titles.
+  static func hidesActivityContent(
+    _ workspaceId: String,
+    showContent: Bool = SealedNotificationPreference.showContent,
+    isPlaintext: (String) -> Bool = SealedNotificationWorkspaces.isPlaintext
+  ) -> Bool {
+    !showContent && !isPlaintext(workspaceId)
   }
 
   static func isEncryptedSlugHash(_ hash: String) -> Bool {

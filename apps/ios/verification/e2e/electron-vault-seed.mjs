@@ -101,7 +101,7 @@ const todayDate = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).p
 
 const convexUrl = ready.convexUrl;
 const siteUrl = ready.siteUrl;
-const workerUrl = ready.workerUrl;
+const streamsUrl = ready.streamsUrl ?? ready.workerUrl;
 const { email, password: accountPassword, userId } = ready.testAccount;
 
 const signInRes = await fetch(`${siteUrl}/api/auth/sign-in/email`, {
@@ -294,12 +294,12 @@ try {
 
         const todayDocId = `today-${encodeURIComponent(userId)}-${todayDate}`;
         const todayStreamUrl = createLoroStreamUrl({
-          baseUrl: workerUrl,
+          baseUrl: streamsUrl,
           bucketId: 'lody-ec',
           streamId: getLoroStreamIdForDocId(workspaceId, todayDocId),
         });
         const metaStreamUrl = createLoroStreamUrl({
-          baseUrl: workerUrl,
+          baseUrl: streamsUrl,
           bucketId: 'lody-ec',
           streamId: `${workspaceId}:meta`,
         });

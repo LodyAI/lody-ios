@@ -44,16 +44,34 @@ import {
   type NativeRepoStorageCall,
 } from './native-sqlite-repo-store.ts';
 import {
+  attachDiagnosticError,
+  extractDiagnosticErrorFields,
+  isNonRetryableRepoInternalError,
+  isSessionLimitError,
   isWorkspaceRepoStorageError,
+  mergeDiagnosticErrorFields,
+  sanitizeDiagnosticErrorDetail,
+  sanitizeDiagnosticErrorName,
+  SessionLimitError,
   workspaceRepoErrorCode,
   WorkspaceRepoStorageError,
+  type DiagnosticErrorFields,
   type WorkspaceRepoRoomFailure,
 } from './workspace-repo-errors.ts';
 
 export {
+  attachDiagnosticError,
+  extractDiagnosticErrorFields,
+  isNonRetryableRepoInternalError,
+  isSessionLimitError,
   isWorkspaceRepoStorageError,
+  mergeDiagnosticErrorFields,
+  sanitizeDiagnosticErrorDetail,
+  sanitizeDiagnosticErrorName,
+  SessionLimitError,
   workspaceRepoErrorCode,
   WorkspaceRepoStorageError,
+  type DiagnosticErrorFields,
   type WorkspaceRepoRoomFailure,
 };
 
@@ -154,22 +172,150 @@ export function getLoroStreamsShardUrls(
   };
 }
 
-/** Pure-JS Zstd decompression codec for inline WKWebView DataRuntime HTML (no external wasm/worker). */
-export const mobileSnapshotCodec: SnapshotCodec = {
-  compress: async (snapshot) => snapshot,
-  decompress: async (snapshot) => {
-    if (
-      snapshot.byteLength >= 4 &&
-      snapshot[0] === ZSTD_MAGIC[0] &&
-      snapshot[1] === ZSTD_MAGIC[1] &&
-      snapshot[2] === ZSTD_MAGIC[2] &&
-      snapshot[3] === ZSTD_MAGIC[3]
-    ) {
-      return decompress(snapshot);
-    }
-    return snapshot;
-  },
+export const MAX_MOBILE_SNAPSHOT_BYTES = 32 * 1024 * 1024;
+
+type SnapshotCodecFailure = {
+  readonly kind: 'limit' | 'error';
+  readonly errorName: string;
+  readonly errorDetail: string;
 };
+
+type StreamsCrdtErrorLogEntry = {
+  readonly action: string;
+  readonly streamUrl: string;
+  readonly error: string;
+};
+
+type StreamsCrdtErrorListener = (entry: StreamsCrdtErrorLogEntry) => void;
+
+const streamsCrdtErrorListeners = new Set<StreamsCrdtErrorListener>();
+let originalConsoleError: typeof console.error | undefined;
+
+function subscribeStreamsCrdtErrorLogs(
+  listener: StreamsCrdtErrorListener,
+): () => void {
+  if (streamsCrdtErrorListeners.size === 0) {
+    originalConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      try {
+        if (
+          typeof args[0] === 'string' &&
+          args[0].startsWith('[streams-crdt] ') &&
+          args[1] &&
+          typeof args[1] === 'object'
+        ) {
+          const payload = args[1] as { streamUrl?: unknown; error?: unknown };
+          if (
+            typeof payload.streamUrl === 'string' &&
+            typeof payload.error === 'string' &&
+            payload.error.length > 0
+          ) {
+            const entry: StreamsCrdtErrorLogEntry = {
+              action: args[0].slice('[streams-crdt] '.length).trim(),
+              streamUrl: payload.streamUrl,
+              error: payload.error,
+            };
+            for (const sub of [...streamsCrdtErrorListeners]) {
+              try {
+                sub(entry);
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+      originalConsoleError?.apply(console, args);
+    };
+  }
+  streamsCrdtErrorListeners.add(listener);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    streamsCrdtErrorListeners.delete(listener);
+    if (streamsCrdtErrorListeners.size === 0 && originalConsoleError) {
+      console.error = originalConsoleError;
+      originalConsoleError = undefined;
+    }
+  };
+}
+
+function createMobileSnapshotCodec(
+  onFailure?: (failure: SnapshotCodecFailure) => void,
+): SnapshotCodec {
+  return {
+    compress: async (snapshot) => snapshot,
+    decompress: async (snapshot) => {
+      if (snapshot.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
+        const detail = `snapshot_compressed_limit bytes=${snapshot.byteLength}`;
+        onFailure?.({
+          kind: 'limit',
+          errorName: 'SessionLimitError',
+          errorDetail: detail,
+        });
+        throw attachDiagnosticError(new SessionLimitError('session_limit'), {
+          errorSource: 'snapshot_codec',
+          errorStage: 'snapshot_decompress',
+          errorName: 'SessionLimitError',
+          errorDetail: detail,
+          retryable: false,
+        });
+      }
+      if (
+        snapshot.byteLength >= 4 &&
+        snapshot[0] === ZSTD_MAGIC[0] &&
+        snapshot[1] === ZSTD_MAGIC[1] &&
+        snapshot[2] === ZSTD_MAGIC[2] &&
+        snapshot[3] === ZSTD_MAGIC[3]
+      ) {
+        let decompressed: Uint8Array;
+        try {
+          decompressed = decompress(snapshot);
+        } catch (error) {
+          const errorName =
+            error instanceof Error ? error.name : 'DecompressError';
+          const rawMessage =
+            error instanceof Error ? error.message : String(error);
+          const detail = `fzstd_decompress: ${rawMessage} (in=${snapshot.byteLength}B)`;
+          onFailure?.({
+            kind: 'error',
+            errorName,
+            errorDetail: detail,
+          });
+          if (error && typeof error === 'object') {
+            attachDiagnosticError(error, {
+              errorSource: 'snapshot_codec',
+              errorStage: 'snapshot_decompress',
+              errorName,
+              errorDetail: detail,
+              retryable: false,
+            });
+          }
+          throw error;
+        }
+        if (decompressed.byteLength > MAX_MOBILE_SNAPSHOT_BYTES) {
+          const detail = `snapshot_decompressed_limit in=${snapshot.byteLength}B out=${decompressed.byteLength}B`;
+          onFailure?.({
+            kind: 'limit',
+            errorName: 'SessionLimitError',
+            errorDetail: detail,
+          });
+          throw attachDiagnosticError(new SessionLimitError('session_limit'), {
+            errorSource: 'snapshot_codec',
+            errorStage: 'snapshot_decompress',
+            errorName: 'SessionLimitError',
+            errorDetail: detail,
+            retryable: false,
+          });
+        }
+        return decompressed;
+      }
+      return snapshot;
+    },
+  };
+}
+
+/** Pure-JS Zstd decompression codec for inline WKWebView DataRuntime HTML (no external wasm/worker). */
+export const mobileSnapshotCodec: SnapshotCodec = createMobileSnapshotCodec();
 
 export function createWorkspaceRepoStorage(
   dbName: string,
@@ -1108,21 +1254,72 @@ export async function openWorkspaceRepo(options: {
   let remoteCursorStore: RemoteCursorStore<JsonObject>;
   let incompleteRecoveryStore: IncompleteRecoveryStore;
   const roomFailures = new Map<string, WorkspaceRepoRoomFailure>();
+  const recentStreamErrorDetails = new Map<
+    string,
+    { readonly detail: string; readonly at: number }
+  >();
+  let pendingSnapshotFailures: Array<
+    SnapshotCodecFailure & { readonly at: number }
+  > = [];
+
+  const noteSnapshotFailure = (failure: SnapshotCodecFailure) => {
+    const now = Date.now();
+    pendingSnapshotFailures = pendingSnapshotFailures.filter(
+      (item) => now - item.at <= 10_000,
+    );
+    pendingSnapshotFailures.push({ ...failure, at: now });
+  };
+  const consumeSnapshotFailure = (
+    kind?: 'limit' | 'error',
+  ): SnapshotCodecFailure | undefined => {
+    const now = Date.now();
+    pendingSnapshotFailures = pendingSnapshotFailures.filter(
+      (item) => now - item.at <= 10_000,
+    );
+    const idx = kind
+      ? pendingSnapshotFailures.findIndex((item) => item.kind === kind)
+      : 0;
+    if (idx < 0 || idx >= pendingSnapshotFailures.length) return undefined;
+    const [found] = pendingSnapshotFailures.splice(idx, 1);
+    return found;
+  };
+  const recentStreamDetailFor = (roomKey: string): string | undefined => {
+    const entry = recentStreamErrorDetails.get(roomKey);
+    if (!entry) return undefined;
+    if (Date.now() - entry.at > 15_000) {
+      recentStreamErrorDetails.delete(roomKey);
+      return undefined;
+    }
+    return entry.detail;
+  };
 
   const recordRoomFailure = (
     roomKey: string,
     kind: 'storage' | 'transport',
     error: unknown,
+    extraDetails?: DiagnosticErrorFields,
   ) => {
+    const code = workspaceRepoErrorCode(error);
+    const fallbackDetail = recentStreamDetailFor(roomKey);
+    const extracted = extractDiagnosticErrorFields(error, {
+      fallbackDetail,
+      code,
+    });
+    const details = mergeDiagnosticErrorFields(extraDetails, extracted);
+    if (error && typeof error === 'object' && Object.keys(details).length > 0) {
+      attachDiagnosticError(error, details);
+    }
     roomFailures.set(roomKey, {
       kind,
-      code: workspaceRepoErrorCode(error),
+      code,
       error,
       at: Date.now(),
+      ...(Object.keys(details).length > 0 ? { details } : {}),
     });
   };
   const clearRoomFailure = (roomKey: string) => {
     roomFailures.delete(roomKey);
+    recentStreamErrorDetails.delete(roomKey);
   };
 
   try {
@@ -1245,6 +1442,8 @@ export async function openWorkspaceRepo(options: {
 
   const docStreamBasePrefix = `${gatewayBaseUrl}/ds/${encodeURIComponent(bucketId)}/`;
   const sessionStreamPrefix = `${workspaceId}:s:`;
+  const metaStreamId = `${workspaceId}:meta`;
+  const flockStreamPrefix = `${workspaceId}:`;
   const roomKeyForDocStreamUrl = (streamUrl: string): string => {
     const encoded = streamUrl.startsWith(docStreamBasePrefix)
       ? streamUrl.slice(docStreamBasePrefix.length)
@@ -1260,6 +1459,54 @@ export async function openWorkspaceRepo(options: {
       : streamId;
     return `doc:${docId}`;
   };
+  const bucketMarker = `/ds/${encodeURIComponent(bucketId)}/`;
+  const roomKeyForAnyStreamUrl = (streamUrl: string): string | undefined => {
+    const markerIdx = streamUrl.indexOf(bucketMarker);
+    if (markerIdx < 0) return undefined;
+    const encoded = streamUrl
+      .slice(markerIdx + bucketMarker.length)
+      .split(/[?#]/, 1)[0];
+    if (!encoded) return undefined;
+    let streamId: string;
+    try {
+      streamId = decodeURIComponent(encoded);
+    } catch {
+      streamId = encoded;
+    }
+    if (streamId === metaStreamId) return 'meta';
+    if (streamId.startsWith(sessionStreamPrefix)) {
+      return `doc:session-${streamId.slice(sessionStreamPrefix.length)}`;
+    }
+    if (streamId.startsWith(`${workspaceId}:schedule:`)) {
+      return `doc:schedule-${streamId.slice(`${workspaceId}:schedule:`.length)}`;
+    }
+    if (
+      streamId.startsWith(`${workspaceId}:wf:`) ||
+      streamId.startsWith(`${workspaceId}:mf:`)
+    ) {
+      return `flock:${streamId}`;
+    }
+    if (streamId.startsWith(flockStreamPrefix)) {
+      return `doc:${streamId}`;
+    }
+    return undefined;
+  };
+
+  const unsubscribeStreamErrorLogs = subscribeStreamsCrdtErrorLogs((entry) => {
+    const roomKey = roomKeyForAnyStreamUrl(entry.streamUrl);
+    if (!roomKey) return;
+    const rawDetail =
+      entry.action && !entry.error.includes(entry.action)
+        ? `${entry.action}: ${entry.error}`
+        : entry.error;
+    const safe = sanitizeDiagnosticErrorDetail(rawDetail);
+    if (!safe) return;
+    if (recentStreamErrorDetails.size >= 64) {
+      const oldest = recentStreamErrorDetails.keys().next().value;
+      if (oldest !== undefined) recentStreamErrorDetails.delete(oldest);
+    }
+    recentStreamErrorDetails.set(roomKey, { detail: safe, at: Date.now() });
+  });
 
   const {
     adapter: transport,
@@ -1291,7 +1538,7 @@ export async function openWorkspaceRepo(options: {
         auth,
         baseUrl: gatewayBaseUrl,
         shardUrls,
-        snapshotCodec: mobileSnapshotCodec,
+        snapshotCodec: createMobileSnapshotCodec(noteSnapshotFailure),
         snapshotUpload: { canUpload: async () => false },
         createStreamIfMissing: false,
         incompleteRecoveryScope,
@@ -1309,10 +1556,58 @@ export async function openWorkspaceRepo(options: {
             roomKey = `flock:${event.roomId}`;
           }
           const err = event.error as {
+            code?: unknown;
+            streamsCode?: unknown;
             failureKind?: unknown;
             context?: { source?: unknown };
             streamsContext?: { source?: unknown };
           };
+          const rawCode = err.streamsCode ?? err.code;
+          const existingFailure = roomFailures.get(roomKey);
+          const isInternalCode =
+            rawCode === 'internal_error' || rawCode === 'internal';
+          if (roomKey.startsWith('doc:session-')) {
+            const snapshotLimit = isInternalCode
+              ? consumeSnapshotFailure('limit')
+              : undefined;
+            if (
+              isSessionLimitError(event.error) ||
+              (isInternalCode &&
+                (snapshotLimit !== undefined ||
+                  existingFailure?.code === 'session_limit' ||
+                  isSessionLimitError(existingFailure?.error)))
+            ) {
+              const limitErr = new SessionLimitError(
+                'session_limit',
+                event.error,
+              );
+              const extraDetails: DiagnosticErrorFields | undefined =
+                snapshotLimit
+                  ? {
+                      errorSource: 'snapshot_codec',
+                      errorStage: 'snapshot_decompress',
+                      errorName: snapshotLimit.errorName,
+                      errorDetail: snapshotLimit.errorDetail,
+                      retryable: false,
+                    }
+                  : existingFailure?.details;
+              recordRoomFailure(roomKey, 'transport', limitErr, extraDetails);
+              return;
+            }
+          }
+          const snapshotFailure = isInternalCode
+            ? consumeSnapshotFailure('error')
+            : undefined;
+          const extraDetails: DiagnosticErrorFields | undefined =
+            snapshotFailure
+              ? {
+                  errorSource: 'snapshot_codec',
+                  errorStage: 'snapshot_decompress',
+                  errorName: snapshotFailure.errorName,
+                  errorDetail: snapshotFailure.errorDetail,
+                  retryable: false,
+                }
+              : undefined;
           const source = err.streamsContext?.source ?? err.context?.source;
           const isStorage =
             err.failureKind === 'local-storage' ||
@@ -1323,6 +1618,7 @@ export async function openWorkspaceRepo(options: {
             roomKey,
             isStorage ? 'storage' : 'transport',
             event.error,
+            extraDetails,
           );
         },
         ...(wsEnabled
@@ -1389,8 +1685,14 @@ export async function openWorkspaceRepo(options: {
     },
   );
 
-  await repo.addTransport('cloud', transport);
+  try {
+    await repo.addTransport('cloud', transport);
+  } catch (error) {
+    unsubscribeStreamErrorLogs();
+    throw error;
+  }
   if (signal?.aborted) {
+    unsubscribeStreamErrorLogs();
     await withTimeout(
       repo.destroy().catch(() => {}),
       WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
@@ -1533,12 +1835,37 @@ export async function openWorkspaceRepo(options: {
           throw syncSignal?.reason ?? new Error('aborted');
         }
         const versionBefore = handle.doc.oplogVersion().encode();
+        const docRoomKey = `doc:${docId}`;
+        clearRoomFailure(docRoomKey);
         const result = await transport.syncDoc(docId, handle.doc, {
           signal: syncSignal,
           ...(syncOptions?.timeoutMs !== undefined
             ? { timeout: syncOptions.timeoutMs }
             : {}),
         });
+        if (!result.ok) {
+          const failure = roomFailures.get(docRoomKey);
+          if (
+            isSessionLimitError(result.error) ||
+            isSessionLimitError(failure?.error) ||
+            failure?.code === 'session_limit'
+          ) {
+            throw attachDiagnosticError(
+              new SessionLimitError(
+                'session_limit',
+                result.error ?? failure?.error,
+              ),
+              failure?.details,
+            );
+          }
+          if (
+            result.error &&
+            typeof result.error === 'object' &&
+            failure?.details
+          ) {
+            attachDiagnosticError(result.error, failure.details);
+          }
+        }
         if (
           result.ok &&
           !syncSignal?.aborted &&
@@ -1596,6 +1923,9 @@ export async function openWorkspaceRepo(options: {
     async destroy() {
       if (isDestroyed) return;
       isDestroyed = true;
+      unsubscribeStreamErrorLogs();
+      recentStreamErrorDetails.clear();
+      pendingSnapshotFailures = [];
       await withTimeout(
         flushAllRooms().catch(() => {}),
         WORKSPACE_REPO_DESTROY_TIMEOUT_MS,

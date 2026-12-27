@@ -4,6 +4,8 @@ import UIKit
 class LodyFormController: UIViewController {
   let scroll = UIScrollView()
   let stack = UIStackView()
+  /// The form has closed and its confirmed write is still running.
+  private(set) var writing = false
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -51,6 +53,37 @@ class LodyFormController: UIViewController {
       LodyShell.shared.close(from: self)
     } else {
       dismiss(animated: true)
+    }
+  }
+
+  /// Closes the form on the tap and runs `write` afterwards. The write keeps this form alive, so a
+  /// failure's notice can open it again with everything the user entered.
+  func closeAndWrite(
+    close: (() -> Void)? = nil,
+    failure: @escaping @MainActor (any Error) -> String,
+    write: @escaping @MainActor () async throws -> Void
+  ) {
+    guard !writing else { return }
+    writing = true
+    let page = parent as? LodyPageController
+    let account = AuthSession.shared.snapshot.account?.user.id
+    view.endEditing(true)
+    if let close { close() } else { closeForm() }
+    Task { @MainActor in
+      do {
+        try await write()
+        writing = false
+      } catch {
+        writing = false
+        let message = failure(error)
+        guard AuthSession.shared.snapshot.account?.user.id == account else { return }
+        LodyToastOverlay.shared.show(
+          message: message, kind: .error, actionTitle: String(localized: "common.edit", bundle: .lody)
+        ) { [self] in
+          guard viewIfLoaded?.window == nil else { return }
+          LodyShell.shared.reopen(self, from: page)
+        }
+      }
     }
   }
 

@@ -196,7 +196,8 @@ final class SessionAutomationTests: XCTestCase {
     await fulfillment(of: [resumedLoad], timeout: 5.0)
     XCTAssertEqual(listCalls, ["s-a", "s-a"])
 
-    // 2. Switching target mid-mutation resets busy immediately and fences the late reply.
+    // 2. Switching target mid-mutation resets busy immediately; the late failure is reported without
+    // touching the new session.
     let mutationTask = Task { await store.cancelWait(id: "w-a") }
     await fulfillment(of: [cancelEntered], timeout: 5.0)
     XCTAssertTrue(store.busy)
@@ -209,13 +210,77 @@ final class SessionAutomationTests: XCTestCase {
     let oldOutcome = await mutationTask.value
     XCTAssertFalse(oldOutcome)
     XCTAssertFalse(store.busy)
-    XCTAssertTrue(toasts.isEmpty)
+    XCTAssertFalse(store.listError)
+    XCTAssertEqual(toasts, ["session.automation.continuation.cancelUnknown"])
+    toasts.removeAll()
 
     // 3. Failed mutation surfaces error toast and marks settingsUnavailable without replaying.
     let failedConfigure = await store.configure(.init(recoverCapacity: false))
     XCTAssertFalse(failedConfigure)
     XCTAssertTrue(store.settingsUnavailable)
     XCTAssertEqual(toasts, ["session.automation.continuation.settingsUnknown"])
+    store.stop()
+  }
+
+  func testConfigureShowsTheChoiceAtOnceAndRestoresTheConfirmedOneOnFailure() async {
+    let targetA = SessionAutomationStore.Target(workspaceId: "ws-1", machineId: "m-1", sessionId: "s-a", userId: "u-1")
+    let targetB = SessionAutomationStore.Target(workspaceId: "ws-1", machineId: "m-1", sessionId: "s-b", userId: "u-1")
+    var replies: [CheckedContinuation<RuntimeContract.SessionAutomationResult, Error>] = []
+    var configured: [String] = []
+    var toasts: [String] = []
+    var entered = expectation(description: "first configure sent")
+    let store = SessionAutomationStore(
+      service: SessionAutomationService(
+        call: { params in
+          switch params.command {
+          case .configure:
+            configured.append(params.sessionId)
+            return try await withCheckedThrowingContinuation { cont in
+              replies.append(cont)
+              entered.fulfill()
+            }
+          case .settings: return .init(ok: true, settings: .init(recoverCapacity: false, autoDeliverEnabled: false))
+          default: return .init(ok: true, waits: [])
+          }
+        },
+        resumeCollaboration: { _, _ in }
+      ),
+      sleepSeconds: { _ in try await Task.sleep(for: .seconds(600)) },
+      showErrorToast: { toasts.append($0) }
+    )
+    let loaded = expectation(description: "settings loaded")
+    store.onChange = {
+      guard store.settings != nil else { return }
+      store.onChange = nil
+      loaded.fulfill()
+    }
+    store.update(target: targetA, visible: true, autoDelivery: nil)
+    await fulfillment(of: [loaded], timeout: 5.0)
+
+    let failing = Task { await store.setAutoDeliver(SessionAutomationPresentation.defaultAutoDeliverOptions) }
+    await fulfillment(of: [entered], timeout: 5.0)
+    XCTAssertEqual(store.settings?.autoDeliverEnabled, true, "shown before the computer answers")
+    replies.removeFirst().resume(returning: .init(ok: false, error: "offline"))
+    let failed = await failing.value
+    XCTAssertFalse(failed)
+    XCTAssertEqual(store.settings?.autoDeliverEnabled, false)
+    XCTAssertEqual(toasts, ["session.automation.continuation.settingsUnknown"])
+
+    // A second choice queued behind the first still reaches its own session after a switch.
+    entered = expectation(description: "second configure sent")
+    let first = Task { await store.configure(.init(recoverCapacity: true)) }
+    await fulfillment(of: [entered], timeout: 5.0)
+    let queued = Task { await store.configure(.init(archiveAfterMerge: true)) }
+    while store.settings?.archiveAfterMerge != true { await Task.yield() }
+    entered = expectation(description: "queued configure sent")
+    store.update(target: targetB, visible: true, autoDelivery: nil)
+    replies.removeFirst().resume(returning: .init(ok: true, settings: .init(recoverCapacity: true)))
+    await fulfillment(of: [entered], timeout: 5.0)
+    replies.removeFirst().resume(returning: .init(ok: true, settings: .init(recoverCapacity: true)))
+    _ = await first.value
+    _ = await queued.value
+    XCTAssertEqual(configured, ["s-a", "s-a", "s-a"])
+    XCTAssertNotEqual(store.settings?.recoverCapacity, true, "the other session keeps its own settings")
     store.stop()
   }
 

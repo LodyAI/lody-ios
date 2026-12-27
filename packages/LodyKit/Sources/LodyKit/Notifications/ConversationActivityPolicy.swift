@@ -11,7 +11,7 @@ enum ConversationActivityPolicy {
   /// changes while another session stays running, or proactive staleDate renewal).
   static let foregroundCoalesceInterval: TimeInterval = 15
 
-  /// Clock-skew margin when checking whether an existing remote push or AppIntent update
+  /// Clock-skew margin when checking whether an existing remote push update
   /// is fresher than the local catalog's last synced timestamp.
   static let remotePushFreshnessToleranceMs: Double = 5_000
 
@@ -32,12 +32,21 @@ enum ConversationActivityPolicy {
     case unknown
   }
 
+  /// Whether the selected workspace's conversations may be shown outside the app.
+  enum ContentAccess: Equatable, Sendable {
+    case available
+    /// Waiting for an unlock: keep what is shown, start and change nothing.
+    case pending
+    case denied
+  }
+
   struct ExistingActivity: Equatable, Sendable {
     let id: String
     let activityId: String
     let workspaceId: String
     let lifecycle: ActivityLifecycle
-    let workspaceMode: WorkspaceMode
+    /// Access to the activity's own workspace, which may not be the selected one.
+    let contentAccess: ContentAccess
 
     func belongsTo(userId: String) -> Bool {
       guard !userId.isEmpty else { return false }
@@ -52,6 +61,7 @@ enum ConversationActivityPolicy {
     let userId: String
     let workspaceId: String
     let workspaceMode: WorkspaceMode
+    let contentAccess: ContentAccess
     let loading: Bool
 
     var expectedActivityId: String {
@@ -85,9 +95,6 @@ enum ConversationActivityPolicy {
     let agentLogoKind: String
     let agentLogoText: String
     let title: String
-    let permissionRequestId: String?
-    let permissionCommand: String?
-    let permissionResponseState: String?
     let updatedAt: Double
 
     init(
@@ -96,9 +103,6 @@ enum ConversationActivityPolicy {
       agentLogoKind: String,
       agentLogoText: String,
       title: String,
-      permissionRequestId: String? = nil,
-      permissionCommand: String? = nil,
-      permissionResponseState: String? = nil,
       updatedAt: Double = 0
     ) {
       self.id = id
@@ -106,9 +110,6 @@ enum ConversationActivityPolicy {
       self.agentLogoKind = agentLogoKind
       self.agentLogoText = agentLogoText
       self.title = title
-      self.permissionRequestId = permissionRequestId
-      self.permissionCommand = permissionCommand
-      self.permissionResponseState = permissionResponseState
       self.updatedAt = updatedAt
     }
   }
@@ -129,6 +130,15 @@ enum ConversationActivityPolicy {
       self.statusCounts = statusCounts
       self.items = items
       self.updatedAt = updatedAt
+    }
+  }
+
+  static func status(for session: SessionItem) -> LodyConversationActivityStatus? {
+    guard !session.archived else { return nil }
+    switch SessionState(session) {
+    case .attention: return session.status == "requestPermission" ? .permission : .question
+    case .live: return .running
+    default: return SessionRows.isUnread(session) ? .unread : nil
     }
   }
 
@@ -177,6 +187,29 @@ enum ConversationActivityPolicy {
     }
   }
 
+  /// An encrypted workspace shows its activity once unlocked. It follows the same rules as its
+  /// notifications: `clearsNotifications` and the lock-screen content switch remove it, while a
+  /// cold start, a temporary lock or a lost connection leaves the current activity alone. After
+  /// the unlock, a list that has never synced is still empty and must not replace it either.
+  static func contentAccess(
+    mode: WorkspaceMode,
+    e2eeState: E2EEWorkspaceState?,
+    showsEncryptedContent: Bool,
+    catalogSynced: Bool = true
+  ) -> ContentAccess {
+    switch mode {
+    case .plaintext:
+      return .available
+    case .unknown:
+      return .pending
+    case .e2ee:
+      guard showsEncryptedContent else { return .denied }
+      guard let e2eeState else { return .pending }
+      if e2eeState.isUnlocked { return catalogSynced ? .available : .pending }
+      return e2eeState.clearsNotifications ? .denied : .pending
+    }
+  }
+
   static func planExisting(
     _ activities: [ExistingActivity],
     context: ReconcileContext
@@ -185,21 +218,27 @@ enum ConversationActivityPolicy {
       && context.preferenceEnabled
       && context.systemAuthorized
       && !context.userId.isEmpty
-      && context.workspaceMode != .e2ee
+      && context.contentAccess != .denied
     guard globallyAllowed else {
       return .disabled(endImmediately: activities.map(\.id))
     }
 
-    // While catalog scoping or workspace mode resolution is still in flight, never tear down
-    // an existing same-user non-E2EE activity; still fence wrong-user or E2EE activities immediately.
-    if context.loading || context.workspaceMode == .unknown {
-      let forbidden = activities.compactMap { activity -> String? in
-        guard activity.belongsTo(userId: context.userId), activity.workspaceMode != .e2ee else {
-          return activity.id
-        }
-        return nil
+    // The account's last workspace is gone.
+    if context.workspaceId.isEmpty && !context.loading {
+      return .disabled(endImmediately: activities.map(\.id))
+    }
+
+    // While catalog scoping, workspace mode resolution or an unlock is still in flight, never tear
+    // down the selected workspace's activity; still fence other users and lost access immediately.
+    // A locked workspace can stay loading for good, so it does not keep another workspace's activity.
+    let awaitsUnlock = context.workspaceMode == .e2ee && context.contentAccess == .pending
+    if context.loading || context.workspaceMode == .unknown || awaitsUnlock {
+      let forbidden = activities.filter { activity in
+        !activity.belongsTo(userId: context.userId)
+          || activity.contentAccess == .denied
+          || (awaitsUnlock && activity.activityId != context.expectedActivityId)
       }
-      return .deferReconcile(endImmediately: forbidden)
+      return .deferReconcile(endImmediately: forbidden.map(\.id))
     }
 
     var keepId: String?
@@ -207,9 +246,7 @@ enum ConversationActivityPolicy {
     var endedSummaryIds: [String] = []
 
     for activity in activities {
-      let matchesExpected = activity.activityId == context.expectedActivityId
-        && activity.workspaceMode != .e2ee
-      guard matchesExpected else {
+      guard activity.activityId == context.expectedActivityId else {
         endImmediately.append(activity.id)
         continue
       }
@@ -271,7 +308,7 @@ enum ConversationActivityPolicy {
       existingRank[item.id] = (item.status, index)
     }
 
-    let sorted = candidates.sorted { lhs, rhs in
+    func precedes(_ lhs: CandidateRow, _ rhs: CandidateRow) -> Bool {
       if lhs.priority != rhs.priority {
         return lhs.priority < rhs.priority
       }
@@ -294,42 +331,19 @@ enum ConversationActivityPolicy {
       }
       return lhs.id < rhs.id
     }
-    return Array(sorted.prefix(limit))
+    // Only the four displayed rows need an order. Keep stable ties like sorted().
+    var top: [CandidateRow] = []
+    for row in candidates {
+      if top.count == limit, let last = top.last, !precedes(row, last) { continue }
+      let slot = top.firstIndex { precedes(row, $0) } ?? top.count
+      top.insert(row, at: slot)
+      if top.count > limit { top.removeLast() }
+    }
+    return top
   }
 
-  /// Preserve remote-push / AppIntent permission fields (`permissionRequestId`,
-  /// `permissionCommand`, `permissionResponseState`) while the session remains in
-  /// `permission` status, so host reconciliation never clobbers an interactive permission card.
-  static func preservingPermissionMetadata(
-    into items: [ItemSnapshot],
-    from existingItems: [ItemSnapshot]
-  ) -> [ItemSnapshot] {
-    guard !existingItems.isEmpty else { return items }
-    var existingPermissionById: [String: ItemSnapshot] = [:]
-    for item in existingItems where item.status == "permission" {
-      existingPermissionById[item.id] = item
-    }
-    guard !existingPermissionById.isEmpty else { return items }
-    return items.map { item in
-      guard item.status == "permission", let existing = existingPermissionById[item.id] else {
-        return item
-      }
-      return ItemSnapshot(
-        id: item.id,
-        status: item.status,
-        agentLogoKind: item.agentLogoKind,
-        agentLogoText: item.agentLogoText,
-        title: item.title,
-        permissionRequestId: item.permissionRequestId ?? existing.permissionRequestId,
-        permissionCommand: item.permissionCommand ?? existing.permissionCommand,
-        permissionResponseState: item.permissionResponseState ?? existing.permissionResponseState,
-        updatedAt: item.updatedAt
-      )
-    }
-  }
-
-  /// Avoid reverting a Live Activity that was freshly updated by an `apsd` push or
-  /// interactive AppIntent while the host's local catalog is offline or lagging behind.
+  /// Avoid reverting a Live Activity that was freshly updated by an `apsd` push
+  /// while the host's local catalog is offline or lagging behind.
   static func isCatalogStaleRelativeToExisting(
     existingUpdatedAtMs: Double,
     catalogSyncedAtMs: Double?,
@@ -380,12 +394,7 @@ enum ConversationActivityPolicy {
       return .urgent
     }
     for (old, new) in zip(existingUrgent, nextUrgent) {
-      if old.id != new.id
-        || old.status != new.status
-        || old.permissionRequestId != new.permissionRequestId
-        || old.permissionCommand != new.permissionCommand
-        || old.permissionResponseState != new.permissionResponseState
-      {
+      if old.id != new.id || old.status != new.status {
         return .urgent
       }
     }

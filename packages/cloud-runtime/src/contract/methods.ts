@@ -44,6 +44,8 @@ import {
   E2eeManageActionResult,
   E2eeManageListParams,
   E2eeManageListResult,
+  E2eeLedgerHistoryParams,
+  E2eeLedgerHistoryResult,
   E2eePairApproveParams,
   E2eePairApproveResult,
   E2eePairPollParams,
@@ -701,6 +703,11 @@ export const runtimeCalls = {
     params: E2eeManageListParams,
     result: E2eeManageListResult,
     timeoutMs: 30_000,
+  },
+  e2eeLedgerHistory: {
+    params: E2eeLedgerHistoryParams,
+    result: E2eeLedgerHistoryResult,
+    timeoutMs: 90_000,
   },
   e2eeManageAction: {
     params: E2eeManageActionParams,

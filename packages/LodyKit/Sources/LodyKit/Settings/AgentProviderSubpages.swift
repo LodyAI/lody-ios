@@ -59,7 +59,7 @@ final class AgentProviderTitleGenController: LodyFormController {
         }
       })
       button.menu = UIMenu(children: actions)
-      rows.append(LodyFormRow(label: option.name, content: button, picker: true))
+      rows.append(LodyFormRow(label: draft.titleOptionName(option), content: button, picker: true))
     }
     if !rows.isEmpty {
       contentStack.addArrangedSubview(LodyFormGroup(rows: rows))
