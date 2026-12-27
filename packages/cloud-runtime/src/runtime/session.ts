@@ -1680,7 +1680,7 @@ async function recoverRoostInput(
   readOnly = false,
   index?: Pick<
     ReturnType<typeof acquireMobileRoostReplica>['replica'],
-    'lookupUserTurnById'
+    'lookupUserTurnById' | 'compareIndexedTurnOrder'
   >,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
@@ -1718,20 +1718,22 @@ async function recoverRoostInput(
     if (current.latestUserMsgId === inputId) return 'repaired';
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const observedLatest = current.latestUserMsgId;
-      if (index && observedLatest) return 'pending';
       let order: 'newer' | 'older' | 'unknown' = 'older';
       if (observedLatest) {
         let rawOrder = await raceWithAbort(
           signal,
-          state
-            .roostReader!.compareTurnOrder(observedLatest, inputId)
-            .catch(() => null),
+          (index
+            ? index.compareIndexedTurnOrder(observedLatest, inputId)
+            : state.roostReader!.compareTurnOrder(observedLatest, inputId)
+          ).catch(() => null),
         );
         current = check();
         if (current.missingHistory) return 'terminal';
         if (current.latestUserMsgId === inputId) return 'repaired';
         if (current.latestUserMsgId !== observedLatest) continue;
         if (rawOrder === null) {
+          // A cold read cannot backfill or infer order from an index miss.
+          if (index) return 'pending';
           // :meta can arrive before :sh: syncs another device's newer turn; forward-sync it before deciding.
           const pointerLookup = await raceWithAbort(
             signal,

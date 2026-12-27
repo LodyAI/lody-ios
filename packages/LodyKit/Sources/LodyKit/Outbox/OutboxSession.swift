@@ -221,14 +221,12 @@ final class OutboxSession {
         }
         return result.state
       },
-      reconcileBackgroundInput: { [weak self] sessionId, inputId in
+      probeBackgroundInput: { [weak self] sessionId, inputId in
         guard let runtime = self?.runtime, runtime.sessionCallsReady,
               !runtime.quarantinedSessions.contains(sessionId) else { throw OutboxError.scopeExpired }
-        let web = runtime.backendKind == .webview
-        if !web { try await runtime.ensureSession(sessionId) }
-        defer { if !web { runtime.releaseReserve(sessionId) } }
+        guard runtime.backendKind == .webview else { return nil }
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-          .init(sessionId: sessionId, inputId: inputId, background: web ? true : nil)
+          .init(sessionId: sessionId, inputId: inputId, background: true)
         }
         return result.state
       },

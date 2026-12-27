@@ -195,7 +195,7 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       now: 100, ensureSession: { _ in XCTFail("unexpected reserve") },
       reconcile: { _, _, _ in XCTFail("unexpected foreground recovery"); return .pending }
     )
-    services.reconcileBackgroundInput = { id, input in
+    services.probeBackgroundInput = { id, input in
       probes.append(id + "/" + input)
       return .settled
     }
@@ -211,6 +211,21 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     dispatcher.update(store: store, inputs: inputs)
     await waitUntil(store) { $0.isEmpty }
     XCTAssertEqual(probes, ["active/turn-2", "old/turn-1"])
+  }
+
+  func testBackgroundRecoveryRechecksRecordAfterReserve() async {
+    let store = await memoryStore(initial: [record(startedAt: 1, phase: .unknown)])
+    let released = expectation(description: "release after record removal")
+    let services = makeServices(
+      now: 100,
+      ensureSession: { id in _ = await store.remove(id).result },
+      reconcile: { _, _, _ in XCTFail("Record already removed"); return .pending },
+      releaseReserve: { _ in released.fulfill() }
+    )
+    let dispatcher = OutboxDispatcher(services: services, inflight: OutboxInflight()) { $0 }
+    dispatcher.update(store: store, inputs: .init(userId: "u1", connected: true))
+    await fulfillment(of: [released], timeout: 3)
+    withExtendedLifetime(dispatcher) {}
   }
 
   func testOutboxDispatcherBackgroundWatermarkRemovesSettledRecord() async {

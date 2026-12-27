@@ -4352,6 +4352,53 @@ test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with n
       { state: 'not_saved' },
     );
 
+    fixture.runtime.stopSessions();
+    await fixture.runtime.suspendAllMobileRoostReplicas();
+    // Background recovery must make progress with a confirmed pair, but
+    // cannot replace a pointer missing from the local index or fetch pages.
+    const probe = (id, latestUserMsgId) =>
+      fixture.runtime.actOnPendingInput(
+        's1',
+        id,
+        'retry',
+        () => ({
+          userId: 'u1',
+          machineId: 'm1',
+          historyBackend: 'roost',
+          latestUserMsgId,
+        }),
+        {
+          background: {
+            workspace: 'w1',
+            encrypted: false,
+            workspaceReadOnly: false,
+            getGrant: async () => ({
+              token: 'synthetic',
+              gatewayBaseUrl: 'https://x.invalid',
+            }),
+            markDispatch: async (session, turn, queued) =>
+              marked.push([session, turn, Boolean(queued)]),
+          },
+        },
+      );
+    const requests = roostServer.requestedUrls.length;
+    assert.deepEqual(await probe('newer-turn', 'unobserved'), {
+      state: 'pending',
+    });
+    assert.deepEqual(await probe('older-turn', 'newer-turn'), {
+      state: 'accepted',
+    });
+    assert.deepEqual(marked, []);
+    assert.deepEqual(await probe('newer-turn', 'older-turn'), {
+      state: 'accepted',
+    });
+    assert.deepEqual(marked.splice(0), [['s1', 'newer-turn', false]]);
+    assert.equal(roostServer.requestedUrls.length, requests);
+
+    assert.deepEqual(fixture.runtime.retainedSessionIds(), []);
+    const reopened = fixture.nextEmit();
+    await fixture.reopen();
+    await reopened;
     // Older turn must not overwrite a newer dispatch pointer.
     assert.deepEqual(
       await fixture.runtime.actOnPendingInput(

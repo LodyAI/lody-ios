@@ -6,7 +6,9 @@ struct OutboxServices {
   var ensureSession: @MainActor (String) async throws -> Void
   var sendSessionTurn: @MainActor (String) async throws -> RuntimeContract.SendTurnResult
   var reconcilePendingInput: (@MainActor (_ sessionId: String, _ inputId: String, _ readOnly: Bool) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil
-  var reconcileBackgroundInput: (@MainActor (String, String) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil
+  // Only a backend without one-shot reads returns nil. A failed read must
+  // never fall through to opening the transcript.
+  var probeBackgroundInput: @MainActor (String, String) async throws -> RuntimeContract.RetryPendingInputResultState? = { _, _ in nil }
   var sleep: @MainActor (_ milliseconds: Int) async throws -> Void = { milliseconds in
     try await Task.sleep(for: .milliseconds(milliseconds))
   }
@@ -691,8 +693,8 @@ final class OutboxDispatcher {
     guard stillMatches() != nil else { return true }
     do {
       let result: RuntimeContract.RetryPendingInputResultState
-      if foreground == nil, let probe = services.reconcileBackgroundInput {
-        result = try await probe(id, sendId)
+      if foreground == nil, let outcome = try await services.probeBackgroundInput(id, sendId) {
+        result = outcome
       } else {
         try await services.ensureSession(id)
         defer { services.releaseReserve(id) }

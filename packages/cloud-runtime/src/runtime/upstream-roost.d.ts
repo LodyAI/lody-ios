@@ -132,6 +132,7 @@ export type RoostHistoryReplica = {
         ) => Promise<boolean>;
       }
   >;
+  compareIndexedTurnOrder(left: string, right: string): Promise<number | null>;
   lookupUserTurnById(
     turnId: string,
     options?: { indexedOnly?: boolean },

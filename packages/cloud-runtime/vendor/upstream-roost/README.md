@@ -25,7 +25,9 @@ Mobile preserves three thin direct-write/reconciliation methods on `RoostHistory
 run directly over `{workspaceId}:sh:{sessionId}` without legacy owner history RPC tokens.
 Mobile's optional `lookupUserTurnById(id, { indexedOnly: true })` reads the
 local business-ID index and upload marker without starting a leader, paging
-backward or waiting for an upload. An unobserved ID is inconclusive in this mode.
+backward or waiting for an upload. `compareIndexedTurnOrder`
+uses the same primary IDs as the foreground reader without fetching missing
+history. Either ID missing from the index leaves the dispatch pointer untouched.
 In encrypted mode, `writeNoticeState` enforces `assertWritable()`, rejects unsafe
 prototype/`__proto__` payloads, and validates both `preservesImmutableEncryptedUserFields`
 and `isValidEncryptedProposalOutcomeUpdate` against the authoritative primary entry.

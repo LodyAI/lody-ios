@@ -1577,6 +1577,7 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     }) {
       return withTerminalPropagation(() => replica.acceptUserTurn(entry));
     },
+    compareIndexedTurnOrder: replica.compareIndexedTurnOrder,
     lookupUserTurnById(
       turnId: string,
       options?: { indexedOnly?: boolean },
