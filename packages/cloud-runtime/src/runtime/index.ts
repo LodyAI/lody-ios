@@ -1,5 +1,6 @@
 // First: later modules use Web APIs newer than the oldest supported WebView.
 import './platform-fallbacks.ts';
+import { withSessionDocTransfers } from './session-doc-transfer.ts';
 import { StreamsSyncLog } from './streams-quality.ts';
 import { productionRoutes, streamsRoutes } from './streams-routes.ts';
 import { sessionQuotaProjection } from '../protocol/session-usage.ts';
@@ -578,6 +579,16 @@ async function ensureWorkspaceRepo(
     const promise = (async () => {
       if (stale) await stale.destroy();
       const useNativeStorage = state.nativeRepoStorage;
+      const storageBridge = withSessionDocTransfers((params) => {
+        if (
+          workspaceRepoGen !== gen ||
+          state.workspace !== workspaceId ||
+          state.userId !== accountId
+        ) {
+          throw new Error('workspace_changed');
+        }
+        return channel.request('repoStorage', params);
+      });
       let created: WorkspaceRepoSession;
       try {
         created = await openWorkspaceRepo({
@@ -602,9 +613,9 @@ async function ensureWorkspaceRepo(
                     ? createCiphertextRepoStorageCall(
                         e2eeSession,
                         workspaceId,
-                        (params) => channel.request('repoStorage', params),
+                        storageBridge,
                       )
-                    : (params) => channel.request('repoStorage', params),
+                    : storageBridge,
               }
             : {}),
         });

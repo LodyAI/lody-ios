@@ -7362,3 +7362,68 @@ test('repeated non-retryable bootstrap internal_error stops retrying that sessio
   assert.equal((await transientLive.promise).status, 'live');
   assert.equal(attemptsBySession.get('s-transient'), 2);
 });
+
+test('an oversized transcript keeps its accepted window and receives tool-only edits and new replies', async () => {
+  const large = '长🙂'.repeat(225000);
+  const fixture = await openTestSession({
+    resolveTarget: () => ({ backend: 'loro' }),
+    seedServer(doc) {
+      const rows = doc.getList('history');
+      for (let i = 0; i < 6; i++) {
+        rows.push({
+          id: 'u' + i,
+          role: 'user',
+          items: [{ type: 'text', text: 'hello' }],
+        });
+        const reply = rows.pushContainer(new LoroMap());
+        reply.set('role', 'assistant');
+        reply.set('id', 'r' + i);
+        reply.set('userTurnId', 'u' + i);
+        const items = reply.setContainer('items', new LoroList());
+        const body = items.pushContainer(new LoroMap());
+        body.set('type', 'text');
+        body.set('text', large);
+        const tool = items.pushContainer(new LoroMap());
+        tool.set('type', 'tool_call');
+        tool.set('toolCallId', 'tool-' + i);
+        const block = tool
+          .setContainer('content', new LoroList())
+          .pushContainer(new LoroMap());
+        block.set('type', 'terminal_output');
+        block.set('output', 'before');
+      }
+      doc.commit();
+    },
+  });
+  try {
+    const first = fixture.events.at(-1);
+    assert.equal(first.status, 'live');
+    assert.equal(first.billableTurnCount, 6);
+    assert.equal(first.entries[0].id, 'u3');
+    assert.equal(first.entries.at(-1).items[0].text, large);
+    assert.equal(first.historyHasMore, false);
+    const rows = fixture.server.getList('history');
+    const items = rows.get(11).get('items');
+    items.get(1).get('content').get(0).set('output', 'after');
+    fixture.server.commit();
+    const next = await fixture.pushUpdate();
+    assert.equal(next.entries[0].id, 'u3');
+    assert.ok(
+      next.entries.at(-1).items[1].rev > first.entries.at(-1).items[1].rev,
+    );
+    const detail = await fixture.runtime.itemDetail({
+      sessionId: 's1',
+      entryId: 'r5',
+      itemId: 'tool-5',
+    });
+    assert.equal(detail.blocks[0].output, 'after');
+    items.get(0).set('text', 'done');
+    fixture.server.commit();
+    const final = await fixture.pushUpdate();
+    assert.equal(final.entries[0].id, 'u3');
+    assert.equal(final.entries.at(-1).items[0].text, 'done');
+    assert.equal(final.billableTurnCount, 6);
+  } finally {
+    await fixture.close();
+  }
+});

@@ -450,7 +450,7 @@ test('KEK-sealed custody fails closed on tampered slot and distinct 3-seed triad
   await assert.rejects(() => openCustodySlot(bridge, 'u1', 'ws-1'));
 });
 
-test('createCiphertextRepoStorageCall persists real upstream 0.21 ciphertext frames to RepoSqliteStore', async () => {
+async function makeSqliteSession() {
   const fx = await createRealUpstreamWorkspaceFixture();
   const { bridge } = makeInMemoryCustodyBridge();
   const session = new E2eeSessionController(bridge);
@@ -471,7 +471,11 @@ test('createCiphertextRepoStorageCall persists real upstream 0.21 ciphertext fra
     verifiedLedger: fx.verifiedLedger,
     epochKeys: new Map([[0, new Uint8Array(fx.epoch0)]]),
   });
+  return session;
+}
 
+test('createCiphertextRepoStorageCall persists real upstream 0.21 ciphertext frames to RepoSqliteStore', async () => {
+  const session = await makeSqliteSession();
   const persisted = new Map();
   const wrapped = createCiphertextRepoStorageCall(
     session,
@@ -519,6 +523,64 @@ test('createCiphertextRepoStorageCall persists real upstream 0.21 ciphertext fra
     docId: 'session-s1',
   });
   assert.equal(loaded.snapshot, plaintextB64);
+});
+
+test('large encrypted history crosses native pages as ciphertext and opens only complete frames', async () => {
+  const { withSessionDocTransfers } =
+    await import('../../../../packages/cloud-runtime/src/runtime/session-doc-transfer.ts');
+  const session = await makeSqliteSession();
+  const scope = { workspaceId: 'ws-sql', accountId: 'user-1' };
+  const docId = 'session-long';
+  const marker = 'private-history-marker';
+  const plaintext = Buffer.from(marker.repeat(52000)).toString('base64');
+  const chunks = [];
+  const call = createCiphertextRepoStorageCall(
+    session,
+    scope.workspaceId,
+    withSessionDocTransfers(async (request) => {
+      switch (request.operation) {
+        case 'stageDocChunk':
+          assert.equal(
+            Buffer.from(request.data, 'base64').includes(marker),
+            false,
+          );
+          chunks.push(request);
+          return {};
+        case 'saveMany':
+          assert.equal(chunks.length, 2);
+          assert.ok(
+            chunks.every(
+              (c) => c.transferId === request.payloads[0].transferId,
+            ),
+          );
+          assert.equal(request.payloads[0].data, '');
+          return {};
+        case 'loadDoc':
+          return request.page
+            ? { updates: [{ id: 1, data: chunks[1].data }] }
+            : {
+                updates: [{ id: 1, data: chunks[0].data }],
+                nextPage: {
+                  firstId: 1,
+                  lastId: 1,
+                  rowId: 1,
+                  offset: 768 * 1024,
+                },
+              };
+        default:
+          assert.fail(request.operation);
+      }
+    }),
+  );
+  await call({
+    ...scope,
+    operation: 'saveMany',
+    payloads: [{ type: 'doc-update', docId, data: plaintext }],
+  });
+  const read = () => call({ ...scope, docId, operation: 'loadDoc' });
+  assert.deepEqual((await read()).updates, [{ id: 1, data: plaintext }]);
+  await assert.rejects(call({ ...chunks[0], data: plaintext }));
+  assert.equal(chunks.length, 2);
 });
 
 test('encrypted Machine RPC request/response round-trips with upstream primitives', async () => {
