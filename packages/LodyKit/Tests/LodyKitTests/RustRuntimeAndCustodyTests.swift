@@ -378,6 +378,41 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(backend.lastErrorCode, "runtime_scope_mismatch")
   }
 
+  func testSuspendDropsLatePresenceButStillProcessesRevocationAndResumesUpdates() async throws {
+    let dir = makeTempDirectory()
+    let client = RuntimeClientProbe()
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    let other = UUID().uuidString
+    defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(other) }
+    let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    let listener = try XCTUnwrap(client.eventListener)
+    try await waitForBridge { backend.phase == "live" }
+    var observed: [[String]] = []
+    runtime.onMachinePresence = { _, presence in
+      if let presence { observed.append(presence.onlineMachineIds) }
+    }
+    let current = RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["current"])
+    try sendRuntimeEvent(listener, seq: 4, method: "machinePresence", payload: current)
+    try sendRuntimeEvent(listener, seq: 5, method: "machinePresence", payload: current)
+    try await waitForBridge { observed == [["current"]] }
+    backend.suspend(drainTimeoutMs: 0)
+    try sendRuntimeEvent(listener, seq: 6, method: "machinePresence",
+      payload: RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["stale"]))
+    try sendRuntimeEvent(listener, seq: 7, method: "e2eeStateChanged",
+      payload: RuntimeContract.E2eeStateEvent(workspaceId: other, state: .revoked), workspace: other)
+    try await waitForBridge { E2EESessionStore.shared.state(for: other)?.kind == .revoked }
+    XCTAssertEqual(observed, [["current"]])
+    XCTAssertEqual(backend.errorCount, 0)
+    try sendRuntimeEvent(listener, seq: 8, method: "machinePresence",
+      payload: RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["foreign"]), workspace: other)
+    try await waitForBridge { backend.lastErrorCode == "runtime_scope_mismatch" }
+    backend.resume()
+    // Home clears its presence on suspend. The first live list can be identical.
+    try sendRuntimeEvent(listener, seq: 9, method: "machinePresence", payload: current)
+    try await waitForBridge { observed == [["current"], ["current"]] }
+    XCTAssertEqual(backend.errorCount, 1)
+  }
+
   func testRustRuntimeRejectsAttachmentWithMismatchedSecurityMode() async throws {
     let dir = makeTempDirectory()
     let client = RuntimeClientProbe()
@@ -440,27 +475,37 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
   }
 
   func testLedgerOfflineStillAttachesAndForegroundRetriesOnlyLedger() async throws {
+    try await checkLedgerRetry(code: "upstream_unavailable")
+  }
+
+  func testRateLimitedLedgerKeepsLocalUnlockAndRetriesOnResume() async throws {
+    try await checkLedgerRetry(code: "rate_limited")
+  }
+
+  private func checkLedgerRetry(code: String) async throws {
     let dir = makeTempDirectory()
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
     let hash = String(repeating: "e", count: 64)
     try pins.observe("ws", mode: .e2ee, genesis: hash)
     let client = RuntimeClientProbe()
     client.jsonReplyProvider = { json in
-      if json.contains("sync_ledger") { throw MobileClientError.failed(code: "upstream_unavailable", message: "") }
+      if json.contains("sync_ledger") { throw MobileClientError.failed(code: code, message: "") }
       return "{}"
     }
+    var removed: [String] = []
     let backend = RustRuntimeBackend(rustRepoURL: dir, modePins: pins, clientFactory: { _ in client },
-                                     replaceKeys: { _, _, _ in })
+                                     replaceKeys: { _, _, _ in }, removeKeys: { removed.append($0) })
     defer { backend.stop(owner: nil) }
     backend.start(workspace: "ws", owner: "one", userId: "u", genesisHash: nil)
-    try await waitForBridge { client.commandActions.contains("set_active") }
+    try await waitForBridge { client.commandActions.contains("set_active") || backend.lockCallCount > 0 }
+    guard backend.lockCallCount == 0 else { return XCTFail("Temporary \(code) locked the workspace") }
     let listener = try XCTUnwrap(client.eventListener)
     listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
       .workspaceAttached(workspaceId: "ws", securityMode: .encrypted(genesisHash: hash)))))
     listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "ws"))))
     try await waitForBridge { backend.phase == "live" }
     XCTAssertTrue(backend.needsLedgerSync)
-    XCTAssertEqual(backend.lockCallCount, 0)
+    XCTAssertTrue(removed.isEmpty)
     client.jsonReplyProvider = nil
     backend.suspend(drainTimeoutMs: 0)
     backend.resume()
@@ -468,6 +513,27 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     try await waitForBridge { !backend.needsLedgerSync }
     XCTAssertEqual(backend.phase, "live")
     XCTAssertEqual(client.commandActions, ["pin_security_mode", "unlock", "sync_ledger", "set_active", "sync_ledger"])
+  }
+
+  func testRejectedLedgerBlocksActivation() async throws {
+    let dir = makeTempDirectory()
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws", mode: .e2ee, genesis: String(repeating: "e", count: 64))
+    let client = RuntimeClientProbe()
+    client.jsonReplyProvider = { json in
+      if json.contains("sync_ledger") { throw MobileClientError.failed(code: "forbidden", message: "") }
+      return "{}"
+    }
+    var removed: [String] = []
+    let backend = RustRuntimeBackend(rustRepoURL: dir, modePins: pins, clientFactory: { _ in client },
+                                     removeKeys: { removed.append($0) })
+    defer { backend.stop(owner: nil) }
+    backend.start(workspace: "ws", owner: "one", userId: "u", genesisHash: nil)
+    try await waitForBridge { backend.phase == "failed" }
+    XCTAssertEqual(backend.lockCallCount, 1)
+    XCTAssertEqual(removed, ["ws"])
+    XCTAssertFalse(backend.needsLedgerSync)
+    XCTAssertFalse(client.commandActions.contains("set_active"))
   }
 
   func testNotificationKeysReplacedOnUnlockAndEpochAndRemovedOnRevocation() async throws {

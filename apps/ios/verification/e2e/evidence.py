@@ -31,20 +31,24 @@ def poll(read, timeout, message):
 
 def origins(config, split):
     ports = {}
-    for key in ('convexUrl', 'convexSiteUrl', 'cfWorkerUrl'):
+    keys = ['convexUrl', 'convexSiteUrl', 'cfWorkerUrl']
+    if config.get('streamsUrl'):
+        keys.append('streamsUrl')
+    for key in keys:
         url = urlsplit(config[key])
         require(url.hostname == '127.0.0.1' and url.port and config[key] == f'https://127.0.0.1:{url.port}',
                 f'Expected a local self-host HTTPS listener for {key}')
         ports[key] = url.port
     if split:
-        require(len(set(ports.values())) == 3, '--split-origins requires three distinct HTTPS listeners')
+        require(len(set(ports.values())) == len(keys), '--split-origins requires distinct HTTPS listeners')
     require(config['stateUrl'] == config['convexUrl'] + '/__state', 'State must come from the control listener')
     return ports
 
 
 def verify_routes(events, ports, encrypted):
     control, site, worker = (ports[k] for k in ('convexUrl', 'convexSiteUrl', 'cfWorkerUrl'))
-    counts = dict(controlRPC=0, siteRequests=0, workerStreams=0, encryptedRPC=0,
+    gateway = ports.get('streamsUrl', worker)
+    counts = dict(controlRPC=0, siteRequests=0, streamsRequests=0, encryptedRPC=0,
                   siteE2EE=0, site410=0, site403=0)
     for event in events:
         path, port = event['path'], event['port']
@@ -65,10 +69,12 @@ def verify_routes(events, ports, encrypted):
             if code == 200 and event.get('result') == 'success':
                 counts['controlRPC'] += 1
                 counts['encryptedRPC'] += rpc.startswith('e2ee')
-        if path.startswith('/ds/lody'):
-            require(port == worker, 'Streams traffic outside the worker listener')
-            counts['workerStreams'] += code is not None and 200 <= code < 300
-    require(all(counts[k] > 0 for k in ('controlRPC', 'siteRequests', 'workerStreams')), 'Missing listener activity')
+        if path.startswith('/api/e2ee/machine-pairing/') or '/session-encrypted-' in path:
+            require(port == worker, 'Machine pairing or attachment outside the Worker')
+        if path.startswith('/ds/'):
+            require(port == gateway, 'Streams traffic outside the gateway')
+            counts['streamsRequests'] += code is not None and 200 <= code < 300
+    require(all(counts[k] > 0 for k in ('controlRPC', 'siteRequests', 'streamsRequests')), 'Missing listener activity')
     require(not encrypted or counts['encryptedRPC'], 'Missing successful encrypted RPC')
     require(not any(counts[k] for k in ('siteE2EE', 'site410', 'site403')), 'Forbidden Site traffic')
     return counts
@@ -223,10 +229,10 @@ class Evidence:
     def acp_event(self, marker, event, **fields):
         return next(self._acp_events(marker, event, **fields), None)
 
-    def verify_single_prompt(self, marker):
+    def verify_single_prompt(self, marker, *, mode='reply'):
         # The independent title generator also receives the first turn's marker.
         modes = [row.get('mode') for row in self._acp_events(marker, 'prompt-start') if row.get('mode') != 'title']
-        require(modes == ['reply'], f'Expected one scripted ACP reply, found {len(modes)} non-title prompts')
+        require(modes == [mode], f'Expected one scripted ACP {mode}, found {len(modes)} non-title prompts')
         return len(modes)
 
     def _acp_events(self, marker, event, **fields):
