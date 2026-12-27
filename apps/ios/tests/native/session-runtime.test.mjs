@@ -4307,6 +4307,72 @@ test('Roost sendTurn persists humanInputReceipts, writes directly to :sh:, marks
   }
 });
 
+function coldRoostProbe(fixture, marked) {
+  return (id, latestUserMsgId, readOnly = false) =>
+    fixture.runtime.actOnPendingInput(
+      's1',
+      id,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        historyBackend: 'roost',
+        latestUserMsgId,
+      }),
+      {
+        readOnly,
+        background: {
+          workspace: 'w1',
+          encrypted: false,
+          workspaceReadOnly: false,
+          getGrant: async () => ({
+            token: 'synthetic',
+            gatewayBaseUrl: 'https://x.invalid',
+          }),
+          markDispatch: async (session, turn, queued) =>
+            marked.push([session, turn, Boolean(queued)]),
+        },
+      },
+    );
+}
+
+test('Roost resumes an interrupted local upload on cold recovery before marking dispatch', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+  });
+  try {
+    roostServer.setPostStatus(503);
+    const sent = await fixture.runtime.sendTurn({
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      text: 'Interrupt upload',
+    });
+    assert.ok(['unknown', 'uploaded'].includes(sent.state), sent.state);
+    fixture.runtime.stopSessions();
+    await fixture.runtime.suspendAllMobileRoostReplicas();
+    assert.equal(roostServer.postedBatches.length, 0);
+    roostServer.setPostStatus(null);
+    const marked = [];
+    const probe = coldRoostProbe(fixture, marked);
+    assert.deepEqual(await probe(sent.id, undefined, true), {
+      state: 'pending',
+    });
+    assert.equal(roostServer.postedBatches.length, 0);
+    assert.deepEqual(await probe(sent.id), { state: 'accepted' });
+    assert.deepEqual(await probe(sent.id, sent.id), { state: 'accepted' });
+    assert.equal(roostServer.postedBatches.length, 1);
+    assert.deepEqual(marked, [['s1', sent.id, false]]);
+    assert.deepEqual(fixture.runtime.retainedSessionIds(), []);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with newer-pointer guard, and reports not_saved/settled', async () => {
   const roostServer = createMockRoostStreamsServer();
   const producer = await createRoostFrameProducer('w1', 's1', 12);
@@ -4356,31 +4422,7 @@ test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with n
     await fixture.runtime.suspendAllMobileRoostReplicas();
     // Background recovery must make progress with a confirmed pair, but
     // cannot replace a pointer missing from the local index or fetch pages.
-    const probe = (id, latestUserMsgId) =>
-      fixture.runtime.actOnPendingInput(
-        's1',
-        id,
-        'retry',
-        () => ({
-          userId: 'u1',
-          machineId: 'm1',
-          historyBackend: 'roost',
-          latestUserMsgId,
-        }),
-        {
-          background: {
-            workspace: 'w1',
-            encrypted: false,
-            workspaceReadOnly: false,
-            getGrant: async () => ({
-              token: 'synthetic',
-              gatewayBaseUrl: 'https://x.invalid',
-            }),
-            markDispatch: async (session, turn, queued) =>
-              marked.push([session, turn, Boolean(queued)]),
-          },
-        },
-      );
+    const probe = coldRoostProbe(fixture, marked);
     const requests = roostServer.requestedUrls.length;
     assert.deepEqual(await probe('newer-turn', 'unobserved'), {
       state: 'pending',

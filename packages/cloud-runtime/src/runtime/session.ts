@@ -1680,7 +1680,7 @@ async function recoverRoostInput(
   readOnly = false,
   index?: Pick<
     ReturnType<typeof acquireMobileRoostReplica>['replica'],
-    'lookupUserTurnById' | 'compareIndexedTurnOrder'
+    'lookupUserTurnById' | 'compareIndexedTurnOrder' | 'waitForUploadAck'
   >,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
@@ -1706,10 +1706,38 @@ async function recoverRoostInput(
   };
   check();
   if (!index && !state.roostReader) throw new Error('session_not_ready');
-  const lookupInput = () =>
-    index
-      ? index.lookupUserTurnById(inputId, { indexedOnly: true })
-      : state.roostReader!.lookupUserTurnById(inputId);
+  const lookupInput = async () => {
+    if (!index) return state.roostReader!.lookupUserTurnById(inputId);
+    const lookup = await index.lookupUserTurnById(inputId, {
+      indexedOnly: true,
+    });
+    // A restart loses the in-memory uploader, but its durable batch remains.
+    // Only resume that batch for an exact local match. Never recreate the turn.
+    if (
+      lookup.status !== 'pending_upload' ||
+      readOnly ||
+      state.pendingRoostDispatches?.has(inputId) ||
+      check().missingHistory
+    )
+      return lookup;
+    const { turn } = lookup;
+    if (
+      turn.role !== 'user' ||
+      turn.id !== inputId ||
+      turn.userId !== target.userId
+    )
+      throw new Error('input_owner_changed');
+    const uploaded = await index.waitForUploadAck(
+      ROOST_DISPATCH_UPLOAD_ACK_TIMEOUT_MS,
+      signal,
+      { resumeWriteBlocked: true },
+    );
+    if (!uploaded || check().missingHistory) return lookup;
+    const updated = await index.lookupUserTurnById(inputId, {
+      indexedOnly: true,
+    });
+    return updated.status === 'confirmed' ? updated : lookup;
+  };
   const repairRoostDispatchPointer = async (): Promise<
     'repaired' | 'pending' | 'terminal'
   > => {

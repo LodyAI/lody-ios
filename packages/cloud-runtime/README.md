@@ -139,9 +139,12 @@ history through the shared replica.
 
 For automatic iOS Outbox checks, the catalog skips archived sessions while
 preserving uncertain records. `retryPendingInput(background: true)` checks a
-closed session without opening a transcript, subscribing or reserving it. Loro
+closed session without opening or reserving its transcript. Loro
 uses a one-shot authoritative document read. Roost looks up the exact indexed
-turn and its upload marker, then checks the control queue when needed. A miss
+turn and its upload marker, then checks the control queue when needed. Only
+an exact pending upload for the current user can restart upload sync. Wait for
+acknowledgement and verify the marker again before repairing dispatch. Never
+append a replacement turn. Read-only inspections never resume uploads. A miss
 or an unresolved pointer order stays pending for explicit recovery. Opening
 the session, forgetting that input, or leaving the workspace cancels the
 detached check.
