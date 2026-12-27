@@ -33,14 +33,39 @@ test('persistent runtime applies live increments to the existing replica and adv
     },
     1,
   );
-  flock.set(['m', 'session-s1'], { title: 'Before', machineId: 'm1' }, 2);
+  flock.set(
+    ['m', 'session-s1'],
+    { title: 'Before', machineId: 'm1', createdAt: '2026-01-02' },
+    2,
+  );
+  const remoteRepo = {
+    provider: 'gitlab',
+    baseUrl: 'https://git.example.org',
+    repoPath: 'acme/widget',
+  };
+  flock.set(['e', 'session-old'], true, 2);
+  flock.set(
+    ['m', 'session-old'],
+    {
+      title: 'Before moving the checkout',
+      createdAt: '2026-01-01',
+      machineId: 'm1',
+      project: { kind: 'local', localProjectId: 'old', remoteRepo },
+    },
+    2,
+  );
   const snapshot = flock.exportFile(),
     version = flock.version();
   const machineFlock = new Flock('machine');
   machineFlock.importFile(snapshot);
   machineFlock.set(
     ['localProject', 'p2'],
-    { name: 'Machine only', rootPath: '/b' },
+    { name: 'Machine only', rootPath: '/b', remoteRepo },
+    3,
+  );
+  machineFlock.set(
+    ['localProject', 'old'],
+    { name: 'Old', rootPath: '/old', git: false },
     3,
   );
   const machineSnapshot = machineFlock.exportFile();
@@ -286,20 +311,35 @@ test('persistent runtime applies live increments to the existing replica and adv
   await pickerReady.promise;
   const metaOnly = JSON.parse((await first).catalog);
   assert.equal(metaOnly.sessions[0].title, 'Before');
+  assert.deepEqual(metaOnly.pendingMachineCatalogs, ['m1']);
   assert.equal(
-    metaOnly.projects.length,
-    1,
+    metaOnly.projects.find((p) => p.id === 'm1:local:p1').rootPath,
+    '/a',
     'metadata projects remain available while machine sync is pending',
   );
   const machineReady = catalogEvent();
   machineBootstrap.resolve();
   const initial = JSON.parse((await machineReady).catalog);
+  assert.deepEqual(initial.pendingMachineCatalogs, []);
   assert.equal(
     envelopes.some((e) => e.method === 'syncError'),
     false,
   );
   assert.equal(initial.sessions[0].title, 'Before');
-  assert.ok(initial.projects.some((p) => p.id === 'm1:local:p2'));
+  // The history entry and cached GitHub name still serve the list. Only the
+  // machine's current checkout can become the target of a PR conversation.
+  const old = initial.projects.find((p) => p.id === 'm1:local:old');
+  assert.equal(old.rootPath, '/old');
+  assert.deepEqual(old.remoteRepo, remoteRepo);
+  assert.equal(old.hasCheckoutRemote, false);
+  assert.equal(
+    initial.projects.find((p) => p.id === 'm1:local:p1').hasCheckoutRemote,
+    false,
+  );
+  assert.deepEqual(
+    initial.projects.filter((p) => p.hasCheckoutRemote).map((p) => p.id),
+    ['m1:local:p2'],
+  );
   assert.equal(
     initial.projects.find((p) => p.id === 'm1:local:p1').repoFullName,
     'Afilmory/afilmory',
@@ -397,6 +437,7 @@ test('persistent runtime applies live increments to the existing replica and adv
     creationOptionsTrial: {
       'm1:local:p1': 'ok agents=0 capabilities=0',
       'm1:local:p2': 'ok agents=0 capabilities=0',
+      'm1:local:old': 'ok agents=0 capabilities=0',
     },
     machines: {
       m1: { otherKeys: ['e', 'localProject', 'm'], capabilities: [] },
@@ -1706,44 +1747,25 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
   globalThis.fetch = async () => {
     throw new Error('network_disabled');
   };
-  const retryWaiters = [];
+  // Control retry and machine batching independently of wall-clock speed.
+  const retries = new Set();
+  const machines = new Set();
   const origSetTimeout = globalThis.setTimeout;
   const origClearTimeout = globalThis.clearTimeout;
-  const pendingRetryTimers = new Set();
-  globalThis.setTimeout = (fn, ms, ...args) => {
-    if (ms === 30_000) {
-      let active = true;
-      const handle = {
-        __isMock30s: true,
-        cancel() {
-          active = false;
-        },
-        fire() {
-          if (!active) return;
-          active = false;
-          pendingRetryTimers.delete(handle);
-          fn(...args);
-        },
-      };
-      pendingRetryTimers.add(handle);
-      retryWaiters.push(handle);
-      return handle;
-    }
-    return origSetTimeout(fn, ms, ...args);
-  };
-  globalThis.clearTimeout = (handle) => {
-    if (handle && typeof handle === 'object' && handle.__isMock30s) {
-      handle.cancel();
-      pendingRetryTimers.delete(handle);
-      return;
-    }
-    return origClearTimeout(handle);
-  };
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 30_000 && ms !== 600) return origSetTimeout(fn, ms, ...args);
+    const timers = ms === 600 ? machines : retries;
+    const fire = () => {
+      if (timers.delete(fire)) fn(...args);
+    };
+    timers.add(fire);
+    return fire;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (timer) => {
+    if (!machines.delete(timer) && !retries.delete(timer))
+      origClearTimeout(timer);
+  });
   t.after(() => {
-    for (const h of pendingRetryTimers) h.cancel();
-    pendingRetryTimers.clear();
-    globalThis.setTimeout = origSetTimeout;
-    globalThis.clearTimeout = origClearTimeout;
     delete globalThis.__runtimeCoalesceRepo;
     delete globalThis.webkit;
     delete globalThis.dataRuntime;
@@ -1920,47 +1942,36 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
   await call('hello', { protocol: 1, gen: 1 });
   await call('start', { workspaceId: 'w-coal', userId: 'u1', active: false });
 
-  // Wait for initial 404s on both missing machine and missing workspace.
+  // The first revision is :meta alone. Wait for the machine reads to publish
+  // before testing retries, including the confirmed missing :mf: stream.
+  const syncCount = () =>
+    envelopes.filter((m) => m.kind === 'event' && m.method === 'synced').length;
   await waitFor(
-    () =>
-      missingMfJoins >= 1 &&
-      missingWsJoins >= 1 &&
-      envelopes.some((m) => m.kind === 'event' && m.method === 'synced'),
+    () => missingMfJoins >= 1 && missingWsJoins >= 1 && syncCount() >= 2,
   );
-  await new Promise((r) => origSetTimeout(r, 80));
 
-  const syncedBeforeRetry = envelopes.filter(
-    (m) => m.kind === 'event' && m.method === 'synced',
-  ).length;
-  const catalogsBeforeRetry = envelopes.filter(
-    (m) => m.kind === 'event' && m.method === 'catalog',
-  ).length;
+  const syncedBeforeRetry = syncCount();
+  const catalogs = () =>
+    envelopes.filter((m) => m.kind === 'event' && m.method === 'catalog');
+  const catalogsBeforeRetry = catalogs().length;
+  assert.deepEqual(
+    JSON.parse(catalogs().at(-1).payload.catalog).pendingMachineCatalogs,
+    [],
+  );
 
   // Trigger repeated 404 retries for both :mf:missing and :wf:workspace.
-  for (const h of [...retryWaiters]) h.fire();
+  for (const fire of [...retries]) fire();
   await waitFor(() => missingMfJoins >= 2 && missingWsJoins >= 2);
   await new Promise((r) => origSetTimeout(r, 80));
 
   assert.equal(
-    envelopes.filter((m) => m.kind === 'event' && m.method === 'synced').length,
+    syncCount(),
     syncedBeforeRetry,
     'repeated 404 retries must not emit redundant synced/publish events',
   );
-  assert.equal(
-    envelopes.filter((m) => m.kind === 'event' && m.method === 'catalog')
-      .length,
-    catalogsBeforeRetry,
-  );
+  assert.equal(catalogs().length, catalogsBeforeRetry);
 
-  // Now burst 5 updates into :mf:m1 and measure scan count (100ms debounce).
-  let mfScanCount = 0;
-  const origMfScan = mfFlock.scan.bind(mfFlock);
-  mfFlock.scan = (opts) => {
-    mfScanCount += 1;
-    notifyWaiters();
-    return origMfScan(opts);
-  };
-
+  // A burst occupies one slot until the timer fires.
   for (let i = 0; i < 5; i += 1) {
     mfFlock.set(['localProject', `p-${i}`], {
       name: `Proj ${i}`,
@@ -1968,17 +1979,31 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
     });
     mfFlock.commit();
   }
-  // Within 10ms (after microtask, before 100ms debounce), scan must not have run yet.
-  await new Promise((r) => origSetTimeout(r, 10));
-  assert.equal(mfScanCount, 0);
-
-  await waitFor(() => mfScanCount >= 1);
-  await new Promise((r) => origSetTimeout(r, 100));
-  assert.equal(
-    mfScanCount,
-    1,
-    '5 :mf:* burst updates must coalesce into 1 scan',
+  assert.equal(machines.size, 1);
+  const [fire] = machines;
+  fire();
+  const published = () => catalogs().map((m) => JSON.parse(m.payload.catalog));
+  await waitFor(() =>
+    published()
+      .at(-1)
+      .projects.some((p) => p.name === 'Proj 4'),
   );
+
+  // The next burst is folded into the first publication of the new session.
+  mfFlock.set(['localProject', 'extra'], {
+    name: 'Concurrent',
+    rootPath: '/tmp/extra',
+  });
+  mfFlock.commit();
+  assert.equal(machines.size, 1);
+  metaFlock.set(['e', 'session-latest'], true);
+  metaFlock.set(['m', 'session-latest'], { title: 'Latest', machineId: 'm1' });
+  metaFlock.commit();
+  const latest = () =>
+    published().find((c) => c.sessions.some((s) => s.id === 'latest'));
+  await waitFor(latest);
+  assert.ok(latest().projects.some((p) => p.name === 'Concurrent'));
+  assert.equal(machines.size, 0);
 });
 
 test('negotiated catalog revisions send only changed rows and rebase after a gap', async () => {
@@ -2316,5 +2341,73 @@ test('meta repo reconnect reusing the same Flock projects sessions imported duri
     delete globalThis.dataRuntime;
     globalThis.BroadcastChannel = previousBroadcastChannel;
     globalThis.fetch = previousFetch;
+  }
+});
+
+test('catalog creation order follows fresh rows, stable ties, reorders, inserts and deletes', async () => {
+  const { SessionCreationOrder } =
+    await import('../../../../packages/cloud-runtime/src/runtime/catalog-publication.ts');
+  const order = new SessionCreationOrder();
+  const a = { id: 'a', createdAt: '1' },
+    b = { id: 'b', createdAt: '2' },
+    c = { id: 'c', createdAt: '2' };
+  for (const rows of [
+    [a, b, c],
+    [a, c, b],
+    [a, { ...c, title: 'changed' }, b],
+    [{ ...a, createdAt: '3' }, c, b],
+    [c, b],
+    [a, b, c],
+    [],
+  ]) {
+    const result = order.sorted(rows);
+    const expected = [...rows].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt),
+    );
+    assert.deepEqual(result, expected);
+    for (let i = 0; i < rows.length; i++) assert.equal(result[i], expected[i]);
+  }
+});
+
+test('catalog copies equal ends without reusing a duplicate source position', async () => {
+  const { CatalogPublication } =
+    await import('../../../../packages/cloud-runtime/src/runtime/catalog-publication.ts');
+  const pub = new CatalogPublication();
+  let old = [];
+  const channel = {
+    catalogDeltas: true,
+    emit(method, frame) {
+      if (method !== 'catalogDelta' || frame.table !== 'sessions') return;
+      const used = new Set();
+      old = frame.runs.flatMap((run) => {
+        if (run.type === 'insert') return run.rows;
+        const rows = old.slice(run.source, run.source + run.count);
+        assert.equal(rows.length, run.count);
+        for (let i = run.source; i < run.source + run.count; i++) {
+          assert.equal(used.has(i), false);
+          used.add(i);
+        }
+        return rows;
+      });
+    },
+  };
+  for (const keys of [
+    'abcaabc',
+    'abdaaabc',
+    'abc',
+    'ac',
+    'abcba',
+    'aabca',
+    '',
+    'aaa',
+    'aa',
+    'aaaa',
+  ]) {
+    const sessions = [...keys].map((id) => ({ id }));
+    pub.publish(channel, { sessions, projects: [] }, 0, 1);
+    assert.deepEqual(
+      old,
+      sessions.map((s) => JSON.stringify(s)),
+    );
   }
 });

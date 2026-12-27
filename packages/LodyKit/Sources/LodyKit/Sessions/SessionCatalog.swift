@@ -187,7 +187,8 @@ extension SessionItem {
     CatalogSessionWatermarks(
       latestUserMsgId: latestUserMsgId,
       lastHandledUserMsgId: lastHandledUserMsgId,
-      lastFailedUserMsgId: lastFailedUserMsgId
+      lastFailedUserMsgId: lastFailedUserMsgId,
+      archived: archived
     )
   }
 }
@@ -301,6 +302,8 @@ struct SessionProject: Decodable, Equatable, Sendable {
   var machineId = ""
   var repoFullName: String?
   var remoteRepo: SessionProjectRemoteRepo?
+  /// A machine can report a plain folder while history still supplies a repository name.
+  var hasCheckoutRemote: Bool?
   /// A multi-repository project's GitHub members (`projectRun`), in member order.
   var repositories: [String] = []
   /// A Project group (`group:<id>`): its member count, from the workspace's group list.
@@ -308,7 +311,7 @@ struct SessionProject: Decodable, Equatable, Sendable {
 
   var isGroup: Bool { id.hasPrefix("group:") }
 
-  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, remoteRepo, machineId, repositories }
+  private enum CodingKeys: String, CodingKey { case id, name, rootPath, repoFullName, remoteRepo, hasCheckoutRemote, machineId, repositories }
 
   init(id: String, name: String = "", rootPath: String = "", repoFullName: String? = nil, remoteRepo: SessionProjectRemoteRepo? = nil) {
     self.id = id
@@ -326,6 +329,7 @@ struct SessionProject: Decodable, Equatable, Sendable {
     machineId = (try? values.decodeIfPresent(String.self, forKey: .machineId)) ?? ""
     repoFullName = (try? values.decodeIfPresent(String.self, forKey: .repoFullName)) ?? nil
     remoteRepo = (try? values.decodeIfPresent(SessionProjectRemoteRepo.self, forKey: .remoteRepo)) ?? nil
+    hasCheckoutRemote = try? values.decodeIfPresent(Bool.self, forKey: .hasCheckoutRemote)
     repositories = (try? values.decodeIfPresent([String].self, forKey: .repositories)) ?? []
   }
 
@@ -338,10 +342,126 @@ struct SessionProject: Decodable, Equatable, Sendable {
   }
 }
 
+/// Positions only. The lookup always reads the current rows, including local
+/// viewed watermarks. Copies of a confirmed revision can share this metadata.
+struct SessionIndex: Sendable {
+  let positions: [String: Int]
+  let tabs: [Int]
+  let linked: [Int]
+  // Only positions, never lock-screen content. Local viewed/failed overlays
+  // affect emphasis, not the running, attention or unread criteria.
+  private(set) var activityPositions = IndexSet()
+
+  mutating func updateActivity(at index: Int, for row: SessionItem) {
+    let eligible = ConversationActivityPolicy.status(for: row) != nil
+    guard eligible != activityPositions.contains(index) else { return }
+    if eligible { activityPositions.insert(index) }
+    else { activityPositions.remove(index) }
+  }
+
+  let hasPending: Bool
+  private(set) var sessionCounts: [String: Int] = [:]
+  let active: HomeFilterCounts
+  let archived: HomeFilterCounts
+
+  init(_ rows: [SessionItem]) {
+    var positions: [String: Int] = [:]
+    positions.reserveCapacity(rows.count)
+    var tabs: [Int] = []
+    var linked: [Int] = []
+    var pending = false
+    var active = HomeFilterCounts()
+    var archived = HomeFilterCounts()
+    for i in rows.indices {
+      let row = rows[i]
+      if positions[row.id] == nil { positions[row.id] = i }
+      if Self.hasPullRequest(row) { linked.append(i) }
+      if ConversationActivityPolicy.status(for: row) != nil { activityPositions.insert(i) }
+      if row.pending && !row.archived { pending = true }
+      if !row.archived, !row.projectId.isEmpty { sessionCounts[row.projectId, default: 0] += 1 }
+      if SessionRows.isTab(row) {
+        if !row.archived && row.childSessionPlacement != "side-panel" { tabs.append(i) }
+      } else if row.archived {
+        archived.include(row)
+      } else {
+        active.include(row)
+      }
+    }
+    self.positions = positions
+    self.tabs = tabs
+    self.linked = linked
+    self.hasPending = pending
+    self.active = active
+    self.archived = archived
+  }
+
+  static func hasPullRequest(_ row: SessionItem) -> Bool {
+    !row.pullRequests.isEmpty || row.projectRun?.members.contains { $0.pullRequest != nil } == true
+  }
+
+  static func sameMembership(_ a: SessionItem, _ b: SessionItem) -> Bool {
+    a.id == b.id && a.projectId == b.projectId && a.archived == b.archived && a.pending == b.pending &&
+      a.machineId == b.machineId && a.userId == b.userId &&
+      a.parentSessionId == b.parentSessionId && a.childSessionPlacement == b.childSessionPlacement &&
+      hasPullRequest(a) == hasPullRequest(b)
+  }
+}
+
+protocol SessionLookup {
+  subscript(_ id: String) -> SessionItem? { get }
+}
+
+extension Dictionary: SessionLookup where Key == String, Value == SessionItem {}
+
+struct IndexedSessions: SessionLookup {
+  let rows: [SessionItem]
+  let positions: [String: Int]
+  subscript(_ id: String) -> SessionItem? { positions[id].map { rows[$0] } }
+}
+
 struct SessionCatalog: Equatable, Sendable {
   var projects: [SessionProject] = []
-  var sessions: [SessionItem] = []
+  var sessions: [SessionItem] = [] {
+    didSet { preparedIndex.value = nil }
+  }
+  private(set) var preparedIndex = SessionItem.IgnoredInEquality<SessionIndex?>(nil)
+
+  mutating func prepareIndex() {
+    preparedIndex.value = SessionIndex(sessions)
+  }
+
+  enum SessionReuse { case unchanged, updated }
+
+  // Reuse an index only with the rows it describes. Reject the entire edit
+  // before mutating anything if any membership or project count could change.
+  mutating func reuseSessions(from base: Self, edits: [(Int, SessionItem)]) -> SessionReuse? {
+    guard var index = base.preparedIndex.value else { return nil }
+    var values = base.sessions
+    var reuse = SessionReuse.unchanged
+    for (i, value) in edits {
+      guard values.indices.contains(i), SessionIndex.sameMembership(values[i], value) else { return nil }
+      if values[i] == value { continue }
+      values[i] = value
+      index.updateActivity(at: i, for: value)
+      reuse = .updated
+    }
+    sessions = values
+    preparedIndex.value = index
+    return reuse
+  }
+
+  var listMetadata: Self {
+    var copy = self
+    copy.sessions = []
+    copy.projects = []
+    copy.statusView?.nowMs = 0
+    copy.statusView?.receivedAt = nil
+    return copy
+  }
+
   var machineIds: [String] = []
+  /// Computers still waiting for their first :mf: snapshot. Older catalogs omit this signal.
+  var pendingMachineCatalogs: Set<String>?
   var machineNames: [String: String] = [:]
   /// Computer id to OS (`darwin` / `win32` / `linux`), for its icon.
   var machineOs: [String: String] = [:]
@@ -358,7 +478,10 @@ struct SessionCatalog: Equatable, Sendable {
   /// Pin section definitions in display order.
   var pinSections: [StatusViewPinSection] = []
 
-  func session(_ id: String) -> SessionItem? { sessions.first { $0.id == id } }
+  func session(_ id: String) -> SessionItem? {
+    if let index = preparedIndex.value { return index.positions[id].map { sessions[$0] } }
+    return sessions.first { $0.id == id }
+  }
 
   var sessionWatermarks: [String: CatalogSessionWatermarks] {
     Dictionary(sessions.map { ($0.id, $0.outboxWatermarks) }, uniquingKeysWith: { first, _ in first })
@@ -378,6 +501,19 @@ struct SessionCatalog: Equatable, Sendable {
   func viewed(_ views: [String: Double], seenFailures: [String: String] = [:]) -> SessionCatalog {
     guard !views.isEmpty || !seenFailures.isEmpty else { return self }
     var next = self
+    if let index = preparedIndex.value, index.positions.count == sessions.count,
+       views.count + seenFailures.count < sessions.count {
+      // Usually only a few local overrides exist. Avoid mapping the directory
+      // and avoid copying the array at all when none of these ids are present.
+      for (id, value) in views {
+        if let i = index.positions[id] { next.sessions[i].lastViewedMessageAt = value }
+      }
+      for (id, value) in seenFailures {
+        if let i = index.positions[id] { next.sessions[i].localSeenFailedUserMsgId = value }
+      }
+      next.preparedIndex = preparedIndex
+      return next
+    }
     next.sessions = sessions.map { session in
       var session = session
       if let viewedAt = views[session.id] {
@@ -388,14 +524,21 @@ struct SessionCatalog: Equatable, Sendable {
       }
       return session
     }
+    next.preparedIndex = preparedIndex
     return next
   }
 
   static func decode(saved: Data, pending: [SessionItem] = []) -> SessionCatalog? {
+    decodeWithUsage(saved: saved, pending: pending)?.catalog
+  }
+
+  static func decodeWithUsage(saved: Data, pending: [SessionItem] = []) -> (catalog: SessionCatalog, usage: [String: AgentUsage])? {
     struct Shape: Decodable {
+      var agentUsage: Lossy<[String: AgentUsage]>?
       var projects: [Lossy<SessionProject>]
       var sessions: [Lossy<SessionItem>]
       var machineIds: [Lossy<String>]
+      var pendingMachineCatalogs: Lossy<Set<String>>?
       var machineNames: Lossy<[String: String]>?
       var machineOs: Lossy<[String: String]>?
       var machineOwners: Lossy<[String: String]>?
@@ -417,12 +560,14 @@ struct SessionCatalog: Equatable, Sendable {
     var statusView = shape.statusView?.value
     if let sample = wrapper.statusNowMs { statusView?.nowMs = sample }
     statusView?.receivedAt = wrapper.syncedAt
-    return SessionCatalog(
+    let catalog = SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,
-      machineIds: shape.machineIds.compactMap(\.value), machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
+      machineIds: shape.machineIds.compactMap(\.value), pendingMachineCatalogs: shape.pendingMachineCatalogs?.value,
+      machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
       machineEmulators: shape.machineEmulators?.value ?? [:], machineCapabilities: shape.machineCapabilities?.value ?? [:],
       statusView: statusView, pinSections: (shape.pinSections ?? []).compactMap(\.value)
     )
+    return (catalog, shape.agentUsage?.value ?? [:])
   }
 }
 

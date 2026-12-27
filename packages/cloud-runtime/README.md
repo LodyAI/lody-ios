@@ -137,6 +137,18 @@ for upload confirmation. HTTP 403 with `space_read_only` latches `writeBlocked`
 in `historySync` without interrupting reads. Sharing snapshots read the full
 history through the shared replica.
 
+For automatic iOS Outbox checks, the catalog skips archived sessions while
+preserving uncertain records. `retryPendingInput(background: true)` checks a
+closed session without opening or reserving its transcript. Loro
+uses a one-shot authoritative document read. Roost looks up the exact indexed
+turn and its upload marker, then checks the control queue when needed. Only
+an exact pending upload for the current user can restart upload sync. Wait for
+acknowledgement and verify the marker again before repairing dispatch. Never
+append a replacement turn. Read-only inspections never resume uploads. A miss
+or an unresolved pointer order stays pending for explicit recovery. Opening
+the session, forgetting that input, or leaving the workspace cancels the
+detached check.
+
 The iOS runtime package holds the authoring source in `vendor/upstream-roost`.
 The iOS asset build verifies the generated `src/runtime/upstream-roost.js` against
 that source. Android's runtime snapshot carries the verified module and licenses.
@@ -362,6 +374,18 @@ Focus `orderKey` (`newSessionOrder`).
 
 ## Catalog recovery
 
+`pendingMachineCatalogs` lists the computers whose first `:mf:` catalog is
+still pending in the current runtime. Until a computer leaves this list,
+`:meta` may show a project without its folder path or omit it altogether.
+A confirmed missing stream counts as an empty catalog. An empty list means
+all computers have reported. Older snapshots can omit the field.
+
+Local folder rows carry `hasCheckoutRemote` from the machine's own registration
+(`:mf:` or legacy machine metadata). A non-Git folder or a folder without a
+recognized remote reports `false` even when a past session or the cache supplies
+a repository name for display. PR drafts use this distinction when matching
+checkouts. History placeholders and older snapshots omit the field.
+
 Each bootstrap/catch-up window has a 16 MiB input and 100-page catch-up budget.
 The bootstrap budget includes its snapshot; reaching `upToDate` resets both
 counters for the next window. Transient read retries retain the current budget
@@ -390,6 +414,18 @@ record must preserve its slot for future offsets. The publisher caches row
 JSON by object identity, so changes must replace the row object. Metadata
 fragment boundaries carry no meaning. Only the concatenation is JSON.
 
+The iOS decoder may reuse a complete personal or team layout when the
+confirmed fragments match byte for byte. Unknown boundaries fall back to
+decoding the full metadata. A reset discards both cached layouts.
+
+`CatalogSnapshot` advances the full revision on every replacement. A quota
+update can change settings while leaving the list revision unchanged.
+Use `SessionListState.listKey` for list projections only. It includes the
+account and workspace and becomes unavailable while local rows are pending.
+If a field affects list content, include it in the decoded model and its
+equality check. If it changes index membership, update
+`SessionIndex.sameMembership` or rebuild the index.
+
 Healthy `:meta` publishes independently of machine streams. Machine projections remain at their last synchronized value while
 pending or failed; a machine with no projection contributes no projects.
 `syncError` describes metadata unavailability, while machine failures emit
@@ -411,4 +447,9 @@ macrotasks between slices, checking cancellation before further imports. Binary
 snapshot imports yield before execution; a single JSON parse or Wasm call cannot
 be preempted. Machine initialization has two slots through first sync; metadata
 and live reads bypass them. A 16 ms publication window coalesces bursts using the
-current scope. Machine catalog and provider projections reuse one Flock scan.
+current scope. Each live machine replica owns a `MachineRows` cache. Its
+Flock subscription sees local changes, imports, merges and deletions. Only
+`takeChanges()` at publication consumes pending invalidations. Opening a picker
+must not consume them. A pending machine update can join an earlier publication
+once the room has caught up. Reconnecting or disposing the room cancels both
+the timer and its entry in the pending set.

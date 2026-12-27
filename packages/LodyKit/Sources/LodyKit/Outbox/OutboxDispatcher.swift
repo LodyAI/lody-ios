@@ -6,6 +6,9 @@ struct OutboxServices {
   var ensureSession: @MainActor (String) async throws -> Void
   var sendSessionTurn: @MainActor (String) async throws -> RuntimeContract.SendTurnResult
   var reconcilePendingInput: (@MainActor (_ sessionId: String, _ inputId: String, _ readOnly: Bool) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil
+  // Only a backend without one-shot reads returns nil. A failed read must
+  // never fall through to opening the transcript.
+  var probeBackgroundInput: @MainActor (String, String) async throws -> RuntimeContract.RetryPendingInputResultState? = { _, _ in nil }
   var sleep: @MainActor (_ milliseconds: Int) async throws -> Void = { milliseconds in
     try await Task.sleep(for: .milliseconds(milliseconds))
   }
@@ -405,8 +408,14 @@ final class OutboxDispatcher {
     guard !inputs.userId.isEmpty else { return }
     var slots = records.filter {
       $0.sessionId != inputs.foregroundSessionId && $0.typedPhase?.isOccupying == true
+        && !isArchivedRecovery($0)
     }.count
     for record in records { consider(record, store: store, slots: &slots) }
+  }
+
+  private func isArchivedRecovery(_ record: OutboxRecord) -> Bool {
+    foreground == nil && record.creation == nil && record.typedPhase?.isUncertain == true
+      && inputs.sessionWatermarks[record.sessionId]?.archived == true
   }
 
   private func consider(_ record: OutboxRecord, store: OutboxStore, slots: inout Int) {
@@ -462,6 +471,11 @@ final class OutboxDispatcher {
       return
     case .unknown, .uploaded:
       sendSyncRetries.clear(id)
+      // Keep the original ID actionable. Only positive watermarks above may retire it.
+      if isArchivedRecovery(record) {
+        reconcileRetries.clear(id)
+        return
+      }
       guard record.creation == nil, !inflight.contains(id),
             inputs.connected, services.reconcilePendingInput != nil,
             phase == .unknown || !record.isGuide,
@@ -670,21 +684,23 @@ final class OutboxDispatcher {
   ) async -> Bool {
     let id = record.sessionId, sendId = record.sendId
     let stillMatches = { () -> OutboxRecord? in
-      guard let current = store.snapshot.records.first(where: { $0.sessionId == id }),
+      guard self.store === store, !self.isArchivedRecovery(record),
+            let current = store.snapshot.records.first(where: { $0.sessionId == id }),
             current.sendId == sendId, current.creation == nil,
             current.typedPhase?.isReconcilable == true else { return nil }
       return current
     }
     guard stillMatches() != nil else { return true }
     do {
-      try await services.ensureSession(id)
-    } catch {
-      return false
-    }
-    defer { services.releaseReserve(id) }
-    guard stillMatches() != nil else { return true }
-    do {
-      let result = try await reconcilePendingInput(id, sendId, readOnly)
+      let result: RuntimeContract.RetryPendingInputResultState
+      if foreground == nil, let outcome = try await services.probeBackgroundInput(id, sendId) {
+        result = outcome
+      } else {
+        try await services.ensureSession(id)
+        defer { services.releaseReserve(id) }
+        guard stillMatches() != nil else { return true }
+        result = try await reconcilePendingInput(id, sendId, readOnly)
+      }
       guard let current = stillMatches() else { return true }
       switch current.applyingReconcileResult(result) {
       case .remove:

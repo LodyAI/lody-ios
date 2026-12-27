@@ -74,6 +74,16 @@ function quota(
 export function projectAgentUsage(rows: Row[], machineId: string): AgentUsage {
   const configs: AgentUsage['configs'] = [];
   const quotas: AgentQuota[] = [];
+  const rateLimitConfigs = new Set<string>();
+  for (const { key, value } of rows) {
+    if (
+      key[0] === 'acpCapability' &&
+      key.length === 2 &&
+      typeof key[1] === 'string' &&
+      object(object(value).rateLimits).version === 1
+    )
+      rateLimitConfigs.add(key[1]);
+  }
   for (const row of rows) {
     if (row.value === undefined || row.value === null) continue;
     const value = object(row.value);
@@ -109,13 +119,7 @@ export function projectAgentUsage(rows: Row[], machineId: string): AgentUsage {
       name: text(value.name),
       provider,
       eligible: isSubscriptionQuotaEligible(value),
-      rateLimitsAvailable: rows.some(
-        (row) =>
-          row.key[0] === 'acpCapability' &&
-          row.key.length === 2 &&
-          row.key[1] === value.id &&
-          object(object(row.value).rateLimits).version === 1,
-      ),
+      rateLimitsAvailable: rateLimitConfigs.has(text(value.id)),
     });
   }
   return { configs, quotas };

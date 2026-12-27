@@ -410,7 +410,9 @@ export function createSessionPrefetchCoordinator(
   let stopped = false;
   let seeded = false;
   let paused = false;
+  let previousRows: readonly PrefetchSessionSnapshot[] = [];
   let latestSessions = new Map<string, PrefetchSessionSnapshot>();
+  let ranked: PrefetchSessionSnapshot[] | undefined;
   const syncedThrough = new Map<string, number>();
   const lastSyncedAt = new Map<string, number>();
   const startedAt = clock.now();
@@ -469,7 +471,10 @@ export function createSessionPrefetchCoordinator(
   };
 
   const computeWindowCandidates = (): PrefetchSessionSnapshot[] => {
+    if (ranked) return ranked;
     const eligible: PrefetchSessionSnapshot[] = [];
+    const limit = policy.candidateWindow;
+    if (limit <= 0) return [];
     for (const session of latestSessions.values()) {
       if (session.archived || session.isTabClosed) continue;
       if (
@@ -479,54 +484,54 @@ export function createSessionPrefetchCoordinator(
       ) {
         continue;
       }
-      eligible.push(session);
+      // Keep the stable top window, not a sorted copy of the entire catalog.
+      if (
+        eligible.length === limit &&
+        comparePrefetchCandidates(session, eligible[limit - 1]!) >= 0
+      )
+        continue;
+      let i = eligible.length;
+      while (i && comparePrefetchCandidates(session, eligible[i - 1]!) < 0) i--;
+      eligible.splice(i, 0, session);
+      if (eligible.length > limit) eligible.pop();
     }
-    eligible.sort(comparePrefetchCandidates);
-    return eligible.slice(0, policy.candidateWindow);
+    ranked = eligible;
+    return eligible;
   };
 
-  const selectNextCandidate = (
-    now: number,
-  ): {
-    candidate?: PrefetchSessionSnapshot;
-    earliestRetryAt?: number;
-  } => {
-    const windowCandidates = computeWindowCandidates();
+  // Only the scheduler excludes the active run. Diagnostics include it.
+  const readyAt = (session: PrefetchSessionSnapshot, now: number) => {
+    const { id, lastMessageAt: activity } = session;
+    if (deps.isSessionLive(id) || deps.crashGuard?.isQuarantined(id, now))
+      return;
+    const covered = getSyncedThrough(id);
+    if (covered !== undefined && covered >= activity!) return;
+    if (
+      session.status === 'running' &&
+      covered !== undefined &&
+      policy.runningRePrefetchCooldownMs > 0
+    ) {
+      const until =
+        (lastSyncedAt.get(id) ?? startedAt) +
+        policy.runningRePrefetchCooldownMs;
+      if (until > now) return until;
+    }
+    if (
+      notFoundActivity.get(id) === activity ||
+      skippedActivity.get(id) === activity
+    )
+      return;
+    return retryAfter.get(id) ?? now;
+  };
+
+  const selectNextCandidate = (now: number) => {
     let earliestRetryAt: number | undefined;
-    for (const session of windowCandidates) {
-      const activity = session.lastMessageAt!;
-      if (deps.isSessionLive(session.id)) continue;
+    for (const session of computeWindowCandidates()) {
       if (activeRun?.sessionId === session.id) continue;
-      if (deps.crashGuard?.isQuarantined(session.id, now)) continue;
-      const covered = getSyncedThrough(session.id);
-      if (covered !== undefined && covered >= activity) continue;
-      if (
-        session.status === 'running' &&
-        covered !== undefined &&
-        policy.runningRePrefetchCooldownMs > 0
-      ) {
-        const baseline = lastSyncedAt.get(session.id) ?? startedAt;
-        const cooldownUntil = baseline + policy.runningRePrefetchCooldownMs;
-        if (cooldownUntil > now) {
-          if (
-            earliestRetryAt === undefined ||
-            cooldownUntil < earliestRetryAt
-          ) {
-            earliestRetryAt = cooldownUntil;
-          }
-          continue;
-        }
-      }
-      if (notFoundActivity.get(session.id) === activity) continue;
-      if (skippedActivity.get(session.id) === activity) continue;
-      const retryAt = retryAfter.get(session.id);
-      if (retryAt !== undefined && retryAt > now) {
-        if (earliestRetryAt === undefined || retryAt < earliestRetryAt) {
-          earliestRetryAt = retryAt;
-        }
-        continue;
-      }
-      return { candidate: session };
+      const at = readyAt(session, now);
+      if (at === undefined) continue;
+      if (at <= now) return { candidate: session };
+      earliestRetryAt = Math.min(earliestRetryAt ?? Infinity, at);
     }
     return { earliestRetryAt };
   };
@@ -665,35 +670,55 @@ export function createSessionPrefetchCoordinator(
   return {
     updateSessions(sessions) {
       if (stopped) return;
-      const nextMap = new Map<string, PrefetchSessionSnapshot>();
-      for (const session of sessions) {
-        nextMap.set(session.id, session);
-        const recordedNotFound = notFoundActivity.get(session.id);
-        if (
-          recordedNotFound !== undefined &&
-          session.lastMessageAt !== undefined &&
-          session.lastMessageAt > recordedNotFound
-        ) {
-          notFoundActivity.delete(session.id);
+      // Catalog rows are immutable. Keep map order for tied candidates, and
+      // rebuild on membership changes or duplicate ids (last row wins).
+      if (previousRows !== sessions) {
+        let rebuild =
+          previousRows.length !== sessions.length ||
+          latestSessions.size !== sessions.length;
+        if (!rebuild) {
+          for (let i = 0; i < sessions.length; i++) {
+            const old = previousRows[i]!;
+            const row = sessions[i]!;
+            if (old === row) continue;
+            if (old.id !== row.id) {
+              rebuild = true;
+              break;
+            }
+            latestSessions.set(row.id, row);
+            if (
+              old.lastMessageAt !== row.lastMessageAt ||
+              old.lastReadAt !== row.lastReadAt ||
+              old.status !== row.status ||
+              old.archived !== row.archived ||
+              old.isTabClosed !== row.isTabClosed ||
+              old.pinned !== row.pinned
+            ) {
+              ranked = undefined;
+            }
+          }
         }
-        const recordedSkipped = skippedActivity.get(session.id);
-        if (
-          recordedSkipped !== undefined &&
-          session.lastMessageAt !== undefined &&
-          session.lastMessageAt > recordedSkipped
-        ) {
-          skippedActivity.delete(session.id);
+        if (rebuild) {
+          latestSessions = new Map();
+          for (const row of sessions) latestSessions.set(row.id, row);
+          ranked = undefined;
+        }
+        previousRows = sessions;
+      }
+      // These sets are usually empty. Check only recorded failures, including
+      // completions that raced a removal or a newer activity timestamp.
+      for (const recorded of [notFoundActivity, skippedActivity]) {
+        for (const [id, at] of recorded) {
+          const row = latestSessions.get(id);
+          if (
+            !row ||
+            (row.lastMessageAt !== undefined && row.lastMessageAt > at)
+          )
+            recorded.delete(id);
         }
       }
-      latestSessions = nextMap;
-      for (const id of [...notFoundActivity.keys()]) {
-        if (!nextMap.has(id)) notFoundActivity.delete(id);
-      }
-      for (const id of [...skippedActivity.keys()]) {
-        if (!nextMap.has(id)) skippedActivity.delete(id);
-      }
-      for (const id of [...retryAfter.keys()]) {
-        if (!nextMap.has(id)) retryAfter.delete(id);
+      for (const id of retryAfter.keys()) {
+        if (!latestSessions.has(id)) retryAfter.delete(id);
       }
       if (!deps.canRun()) {
         paused = true;
@@ -759,31 +784,16 @@ export function createSessionPrefetchCoordinator(
       stopped = true;
       clearDrainTimer();
       abortActiveRun();
+      previousRows = [];
       latestSessions.clear();
+      ranked = undefined;
     },
     getState() {
       const now = clock.now();
       const candidates = computeWindowCandidates()
         .filter((session) => {
-          const activity = session.lastMessageAt!;
-          if (deps.isSessionLive(session.id)) return false;
-          if (deps.crashGuard?.isQuarantined(session.id, now)) return false;
-          const covered = getSyncedThrough(session.id);
-          if (covered !== undefined && covered >= activity) return false;
-          if (
-            session.status === 'running' &&
-            covered !== undefined &&
-            policy.runningRePrefetchCooldownMs > 0
-          ) {
-            const baseline = lastSyncedAt.get(session.id) ?? startedAt;
-            if (baseline + policy.runningRePrefetchCooldownMs > now)
-              return false;
-          }
-          if (notFoundActivity.get(session.id) === activity) return false;
-          if (skippedActivity.get(session.id) === activity) return false;
-          const retryAt = retryAfter.get(session.id);
-          if (retryAt !== undefined && retryAt > now) return false;
-          return true;
+          const at = readyAt(session, now);
+          return at !== undefined && at <= now;
         })
         .map((session) => session.id);
       return {

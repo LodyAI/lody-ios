@@ -20,6 +20,8 @@ export interface KnownLedger {
   readonly view: any;
   readonly records: readonly Uint8Array[];
   readonly recordsHex: readonly string[];
+  /** Explicit 0-based ledger positions when local history is sparse (e.g. snapshot join). */
+  readonly recordPositions?: readonly number[];
 }
 
 export interface LedgerRefusal {
@@ -148,6 +150,11 @@ export class E2eeLedgerCache {
   /** Drops verified ledgers from memory, for example when the account changes. */
   clearMemory(): void {
     this.known.clear();
+  }
+
+  /** Returns the in-memory verified ledger for this scope without disk or network I/O. */
+  getMemory(accountId: string, workspaceId: string): KnownLedger | undefined {
+    return this.known.get(scopeKey(accountId, workspaceId));
   }
 
   /** The verified ledger of this scope: from memory, or from storage after full verification. */

@@ -12,6 +12,7 @@ extension RustRuntimeBackend {
     "conversationShareMessages",
     "creationOptions",
     "e2eeInviteListPending",
+    "e2eeLedgerHistory",
     "e2eeMachineSharingList",
     "e2eeManageList",
     "e2eePairListPending",

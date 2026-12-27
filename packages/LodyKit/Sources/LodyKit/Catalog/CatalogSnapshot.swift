@@ -33,7 +33,14 @@ struct CatalogSnapshot: Encodable, Sendable {
   var loading = false
   var connected = false
   var syncedAt: Int?
-  var catalogRevision = 0
+  private(set) var catalogRevision = 0
+  private(set) var listRevision = 0
+
+  // Cache restores, resets and scope changes always advance both revisions.
+  mutating func advance(listChanged: Bool) {
+    catalogRevision += 1
+    if listChanged { listRevision = catalogRevision }
+  }
   var connection = CatalogConnection()
   var presence = CatalogPresence()
   var pendingSessions: [RuntimeContract.JSONValue] = []
@@ -50,6 +57,7 @@ struct CatalogSessionWatermarks: Equatable, Sendable {
   var latestUserMsgId: String?
   var lastHandledUserMsgId: String?
   var lastFailedUserMsgId: String?
+  var archived = false
 
   func matchesLatest(_ sendId: String) -> Bool {
     !sendId.isEmpty && latestUserMsgId == sendId
@@ -160,7 +168,8 @@ struct CatalogDigest: Decodable, Sendable {
           CatalogSessionWatermarks(
             latestUserMsgId: session.latestUserMsgId,
             lastHandledUserMsgId: session.lastHandledUserMsgId,
-            lastFailedUserMsgId: session.lastFailedUserMsgId
+            lastFailedUserMsgId: session.lastFailedUserMsgId,
+            archived: session.archived == true
           )
         )
       }

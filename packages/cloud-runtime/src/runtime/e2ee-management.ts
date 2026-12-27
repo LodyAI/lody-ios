@@ -36,6 +36,7 @@ import {
   type VerifiedEpochEnvelopeRecord,
   type WorkspaceKeyMaterial,
 } from './e2ee-session.ts';
+import { verifyLedgerRecords } from './e2ee-ledger-cache.ts';
 import type { E2eeExtensionHandlers } from './handlers/e2ee.ts';
 
 function randomBytes(length: number): Uint8Array {
@@ -713,8 +714,452 @@ export async function cleanupEpochStagedGroup(
 export interface E2eeManagementController {
   readonly handlers: Pick<
     E2eeExtensionHandlers,
-    'e2eeManageList' | 'e2eeManageAction' | 'e2eeRecovery'
+    'e2eeManageList' | 'e2eeLedgerHistory' | 'e2eeManageAction' | 'e2eeRecovery'
   >;
+}
+
+const ADDS_DEVICE_OPERATIONS = new Set([
+  'admitDevice',
+  'admitMember',
+  'admitCloudMachine',
+]);
+
+function shortHexId(hex: string): string {
+  return hex.slice(0, 8);
+}
+
+function buildRecordFields(
+  e2eeProtocol: UpstreamE2eeModule['e2eeProtocol'],
+  body: any,
+): Array<{ key: string; value: string }> {
+  const fields: Array<{ key: string; value: string }> = [];
+  const push = (key: string, value: string | number | null | undefined) => {
+    if (value === undefined) return;
+    fields.push({ key, value: value === null ? '' : String(value) });
+  };
+  push('signer', bytesToHex(body.signer.toBytes()));
+  if (body.type === 'genesis') {
+    push('userId', bytesToHex(body.userId.toBytes()));
+    push('membershipId', bytesToHex(body.membershipId.toBytes()));
+    push('transportPublicKey', bytesToHex(body.keyBundle.transportPublicKey));
+    push('encryptionPublicKey', bytesToHex(body.keyBundle.encryptionPublicKey));
+    push('epochCommitment', bytesToHex(body.epochCommitment.toBytes()));
+    return fields;
+  }
+  push('previousHash', bytesToHex(body.previousHash.toBytes()));
+  const op = body.operation;
+  switch (op.type) {
+    case 'admitMember':
+      push('membershipId', bytesToHex(op.membershipId.toBytes()));
+      push('userId', bytesToHex(op.request.userId.toBytes()));
+      push(
+        'deviceId',
+        bytesToHex(e2eeProtocol.deviceIdOf(op.request.keyBundle)),
+      );
+      push(
+        'transportPublicKey',
+        bytesToHex(op.request.keyBundle.transportPublicKey),
+      );
+      push(
+        'encryptionPublicKey',
+        bytesToHex(op.request.keyBundle.encryptionPublicKey),
+      );
+      push(
+        'possessionDigest',
+        bytesToHex(op.request.possessionDigest.toBytes()),
+      );
+      push('requestId', bytesToHex(op.request.requestId.toBytes()));
+      push('expiresAt', op.request.expiresAt);
+      break;
+    case 'setRole':
+      push('membershipId', bytesToHex(op.membershipId.toBytes()));
+      push('role', op.role);
+      break;
+    case 'admitDevice':
+      push('kind', op.kind);
+      push('deviceId', bytesToHex(e2eeProtocol.deviceIdOf(op.keyBundle)));
+      push('transportPublicKey', bytesToHex(op.keyBundle.transportPublicKey));
+      push('encryptionPublicKey', bytesToHex(op.keyBundle.encryptionPublicKey));
+      push('possessionDigest', bytesToHex(op.possessionDigest.toBytes()));
+      break;
+    case 'revokeDevice':
+      push('target', bytesToHex(op.target.toBytes()));
+      break;
+    case 'transferOwner':
+      push(
+        'successorMembershipId',
+        bytesToHex(op.successorMembershipId.toBytes()),
+      );
+      break;
+    case 'abandonEpoch':
+      push('epoch', op.epoch);
+      push('baseEpoch', op.baseEpoch);
+      push('commitment', bytesToHex(op.commitment.toBytes()));
+      break;
+    case 'publishEpoch':
+      push('epoch', op.epoch);
+      push('commitment', bytesToHex(op.commitment.toBytes()));
+      break;
+    case 'removeMember':
+      push('membershipId', bytesToHex(op.membershipId.toBytes()));
+      break;
+    case 'removeMemberAndPublishEpoch':
+      push('membershipId', bytesToHex(op.membershipId.toBytes()));
+      push('epoch', op.epoch);
+      push('commitment', bytesToHex(op.commitment.toBytes()));
+      break;
+    case 'declareCapabilities':
+      push('capabilities', (op.capabilities ?? []).join(', '));
+      break;
+    case 'revokeDeviceAndPublishEpoch':
+    case 'revokeCloudMachineAndPublishEpoch':
+      push('target', bytesToHex(op.target.toBytes()));
+      push('epoch', op.epoch);
+      push('commitment', bytesToHex(op.commitment.toBytes()));
+      break;
+    case 'admitCloudMachine':
+      push('cloudDeviceId', bytesToHex(e2eeProtocol.deviceIdOf(op.keyBundle)));
+      push('machineId', op.machineId);
+      if (op.replaces) {
+        push('replaces', bytesToHex(op.replaces.toBytes()));
+      }
+      push('transportPublicKey', bytesToHex(op.keyBundle.transportPublicKey));
+      push('possessionDigest', bytesToHex(op.possessionDigest.toBytes()));
+      break;
+    case 'revokeCloudMachine':
+      push('target', bytesToHex(op.target.toBytes()));
+      break;
+    case 'checkpoint':
+      push('parentPosition', op.parentPosition);
+      push('stateDigest', bytesToHex(op.stateDigest.toBytes()));
+      break;
+    default:
+      break;
+  }
+  return fields;
+}
+
+export function projectLedgerHistoryRecords(
+  upstream: UpstreamE2eeModule,
+  args: {
+    readonly view: any;
+    readonly records: readonly Uint8Array[];
+    readonly recordsHex: readonly string[];
+    readonly recordPositions?: readonly number[];
+    readonly profiles: ReadonlyMap<string, { name?: string; email?: string }>;
+    readonly notes: ReadonlyMap<
+      string,
+      { label?: string; approvedAt?: number }
+    >;
+  },
+) {
+  const { e2eeProtocol } = upstream;
+  const inspected = args.view?.inspectState?.();
+  const membershipToUserId = new Map<string, string>();
+  if (inspected?.members instanceof Map) {
+    for (const [mid, m] of inspected.members.entries()) {
+      const uidBytes = m.userId?.toBytes?.();
+      if (uidBytes) {
+        membershipToUserId.set(
+          mid.toLowerCase(),
+          bytesToHex(uidBytes).toLowerCase(),
+        );
+      }
+    }
+  }
+
+  const ordinals = new Map<string, number>();
+  const deviceMember = new Map<string, string>();
+  let contiguousPrefix = true;
+  const admit = (membershipId: string) => {
+    const key = membershipId.toLowerCase();
+    if (contiguousPrefix && !ordinals.has(key)) {
+      ordinals.set(key, ordinals.size + 1);
+    }
+  };
+  const labelForMember = (membershipId: string | null): string | undefined => {
+    if (!membershipId) return undefined;
+    const key = membershipId.toLowerCase();
+    const uid = membershipToUserId.get(key);
+    const profileName = uid ? args.profiles.get(uid)?.name?.trim() : undefined;
+    if (profileName) return profileName;
+    const ordinal = ordinals.get(key);
+    return ordinal !== undefined
+      ? `Member ${ordinal}`
+      : `Member ${shortHexId(key)}`;
+  };
+  const actorOf = (signer: any): string | null => {
+    const signerHex = bytesToHex(signer.toBytes()).toLowerCase();
+    const known = deviceMember.get(signerHex);
+    if (known !== undefined) return known;
+    const identity = e2eeProtocol.historicalDeviceIdentity?.(args.view, signer);
+    if (identity?._tag === 'Success') {
+      return bytesToHex(
+        identity.success.memberInstance.toBytes(),
+      ).toLowerCase();
+    }
+    return null;
+  };
+  const ownerOfDevice = (target: any): string | null => {
+    const targetHex = bytesToHex(target.toBytes()).toLowerCase();
+    const known = deviceMember.get(targetHex);
+    if (known !== undefined) return known;
+    const identity = e2eeProtocol.historicalDeviceIdentity?.(args.view, target);
+    if (identity?._tag === 'Success') {
+      return bytesToHex(
+        identity.success.memberInstance.toBytes(),
+      ).toLowerCase();
+    }
+    return null;
+  };
+
+  const projected: Array<{
+    index: number;
+    hash: string;
+    operationType: string;
+    actorLabel?: string;
+    targetLabel?: string;
+    deviceId?: string;
+    deviceLabel?: string;
+    deviceLabelFromNote?: boolean;
+    role?: string;
+    deviceKind?: string;
+    epoch?: number;
+    baseEpoch?: number;
+    parentPosition?: number;
+    machineId?: string;
+    rekey?: boolean;
+    capabilities?: string;
+    approvedAt?: number;
+    fields: Array<{ key: string; value: string }>;
+    rawHex?: string;
+  }> = [];
+
+  for (let i = 0; i < args.records.length; i += 1) {
+    const bytes = args.records[i]!;
+    const rawHex = args.recordsHex[i] ?? bytesToHex(bytes);
+    const position = args.recordPositions?.[i] ?? i;
+    if (position !== i) contiguousPrefix = false;
+    const decoded = e2eeProtocol.decodeRecord(bytes);
+    if (decoded._tag !== 'Success') continue;
+    const body = decoded.success.body;
+    const hash = bytesToHex(e2eeProtocol.hashRecordBytes(bytes).toBytes());
+    const fields = buildRecordFields(e2eeProtocol, body);
+
+    if (body.type === 'genesis') {
+      const membership = bytesToHex(body.membershipId.toBytes()).toLowerCase();
+      const signerHex = bytesToHex(body.signer.toBytes()).toLowerCase();
+      admit(membership);
+      deviceMember.set(signerHex, membership);
+      const note = args.notes.get(signerHex);
+      projected.push({
+        index: position,
+        hash,
+        operationType: 'genesis',
+        ...(labelForMember(membership)
+          ? { actorLabel: labelForMember(membership) }
+          : {}),
+        deviceId: signerHex,
+        ...(note?.label
+          ? { deviceLabel: note.label, deviceLabelFromNote: true }
+          : {}),
+        fields,
+        rawHex,
+      });
+      continue;
+    }
+
+    const actorMid = actorOf(body.signer);
+    const actorLabel = labelForMember(actorMid);
+    const op = body.operation;
+    let targetLabel: string | undefined;
+    let deviceId: string | undefined;
+    let role: string | undefined;
+    let deviceKind: string | undefined;
+    let epoch: number | undefined;
+    let baseEpoch: number | undefined;
+    let parentPosition: number | undefined;
+    let machineId: string | undefined;
+    let rekey: boolean | undefined;
+    let capabilities: string | undefined;
+
+    switch (op.type) {
+      case 'admitMember': {
+        const membership = bytesToHex(op.membershipId.toBytes()).toLowerCase();
+        admit(membership);
+        deviceId = bytesToHex(
+          e2eeProtocol.deviceIdOf(op.request.keyBundle),
+        ).toLowerCase();
+        deviceMember.set(deviceId, membership);
+        targetLabel = labelForMember(membership);
+        break;
+      }
+      case 'setRole': {
+        targetLabel = labelForMember(
+          bytesToHex(op.membershipId.toBytes()).toLowerCase(),
+        );
+        role = String(op.role);
+        break;
+      }
+      case 'admitDevice': {
+        deviceId = bytesToHex(
+          e2eeProtocol.deviceIdOf(op.keyBundle),
+        ).toLowerCase();
+        if (actorMid) deviceMember.set(deviceId, actorMid);
+        deviceKind = String(op.kind);
+        break;
+      }
+      case 'revokeDevice': {
+        deviceId = bytesToHex(op.target.toBytes()).toLowerCase();
+        targetLabel = labelForMember(ownerOfDevice(op.target));
+        break;
+      }
+      case 'revokeDeviceAndPublishEpoch': {
+        deviceId = bytesToHex(op.target.toBytes()).toLowerCase();
+        targetLabel = labelForMember(ownerOfDevice(op.target));
+        epoch = Number(op.epoch);
+        break;
+      }
+      case 'transferOwner': {
+        targetLabel = labelForMember(
+          bytesToHex(op.successorMembershipId.toBytes()).toLowerCase(),
+        );
+        break;
+      }
+      case 'abandonEpoch': {
+        epoch = Number(op.epoch);
+        baseEpoch = Number(op.baseEpoch);
+        break;
+      }
+      case 'publishEpoch': {
+        epoch = Number(op.epoch);
+        break;
+      }
+      case 'removeMember': {
+        targetLabel = labelForMember(
+          bytesToHex(op.membershipId.toBytes()).toLowerCase(),
+        );
+        break;
+      }
+      case 'removeMemberAndPublishEpoch': {
+        targetLabel = labelForMember(
+          bytesToHex(op.membershipId.toBytes()).toLowerCase(),
+        );
+        epoch = Number(op.epoch);
+        break;
+      }
+      case 'declareCapabilities': {
+        capabilities = (op.capabilities ?? []).join(', ');
+        break;
+      }
+      case 'checkpoint': {
+        parentPosition = Number(op.parentPosition);
+        break;
+      }
+      case 'admitCloudMachine': {
+        deviceId = bytesToHex(
+          e2eeProtocol.deviceIdOf(op.keyBundle),
+        ).toLowerCase();
+        machineId = String(op.machineId);
+        rekey = op.replaces !== null && op.replaces !== undefined;
+        break;
+      }
+      case 'revokeCloudMachine': {
+        deviceId = bytesToHex(op.target.toBytes()).toLowerCase();
+        break;
+      }
+      case 'revokeCloudMachineAndPublishEpoch': {
+        deviceId = bytesToHex(op.target.toBytes()).toLowerCase();
+        epoch = Number(op.epoch);
+        break;
+      }
+      default:
+        break;
+    }
+
+    const note = deviceId ? args.notes.get(deviceId) : undefined;
+    const approvedAt =
+      ADDS_DEVICE_OPERATIONS.has(op.type) &&
+      typeof note?.approvedAt === 'number' &&
+      note.approvedAt > 0
+        ? note.approvedAt
+        : undefined;
+
+    projected.push({
+      index: position,
+      hash,
+      operationType: String(op.type),
+      ...(actorLabel ? { actorLabel } : {}),
+      ...(targetLabel ? { targetLabel } : {}),
+      ...(deviceId ? { deviceId } : {}),
+      ...(note?.label
+        ? { deviceLabel: note.label, deviceLabelFromNote: true }
+        : {}),
+      ...(role ? { role } : {}),
+      ...(deviceKind ? { deviceKind } : {}),
+      ...(epoch !== undefined ? { epoch } : {}),
+      ...(baseEpoch !== undefined ? { baseEpoch } : {}),
+      ...(parentPosition !== undefined ? { parentPosition } : {}),
+      ...(machineId ? { machineId } : {}),
+      ...(rekey !== undefined ? { rekey } : {}),
+      ...(capabilities ? { capabilities } : {}),
+      ...(approvedAt !== undefined ? { approvedAt } : {}),
+      fields,
+      rawHex,
+    });
+  }
+
+  return projected;
+}
+
+async function fetchMemberProfiles(
+  bridge: E2eeHostBridge,
+  workspaceId: string,
+): Promise<Map<string, { name?: string; email?: string }>> {
+  const profiles = new Map<string, { name?: string; email?: string }>();
+  const profileReply = await bridge
+    .cloud({
+      transport: 'convex',
+      kind: 'query',
+      path: 'e2eeWorkspaces:memberProfiles',
+      workspaceId,
+      args: { workspaceId },
+    })
+    .catch(() => ({ ok: false as const, value: undefined }));
+  if (profileReply.ok && profileReply.value) {
+    const list = Array.isArray(profileReply.value)
+      ? profileReply.value
+      : typeof profileReply.value === 'object' &&
+          Array.isArray((profileReply.value as { profiles?: unknown }).profiles)
+        ? (
+            profileReply.value as {
+              profiles: Array<{
+                cryptoUserId?: string;
+                accountId?: string;
+                userId?: string;
+                name?: string | null;
+                email?: string | null;
+              }>;
+            }
+          ).profiles
+        : [];
+    for (const item of list as Array<{
+      cryptoUserId?: string;
+      accountId?: string;
+      userId?: string;
+      name?: string | null;
+      email?: string | null;
+    }>) {
+      const key = item.cryptoUserId ?? item.accountId ?? item.userId;
+      if (key) {
+        profiles.set(key.toLowerCase(), {
+          ...(item.name ? { name: item.name } : {}),
+          ...(item.email ? { email: item.email } : {}),
+        });
+      }
+    }
+  }
+  return profiles;
 }
 
 /**
@@ -913,6 +1358,161 @@ export function createE2eeManagementController(
         devices,
         members,
         ...(deliverySummary ? { deliverySummary } : {}),
+      };
+    },
+
+    async e2eeLedgerHistory({ workspaceId, mode }) {
+      const material = deps.session.requireUnlocked(workspaceId);
+      const upstream = await loadUpstreamE2ee();
+      const { e2eeProtocol } = upstream;
+      const view = material.verifiedLedger as any;
+      const totalLength = Number(view.length);
+      const headHash = bytesToHex(view.head.toBytes());
+      const stateDigestRes = e2eeProtocol.ledgerStateDigest(view);
+      if (stateDigestRes._tag !== 'Success') {
+        throw new ContractError('e2ee_ledger_state_digest_failed', false);
+      }
+      const expectedStateDigest = bytesToHex(stateDigestRes.success.toBytes());
+      const [profiles, notes] = await Promise.all([
+        fetchMemberProfiles(deps.bridge, workspaceId),
+        deps.notes?.read(workspaceId) ?? Promise.resolve(new Map()),
+      ]);
+
+      if (mode === 'audit') {
+        // Explicit full replay from genesis against the pinned verified endpoint.
+        // Never mutates local pins, caches, or runtime state.
+        const checkpoint = { length: totalLength, headHash };
+        let auditedView: any = undefined;
+        const allRecords: Uint8Array[] = [];
+        const allRecordsHex: string[] = [];
+        let cursor: string | undefined;
+        for (let pageIndex = 0; pageIndex < 256; pageIndex += 1) {
+          const reply = await deps.bridge.cloud({
+            transport: 'convex',
+            kind: 'action',
+            path: 'e2eeWorkspaces:history',
+            workspaceId,
+            args: {
+              workspaceId,
+              ...(material.deviceCredential
+                ? { credential: material.deviceCredential }
+                : {}),
+              checkpoint,
+              ...(cursor ? { cursor } : {}),
+            },
+          });
+          if (!reply.ok || !reply.value || typeof reply.value !== 'object') {
+            throw new ContractError(
+              reply.errorCode ?? 'e2ee_audit_fetch_failed',
+              true,
+            );
+          }
+          const page = reply.value as {
+            genesisHash?: string;
+            checkpoint?: { length?: number; headHash?: string };
+            recordsHex?: string[];
+            nextCursor?: string | null;
+          };
+          if (
+            !page.genesisHash ||
+            page.genesisHash.toLowerCase() !==
+              material.genesisHash.toLowerCase() ||
+            page.checkpoint?.length !== checkpoint.length ||
+            page.checkpoint?.headHash?.toLowerCase() !==
+              checkpoint.headHash.toLowerCase()
+          ) {
+            throw new ContractError('e2ee_audit_endpoint_conflict', false);
+          }
+          if (!Array.isArray(page.recordsHex) || page.recordsHex.length === 0) {
+            throw new ContractError('e2ee_audit_empty_page', false);
+          }
+          const pageBytes = page.recordsHex.map((hex) => hexToBytes(hex));
+          const pageEndLength = allRecords.length + pageBytes.length;
+          const pageEndHead = bytesToHex(
+            e2eeProtocol.hashRecordBytes(pageBytes.at(-1)!).toBytes(),
+          );
+          const checked = await verifyLedgerRecords(upstream, {
+            genesisHash: material.genesisHash,
+            records: pageBytes,
+            checkpoint: { length: pageEndLength, headHash: pageEndHead },
+            base: auditedView,
+          });
+          if (!checked.ok) {
+            if (checked.failure?.code === 'upgrade-required') {
+              throw new ContractError('e2ee_audit_upgrade_required', false);
+            }
+            throw new ContractError(
+              `e2ee_audit_verify_failed_${checked.failure?.code ?? 'unknown'}`,
+              false,
+            );
+          }
+          auditedView = checked.view;
+          allRecords.push(...pageBytes);
+          allRecordsHex.push(...page.recordsHex);
+          if (page.nextCursor === null || page.nextCursor === undefined) {
+            break;
+          }
+          if (page.nextCursor === cursor) {
+            throw new ContractError('e2ee_audit_cursor_conflict', false);
+          }
+          cursor = page.nextCursor;
+        }
+        if (
+          !auditedView ||
+          Number(auditedView.length) !== totalLength ||
+          bytesToHex(auditedView.head.toBytes()).toLowerCase() !==
+            headHash.toLowerCase()
+        ) {
+          throw new ContractError('e2ee_audit_endpoint_conflict', false);
+        }
+        const auditedDigest = e2eeProtocol.ledgerStateDigest(auditedView);
+        if (
+          auditedDigest._tag !== 'Success' ||
+          bytesToHex(auditedDigest.success.toBytes()).toLowerCase() !==
+            expectedStateDigest.toLowerCase()
+        ) {
+          throw new ContractError('e2ee_audit_state_conflict', false);
+        }
+        const records = projectLedgerHistoryRecords(upstream, {
+          view: auditedView,
+          records: allRecords,
+          recordsHex: allRecordsHex,
+          profiles,
+          notes,
+        });
+        return {
+          workspaceId,
+          genesisHash: material.genesisHash,
+          headHash,
+          totalLength,
+          records,
+          auditedFullHistory: true,
+          stateDigest: expectedStateDigest,
+        };
+      }
+
+      // Local mode: return only locally retained verified records without network history fetch.
+      const known = await deps.session.getKnownLedger(workspaceId);
+      const localRecords = known?.records ?? [];
+      const localRecordsHex = known?.recordsHex ?? [];
+      const records = projectLedgerHistoryRecords(upstream, {
+        view,
+        records: localRecords,
+        recordsHex: localRecordsHex,
+        ...(known?.recordPositions
+          ? { recordPositions: known.recordPositions }
+          : {}),
+        profiles,
+        notes,
+      });
+      return {
+        workspaceId,
+        genesisHash: material.genesisHash,
+        headHash,
+        totalLength,
+        records,
+        auditedFullHistory: records.length >= totalLength && totalLength > 0,
+        stateDigest: expectedStateDigest,
       };
     },
 

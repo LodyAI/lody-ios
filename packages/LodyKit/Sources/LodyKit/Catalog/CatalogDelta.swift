@@ -8,23 +8,19 @@ struct CatalogDelta {
   typealias Run = RuntimeContract.CatalogRun
   enum Failure: Error { case gap }
 
+  enum OptionsChange: Sendable { case unchanged, usageOnly, configuration }
+
   struct Update: Sendable {
     let catalog: SessionCatalog
     let settingsCatalog: SettingsCatalog
     let agentUsage: [String: AgentUsage]
     let rows: CatalogRows<CatalogRow>
     let sessionRawById: [String: String]
-    let creationOptionsRelevant: Bool
+    let sessionWatermarks: [String: CatalogSessionWatermarks]
+    let listChanged: Bool
+    let optionsChange: OptionsChange
     var syncedAt: Int { rows.syncedAt }
     func saved() -> String { rows.saved(json: \.json) }
-  }
-
-  private struct MetadataSettingsExtras: Decodable {
-    struct Catalog: Decodable {
-      var machineOwners: Lossy<[String: String]>?
-      var agentUsage: Lossy<[String: AgentUsage]>?
-    }
-    var catalog: Catalog
   }
 
   // Keep the wire slot even for an unreadable record. Later copy offsets
@@ -42,13 +38,59 @@ struct CatalogDelta {
   private let decoder = JSONDecoder()
   private var projects = [Row<SessionProject>]()
   private var sessions = [Row<SessionItem>]()
+  private var storedSessions = [CatalogRow]()
   private var metadata = [CatalogRow]()
   private var sessionRawById: [String: String] = [:]
+  private var sessionWatermarks: [String: CatalogSessionWatermarks] = [:]
   private var projection = SessionCatalog()
-  private var machineOwners: [String: String] = [:]
   private var agentUsage: [String: AgentUsage] = [:]
-  private var sessionCounts: [String: Int] = [:]
   private var revision = 0
+
+  private var layouts: Layouts?
+
+  // A layout and its exact wire fragments belong to one confirmed revision.
+  // Keep the ranges with the values so a scope cannot reuse another scope's
+  // permissions just because their session IDs match.
+  private struct Layouts {
+    struct Scope {
+      let range: Range<Int>
+      let layout: StatusViewLayout
+    }
+    let mine: Scope
+    let team: Scope
+
+    init?(_ rows: [CatalogRow], previous: Layouts?, base: [CatalogRow], runs: [Run], decoder: JSONDecoder) {
+      if let previous, case .copy(let copy) = runs.first,
+         copy.source == 0, copy.count >= previous.team.range.upperBound {
+        self = previous
+        return
+      }
+      guard rows.first?.json == #"{"statusView":{"mine":"#,
+            let split = rows.firstIndex(where: { $0.json == #","team":"# }), split > 1,
+            let end = rows[(split + 1)...].firstIndex(where: {
+              $0.json.hasPrefix(#","sectionsLoaded":"#) || $0.json.hasPrefix(#","parents":"#) || $0.json == "}"
+            }), end > split + 1 else { return nil }
+
+      func read(_ range: Range<Int>, previous: Scope?, shared: Scope? = nil) -> Scope? {
+        let fragments = rows[range]
+        func matches(_ source: [CatalogRow], _ scope: Scope) -> Bool {
+          fragments.elementsEqual(source[scope.range]) {
+            $0.id == $1.id || $0.json.utf8.elementsEqual($1.json.utf8)
+          }
+        }
+        if let previous, matches(base, previous) { return Scope(range: range, layout: previous.layout) }
+        if let shared, matches(rows, shared) { return Scope(range: range, layout: shared.layout) }
+        guard fragments.first?.json.hasPrefix("{") == true, fragments.last?.json.hasSuffix("}") == true,
+              let layout = try? decoder.decode(StatusViewLayout.self, from: Data(fragments.map(\.json).joined().utf8))
+        else { return nil }
+        return Scope(range: range, layout: layout)
+      }
+      guard let mine = read(1..<split, previous: previous?.mine),
+            let team = read((split + 1)..<end, previous: previous?.team, shared: mine) else { return nil }
+      self.mine = mine
+      self.team = team
+    }
+  }
 
   private func apply<T>(_ runs: [Run]?, to old: [T], decode: (String) throws -> T) throws -> [T] {
     guard let runs else { return old }
@@ -69,6 +111,30 @@ struct CatalogDelta {
       }
     }
     return result
+  }
+
+  // Copy offsets have already been validated by apply. Only re-use the
+  // confirmed projection for in-place edits of unambiguous, decoded rows.
+  private func replacements(_ runs: [Run]?, in rows: [Row<SessionItem>]) -> [(Int, SessionItem)]? {
+    guard let runs else { return [] }
+    guard rows.count == sessions.count, projection.sessions.count == rows.count,
+          sessionRawById.count == rows.count else { return nil }
+    var offset = 0
+    var edited: [(Int, SessionItem)] = []
+    for run in runs {
+      switch run {
+      case .copy(let copy):
+        guard copy.source == offset else { return nil }
+        offset += copy.count
+      case .insert(let insert):
+        for _ in insert.rows {
+          guard let value = rows[offset].value else { return nil }
+          edited.append((offset, value))
+          offset += 1
+        }
+      }
+    }
+    return edited
   }
 
   enum Input: Sendable { case frame(Frame), synced(Int) }
@@ -128,16 +194,28 @@ struct CatalogDelta {
     let newSessions = try apply(changes[.sessions], to: reset ? [] : sessions) { try Row<SessionItem>($0, decoder: rowDecoder) }
     let newMetadata = try apply(changes[.metadata], to: reset ? [] : metadata, decode: CatalogRow.init)
     var next = projection
-    var nextMachineOwners = reset ? [:] : machineOwners
     var nextAgentUsage = reset ? [:] : agentUsage
-    if changes[.metadata] != nil {
-      let fields = CatalogRows(metadata: newMetadata, projects: [], sessions: [], syncedAt: time, nowMs: nil)
-      let metadataData = Data(fields.saved(json: \.json).utf8)
-      guard let decoded = SessionCatalog.decode(saved: metadataData) else { throw Failure.gap }
-      next = decoded
-      let extras = try? rowDecoder.decode(MetadataSettingsExtras.self, from: metadataData).catalog
-      nextMachineOwners = extras?.machineOwners?.value ?? [:]
-      nextAgentUsage = extras?.agentUsage?.value ?? [:]
+    var nextLayouts = layouts
+    var listChanged = reset || changes[.projects] != nil
+    if let runs = changes[.metadata] {
+      // Keep the confirmed wire rows and their opaque cache keys untouched.
+      nextLayouts = Layouts(newMetadata, previous: reset ? nil : layouts, base: metadata, runs: runs, decoder: decoder)
+      let fragments: [String]
+      if let nextLayouts {
+        fragments = [#"{"statusView":{"mine":{},"team":{}"#] + newMetadata[nextLayouts.team.range.upperBound...].map(\.json)
+      } else {
+        fragments = newMetadata.map(\.json)
+      }
+      let fields = CatalogRows(metadata: fragments, projects: [], sessions: [], syncedAt: time, nowMs: nil)
+      let metadataData = Data(fields.saved { $0 }.utf8)
+      guard let decoded = SessionCatalog.decodeWithUsage(saved: metadataData) else { throw Failure.gap }
+      next = decoded.catalog
+      nextAgentUsage = decoded.usage
+      if let nextLayouts {
+        next.statusView?.mine = nextLayouts.mine.layout
+        next.statusView?.team = nextLayouts.team.layout
+      }
+      listChanged = listChanged || projection.listMetadata != next.listMetadata
     }
     let nowMs = next.statusView == nil ? nil : first.nowMs
     if let nowMs {
@@ -145,24 +223,32 @@ struct CatalogDelta {
       next.statusView?.receivedAt = Double(time)
     }
     next.projects = changes[.projects] == nil ? projection.projects : newProjects.compactMap(\.value)
-    next.sessions = changes[.sessions] == nil ? projection.sessions : newSessions.compactMap(\.value)
-    var nextSessionCounts = reset ? [:] : sessionCounts
-    if reset || changes[.sessions] != nil {
+    // Only validated in-place edits can reuse an index. Ambiguous IDs,
+    // malformed rows and membership changes all use the same full rebuild.
+    if !reset, let edits = replacements(changes[.sessions], in: newSessions),
+       let reuse = next.reuseSessions(from: projection, edits: edits) {
+      listChanged = listChanged || reuse == .updated
+      for (i, value) in edits {
+        storedSessions[i] = newSessions[i].storage
+        sessionRawById[value.id] = newSessions[i].storage.json
+        sessionWatermarks[value.id] = value.outboxWatermarks
+      }
+    } else {
+      listChanged = true
+      storedSessions = newSessions.map(\.storage)
+      next.sessions = newSessions.compactMap(\.value)
+      next.prepareIndex()
       var rawById: [String: String] = [:]
       rawById.reserveCapacity(newSessions.count)
-      var counts: [String: Int] = [:]
+      var watermarks: [String: CatalogSessionWatermarks] = [:]
+      watermarks.reserveCapacity(newSessions.count)
       for row in newSessions {
-        if let value = row.value {
-          if rawById[value.id] == nil {
-            rawById[value.id] = row.storage.json
-          }
-          if !value.archived, !value.projectId.isEmpty {
-            counts[value.projectId, default: 0] += 1
-          }
-        }
+        guard let value = row.value, rawById[value.id] == nil else { continue }
+        rawById[value.id] = row.storage.json
+        watermarks[value.id] = value.outboxWatermarks
       }
       sessionRawById = rawById
-      nextSessionCounts = counts
+      sessionWatermarks = watermarks
     }
     let settingsCatalog = SettingsCatalog(
       projects: next.projects.map {
@@ -170,35 +256,40 @@ struct CatalogDelta {
       },
       machineNames: next.machineNames,
       machineOs: next.machineOs,
-      machineOwners: nextMachineOwners,
-      sessionCounts: nextSessionCounts
+      machineOwners: next.machineOwners,
+      sessionCounts: next.preparedIndex.value?.sessionCounts ?? [:]
     )
     let creationOptionsMetadataChanged = next.machineIds != projection.machineIds
       || next.machineNames != projection.machineNames
       || next.machineOs != projection.machineOs
       || next.machineCapabilities != projection.machineCapabilities
-      || nextMachineOwners != machineOwners
-      || nextAgentUsage != agentUsage
-    let creationOptionsRelevant = reset
+      || next.machineOwners != projection.machineOwners
+    let shareOptionsRelevant = reset
       || next.projects != projection.projects
       || creationOptionsMetadataChanged
+      || nextAgentUsage.mapValues(\.configs) != agentUsage.mapValues(\.configs)
+    let optionsChange: OptionsChange
+    if shareOptionsRelevant { optionsChange = .configuration }
+    else if nextAgentUsage != agentUsage { optionsChange = .usageOnly }
+    else { optionsChange = .unchanged }
+    layouts = nextLayouts
     projects = newProjects
     sessions = newSessions
     metadata = newMetadata
     projection = next
-    machineOwners = nextMachineOwners
     agentUsage = nextAgentUsage
-    sessionCounts = nextSessionCounts
     revision = synced
     let rows = CatalogRows(metadata: newMetadata, projects: newProjects.map(\.storage),
-                           sessions: newSessions.map(\.storage), syncedAt: time, nowMs: nowMs)
+                           sessions: storedSessions, syncedAt: time, nowMs: nowMs)
     return Update(
       catalog: next,
       settingsCatalog: settingsCatalog,
       agentUsage: nextAgentUsage,
       rows: rows,
       sessionRawById: sessionRawById,
-      creationOptionsRelevant: creationOptionsRelevant
+      sessionWatermarks: sessionWatermarks,
+      listChanged: listChanged,
+      optionsChange: optionsChange
     )
   }
 }

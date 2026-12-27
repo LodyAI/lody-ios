@@ -156,6 +156,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private(set) var retainedSessions: [String] = []
   private var sessionWatchers = SessionSubscriptions()
   var reservedSessions: [String] = []
+  private var reserveScope = UUID()
   var externalReserveCounts: [String: Int] = [:]
   private var sessionLiveInGeneration: Set<String> = []
   private var sessionTerminationCounts: [String: Int] = [:]
@@ -553,6 +554,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionSnapshot = nil
     retainedSessions = []
     reservedSessions = []
+    reserveScope = UUID()
     externalReserveCounts = [:]
     sessionLiveInGeneration = []
     sessionTerminationCounts = [:]
@@ -1115,12 +1117,18 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard let workspace, !id.isEmpty, modePins.allowsRuntime(workspace), sessionCallsReady else {
       throw RuntimeFailure(code: "not_ready", retryable: true)
     }
+    try Task.checkCancellation()
+    let scope = reserveScope, backend = activeBackend, started = generation
     externalReserveCounts[id, default: 0] += 1
     do {
-      try await activeBackend.ensureSession(id)
+      try await backend.ensureSession(id)
+      try Task.checkCancellation()
+      guard reserveScope == scope, generation == started, activeBackend === backend else {
+        throw RuntimeFailure(code: "runtime_replaced", retryable: true)
+      }
     } catch {
-      let next = (externalReserveCounts[id] ?? 1) - 1
-      if next > 0 { externalReserveCounts[id] = next } else { externalReserveCounts.removeValue(forKey: id) }
+      // A WebView rebuild retains reservations. A scope reset invalidates them all.
+      if reserveScope == scope { releaseReserve(id) }
       throw error
     }
   }
@@ -1342,8 +1350,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         let becameLive = self.phase != "live"
         if becameLive || update != nil {
           self.publish("live", reason: "synced", update: update)
-          if becameLive || update?.creationOptionsRelevant == true {
-            self.emitStatus(["creationOptionsChanged": true])
+          let options: CatalogDelta.OptionsChange = becameLive ? .configuration : (update?.optionsChange ?? .unchanged)
+          if options != .unchanged {
+            // Quota-only revisions still refresh in-app usage. The offline
+            // picker does not display usage and needs no new capability payload.
+            self.emitStatus(["creationOptionsChanged": true,
+                             "shareOptionsChanged": options == .configuration])
           }
         }
       }

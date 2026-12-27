@@ -40,6 +40,7 @@ import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
 import { getE2eeRpcSession } from './e2ee-rpc.ts';
 import { ContractError } from './channel.ts';
 import {
+  acquireMobileRoostReplica,
   createUpstreamRoostHistory,
   type MobileRoostGrant,
   type RoostWindow,
@@ -1295,15 +1296,143 @@ function raceWithAbort<T>(
   });
 }
 
+function newSessionState(
+  id: string,
+  workspace: string,
+  getGrant: SessionState['getGrant'],
+  emit: SessionState['emit'],
+  markDispatch: SessionState['markDispatch'],
+): SessionState {
+  const controller = new AbortController();
+  return {
+    id,
+    workspace,
+    doc: new LoroDoc(),
+    client: undefined as unknown as StreamsClient,
+    controller,
+    ready: false,
+    sending: false,
+    uncertainIds: new Set(),
+    status: 'syncing',
+    firstQueuedAt: 0,
+    lastSignal: '',
+    unsent: new Map(),
+    getGrant,
+    markDispatch,
+    emit,
+    readFailures: 0,
+    docHolders: 0,
+  };
+}
+
+// Never publish a one-shot read as a live session or let an open join it.
+const probes = new Map<string, { state: SessionState; inputId: string }>();
+type BackgroundProbe = Pick<
+  SessionState,
+  'workspace' | 'getGrant' | 'markDispatch'
+> & {
+  encrypted: boolean;
+  workspaceReadOnly: boolean;
+};
+function cancelProbe(id: string) {
+  const probe = probes.get(id);
+  probes.delete(id);
+  probe?.state.controller.abort();
+}
+function recoveryCurrent(state: SessionState) {
+  return (
+    (sessions.get(state.id) === state ||
+      probes.get(state.id)?.state === state) &&
+    targetIsCurrent(state)
+  );
+}
+async function probePendingInput(
+  id: string,
+  inputId: string,
+  resolve: () => PendingInputRecoveryTarget,
+  options: BackgroundProbe,
+  readOnly: boolean,
+) {
+  const target = resolve();
+  if (target.missingHistory) return { state: 'terminal' as const };
+  if (!target.historyBackend) throw new Error('session_not_ready');
+  if (probes.has(id)) throw new Error('send_in_progress');
+  const state = newSessionState(
+    id,
+    options.workspace,
+    options.getGrant,
+    () => {},
+    options.markDispatch,
+  );
+  const signal = AbortSignal.any([
+    state.controller.signal,
+    AbortSignal.timeout(RECOVER_SYNC_TIMEOUT_MS),
+  ]);
+  const check = () => {
+    signal.throwIfAborted();
+    const current = resolve();
+    if (
+      current.userId !== target.userId ||
+      current.machineId !== target.machineId ||
+      current.historyBackend !== target.historyBackend
+    )
+      throw new Error('workspace_changed');
+    return current;
+  };
+  probes.set(id, { state, inputId });
+  try {
+    state.client = await raceWithAbort(
+      signal,
+      clientFor(`${options.workspace}:s:${id}`, async () => {
+        check();
+        const grant = await options.getGrant();
+        check();
+        return grant;
+      }),
+    );
+    check();
+    if (target.historyBackend === 'loro')
+      return await recoverLoroInput(state, inputId, check, signal, readOnly);
+    const e2eeSession = getE2eeRpcSession();
+    const { replica, release } = acquireMobileRoostReplica({
+      accountId: target.userId,
+      workspaceId: options.workspace,
+      sessionId: id,
+      getGrant: options.getGrant as MobileRoostGrant,
+      signal,
+      encrypted: options.encrypted,
+      ...(options.encrypted && e2eeSession ? { e2eeSession } : {}),
+      workspaceReadOnly: options.workspaceReadOnly,
+      isCurrent: () => !signal.aborted && probes.get(id)?.state === state,
+    });
+    try {
+      return await recoverRoostInput(
+        state,
+        inputId,
+        check,
+        signal,
+        readOnly,
+        replica,
+      );
+    } finally {
+      release();
+    }
+  } finally {
+    if (probes.get(id)?.state === state) cancelProbe(id);
+    retireDoc(state);
+  }
+}
+
 export async function actOnPendingInput(
   sessionId: string,
   inputId: string,
   action: 'retry' | 'forget',
   recoveryTarget?: () => PendingInputRecoveryTarget,
-  options?: { readOnly?: boolean },
+  options?: { readOnly?: boolean; background?: BackgroundProbe },
 ): Promise<RetryPendingInputResult> {
   const state = sessions.get(sessionId);
   if (action === 'forget') {
+    if (probes.get(sessionId)?.inputId === inputId) cancelProbe(sessionId);
     if (state && targetIsCurrent(state)) {
       if (state.recovery?.inputId === inputId) {
         state.recovery.controller.abort();
@@ -1314,6 +1443,14 @@ export async function actOnPendingInput(
     // The caller removes its native Outbox record; this never claims to cancel remote work.
     return { state: 'pending' as const };
   }
+  if (!state && options?.background && recoveryTarget)
+    return probePendingInput(
+      sessionId,
+      inputId,
+      recoveryTarget,
+      options.background,
+      !!options.readOnly,
+    );
   if (!state || !targetIsCurrent(state)) throw new Error('workspace_changed');
   const backend = state.target?.backend;
   if (backend !== 'loro' && backend !== 'roost') {
@@ -1345,6 +1482,7 @@ export async function actOnPendingInput(
           recoveryTarget,
           controller.signal,
           readOnly,
+          options?.background ? state.roostReader : undefined,
         )
       : recoverLoroInput(
           state,
@@ -1540,6 +1678,10 @@ async function recoverRoostInput(
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
   readOnly = false,
+  index?: Pick<
+    ReturnType<typeof acquireMobileRoostReplica>['replica'],
+    'lookupUserTurnById' | 'compareIndexedTurnOrder' | 'waitForUploadAck'
+  >,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
   if (target.missingHistory) {
@@ -1553,8 +1695,7 @@ async function recoverRoostInput(
   ]);
   const check = () => {
     signal.throwIfAborted();
-    if (sessions.get(state.id) !== state || !targetIsCurrent(state))
-      throw new Error('workspace_changed');
+    if (!recoveryCurrent(state)) throw new Error('workspace_changed');
     const current = resolve();
     if (
       current.machineId !== target.machineId ||
@@ -1564,7 +1705,39 @@ async function recoverRoostInput(
     return current;
   };
   check();
-  if (!state.roostReader) throw new Error('session_not_ready');
+  if (!index && !state.roostReader) throw new Error('session_not_ready');
+  const lookupInput = async () => {
+    if (!index) return state.roostReader!.lookupUserTurnById(inputId);
+    const lookup = await index.lookupUserTurnById(inputId, {
+      indexedOnly: true,
+    });
+    // A restart loses the in-memory uploader, but its durable batch remains.
+    // Only resume that batch for an exact local match. Never recreate the turn.
+    if (
+      lookup.status !== 'pending_upload' ||
+      readOnly ||
+      state.pendingRoostDispatches?.has(inputId) ||
+      check().missingHistory
+    )
+      return lookup;
+    const { turn } = lookup;
+    if (
+      turn.role !== 'user' ||
+      turn.id !== inputId ||
+      turn.userId !== target.userId
+    )
+      throw new Error('input_owner_changed');
+    const uploaded = await index.waitForUploadAck(
+      ROOST_DISPATCH_UPLOAD_ACK_TIMEOUT_MS,
+      signal,
+      { resumeWriteBlocked: true },
+    );
+    if (!uploaded || check().missingHistory) return lookup;
+    const updated = await index.lookupUserTurnById(inputId, {
+      indexedOnly: true,
+    });
+    return updated.status === 'confirmed' ? updated : lookup;
+  };
   const repairRoostDispatchPointer = async (): Promise<
     'repaired' | 'pending' | 'terminal'
   > => {
@@ -1577,15 +1750,18 @@ async function recoverRoostInput(
       if (observedLatest) {
         let rawOrder = await raceWithAbort(
           signal,
-          state
-            .roostReader!.compareTurnOrder(observedLatest, inputId)
-            .catch(() => null),
+          (index
+            ? index.compareIndexedTurnOrder(observedLatest, inputId)
+            : state.roostReader!.compareTurnOrder(observedLatest, inputId)
+          ).catch(() => null),
         );
         current = check();
         if (current.missingHistory) return 'terminal';
         if (current.latestUserMsgId === inputId) return 'repaired';
         if (current.latestUserMsgId !== observedLatest) continue;
         if (rawOrder === null) {
+          // A cold read cannot backfill or infer order from an index miss.
+          if (index) return 'pending';
           // :meta can arrive before :sh: syncs another device's newer turn; forward-sync it before deciding.
           const pointerLookup = await raceWithAbort(
             signal,
@@ -1638,13 +1814,20 @@ async function recoverRoostInput(
     return 'pending';
   };
   const classifyLookup = async (
-    lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
+    lookup: Awaited<ReturnType<typeof lookupInput>>,
   ): Promise<RetryPendingInputResult | undefined> => {
     if (lookup.status === 'pending_upload') {
       return { state: 'pending' };
     }
     if (lookup.status !== 'confirmed') return undefined;
     const turn = lookup.turn as Record<string, any>;
+    if (
+      index &&
+      (turn.role !== 'user' ||
+        turn.id !== inputId ||
+        (turn.userId && turn.userId !== target.userId))
+    )
+      throw new Error('input_owner_changed');
     let settled = SETTLED_USER_TURN_STATUSES.has(turn.status);
     if (!settled) {
       const knownHistory = (state.roostWindow?.turns ??
@@ -1709,7 +1892,7 @@ async function recoverRoostInput(
           }
         }
       }
-      if (!settled && asyncAnchors.length > 0 && state.roostReader) {
+      if (!index && !settled && asyncAnchors.length > 0 && state.roostReader) {
         const seenAnchors = new Set<string>();
         for (let i = asyncAnchors.length - 1; i >= 0; i -= 1) {
           const anchor = asyncAnchors[i]!;
@@ -1756,10 +1939,7 @@ async function recoverRoostInput(
     }
     return { state: 'accepted' };
   };
-  const initialLookup = await raceWithAbort(
-    signal,
-    state.roostReader.lookupUserTurnById(inputId),
-  );
+  const initialLookup = await raceWithAbort(signal, lookupInput());
   const currentAfterRead = check();
   if (currentAfterRead.missingHistory) {
     state.pendingRoostDispatches?.delete(inputId);
@@ -1814,10 +1994,7 @@ async function recoverRoostInput(
     releaseDoc();
   }
   // Re-check Roost :sh: after seeing mq empty to close any concurrent daemon mq -> :sh: promotion race.
-  const finalLookup = await raceWithAbort(
-    signal,
-    state.roostReader.lookupUserTurnById(inputId),
-  );
+  const finalLookup = await raceWithAbort(signal, lookupInput());
   const currentAfterFinal = check();
   if (currentAfterFinal.missingHistory) {
     state.pendingRoostDispatches?.delete(inputId);
@@ -1826,6 +2003,8 @@ async function recoverRoostInput(
   }
   const finalOutcome = await classifyLookup(finalLookup);
   if (finalOutcome) return finalOutcome;
+  // An index miss is not proof that the upload failed.
+  if (index) return { state: 'pending' };
   state.pendingRoostDispatches?.delete(inputId);
   state.uncertainIds.delete(inputId);
   return { state: 'not_saved' };
@@ -1851,8 +2030,7 @@ async function recoverLoroInput(
   ]);
   const check = (signal: AbortSignal) => {
     signal.throwIfAborted();
-    if (sessions.get(state.id) !== state || !targetIsCurrent(state))
-      throw new Error('workspace_changed');
+    if (!recoveryCurrent(state)) throw new Error('workspace_changed');
     const current = resolve();
     if (
       current.machineId !== target.machineId ||
@@ -2552,6 +2730,7 @@ export function closeSession() {
 }
 export function releaseDeletedSessions(ids: string[]) {
   for (const id of ids) {
+    cancelProbe(id);
     reserved.delete(id);
     const state = sessions.get(id);
     if (active === state) active = undefined;
@@ -2585,6 +2764,7 @@ export function releaseReserve(id: string) {
   trimSessions();
 }
 export function stopSessions() {
+  for (const id of probes.keys()) cancelProbe(id);
   for (const state of sessions.values()) {
     settleControls(state, new Error('session_not_ready'));
     clearTimeout(state.pending);
@@ -2602,6 +2782,8 @@ export function stopEncryptedRoostSessionsForWorkspace(
   reason = 'e2ee_workspace_locked',
 ) {
   if (!workspaceId) return;
+  for (const [id, { state }] of probes)
+    if (state.workspace === workspaceId) cancelProbe(id);
   const e2eeSession = getE2eeRpcSession();
   const isWorkspaceE2ee =
     e2eeSession?.isWorkspaceEncrypted(workspaceId) ?? false;
@@ -2780,6 +2962,7 @@ export async function openSession(
 ) {
   if ([...sessions.values()].some((state) => state.workspace !== workspace))
     stopSessions();
+  cancelProbe(id);
   const existing = sessions.get(id);
   if (
     activate &&
@@ -2810,30 +2993,12 @@ export async function openSession(
     return 'watching';
   }
   if (existing) evict(existing);
-  const controller = new AbortController();
-  const state: SessionState = {
-    id,
-    workspace,
-    resolveTarget,
-    scopeIsCurrent: resolveTarget?.isCurrent,
-    doc: new LoroDoc(),
-    resumeHistoryStart,
-    resumeHistoryAnchorId,
-    client: undefined as unknown as StreamsClient,
-    controller,
-    ready: false,
-    sending: false,
-    uncertainIds: new Set(),
-    status: 'syncing',
-    firstQueuedAt: 0,
-    lastSignal: '',
-    unsent: new Map(),
-    getGrant,
-    markDispatch,
-    emit,
-    readFailures: 0,
-    docHolders: 0,
-  };
+  const state = newSessionState(id, workspace, getGrant, emit, markDispatch);
+  const { controller } = state;
+  state.resolveTarget = resolveTarget;
+  state.scopeIsCurrent = resolveTarget?.isCurrent;
+  state.resumeHistoryStart = resumeHistoryStart;
+  state.resumeHistoryAnchorId = resumeHistoryAnchorId;
   if (activate) active = state;
   sessions.set(id, state);
   trimSessions();

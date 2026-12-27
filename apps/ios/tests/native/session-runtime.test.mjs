@@ -986,6 +986,122 @@ test('Loro recovery coalesces the same input and local removal fences a late ser
   }
 });
 
+test('cold Outbox checks one exact input without subscriptions, Roost paging or replay', async () => {
+  const f = await openTestSession({});
+  const prev = globalThis.fetch;
+  const server = createMockRoostStreamsServer();
+  globalThis.fetch = server.fetch;
+  try {
+    f.runtime.stopSessions();
+    const flock = new Flock('cold');
+    const state = {
+      workspace: 'w1',
+      userId: 'u1',
+      metaReplica: { flock },
+      unhealthy: new Set(),
+    };
+    const handlers = new Map();
+    const marks = [];
+    let grants = 0;
+    f.runtime.registerSessions({
+      state,
+      channel: { handle: (k, v) => handlers.set(k, v) },
+      getGrant: async () => {
+        grants++;
+        return { token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' };
+      },
+      markDispatch: async (...args) => marks.push(args),
+    });
+    const check = (inputId) =>
+      handlers.get('retryPendingInput')({
+        sessionId: 's1',
+        inputId,
+        background: true,
+      });
+    flock.set(['m', 'session-s1'], {
+      machineId: 'm1',
+      historyBackend: 'roost',
+      isArchived: true,
+    });
+    await assert.rejects(check('missing'), /session_not_ready/);
+    assert.equal(grants, 0);
+    flock.set(['m', 'session-s1', 'isArchived'], false);
+    assert.deepEqual(await check('missing'), { state: 'pending' });
+    f.server.getMovableList('mq').push({ userTurnId: 'queued', userId: 'u1' });
+    assert.deepEqual(await check('queued'), { state: 'queued' });
+    assert.deepEqual(marks, [['s1', 'queued', true]]);
+    assert.deepEqual(server.requestedUrls, []);
+    flock.set(['m', 'session-s1', 'historyBackend'], 'loro');
+    assert.deepEqual(await check('missing'), { state: 'not_saved' });
+    f.runtime.appendUserTurn(
+      f.server,
+      'done',
+      'Synthetic',
+      'u1',
+      {},
+      '2026-01-01',
+    );
+    f.server.getList('history').get(0).set('status', 'handled');
+    assert.deepEqual(await check('done'), { state: 'settled' });
+    assert.deepEqual(f.runtime.retainedSessionIds(), []);
+    assert.deepEqual(f.runtime.reservedSessionIds(), []);
+    assert.equal(f.appends.length, 0);
+  } finally {
+    globalThis.fetch = prev;
+    server.closeSse();
+    await f.close();
+  }
+});
+
+test('forgetting an exact input during cold readback cancels later dispatch', async () => {
+  const started = Promise.withResolvers();
+  const unblock = Promise.withResolvers();
+  let checking = false;
+  const fixture = await openTestSession({
+    beforeBootstrap: async () => {
+      if (!checking) return;
+      started.resolve();
+      await unblock.promise;
+    },
+  });
+  try {
+    const { runtime, server } = fixture;
+    runtime.stopSessions();
+    server.getMovableList('mq').push({ userTurnId: 'q1', userId: 'u1' });
+    checking = true;
+    const marks = [];
+    const reading = runtime.actOnPendingInput(
+      's1',
+      'q1',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1', historyBackend: 'loro' }),
+      {
+        background: {
+          workspace: 'w1',
+          getGrant: async () => ({
+            token: 'synthetic',
+            gatewayBaseUrl: 'https://x.invalid',
+          }),
+          markDispatch: async (...args) => marks.push(args),
+          encrypted: false,
+          workspaceReadOnly: false,
+        },
+      },
+    );
+    await started.promise;
+    const rejected = assert.rejects(reading);
+    await runtime.actOnPendingInput('s1', 'q1', 'forget');
+    unblock.resolve();
+    await rejected;
+    assert.deepEqual(marks, []);
+    assert.deepEqual(runtime.retainedSessionIds(), []);
+    assert.deepEqual(runtime.reservedSessionIds(), []);
+  } finally {
+    unblock.resolve();
+    await fixture.close();
+  }
+});
+
 test('the recovery handler uses current metadata and fences account or machine changes after readback', async () => {
   let readStarted, releaseRead;
   let recovering = false;
@@ -4191,6 +4307,72 @@ test('Roost sendTurn persists humanInputReceipts, writes directly to :sh:, marks
   }
 });
 
+function coldRoostProbe(fixture, marked) {
+  return (id, latestUserMsgId, readOnly = false) =>
+    fixture.runtime.actOnPendingInput(
+      's1',
+      id,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        historyBackend: 'roost',
+        latestUserMsgId,
+      }),
+      {
+        readOnly,
+        background: {
+          workspace: 'w1',
+          encrypted: false,
+          workspaceReadOnly: false,
+          getGrant: async () => ({
+            token: 'synthetic',
+            gatewayBaseUrl: 'https://x.invalid',
+          }),
+          markDispatch: async (session, turn, queued) =>
+            marked.push([session, turn, Boolean(queued)]),
+        },
+      },
+    );
+}
+
+test('Roost resumes an interrupted local upload on cold recovery before marking dispatch', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+  });
+  try {
+    roostServer.setPostStatus(503);
+    const sent = await fixture.runtime.sendTurn({
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      text: 'Interrupt upload',
+    });
+    assert.ok(['unknown', 'uploaded'].includes(sent.state), sent.state);
+    fixture.runtime.stopSessions();
+    await fixture.runtime.suspendAllMobileRoostReplicas();
+    assert.equal(roostServer.postedBatches.length, 0);
+    roostServer.setPostStatus(null);
+    const marked = [];
+    const probe = coldRoostProbe(fixture, marked);
+    assert.deepEqual(await probe(sent.id, undefined, true), {
+      state: 'pending',
+    });
+    assert.equal(roostServer.postedBatches.length, 0);
+    assert.deepEqual(await probe(sent.id), { state: 'accepted' });
+    assert.deepEqual(await probe(sent.id, sent.id), { state: 'accepted' });
+    assert.equal(roostServer.postedBatches.length, 1);
+    assert.deepEqual(marked, [['s1', sent.id, false]]);
+    assert.deepEqual(fixture.runtime.retainedSessionIds(), []);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with newer-pointer guard, and reports not_saved/settled', async () => {
   const roostServer = createMockRoostStreamsServer();
   const producer = await createRoostFrameProducer('w1', 's1', 12);
@@ -4236,6 +4418,29 @@ test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with n
       { state: 'not_saved' },
     );
 
+    fixture.runtime.stopSessions();
+    await fixture.runtime.suspendAllMobileRoostReplicas();
+    // Background recovery must make progress with a confirmed pair, but
+    // cannot replace a pointer missing from the local index or fetch pages.
+    const probe = coldRoostProbe(fixture, marked);
+    const requests = roostServer.requestedUrls.length;
+    assert.deepEqual(await probe('newer-turn', 'unobserved'), {
+      state: 'pending',
+    });
+    assert.deepEqual(await probe('older-turn', 'newer-turn'), {
+      state: 'accepted',
+    });
+    assert.deepEqual(marked, []);
+    assert.deepEqual(await probe('newer-turn', 'older-turn'), {
+      state: 'accepted',
+    });
+    assert.deepEqual(marked.splice(0), [['s1', 'newer-turn', false]]);
+    assert.equal(roostServer.requestedUrls.length, requests);
+
+    assert.deepEqual(fixture.runtime.retainedSessionIds(), []);
+    const reopened = fixture.nextEmit();
+    await fixture.reopen();
+    await reopened;
     // Older turn must not overwrite a newer dispatch pointer.
     assert.deepEqual(
       await fixture.runtime.actOnPendingInput(

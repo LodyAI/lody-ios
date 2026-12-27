@@ -62,12 +62,6 @@ final class HomeBarCustomizeController: UIViewController, UICollectionViewDelega
     view.backgroundColor = .lodyGroupedBackground
     view.accessibilityIdentifier = "home-bar-customize"
 
-    let close = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
-      self?.dismiss(animated: true)
-    })
-    close.accessibilityIdentifier = "home-customize-close"
-    navigationItem.leftBarButtonItem = close
-
     let reset = UIBarButtonItem(
       title: String(localized: "home.bar.reset", bundle: .lody),
       primaryAction: UIAction { [weak self] _ in
@@ -76,7 +70,17 @@ final class HomeBarCustomizeController: UIViewController, UICollectionViewDelega
     )
     reset.accessibilityIdentifier = "home-customize-reset"
     resetItem = reset
-    navigationItem.rightBarButtonItem = reset
+    navigationItem.leftBarButtonItem = reset
+
+    let done = UIBarButtonItem(
+      title: String(localized: "common.done", bundle: .lody),
+      primaryAction: UIAction { [weak self] _ in
+        self?.dismiss(animated: true)
+      }
+    )
+    done.tintColor = LodyUIColor.textPrimary
+    done.accessibilityIdentifier = "home-customize-done"
+    navigationItem.rightBarButtonItem = done
 
     setupCollectionView()
     applySnapshot(animated: false)
