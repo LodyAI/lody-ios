@@ -144,6 +144,54 @@ struct StatusViewLayout: Equatable, Sendable {
     return result
   }
 
+  /// Filters a layout to a single project's conversations, promoting matching children whose
+  /// parent belongs to another project and omitting empty pin sections (single-project lists do
+  /// not host workspace-wide drop targets).
+  func filtered(projectId: String, sessions: some SessionLookup) -> StatusViewLayout {
+    func filterRows(_ rows: [StatusViewRow]) -> [StatusViewRow] {
+      var result: [StatusViewRow] = []
+      result.reserveCapacity(rows.count)
+      for row in rows {
+        let keptChildren: [StatusViewRow] = row.children.flatMap(\.family).compactMap { child in
+          guard let session = sessions[child.id], session.projectId == projectId else { return nil }
+          var kept = child
+          kept.children = []
+          return kept
+        }
+        if let session = sessions[row.id], session.projectId == projectId {
+          var kept = row
+          kept.children = keptChildren
+          result.append(kept)
+        } else {
+          result.append(contentsOf: keptChildren)
+        }
+      }
+      return result
+    }
+
+    var next = self
+    next.pinned = layoutPinnedFiltered(pinned, filterRows)
+    next.focus = filterRows(focus)
+    next.later = filterRows(later)
+    next.settled = filterRows(settled)
+    next.canManageSections = false
+    return next
+  }
+
+  private func layoutPinnedFiltered(
+    _ sections: [StatusViewPinnedSection],
+    _ filterRows: ([StatusViewRow]) -> [StatusViewRow]
+  ) -> [StatusViewPinnedSection] {
+    sections.compactMap { section in
+      let kept = filterRows(section.rows)
+      guard !kept.isEmpty else { return nil }
+      var updated = section
+      updated.rows = kept
+      updated.hiddenCount = 0
+      return updated
+    }
+  }
+
   mutating func mutateRowLists(_ body: (inout [StatusViewRow]) -> Void) {
     body(&focus)
     body(&later)
@@ -792,8 +840,7 @@ struct StatusViewHold: Equatable, Sendable {
     }
 
     result.mutateRowLists { extract(from: &$0) }
-    let top = result.focus.firstIndex { !$0.woken } ?? result.focus.count
-    result.focus.insert(contentsOf: orphaned, at: top)
+    result.focus.insert(contentsOf: orphaned, at: 0)
 
     guard let rawRoot = extracted[sessionId] else { return layout }
     if case .moveToFocus = kind, result.returnToParent(rawRoot) { return result }
@@ -990,17 +1037,16 @@ enum StatusViewRead {
     if readAt != nil || seenFailed != nil {
       result.append(Receipt(sessionId: page.id, at: readAt, viewed: viewedAt, seenFailedUserMsgId: seenFailed))
     }
-    guard let rootRow, rootRow.id == root.id, rootRow.unread, rootRow.activityAt.isFinite else { return result }
+    guard let rootRow, rootRow.id == root.id else { return result }
     let read = root.lastReadAt ?? -.infinity
-    // Only the wake-up is unread: the root's own messages are read, or this is the root's page.
-    let messagesRead = (root.lastMessageAt ?? -.infinity) <= read || page.id == root.id
-    guard messagesRead, rootRow.activityAt > read else { return result }
-    let at = max(now, rootRow.activityAt)
-    if let index = result.firstIndex(where: { $0.sessionId == root.id }) {
-      result[index].at = max(result[index].at ?? -.infinity, at)
-      result[index].viewed = max(result[index].viewed ?? -.infinity, rootRow.activityAt)
-    } else {
-      result.append(Receipt(sessionId: root.id, at: at, viewed: rootRow.activityAt, seenFailedUserMsgId: nil))
+    if let wokeAt = root.snoozedUntil, wokeAt.isFinite, wokeAt <= now, rootRow.woken, wokeAt > read {
+      let at = max(now, wokeAt)
+      if let index = result.firstIndex(where: { $0.sessionId == root.id }) {
+        result[index].at = max(result[index].at ?? -.infinity, at)
+        result[index].viewed = max(result[index].viewed ?? -.infinity, wokeAt)
+      } else {
+        result.append(Receipt(sessionId: root.id, at: at, viewed: wokeAt, seenFailedUserMsgId: nil))
+      }
     }
     return result
   }

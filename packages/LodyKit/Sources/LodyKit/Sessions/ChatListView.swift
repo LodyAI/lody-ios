@@ -459,7 +459,12 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   func setPlaceholder(_ value: String) {
+    let visibilityChanged = !hasRows && placeholderText.isEmpty != value.isEmpty
     placeholderText = value
+    if visibilityChanged {
+      apply(lastSections)
+      return
+    }
     updatePlaceholder()
   }
 
@@ -540,7 +545,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         kind = .session(.standalone)
       }
       let item: Item
-      if kind.isSession {
+      if kind.isSession && row.placeholderTargetId.isEmpty {
         let candidate = Item.session(row.id)
         item = map[candidate] == nil ? candidate : .scoped(section: section.id, row: row.id)
       } else {
@@ -585,7 +590,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     var nextEntries: [Item: Entry] = [:]
     var nextSectionByItem: [Item: String] = [:]
     var nextLabels: [String: Header] = [:]
-    let displayed = sections.filter { $0.hasContent || ($0.keepsEmpty && !$0.header.isEmpty) }
+    let showEmptyHeaders = hasRows || placeholderText.isEmpty
+    let displayed = sections.filter { $0.hasContent || (showEmptyHeaders && $0.keepsEmpty && !$0.header.isEmpty) }
     var nextSectionIds: [String] = []
     nextSectionIds.reserveCapacity(displayed.count)
     var nextSectionItems: [(id: String, items: [Item])] = []
@@ -746,7 +752,18 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     let sections = Dictionary(lastSections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let items = dataSource.snapshot().sectionIdentifiers.compactMap { id -> InboxProjectIndex.Item? in
       guard let section = sections[id] else { return nil }
-      let symbol = ["pinned": "pin.fill", "group:chat": "bubble.left"][id] ?? ""
+      let symbol: String
+      if id == "pinned" || id.hasPrefix(InboxSections.pinSectionPrefix) {
+        symbol = "pin.fill"
+      } else if id == InboxSections.laterId {
+        symbol = "clock"
+      } else if id == InboxSections.settledId {
+        symbol = "checkmark.circle"
+      } else if id == "group:chat" {
+        symbol = "bubble.left"
+      } else {
+        symbol = ""
+      }
       let image = section.project.flatMap { RepositoryImages.url($0.repository) }?.absoluteString ?? ""
       return .init(id: id, title: section.header, symbol: symbol, tint: section.indexTint, image: image)
     }
@@ -1109,8 +1126,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       && a.value == b.value && a.place == b.place && a.placeIsRepo == b.placeIsRepo && a.placeIsChat == b.placeIsChat && a.repository == b.repository && a.branch == b.branch && a.prStatus == b.prStatus && a.prCI == b.prCI
       && a.collapsedImageTint == b.collapsedImageTint && a.collapsedBadge == b.collapsedBadge
       && a.collapsedUnread == b.collapsedUnread && a.collapsedSummary == b.collapsedSummary
-      && a.valueSymbol == b.valueSymbol && a.accessibilityValue == b.accessibilityValue && a.menuActions == b.menuActions
-      && a.badge == b.badge && a.pinned == b.pinned && a.parentId == b.parentId && a.lastChild == b.lastChild && a.treeParent == b.treeParent && a.childCount == b.childCount && a.highlight == b.highlight && ea == eb
+      && a.valueSymbol == b.valueSymbol && a.valueSymbolTint == b.valueSymbolTint && a.accessibilityValue == b.accessibilityValue && a.menuActions == b.menuActions
+      && a.badge == b.badge && a.pinned == b.pinned && a.parentId == b.parentId && a.lastChild == b.lastChild && a.treeParent == b.treeParent && a.childCount == b.childCount && a.highlight == b.highlight && a.placeholderTargetId == b.placeholderTargetId && ea == eb
   }
 
   private func updatePlaceholder() {
@@ -1127,7 +1144,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private func configureSession(_ cell: ChatListSessionCell, _ item: Item) {
     guard let entry = projection.entries[item] else { return }
     cell.boundItemVersion = itemVersions[item] ?? 0
-    let current = selectingArchive ? cell.isSelected : (entry.row.id == selectedRowId)
+    let isPlaceholder = !entry.row.placeholderTargetId.isEmpty
+    let current = isPlaceholder ? false : (selectingArchive ? cell.isSelected : (entry.row.id == selectedRowId))
     let expandedState: Bool? = selectingArchive ? nil : entry.kind.expanded
     let toggleAction: (() -> Void)? = expandedState != nil
       ? { [weak self] in self?.toggleOpener(entry.row.id) }
@@ -1135,13 +1153,13 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     let collapseAction: (() -> Void)? = (entry.kind.firstChild && !selectingArchive)
       ? { [weak self] in self?.toggleOpener(entry.row.parentId) }
       : nil
-    let moveUpAction: (() -> Void)? = projection.moveDirections[item.row]?.up == true ? move(item.row, up: true) : nil
-    let moveDownAction: (() -> Void)? = projection.moveDirections[item.row]?.down == true ? move(item.row, up: false) : nil
+    let moveUpAction: (() -> Void)? = !isPlaceholder && projection.moveDirections[entry.row.id]?.up == true ? move(item.row, up: true) : nil
+    let moveDownAction: (() -> Void)? = !isPlaceholder && projection.moveDirections[entry.row.id]?.down == true ? move(item.row, up: false) : nil
     cell.configure(
       row: entry.row,
       details: details,
-      owner: owners[entry.row.id],
-      muted: archivedStyle,
+      owner: isPlaceholder ? nil : owners[entry.row.id],
+      muted: archivedStyle || isPlaceholder,
       current: current,
       pressedColor: pressedRowColor,
       expanded: expandedState,
@@ -1150,7 +1168,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       moveUp: moveUpAction,
       moveDown: moveDownAction
     )
-    let needsMultiselect = selectingArchive
+    let needsMultiselect = selectingArchive && !isPlaceholder
     if needsMultiselect != !cell.accessories.isEmpty {
       cell.accessories = needsMultiselect ? [.multiselect()] : []
     }
@@ -1221,7 +1239,10 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   var selectionChanged: ((Int?, Bool) -> Void)?
   private(set) var selectingArchive = false
   private var archiveItems: [Item] {
-    dataSource.snapshot().itemIdentifiers.filter { projection.entries[$0]?.kind.isSession == true }
+    dataSource.snapshot().itemIdentifiers.filter {
+      guard let entry = projection.entries[$0] else { return false }
+      return entry.kind.isSession && entry.row.placeholderTargetId.isEmpty
+    }
   }
   var selectedArchives: Set<String> {
     Set((collection.indexPathsForSelectedItems ?? []).compactMap { dataSource.itemIdentifier(for: $0)?.row })
@@ -1292,8 +1313,10 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       collectionView.deselectItem(at: indexPath, animated: true)
       return
     }
-    if !entry.kind.isSession { collectionView.deselectItem(at: indexPath, animated: true) }
-    if case let .header(expanded?, true) = entry.kind {
+    if !entry.kind.isSession || !entry.row.placeholderTargetId.isEmpty { collectionView.deselectItem(at: indexPath, animated: true) }
+    if !entry.row.placeholderTargetId.isEmpty {
+      forwarded?("rowPress", ["id": entry.row.placeholderTargetId])
+    } else if case let .header(expanded?, true) = entry.kind {
       forwarded?("rowPress", ["id": entry.row.id, "expanded": !expanded])
     } else {
       forwarded?("rowPress", ["id": entry.row.id])
@@ -1325,7 +1348,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private func swipe(_ path: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
     guard !selectingArchive else { return nil }
-    guard let item = dataSource.itemIdentifier(for: path), let entry = projection.entries[item], entry.kind.isSession else { return nil }
+    guard let item = dataSource.itemIdentifier(for: path), let entry = projection.entries[item], entry.kind.isSession, entry.row.placeholderTargetId.isEmpty else { return nil }
     let actions = (leading ? entry.row.leadingActions : entry.row.actions).map { action in
       let contextual = UIContextualAction(style: action.destructive ? .destructive : .normal, title: action.title) { [weak self] _, _, done in
         guard let self else {
@@ -1384,7 +1407,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   private func rowMenu(_ item: Item) -> UIMenu? {
-    guard let entry = projection.entries[item] else { return nil }
+    guard let entry = projection.entries[item], entry.row.placeholderTargetId.isEmpty else { return nil }
     let row = entry.row
     let leading = entry.kind.isSession ? status?.menu(row.id) ?? [] : []
     guard !row.menuActions.isEmpty || !leading.isEmpty else { return nil }
@@ -1445,7 +1468,7 @@ private extension ChatListView {
   private func draggable(_ item: Item) -> Bool {
     // Any conversation row moves on its own, nested ones included (desktop); an expanded opener
     // carries its opened children out of the list while it is lifted.
-    guard let entry = projection.entries[item], entry.kind.isSession else { return false }
+    guard let entry = projection.entries[item], entry.kind.isSession, entry.row.placeholderTargetId.isEmpty else { return false }
     return status?.canDrag(item.row) == true
   }
 
@@ -1605,26 +1628,30 @@ private extension ChatListView {
       }
       if let source = items.firstIndex(of: moving), source < index { index -= 1 }
     }
-    let before = plannedBeforeId(moving: moving.row, items: items, index: index)
+    let before = plannedBeforeId(moving: moving.row, section: section, items: items, index: index)
     guard let command = status.drop(moving.row, section, before) else { return nil }
     return DropResult(command: command, indicator: .line(yInSelf: indicatorY))
   }
 
-  private func plannedBeforeId(moving id: String, items: [Item], index: Int) -> String? {
+  private func plannedBeforeId(moving id: String, section: String, items: [Item], index: Int) -> String? {
     let roots = Set(items.filter {
       guard let entry = projection.entries[$0] else { return false }
-      return entry.kind.isSession && entry.row.parentId.isEmpty
+      return entry.kind.isSession && entry.row.placeholderTargetId.isEmpty && entry.row.parentId.isEmpty
     }.map(\.row))
     let family = Set(items.filter { projection.entries[$0]?.row.parentId == id }.map(\.row))
-    return StatusViewPlanning.beforeId(moving: id, family: family, items: items.map(\.row), roots: roots, index: index)
+    let resolved = StatusViewPlanning.beforeId(moving: id, family: family, items: items.map(\.row), roots: roots, index: index)
+    if resolved == nil && !roots.isEmpty {
+      return lastSections.first { $0.id == section }?.firstHiddenRootId
+    }
+    return resolved
   }
 
   private func firstDropTarget(in section: String, moving id: String, snapshot: NSDiffableDataSourceSnapshot<String, Item>) -> String? {
     if folds.isGroupCollapsed(section) {
       let rows = lastSections.first { $0.id == section }?.rows ?? []
-      return rows.first { $0.parentId.isEmpty && !$0.id.hasPrefix("view:") && $0.id != id }?.id
+      return rows.first { $0.parentId.isEmpty && $0.placeholderTargetId.isEmpty && !$0.id.hasPrefix("view:") && $0.id != id }?.id
     }
-    return plannedBeforeId(moving: id, items: snapshot.itemIdentifiers(inSection: section), index: 0)
+    return plannedBeforeId(moving: id, section: section, items: snapshot.itemIdentifiers(inSection: section), index: 0)
   }
 }
 

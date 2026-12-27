@@ -17,8 +17,14 @@ final class InboxController: UIViewController {
     onChange: { [weak self] in self?.render() }
   )
   private var query = ""
-  /// Settled shows every conversation; not persisted, so it opens folded.
-  private var settledExpanded = false
+  /// Per-section extra revealed roots beyond preview cap; not persisted, reset across view/scope switches.
+  private var revealedRootsBySection: [String: Int] = [:]
+  private var revealScopeKey = ""
+  private var shownSections: [LodyListSection] = []
+  private var lastHomeInput: InboxSections.HomeInput?
+  private var lastHomeOwner: String?
+  private var lastCatalogSessions: [SessionItem] = []
+  private var archivingBatch = false
   /// The layout the list shows (holds applied); drag, drop and accessibility moves resolve against it.
   private var shownLayout: StatusViewLayout?
   /// Current non-archived unread conversations to mark read from the view menu.
@@ -471,6 +477,14 @@ final class InboxController: UIViewController {
     list.chats.status = shownLayout == nil ? nil : statusHooks
     scheduleCountdown(shownLayout)
     let owner = effectiveScope == .mine ? state.userId : nil
+    let nextRevealScope = "\(state.key)|\(HomeGrouping.stored.rawValue)|\(effectiveScope.rawValue)|\(archived)|\(activeFilter.machineIds.sorted().joined(separator: ","))|\(activeFilter.ownerIds.sorted().joined(separator: ","))"
+    if nextRevealScope != revealScopeKey {
+      revealScopeKey = nextRevealScope
+      revealedRootsBySection = [:]
+    }
+    lastHomeInput = input
+    lastHomeOwner = owner
+    lastCatalogSessions = catalog.sessions
     markAllReadPlan = input.map { InboxSections.markAllReadPlan($0, owner: owner) } ?? .init()
     chrome.canMarkAllRead = !markingAllRead && !markAllReadPlan.isEmpty
     guard term.isEmpty else {
@@ -482,6 +496,7 @@ final class InboxController: UIViewController {
     searchTask = nil
     requested = nil
     guard let input else {
+      shownSections = []
       setSections(InboxSections.archived(
         catalog,
         owner: owner,
@@ -492,11 +507,23 @@ final class InboxController: UIViewController {
     }
     // Every size class groups by the view menu's choice (time / project / status).
     // Layout times are on the server clock, so its rows age and count down against it.
-    setSections(InboxSections.home(
-      input, grouping: HomeGrouping.stored, owner: owner, settledExpanded: settledExpanded,
+    let readOnly = StatusViewActions.readOnly(state)
+    let allowCreate = !readOnly && state.workspace.map {
+      switch $0.resolvedMode {
+      case .plaintext: true
+      case .e2ee: E2EESessionStore.shared.isUnlocked(state.workspaceId)
+      case .unknown: false
+      }
+    } == true
+    let built = InboxSections.home(
+      input, grouping: HomeGrouping.stored, owner: owner, revealedBySection: revealedRootsBySection,
       now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now,
-      projects: list.chats.projectGroups
-    ), for: state)
+      projects: list.chats.projectGroups,
+      clockOffset: StatusViewActions.clock.offset,
+      allowCreate: allowCreate, allowArchive: !readOnly, allSessions: catalog.sessions
+    )
+    shownSections = built
+    setSections(built, for: state)
     onRender?()
   }
 
@@ -540,7 +567,7 @@ final class InboxController: UIViewController {
   )
 
   private func scheduleCountdown(_ layout: StatusViewLayout?) {
-    let needed = HomeGrouping.stored == .status && !(layout?.later.isEmpty ?? true)
+    let needed = !(layout?.later.isEmpty ?? true)
     guard needed != (countdownTimer != nil) else { return }
     countdownTimer?.invalidate()
     countdownTimer = needed
@@ -809,19 +836,103 @@ final class InboxController: UIViewController {
       actions.perform(action, row: id, from: self)
     case "sectionAction":
       guard let action = body["actionId"] as? String else { return }
+      if handleMoreSectionAction(action, sectionId: id) { return }
       status.performSection(action, section: id, from: self)
     default:
       break
     }
   }
 
+  private func handleMoreSectionAction(_ action: String, sectionId: String) -> Bool {
+    let more = InboxSections.moreSectionActions
+    let state = source.state
+    switch action {
+    case more.markRead:
+      guard let input = lastHomeInput, let section = shownSections.first(where: { $0.id == sectionId }) else { return true }
+      let plan = InboxSections.markAllReadPlan(input, owner: lastHomeOwner, sessionIds: Set(section.actionSessionIds))
+      performMarkAllRead(plan, in: state)
+      return true
+    case more.newChat:
+      guard sectionId.hasPrefix("group:") else { return true }
+      let key = String(sectionId.dropFirst("group:".count))
+      if key == InboxSections.chatId {
+        newSession(context: "chat")
+      } else {
+        newSession(projectId: key)
+      }
+      return true
+    case more.archive30, more.archive7, more.archiveAll:
+      guard !StatusViewActions.readOnly(state), let layout = shownLayout else { return true }
+      let days: Int? = action == more.archive30 ? 30 : action == more.archive7 ? 7 : nil
+      let targets = InboxSections.settledArchiveTargets(layout, sessions: lastCatalogSessions, now: StatusViewActions.now, days: days)
+      confirmBatchArchive(targets, in: state)
+      return true
+    case more.archiveProject:
+      guard !StatusViewActions.readOnly(state), let section = shownSections.first(where: { $0.id == sectionId }) else { return true }
+      let candidates = section.actionSessionIds.filter { id in shownLayout?.index[id]?.canManage ?? true }
+      let targets = InboxSections.safeBatchArchiveTargets(candidates: candidates, sessions: lastCatalogSessions)
+      confirmBatchArchive(targets, in: state)
+      return true
+    default:
+      return false
+    }
+  }
+
+  private func confirmBatchArchive(_ targets: [String], in state: SessionListState) {
+    guard !archivingBatch, !targets.isEmpty, !StatusViewActions.readOnly(state), source.state.key == state.key else { return }
+    let alert = UIAlertController(
+      title: String(localized: "home.section.archiveConfirm.title", bundle: .lody),
+      message: String.localizedStringWithFormat(String(localized: "home.section.archiveConfirm.message", bundle: .lody), targets.count),
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "session.action.archive", bundle: .lody), style: .destructive) { [weak self] _ in
+      self?.performBatchArchive(targets, in: state)
+    })
+    present(alert, animated: true)
+  }
+
+  private func performBatchArchive(_ targets: [String], in state: SessionListState) {
+    guard !archivingBatch, !targets.isEmpty, !StatusViewActions.readOnly(state), source.state.key == state.key else { return }
+    archivingBatch = true
+    Task { [weak self, source] in
+      var failed = 0
+      for id in targets {
+        guard source.state.key == state.key, !StatusViewActions.readOnly(source.state) else { break }
+        do {
+          try await source.write(state.workspaceId, id, .archive(true))
+        } catch {
+          failed += 1
+        }
+      }
+      guard let self else { return }
+      self.archivingBatch = false
+      self.render()
+      guard source.state.key == state.key else { return }
+      LodyToastOverlay.shared.show(
+        message: String(localized: failed == 0 ? "home.section.archiveDone" : "home.section.archiveFailed", bundle: .lody),
+        kind: failed == 0 ? .neutral : .error
+      )
+    }
+  }
+
   private func consume(_ id: String) -> Bool {
     // The Chats pseudo-project and the "hidden in this view" lines have no page of their own.
     if id.hasPrefix(InboxSections.hiddenRowPrefix) { return true }
-    guard id == InboxSections.settledMoreId else { return InboxSections.isChatRow(id) }
-    settledExpanded.toggle()
-    render()
-    return true
+    if id.hasPrefix(InboxSections.moreRowPrefix) {
+      let sectionId = String(id.dropFirst(InboxSections.moreRowPrefix.count))
+      let step = sectionId == InboxSections.settledId ? InboxSections.settledLimit : InboxSections.previewLimit
+      revealedRootsBySection[sectionId, default: 0] += step
+      render()
+      return true
+    }
+    if id.hasPrefix(InboxSections.lessRowPrefix) {
+      let sectionId = String(id.dropFirst(InboxSections.lessRowPrefix.count))
+      revealedRootsBySection.removeValue(forKey: sectionId)
+      render()
+      return true
+    }
+    return InboxSections.isChatRow(id)
   }
 
   private func confirmMarkAllRead() {
@@ -888,18 +999,21 @@ final class InboxController: UIViewController {
   /// Regular width: which Home destination the detail column shows (the bottom bar's selection).
   func setDestination(_ tab: HomeTab) { chrome.destination = tab }
 
-  func newSession() {
+  func newSession(projectId: String? = nil, context: String? = nil) {
     let state = source.state
     guard let workspace = state.workspace, !state.userId.isEmpty else {
       LodyToastOverlay.shared.show(message: String(localized: "tabs.toast.signInFirst", bundle: .lody), kind: .neutral)
       return
     }
+    var params: [String: Any] = ["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)]
+    if let projectId { params["projectId"] = projectId }
+    if let context { params["context"] = context }
     switch workspace.resolvedMode {
     case .plaintext:
-      SessionActions.create(["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)])
+      SessionActions.create(params)
     case .e2ee:
       if E2EESessionStore.shared.isUnlocked(state.workspaceId) {
-        SessionActions.create(["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)])
+        SessionActions.create(params)
       } else {
         E2EESessionStore.shared.requestUnlock(workspaceId: state.workspaceId)
         LodyToastOverlay.shared.show(message: E2EEGateStateView.statusTitle(workspaceId: state.workspaceId), kind: .warning)

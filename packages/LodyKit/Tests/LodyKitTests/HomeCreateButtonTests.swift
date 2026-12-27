@@ -797,7 +797,7 @@ final class HomeCreateButtonTests: XCTestCase {
       SessionItem(id: "done", openedBySessionId: "parent"), SessionItem(id: "other"),
     ])
     for grouping in [HomeGrouping.time, .project, .status] {
-      let rows = InboxSections.home(catalog, grouping: grouping, layout: base, settledExpanded: true).flatMap(\.rows)
+      let rows = InboxSections.home(catalog, grouping: grouping, layout: base, revealedBySection: [InboxSections.settledId: 100]).flatMap(\.rows)
       let row = try XCTUnwrap(rows.first { $0.id == "child" })
       XCTAssertEqual(row.actions.map(\.id), [InboxSections.statusActions.settle])
       XCTAssertTrue(row.leadingActions.isEmpty)
