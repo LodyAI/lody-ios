@@ -29,7 +29,14 @@ struct CatalogSnapshot: Encodable, Sendable {
   var loading = false
   var connected = false
   var syncedAt: Int?
-  var catalogRevision = 0
+  private(set) var catalogRevision = 0
+  private(set) var listRevision = 0
+
+  // Cache restores, resets and scope changes always advance both revisions.
+  mutating func advance(listChanged: Bool) {
+    catalogRevision += 1
+    if listChanged { listRevision = catalogRevision }
+  }
   var connection = CatalogConnection()
   var presence = CatalogPresence()
   var pendingSessions: [RuntimeContract.JSONValue] = []

@@ -641,10 +641,10 @@ test('live machine catalog and options share prefix reads without sharing caller
     reads.push(options.prefix.join('/'));
     return scan(options);
   };
-  const cache = new MachineRows(machine);
+  const cache = new MachineRows(machine, 'online');
   t.after(() => cache.dispose());
-  const catalog = cache.project('online');
-  assert.ok(cache.changedProviderRows());
+  const { catalog, providerRows } = cache.takeChanges();
+  assert.ok(providerRows);
   const options = (...args) =>
     creationOptions(undefined, meta, state.machineReplicas, ...args);
   const first = options();
@@ -668,7 +668,9 @@ test('live machine catalog and options share prefix reads without sharing caller
   );
   assert.equal(options().capabilities[0].configOptions.length, 1);
   machine.set(['cmd', 'other', 'p'], true);
-  assert.equal(cache.project('online'), catalog);
+  const command = cache.takeChanges();
+  assert.equal(command.catalog, catalog);
+  assert.equal(command.optionsChanged, false);
   assert.equal(
     creationOptions('online:local:p', meta, state.machineReplicas).project.name,
     'App',
@@ -678,42 +680,47 @@ test('live machine catalog and options share prefix reads without sharing caller
     name: 'New',
   });
   assert.equal(options().agents[0].name, 'New');
-  assert.equal(
-    cache.project('online').agentUsage.online.configs[0].name,
-    'New',
-  );
-  assert.ok(cache.changedProviderRows());
+  const changed = cache.takeChanges();
+  assert.equal(changed.catalog.agentUsage.online.configs[0].name, 'New');
+  assert.ok(changed.providerRows);
   machine.delete(['acpCapability', 'coder']);
+  machine.set(['cmd', 'other', 'p'], false);
   assert.deepEqual(options().capabilities, []);
-  assert.ok(cache.changedProviderRows());
+  const deleted = cache.takeChanges();
+  assert.ok(deleted.providerRows);
+  assert.ok(deleted.optionsChanged);
   assert.deepEqual(reads, []);
   machine.set(['rateLimit', 'codex', 'monthly'], { fiveHour: 5 });
-  assert.equal(cache.project('online').agentUsage.online.quotas.length, 1);
-  assert.equal(cache.changedProviderRows(), undefined);
+  const usage = cache.takeChanges();
+  assert.equal(usage.catalog.agentUsage.online.quotas.length, 1);
+  assert.equal(usage.providerRows, undefined);
+  assert.equal(usage.optionsChanged, false);
   assert.deepEqual(reads, ['rateLimit']);
   machine.set(['cmd', 'deleteLocalProject', 'p'], true);
   assert.throws(
     () => creationOptions('online:local:p', meta, state.machineReplicas),
     /project_unavailable/,
   );
-  assert.deepEqual(cache.project('online').projects, []);
+  assert.deepEqual(cache.takeChanges().catalog.projects, []);
   machine.delete(['cmd', 'deleteLocalProject', 'p']);
-  assert.equal(cache.project('online').projects[0].name, 'App');
+  assert.equal(cache.takeChanges().catalog.projects[0].name, 'App');
   machine.set(['providerSetupCancellation', 'coder'], true);
-  assert.ok(cache.changedProviderRows());
+  assert.ok(cache.takeChanges().providerRows);
 });
 
 test('machine projections follow imports, replacements, new keys and tombstones in Flock order', (t) => {
   const { meta, machine, state } = fixture();
   const remote = new Flock('remote');
   remote.merge(machine);
-  const cache = new MachineRows(machine);
+  const cache = new MachineRows(machine, 'online');
   t.after(() => cache.dispose());
   const options = () =>
     creationOptions(undefined, meta, state.machineReplicas).agents;
   const compare = () => {
+    const { catalog, optionsChanged } = cache.takeChanges();
+    assert.ok(optionsChanged);
     assert.deepEqual(
-      cache.project('online'),
+      catalog,
       projectRows(machine.scan({ includeRaw: false }), 'online'),
     );
     const fresh = new Flock('fresh');
@@ -737,7 +744,7 @@ test('machine projections follow imports, replacements, new keys and tombstones 
     options().map((a) => a.id),
     ['aaa'],
   );
-  const next = new MachineRows(machine);
+  const next = new MachineRows(machine, 'online');
   t.after(() => next.dispose());
   cache.dispose();
   machine.set(['agentConfig', 'coder'], coder);

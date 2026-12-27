@@ -411,6 +411,18 @@ record must preserve its slot for future offsets. The publisher caches row
 JSON by object identity, so changes must replace the row object. Metadata
 fragment boundaries carry no meaning. Only the concatenation is JSON.
 
+The iOS decoder may reuse a complete personal or team layout when the
+confirmed fragments match byte for byte. Unknown boundaries fall back to
+decoding the full metadata. A reset discards both cached layouts.
+
+`CatalogSnapshot` advances the full revision on every replacement. A quota
+update can change settings while leaving the list revision unchanged.
+Use `SessionListState.listKey` for list projections only. It includes the
+account and workspace and becomes unavailable while local rows are pending.
+If a field affects list content, include it in the decoded model and its
+equality check. If it changes index membership, update
+`SessionIndex.sameMembership` or rebuild the index.
+
 Healthy `:meta` publishes independently of machine streams. Machine projections remain at their last synchronized value while
 pending or failed; a machine with no projection contributes no projects.
 `syncError` describes metadata unavailability, while machine failures emit
@@ -432,4 +444,9 @@ macrotasks between slices, checking cancellation before further imports. Binary
 snapshot imports yield before execution; a single JSON parse or Wasm call cannot
 be preempted. Machine initialization has two slots through first sync; metadata
 and live reads bypass them. A 16 ms publication window coalesces bursts using the
-current scope. Machine catalog and provider projections reuse one Flock scan.
+current scope. Each live machine replica owns a `MachineRows` cache. Its
+Flock subscription sees local changes, imports, merges and deletions. Only
+`takeChanges()` at publication consumes pending invalidations. Opening a picker
+must not consume them. A pending machine update can join an earlier publication
+once the room has caught up. Reconnecting or disposing the room cancels both
+the timer and its entry in the pending set.

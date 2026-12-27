@@ -134,11 +134,6 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var capturedEntryUnread = false
   private var sentSeenFailures: [String: String] = [:]
   var lastCreationRuntimeLive = false
-  private struct OperationMapsCacheKey: Equatable {
-    let scope: String
-    let revision: Int
-    let pendingIds: [String]
-  }
   private struct OperationMaps {
     let titles: [String: String]
     let agentTypes: [String: String]
@@ -190,8 +185,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       return OperationMaps(titles: titles, agentTypes: agentTypes, cliTypes: cliTypes, roleIds: roleIds, roots: roots, opened: opened)
     }
   }
-  private static var sharedOperationMaps: (key: OperationMapsCacheKey, maps: OperationMaps)?
-  private var appliedOperationMapsKey: OperationMapsCacheKey?
+  private static var sharedOperationMaps: (key: SessionListState.ListKey, maps: OperationMaps)?
+  private var appliedOperationMapsKey: SessionListState.ListKey?
   private var operationRoleIds: [String: String] = [:]
 
   init(sessionId: String, findQuery: String = "", choice: ModelChoice? = nil, source: SessionSource = .live,
@@ -459,6 +454,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       tabSeenFailures = [:]
       loadTabViews()
     }
+    let cacheKey = state.listKey
     let tabsProjection = resolvedDirectoryTabs(for: session, state: state, draft: draft)
     if !draft {
       if !capturedEntryUnread {
@@ -503,11 +499,6 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     chat.setTitleMenu("[]")
     chat.mentionRepository = session.projectId.hasPrefix("github:") ? String(session.projectId.dropFirst(7)) : ""
-    // Both maps and tabs use decoded sessions only. Pending overlays retain
-    // their complete revision and explicit pending IDs in the key.
-    let cacheKey = (state.listRevision ?? state.catalogRevision).map {
-      OperationMapsCacheKey(scope: state.key, revision: $0, pendingIds: state.pendingSessionIds)
-    }
     if let cacheKey, appliedOperationMapsKey == cacheKey, chat.operationCurrentID == sessionId {
       // Catalog sessions have not changed since this page applied the operation maps.
     } else {
@@ -633,10 +624,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var changingTab = false
 
   private struct DirectoryTabsCacheKey: Equatable {
-    let scope: String
-    let revision: Int
+    let list: SessionListState.ListKey
     let sessionId: String
-    let pendingIds: [String]
     let draftSession: SessionItem?
   }
 
@@ -647,14 +636,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     state: SessionListState,
     draft: Bool
   ) -> DirectoryTabs.Projection {
-    let cacheKey = (state.listRevision ?? state.catalogRevision).map {
-      DirectoryTabsCacheKey(
-        scope: state.key,
-        revision: $0,
-        sessionId: session.id,
-        pendingIds: state.pendingSessionIds,
-        draftSession: draft ? session : nil
-      )
+    let cacheKey = state.listKey.map {
+      DirectoryTabsCacheKey(list: $0, sessionId: session.id, draftSession: draft ? session : nil)
     }
     if let cacheKey, let cached = cachedDirectoryTabs, cached.key == cacheKey {
       return cached.projection

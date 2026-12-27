@@ -9,6 +9,12 @@ const optionKeys = [
   'acpModelConfigOptionsShape',
   'agentConfig',
 ] as const;
+// Model capabilities are read by key, not scanned with the option rows.
+const optionDependencies = new Set<string>([
+  ...optionKeys,
+  ...projectKeys,
+  'acpModelCapability',
+]);
 const providerKeys = ['agentConfig', 'providerSetup'] as const;
 const catalogKeys = new Set<string>([...projectKeys, ...usageKeys]);
 const providerDependencies = new Set<string>([
@@ -38,8 +44,12 @@ export class MachineRows {
   private readonly rows = new Map<string, ScanValueRow[]>();
   private catalog?: ReturnType<typeof projectRows>;
   private providersDirty = true;
+  private optionsDirty = true;
 
-  constructor(flock: Flock) {
+  private readonly machineId: string;
+
+  constructor(flock: Flock, machineId: string) {
+    this.machineId = machineId;
     this.flock = flock;
     // Observe the replica itself, including local writes, merge and HTTP
     // imports. Option requests can precede the coalesced catalog publish.
@@ -57,6 +67,7 @@ export class MachineRows {
         const prefix = key[0];
         if (prefix === 'cmd' && key[1] !== 'deleteLocalProject') continue;
         if (catalogKeys.has(prefix)) this.catalog = undefined;
+        if (optionDependencies.has(prefix)) this.optionsDirty = true;
         if (providerDependencies.has(prefix)) this.providersDirty = true;
         const rows = this.rows.get(prefix);
         if (!rows) continue;
@@ -78,6 +89,7 @@ export class MachineRows {
     this.rows.clear();
     this.catalog = undefined;
     this.providersDirty = true;
+    this.optionsDirty = true;
   }
 
   dispose() {
@@ -95,17 +107,19 @@ export class MachineRows {
     return rows;
   }
 
-  project(machineId: string) {
-    return (this.catalog ??= projectRows(
+  // Only publication consumes invalidations. A picker may read the latest
+  // rows at any time without losing changes accumulated since the last publish.
+  takeChanges() {
+    const catalog = (this.catalog ??= projectRows(
       [...projectKeys, ...usageKeys].flatMap((key) => this.read(key)),
-      machineId,
+      this.machineId,
     ));
-  }
-
-  changedProviderRows() {
-    if (!this.providersDirty) return;
-    const rows = providerKeys.flatMap((key) => this.read(key));
+    const providerRows = this.providersDirty
+      ? providerKeys.flatMap((key) => this.read(key))
+      : undefined;
+    const optionsChanged = this.optionsDirty;
     this.providersDirty = false;
-    return rows;
+    this.optionsDirty = false;
+    return { catalog, providerRows, optionsChanged };
   }
 }

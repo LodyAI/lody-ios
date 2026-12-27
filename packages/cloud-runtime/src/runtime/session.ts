@@ -1,4 +1,3 @@
-import { traceHistory } from './trace-history.ts';
 import type { SessionUsage } from '../protocol/session-usage.ts';
 import type { LiveSessionStatus } from '../models/session.ts';
 import type { MessageReference } from '../protocol/message-references.ts';
@@ -1327,7 +1326,7 @@ function newSessionState(
 }
 
 // Never publish a one-shot read as a live session or let an open join it.
-const probes = new Map<string, SessionState>();
+const probes = new Map<string, { state: SessionState; inputId: string }>();
 type BackgroundProbe = Pick<
   SessionState,
   'workspace' | 'getGrant' | 'markDispatch'
@@ -1338,11 +1337,12 @@ type BackgroundProbe = Pick<
 function cancelProbe(id: string) {
   const probe = probes.get(id);
   probes.delete(id);
-  probe?.controller.abort();
+  probe?.state.controller.abort();
 }
 function recoveryCurrent(state: SessionState) {
   return (
-    (sessions.get(state.id) === state || probes.get(state.id) === state) &&
+    (sessions.get(state.id) === state ||
+      probes.get(state.id)?.state === state) &&
     targetIsCurrent(state)
   );
 }
@@ -1379,9 +1379,8 @@ async function probePendingInput(
       throw new Error('workspace_changed');
     return current;
   };
-  probes.set(id, state);
-  const run = async () => {
-    traceHistory('probe_input', id);
+  probes.set(id, { state, inputId });
+  try {
     state.client = await raceWithAbort(
       signal,
       clientFor(`${options.workspace}:s:${id}`, async () => {
@@ -1393,7 +1392,7 @@ async function probePendingInput(
     );
     check();
     if (target.historyBackend === 'loro')
-      return recoverLoroInput(state, inputId, check, signal, readOnly);
+      return await recoverLoroInput(state, inputId, check, signal, readOnly);
     const e2eeSession = getE2eeRpcSession();
     const { replica, release } = acquireMobileRoostReplica({
       accountId: target.userId,
@@ -1404,7 +1403,7 @@ async function probePendingInput(
       encrypted: options.encrypted,
       ...(options.encrypted && e2eeSession ? { e2eeSession } : {}),
       workspaceReadOnly: options.workspaceReadOnly,
-      isCurrent: () => !signal.aborted && probes.get(id) === state,
+      isCurrent: () => !signal.aborted && probes.get(id)?.state === state,
     });
     try {
       return await recoverRoostInput(
@@ -1418,18 +1417,8 @@ async function probePendingInput(
     } finally {
       release();
     }
-  };
-  try {
-    const promise = run();
-    state.recovery = {
-      inputId,
-      readOnly,
-      controller: state.controller,
-      promise,
-    };
-    return await promise;
   } finally {
-    if (probes.get(id) === state) cancelProbe(id);
+    if (probes.get(id)?.state === state) cancelProbe(id);
     retireDoc(state);
   }
 }
@@ -1443,8 +1432,7 @@ export async function actOnPendingInput(
 ): Promise<RetryPendingInputResult> {
   const state = sessions.get(sessionId);
   if (action === 'forget') {
-    if (probes.get(sessionId)?.recovery?.inputId === inputId)
-      cancelProbe(sessionId);
+    if (probes.get(sessionId)?.inputId === inputId) cancelProbe(sessionId);
     if (state && targetIsCurrent(state)) {
       if (state.recovery?.inputId === inputId) {
         state.recovery.controller.abort();
@@ -2764,7 +2752,7 @@ export function stopEncryptedRoostSessionsForWorkspace(
   reason = 'e2ee_workspace_locked',
 ) {
   if (!workspaceId) return;
-  for (const [id, state] of probes)
+  for (const [id, { state }] of probes)
     if (state.workspace === workspaceId) cancelProbe(id);
   const e2eeSession = getE2eeRpcSession();
   const isWorkspaceE2ee =
@@ -3516,13 +3504,8 @@ export async function openSession(
       }
       if (!target) throw new Error('metadata_not_ready');
       if (sessions.get(id) !== state) return;
-      traceHistory(
-        target.backend === 'roost' ? 'target_roost' : 'target_loro',
-        id,
-      );
       state.target = target;
       if (target.backend === 'roost') {
-        if (target.isArchived) traceHistory('archived_roost', id);
         let metadataController: AbortController | undefined;
         let metadataRefreshPending: 'patch' | 'full' | undefined;
         const resetMetadata = () => {

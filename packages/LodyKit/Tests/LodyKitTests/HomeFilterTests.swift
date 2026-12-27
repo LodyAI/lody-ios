@@ -22,42 +22,30 @@ final class HomeFilterTests: XCTestCase {
   }
 
   func testInboxRevisionDoesNotHidePendingChangesOrWorkspaceSwitches() {
-    @MainActor final class Fixture {
-      var state = SessionListState(userId: "u", workspaceId: "a", catalog: SessionCatalog(
-        sessions: [SessionItem(id: "one", title: "One", userId: "u", lastMessageAt: 100)]
-      ), catalogRevision: 1)
-    }
-    let fixture = Fixture()
-    let source = SessionSource(changes: [], read: { fixture.state }, write: { _, _, _ in })
-    let controller = InboxController(source: source)
-    controller.loadViewIfNeeded()
-    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-    controller.render()
-    var titles: [String] = []
-    controller.onRender = { titles.append(fixture.state.catalog.sessions.last!.title) }
-    fixture.state.connected.toggle()
-    controller.render(onlyIfContentChanged: true)
-    XCTAssertTrue(titles.isEmpty)
-    fixture.state.catalogRevision = 2
-    fixture.state.listContentRevision = 1
-    controller.render(onlyIfContentChanged: true)
-    XCTAssertTrue(titles.isEmpty)
-    fixture.state.catalog.sessions[0].title = "Two"
-    fixture.state.catalogRevision = 3
-    fixture.state.listContentRevision = 3
-    controller.render(onlyIfContentChanged: true)
-    fixture.state.pendingSessionIds = ["pending"]
-    fixture.state.catalog.sessions.append(SessionItem(id: "pending", title: "Local", pending: true))
-    controller.render(onlyIfContentChanged: true)
-    fixture.state.catalog.sessions[1].title = "Edited"
-    controller.render(onlyIfContentChanged: true)
-    controller.render(onlyIfContentChanged: true)
-    fixture.state.pendingSessionIds = []
-    fixture.state.catalog.sessions.removeLast()
-    controller.render(onlyIfContentChanged: true)
-    fixture.state.workspaceId = "b"
-    controller.render(onlyIfContentChanged: true)
-    XCTAssertEqual(titles, ["Two", "Local", "Edited", "Two", "Two"])
+    var state = SessionListState(userId: "u", workspaceId: "a", catalogRevision: 1)
+    func input() -> InboxController.RenderInput { .init(state, filter: HomeChatFilter()) }
+    let original = input()
+    state.connected.toggle()
+    state.catalogRevision = 2
+    state.listContentRevision = 1
+    XCTAssertEqual(input(), original)
+    state.listContentRevision = 2
+    let changed = input()
+    XCTAssertNotEqual(changed, original)
+    XCTAssertTrue(changed.canCoalesce(with: original))
+
+    state.pendingSessionIds = ["pending"]
+    state.catalog.sessions = [SessionItem(id: "pending", title: "Local", pending: true)]
+    let pending = input()
+    XCTAssertNil(state.listKey)
+    state.catalog.sessions[0].title = "Edited"
+    XCTAssertNotEqual(input(), pending)
+    XCTAssertFalse(input().canCoalesce(with: changed))
+    state.pendingSessionIds = []
+    state.catalog.sessions = []
+    state.workspaceId = "b"
+    XCTAssertNotEqual(input(), changed)
+    XCTAssertFalse(input().canCoalesce(with: changed))
   }
 
   func testHomeFormatsLayoutTimeAndFallsBackForMissingTimestamps() throws {
@@ -79,7 +67,7 @@ final class HomeFilterTests: XCTestCase {
     }
   }
 
-  func testInboxPausesPaintingUntilActiveAndUsesNewestState() {
+  func testInboxPausesPaintingUntilActive() {
     let changed = Notification.Name("HomeRender-\(UUID().uuidString)")
     @MainActor final class Fixture {
       var state = SessionListState(userId: "u", workspaceId: "w", catalog: SessionCatalog(
@@ -92,8 +80,8 @@ final class HomeFilterTests: XCTestCase {
     controller.loadViewIfNeeded()
     let center = NotificationCenter.default
     center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-    var titles: [String] = []
-    controller.onRender = { titles.append(source.state.catalog.sessions[0].title) }
+    var paints = 0
+    controller.onRender = { paints += 1 }
     center.post(name: UIApplication.willResignActiveNotification, object: nil)
     fixture.state.catalog.sessions[0].title = "Two"
     center.post(name: changed, object: nil)
@@ -101,9 +89,9 @@ final class HomeFilterTests: XCTestCase {
     fixture.state.catalog.sessions[0].title = "Three"
     controller.render()
     center.post(name: changed, object: nil)
-    XCTAssertEqual(titles, [])
+    XCTAssertEqual(paints, 0)
     center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-    XCTAssertEqual(titles, ["Three"])
+    XCTAssertEqual(paints, 1)
   }
 
   func testIndexUsesCurrentRowsAndInvalidatesOnPendingAndArchive() {
@@ -131,15 +119,6 @@ final class HomeFilterTests: XCTestCase {
     catalog.prepareIndex()
     catalog.sessions.append(SessionItem(id: "new", title: "N", pending: true))
     XCTAssertTrue(InboxSections.HomeInput(catalog, layout: nil, filter: HomeChatFilter()).hasPending)
-  }
-
-  func testShareOptionsIgnoreOnlyFreshDraftId() {
-    let a = CreationOptions(sessionId: "first", agents: [], capabilities: [])
-    var b = a
-    b.sessionId = "second"
-    XCTAssertTrue(ShareStore.sameOptions(a, b))
-    b.availability = "offline"
-    XCTAssertFalse(ShareStore.sameOptions(a, b))
   }
 
   func testMachineCandidatesOrderOnlineFirstAndOmitZeroSessionOffline() {

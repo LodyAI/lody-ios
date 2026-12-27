@@ -1,4 +1,3 @@
-import { traceHistory } from '../trace-history.ts';
 import { setStreamsAppVersion } from '../network-ingress.ts';
 import { forgetSettings } from '../settings';
 import { forgetShortcuts } from '../prompt-shortcuts';
@@ -133,7 +132,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
   };
   channel.handle('ensureSession', async ({ sessionId }) => {
     ctx.cancelSessionPrefetch?.(sessionId);
-    traceHistory('ensure', sessionId);
     const result = ensureSession(
       sessionId,
       state.workspace,
@@ -362,7 +360,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
   ctx.warmSession = (sessionId: string) => {
     if (!state.workspace) return;
     ctx.cancelSessionPrefetch?.(sessionId);
-    traceHistory('warm', sessionId);
     void openSession(
       sessionId,
       state.workspace,
@@ -378,7 +375,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
     'openSession',
     async ({ sessionId, historyStart, historyAnchorId }) => {
       ctx.cancelSessionPrefetch?.(sessionId);
-      traceHistory('open', sessionId);
       const result = openSession(
         sessionId,
         state.workspace,
@@ -418,7 +414,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
       for (const id of ids) {
         if (id === current || reserved.includes(id)) continue;
         ctx.cancelSessionPrefetch?.(id);
-        traceHistory('restore', id);
         void openSession(
           id,
           workspace,
@@ -431,7 +426,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
       }
       for (const id of reserved) {
         ctx.cancelSessionPrefetch?.(id);
-        traceHistory('reserve', id);
         void ensureSession(
           id,
           workspace,
@@ -443,7 +437,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
       }
       if (current) {
         ctx.cancelSessionPrefetch?.(current);
-        traceHistory('current', current);
         void openSession(
           current,
           workspace,

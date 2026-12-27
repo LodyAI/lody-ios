@@ -934,18 +934,13 @@ final class PullRequestsOverviewTests: XCTestCase {
     }
   }
 
-  func testStoreSkipsUnrelatedChangesButTracksTabOwnerAndPendingRows() {
+  private func makeStore(_ sessions: [SessionItem]) throws -> (StateBox, PullRequestsOverviewStore) {
     let id = "ws-pr-index-\(UUID().uuidString)"
-    _ = try? WorkspaceModePins.shared.observe(id, mode: .plaintext)
+    try WorkspaceModePins.shared.observe(id, mode: .plaintext)
     let workspace = AuthWorkspace(id: id, name: "Test", slug: nil, image: nil, contentMode: .plaintext)
-    let pr = SessionPullRequest(repository: "LodyAI/Lody", number: 42, status: "open")
     let box = StateBox(SessionListState(
       userId: "u1", workspaceId: id, workspaces: [workspace],
-      catalog: SessionCatalog(sessions: [
-        SessionItem(id: "tab", title: "Review", parentSessionId: "parent", pullRequests: [pr]),
-        SessionItem(id: "parent", title: "First")
-      ]),
-      catalogRevision: 1
+      catalog: SessionCatalog(sessions: sessions), catalogRevision: 1
     ))
     let source = SessionSource(changes: [], read: { box.value }, write: { _, _, _ in })
     let service = PullRequestsOverviewService(
@@ -953,6 +948,15 @@ final class PullRequestsOverviewTests: XCTestCase {
       fetchPublicPrs: { _, _, _ in [] }, gitHosts: { _, _ in .init(machines: []) }
     )
     let store = PullRequestsOverviewStore(source: source, service: service)
+    return (box, store)
+  }
+
+  func testStoreSkipsUnrelatedChangesButTracksTabOwnerAndPendingRows() throws {
+    let pr = SessionPullRequest(repository: "LodyAI/Lody", number: 42, status: "open")
+    let (box, store) = try makeStore([
+      SessionItem(id: "tab", title: "Review", parentSessionId: "parent", pullRequests: [pr]),
+      SessionItem(id: "parent", title: "First")
+    ])
     var updates = 0
     store.watch(box) { updates += 1 }
     XCTAssertTrue(store.loadingRemote)
@@ -987,22 +991,9 @@ final class PullRequestsOverviewTests: XCTestCase {
     XCTAssertEqual(updates, previous + 1)
   }
 
-  func testBackgroundDefersPRUpdatesUntilActiveButClearsOldScope() {
-    let id = "ws-pr-background-\(UUID().uuidString)"
-    _ = try? WorkspaceModePins.shared.observe(id, mode: .plaintext)
-    let workspace = AuthWorkspace(id: id, name: "Test", slug: nil, image: nil, contentMode: .plaintext)
+  func testBackgroundDefersPRUpdatesUntilActiveButClearsOldScope() throws {
     let pr = SessionPullRequest(repository: "LodyAI/Lody", number: 42, status: "open")
-    let box = StateBox(SessionListState(
-      userId: "u", workspaceId: id, workspaces: [workspace],
-      catalog: SessionCatalog(sessions: [SessionItem(id: "s", title: "Initial", pullRequests: [pr])]),
-      catalogRevision: 1
-    ))
-    let source = SessionSource(changes: [], read: { box.value }, write: { _, _, _ in })
-    let service = PullRequestsOverviewService(
-      listHostedRepos: { _ in [] }, fetchHostedPrs: { _, _, _ in [] },
-      fetchPublicPrs: { _, _, _ in [] }, gitHosts: { _, _ in .init(machines: []) }
-    )
-    let store = PullRequestsOverviewStore(source: source, service: service)
+    let (box, store) = try makeStore([SessionItem(id: "s", title: "Initial", pullRequests: [pr])])
     let center = NotificationCenter.default
     XCTAssertTrue(store.loadingRemote)
     center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)

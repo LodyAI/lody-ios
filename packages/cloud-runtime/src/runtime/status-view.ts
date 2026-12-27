@@ -435,14 +435,6 @@ function layoutFromInputs(
   };
 }
 
-/** Earliest future `nextChangeAt` of a catalog Status view. */
-export const statusViewNextChangeAt = (view: CatalogStatusView) => {
-  const times = [view.mine.nextChangeAt, view.team.nextChangeAt].filter(
-    (at): at is number => at !== null,
-  );
-  return times.length ? Math.min(...times) : null;
-};
-
 // Machine updates can publish without touching a single session. The meta
 // projector replaces the catalog on edits, and pin changes replace sections.
 // Permissions also depend on which machine streams are readable.
@@ -453,6 +445,12 @@ export class StatusViewProjection {
     shared: Shared;
     until: number;
   };
+
+  // The timer and cache must expire together, including pinned idle marks.
+  get nextChangeAt() {
+    const until = this.last?.until;
+    return until === undefined || until === Infinity ? null : until;
+  }
 
   project(sources: StatusViewSources): CatalogStatusView {
     const prev = this.last;
@@ -483,7 +481,10 @@ export class StatusViewProjection {
     }
     shared ??= buildStatusViewShared(sources, false);
     const view = layoutFromInputs(sources, shared);
-    let until = statusViewNextChangeAt(view) ?? Infinity;
+    let until = Math.min(
+      view.mine.nextChangeAt ?? Infinity,
+      view.team.nextChangeAt ?? Infinity,
+    );
     // The shared tier timer excludes pinned rows. A pin can still turn idle
     // after seven days. Include child activity and later focus restoration.
     if (view.team.pinned.some((section) => section.rows.length)) {

@@ -945,6 +945,19 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(fallbackInvocations.value, 1)
   }
 
+  private func commit(
+    _ delta: inout CatalogDelta, revision: Int, at time: Int, nowMs: Double? = nil,
+    table: RuntimeContract.CatalogDeltaEventTable, runs: [CatalogDelta.Run]
+  ) throws -> CatalogDelta.Update {
+    _ = delta.receive(.frame(.init(
+      revision: revision, baseRevision: revision - 1, nowMs: nowMs, index: 0, total: 1, table: table, runs: runs
+    )), at: time)
+    guard case .committed(let update?) = delta.receive(.synced(revision), at: time) else {
+      throw CatalogDelta.Failure.gap
+    }
+    return update
+  }
+
   func testCatalogSharedLayoutMatchesSavedRowsAcrossUpdatesAndGaps() throws {
     var delta = CatalogDelta()
     let start = #"{"statusView":{"mine":"#
@@ -976,15 +989,14 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
       runs: [.copy(.init(source: 0, count: 6)), .insert(.init(rows: ["!}"]))]
     )), at: 200)
     guard case .gap = delta.receive(.synced(2), at: 200) else { return XCTFail("Invalid tail") }
-    _ = delta.receive(.frame(.init(
-      revision: 2, baseRevision: 1, nowMs: 43, index: 0, total: 1, table: .metadata,
-      runs: [.copy(.init(source: 0, count: 5)),
-             .insert(.init(rows: [layout[1].replacingOccurrences(of: "true", with: "false")])),
-             .copy(.init(source: 6, count: 1))]
-    )), at: 300)
-    guard case .committed(let second?) = delta.receive(.synced(2), at: 300) else {
-      return XCTFail("Expected distinct layouts")
-    }
+    let second = try commit(
+      &delta, revision: 2, at: 300, nowMs: 43, table: .metadata,
+      runs: [
+        .copy(.init(source: 0, count: 5)),
+        .insert(.init(rows: [layout[1].replacingOccurrences(of: "true", with: "false")])),
+        .copy(.init(source: 6, count: 1)),
+      ]
+    )
     XCTAssertEqual(second.catalog, SessionCatalog.decode(saved: Data(second.saved().utf8)))
     XCTAssertEqual(second.catalog.statusView?.mine.focus.first?.canManage, true)
     XCTAssertEqual(second.catalog.statusView?.team.focus.first?.canManage, false)
@@ -996,13 +1008,10 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     // Only the quota changes. The two scopes are *different*, and both
     // must survive a prefix copy with their own permissions and a new clock.
     let usageTail = tail.dropLast() + #","agentUsage":{"m":{"configs":[],"quotas":[]}}}"#
-    _ = delta.receive(.frame(.init(
-      revision: 3, baseRevision: 2, nowMs: 55, index: 0, total: 1, table: .metadata,
+    let third = try commit(
+      &delta, revision: 3, at: 400, nowMs: 55, table: .metadata,
       runs: [.copy(.init(source: 0, count: 6)), .insert(.init(rows: [String(usageTail)]))]
-    )), at: 400)
-    guard case .committed(let third?) = delta.receive(.synced(3), at: 400) else {
-      return XCTFail("Expected usage update")
-    }
+    )
     XCTAssertFalse(third.listChanged)
     XCTAssertNotNil(third.agentUsage["m"])
     XCTAssertEqual(third.catalog.statusView?.mine.focus.first?.canManage, true)
@@ -1011,19 +1020,16 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(third.catalog.statusView?.receivedAt, 400)
     XCTAssertEqual(third.catalog, SessionCatalog.decode(saved: Data(third.saved().utf8)))
     let changedTail = String(usageTail).replacingOccurrences(of: "false", with: "true")
-    _ = delta.receive(.frame(.init(
-      revision: 4, baseRevision: 3, nowMs: 60, index: 0, total: 1, table: .metadata,
+    let fourth = try commit(
+      &delta, revision: 4, at: 500, nowMs: 60, table: .metadata,
       runs: [.copy(.init(source: 0, count: 6)), .insert(.init(rows: [changedTail]))]
-    )), at: 500)
-    guard case .committed(let fourth?) = delta.receive(.synced(4), at: 500) else {
-      return XCTFail("Expected section availability change")
-    }
+    )
     XCTAssertTrue(fourth.listChanged)
     XCTAssertEqual(fourth.catalog.statusView?.sectionsLoaded, true)
     XCTAssertEqual(fourth.catalog, SessionCatalog.decode(saved: Data(fourth.saved().utf8)))
   }
 
-  func testCatalogDeltaProjectsSettingsAndFlagsSessionOnlyUpdates() {
+  func testCatalogDeltaProjectsSettingsAndFlagsSessionOnlyUpdates() throws {
     var delta = CatalogDelta()
     let metadataRow = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}}}"#
     let projectRow = #"{"id":"m1:local:/app","machineId":"m1","name":"app","rootPath":"/app"}"#
@@ -1048,7 +1054,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     guard case .committed(let first?) = delta.receive(.synced(1), at: 1_000) else {
       return XCTFail("Expected baseline commit")
     }
-    XCTAssertTrue(first.creationOptionsRelevant)
+    XCTAssertEqual(first.optionsChange, .configuration)
     XCTAssertEqual(first.settingsCatalog.machineNames["m1"], "Mac")
     XCTAssertEqual(first.settingsCatalog.machineOwners["m1"], "u1")
     XCTAssertEqual(first.settingsCatalog.projects.map(\.id), ["m1:local:/app"])
@@ -1057,87 +1063,55 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
 
     // Session-only incremental update keeps metadata/agentUsage, updates sessionCounts, and does not trigger creationOptionsChanged.
     let session3 = #"{"id":"s3","title":"Two","projectId":"m1:local:/app","archived":false}"#
-    _ = delta.receive(.frame(.init(
-      revision: 2,
-      baseRevision: 1,
-      index: 0,
-      total: 1,
-      table: .sessions,
-      runs: [
-        .copy(.init(source: 0, count: 2)),
-        .insert(.init(rows: [session3])),
-      ]
-    )), at: 2_000)
-    guard case .committed(let second?) = delta.receive(.synced(2), at: 2_000) else {
-      return XCTFail("Expected session-only commit")
-    }
+    let second = try commit(
+      &delta, revision: 2, at: 2_000, table: .sessions,
+      runs: [.copy(.init(source: 0, count: 2)), .insert(.init(rows: [session3]))]
+    )
     XCTAssertEqual(second.sessionWatermarks, second.catalog.sessionWatermarks)
     XCTAssertTrue(second.sessionWatermarks["s2"]?.archived == true)
-    XCTAssertFalse(second.creationOptionsRelevant)
+    XCTAssertEqual(second.optionsChange, .unchanged)
     XCTAssertEqual(second.settingsCatalog.sessionCounts["m1:local:/app"], 2)
     XCTAssertEqual(second.settingsCatalog.machineOwners["m1"], "u1")
     XCTAssertEqual(second.agentUsage["m1"]?.configs.first?.name, "Claude")
 
     // Metadata update that only changes statusView (e.g. lastMessageAt / unread layout) must NOT trigger creationOptionsChanged.
     let statusViewMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}},"statusView":{"team":{"pinned":[],"focus":[{"id":"s3","tier":"focus"},{"id":"s1","tier":"focus"}],"later":[],"settled":[]},"mine":{"pinned":[],"focus":[{"id":"s3","tier":"focus"},{"id":"s1","tier":"focus"}],"later":[],"settled":[]},"parents":{}}}"#
-    _ = delta.receive(.frame(.init(
-      revision: 3,
-      baseRevision: 2,
-      index: 0,
-      total: 1,
-      table: .metadata,
+    let third = try commit(
+      &delta, revision: 3, at: 3_000, table: .metadata,
       runs: [.insert(.init(rows: [statusViewMetadata]))]
-    )), at: 3_000)
-    guard case .committed(let third?) = delta.receive(.synced(3), at: 3_000) else {
-      return XCTFail("Expected statusView-only metadata commit")
-    }
+    )
     XCTAssertEqual(third.catalog.statusView?.team.focus.map(\.id), ["s3", "s1"])
     XCTAssertEqual(third.sessionWatermarks, second.sessionWatermarks)
-    XCTAssertFalse(third.creationOptionsRelevant)
+    XCTAssertEqual(third.optionsChange, .unchanged)
 
     // Metadata update that changes machine/agentUsage fields MUST trigger creationOptionsChanged.
     let renamedMachineMetadata = #"{"machineIds":["m1"],"machineNames":{"m1":"Mac Studio"},"machineOs":{"m1":"darwin"},"machineOwners":{"m1":"u1"},"agentUsage":{"m1":{"configs":[{"id":"cfg1","name":"Claude","provider":"claude","eligible":true}],"quotas":[]}}}"#
-    _ = delta.receive(.frame(.init(
-      revision: 4,
-      baseRevision: 3,
-      index: 0,
-      total: 1,
-      table: .metadata,
+    let fourth = try commit(
+      &delta, revision: 4, at: 4_000, table: .metadata,
       runs: [.insert(.init(rows: [renamedMachineMetadata]))]
-    )), at: 4_000)
-    guard case .committed(let fourth?) = delta.receive(.synced(4), at: 4_000) else {
-      return XCTFail("Expected machine rename metadata commit")
-    }
-    XCTAssertTrue(fourth.creationOptionsRelevant)
-    XCTAssertTrue(fourth.shareOptionsRelevant)
+    )
+    XCTAssertEqual(fourth.optionsChange, .configuration)
     XCTAssertEqual(fourth.catalog.preparedIndex.value?.positions, ["s1": 0, "s2": 1, "s3": 2])
     let quotaOnly = renamedMachineMetadata.replacingOccurrences(
       of: #""quotas":[]"#,
       with: #""quotas":[{"id":"q","provider":"claude","windows":[]}]"#
     )
-    _ = delta.receive(.frame(.init(
-      revision: 5, baseRevision: 4, index: 0, total: 1,
-      table: .metadata, runs: [.insert(.init(rows: [quotaOnly]))]
-    )), at: 5_000)
-    guard case .committed(let fifth?) = delta.receive(.synced(5), at: 5_000) else {
-      return XCTFail("Expected quota-only commit")
-    }
-    XCTAssertTrue(fifth.creationOptionsRelevant)
+    let fifth = try commit(
+      &delta, revision: 5, at: 5_000, table: .metadata,
+      runs: [.insert(.init(rows: [quotaOnly]))]
+    )
+    XCTAssertEqual(fifth.optionsChange, .usageOnly)
     XCTAssertFalse(fifth.listChanged)
-    XCTAssertFalse(fifth.shareOptionsRelevant)
     XCTAssertEqual(fifth.agentUsage["m1"]?.quotas.first?.id, "q")
 
     // A same-position edit can share positions, but it must read the new
     // content. A subsequent reorder must refresh every position.
     let renamed = session1.replacingOccurrences(of: "One", with: "Renamed")
       .replacingOccurrences(of: "}", with: #","latestUserMsgId":"send-6","status":"running"}"#)
-    _ = delta.receive(.frame(.init(
-      revision: 6, baseRevision: 5, index: 0, total: 1, table: .sessions,
+    let sixth = try commit(
+      &delta, revision: 6, at: 6_000, table: .sessions,
       runs: [.insert(.init(rows: [renamed])), .copy(.init(source: 1, count: 2))]
-    )), at: 6_000)
-    guard case .committed(let sixth?) = delta.receive(.synced(6), at: 6_000) else {
-      return XCTFail("Expected title edit")
-    }
+    )
     let input = InboxSections.HomeInput(sixth.catalog, layout: nil, filter: HomeChatFilter())
     XCTAssertEqual(input.sessions["s1"]?.title, "Renamed")
     XCTAssertEqual(fifth.catalog.preparedIndex.value?.activityPositions, IndexSet())
@@ -1146,32 +1120,25 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertTrue(sixth.listChanged)
     XCTAssertEqual(sixth.rows.sessions[0].json, renamed)
     XCTAssertEqual(fifth.rows.sessions[0].json, session1)
-    XCTAssertNotEqual(sixth.rows.sessions[0].id, fifth.rows.sessions[0].id)
     XCTAssertEqual(sixth.sessionWatermarks["s1"]?.latestUserMsgId, "send-6")
     XCTAssertEqual(sixth.rows.sessions[1].id, fifth.rows.sessions[1].id)
     XCTAssertNotEqual(sixth.rows.sessions[0].id, fifth.rows.sessions[0].id)
     XCTAssertEqual(fifth.sessionRawById["s1"], session1)
     XCTAssertNil(fifth.sessionWatermarks["s1"]?.latestUserMsgId)
-    _ = delta.receive(.frame(.init(
-      revision: 7, baseRevision: 6, index: 0, total: 1, table: .sessions,
+    let seventh = try commit(
+      &delta, revision: 7, at: 7_000, table: .sessions,
       runs: [.copy(.init(source: 1, count: 2)), .copy(.init(source: 0, count: 1))]
-    )), at: 7_000)
-    guard case .committed(let seventh?) = delta.receive(.synced(7), at: 7_000) else {
-      return XCTFail("Expected reorder")
-    }
+    )
     XCTAssertEqual(seventh.catalog.preparedIndex.value?.activityPositions, IndexSet(integer: 2))
     XCTAssertEqual(seventh.catalog.preparedIndex.value?.positions, ["s2": 0, "s3": 1, "s1": 2])
     XCTAssertEqual(sixth.catalog.preparedIndex.value?.positions["s1"], 0)
     XCTAssertEqual(fourth.settingsCatalog.machineNames["m1"], "Mac Studio")
 
     let moved = renamed.replacingOccurrences(of: "m1:local:/app", with: "m1:local:/other")
-    _ = delta.receive(.frame(.init(
-      revision: 8, baseRevision: 7, index: 0, total: 1, table: .sessions,
+    let eighth = try commit(
+      &delta, revision: 8, at: 8_000, table: .sessions,
       runs: [.copy(.init(source: 0, count: 2)), .insert(.init(rows: [moved]))]
-    )), at: 8_000)
-    guard case .committed(let eighth?) = delta.receive(.synced(8), at: 8_000) else {
-      return XCTFail("Expected project change")
-    }
+    )
     XCTAssertEqual(eighth.settingsCatalog.sessionCounts, ["m1:local:/app": 1, "m1:local:/other": 1])
     XCTAssertEqual(eighth.sessionWatermarks, eighth.catalog.sessionWatermarks)
     XCTAssertEqual(eighth.sessionRawById["s1"], moved)

@@ -885,7 +885,6 @@ test('bounded prefetch ranking matches a full stable sort after edits, reorders 
       .slice(0, 10)
       .map((s) => s.id);
     assert.deepEqual(c.getState().candidates, expected);
-    assert.deepEqual(c.getState().candidates, expected);
   }
   c.stop();
 });
@@ -895,9 +894,10 @@ test('sparse prefetch updates keep ranking across unrelated ticks and re-evaluat
   let reads = 0;
   const fixed = {
     id: 'a',
-    get lastMessageAt() {
+    lastMessageAt: 200,
+    get pinned() {
       reads++;
-      return 200;
+      return false;
     },
   };
   const coordinator = createSessionPrefetchCoordinator({
@@ -917,7 +917,7 @@ test('sparse prefetch updates keep ranking across unrelated ticks and re-evaluat
   assert.deepEqual(update({}), ['a']);
   reads = 0;
   assert.deepEqual(update({ title: 'new' }), ['a']);
-  assert.equal(reads, 1);
+  assert.equal(reads, 0);
   assert.deepEqual(update({ pinned: true }), ['b']);
   assert.deepEqual(update({ isTabClosed: true }), ['a']);
   assert.deepEqual(update({ isTabClosed: false, status: 'running' }), ['a']);

@@ -287,11 +287,11 @@ final class CatalogSession {
         watermarks: update.sessionWatermarks,
         sessionRaw: { rawById[$0] },
         settingsCatalog: update.settingsCatalog,
-        agentUsage: update.agentUsage
+        agentUsage: update.agentUsage, listChanged: update.listChanged
       )
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
-        revision: snapshot.catalogRevision, catalog: catalog, listChanged: update.listChanged
+        revision: snapshot.catalogRevision, catalog: catalog
       )
       persist(update.rows, watch: watch)
     }
@@ -376,14 +376,15 @@ final class CatalogSession {
     watermarks: [String: CatalogSessionWatermarks],
     sessionRaw: (@Sendable (String) -> String?)? = nil,
     settingsCatalog: SettingsCatalog = SettingsCatalog(),
-    agentUsage: [String: AgentUsage] = [:]
+    agentUsage: [String: AgentUsage] = [:],
+    listChanged: Bool = true
   ) {
     raw = value
     self.sessionRaw = sessionRaw
     sessionWatermarks = watermarks
     self.settingsCatalog = settingsCatalog
     self.agentUsage = agentUsage
-    snapshot.catalogRevision += 1
+    snapshot.advance(listChanged: listChanged)
   }
 
   func outboxChanged() {

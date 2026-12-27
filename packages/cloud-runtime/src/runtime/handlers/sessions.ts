@@ -1,4 +1,3 @@
-import { traceHistory } from '../trace-history.ts';
 import { LoroDoc } from 'loro-crdt/base64';
 import { decodeFrames } from '../../frames';
 import { referenceSpans } from '../../protocol/message-references.ts';
@@ -391,7 +390,6 @@ export function registerSessions(
             replica.flock.scan({ prefix: ['m', room], includeRaw: false }),
             replica.flock.get(['e', room]),
           );
-          if (meta?.isArchived) traceHistory('retry_archived', sessionId);
           if (
             !meta ||
             meta.isArchived ||

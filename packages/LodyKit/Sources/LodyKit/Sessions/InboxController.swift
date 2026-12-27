@@ -85,7 +85,29 @@ final class InboxController: UIViewController {
   private var observers: [NSObjectProtocol] = []
   private var lastCatalogPaint: ContinuousClock.Instant?
   private var catalogPaint: Task<Void, Never>?
-  private var renderedInput: (userId: String, workspaceId: String, revision: Int?, fallback: SessionCatalog?, filter: HomeChatFilter)?
+  struct RenderInput: Equatable {
+    enum Content: Equatable {
+      case revision(Int)
+      case snapshot(SessionCatalog)
+    }
+    let userId: String
+    let workspaceId: String
+    let filter: HomeChatFilter
+    let content: Content
+
+    init(_ state: SessionListState, filter: HomeChatFilter) {
+      userId = state.userId
+      workspaceId = state.workspaceId
+      self.filter = filter
+      content = state.listKey.map { .revision($0.revision) } ?? .snapshot(state.catalog)
+    }
+
+    func canCoalesce(with previous: Self) -> Bool {
+      guard case .revision = content, case .revision = previous.content else { return false }
+      return userId == previous.userId && workspaceId == previous.workspaceId && filter == previous.filter
+    }
+  }
+  private var renderedInput: RenderInput?
   /// Account/workspace whose catalog has loaded empty once; later resyncs or reconnects keep the guide.
   private var onboardingSettledKey: String?
   private var leaving = false
@@ -340,18 +362,12 @@ final class InboxController: UIViewController {
     if let view = state.catalog.statusView, let receivedAt = view.receivedAt {
       StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: receivedAt)
     }
-    let revision = state.listRevision
-    if onlyIfContentChanged, let renderedInput,
-      renderedInput.userId == state.userId, renderedInput.workspaceId == state.workspaceId,
-      renderedInput.filter == activeFilter {
-      if let revision {
-        if renderedInput.revision == revision { return }
-      } else if let fallback = renderedInput.fallback, fallback == state.catalog {
-        return
-      }
+    let renderInput = RenderInput(state, filter: activeFilter)
+    if onlyIfContentChanged, let renderedInput {
+      if renderInput == renderedInput { return }
       // Keep chrome live, but project at most one full catalog per interval during a burst.
       // Never postpone a local mutation, a filter/scope change or a lock transition.
-      if coalesceCatalog, renderedInput.revision != nil, revision != nil,
+      if coalesceCatalog, renderInput.canCoalesce(with: renderedInput),
         !locked, term.isEmpty, let lastCatalogPaint {
         let deadline = lastCatalogPaint.advanced(by: .milliseconds(250))
         if ContinuousClock.now < deadline {
@@ -370,7 +386,7 @@ final class InboxController: UIViewController {
     catalogPaint?.cancel()
     catalogPaint = nil
     lastCatalogPaint = .now
-    renderedInput = (state.userId, state.workspaceId, revision, revision == nil ? state.catalog : nil, activeFilter)
+    renderedInput = renderInput
     loadViews(state)
     let showE2eeGate: Bool = {
       guard source === SessionSource.live,

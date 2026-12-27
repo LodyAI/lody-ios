@@ -13,9 +13,18 @@ struct SessionListState: Equatable, Sendable {
   // The complete revision still versions raw session lookups and settings.
   // Only lists using the decoded SessionCatalog can reuse this narrower key.
   var listContentRevision: Int?
-  var listRevision: Int? {
-    pendingSessionIds.isEmpty ? (listContentRevision ?? catalogRevision) : nil
+  struct ListKey: Equatable {
+    let userId: String
+    let workspaceId: String
+    let revision: Int
   }
+
+  // Pending rows can change under the same ID between publications.
+  var listKey: ListKey? {
+    guard pendingSessionIds.isEmpty, let revision = listContentRevision ?? catalogRevision else { return nil }
+    return ListKey(userId: userId, workspaceId: workspaceId, revision: revision)
+  }
+
   var syncedAt: Int?
   var pendingSessionIds: [String] = []
 
@@ -217,16 +226,11 @@ final class SessionSource {
 
 @MainActor
 enum SessionPublished {
-  private static var cache: (key: String, catalog: SessionCatalog, listRevision: Int?)?
+  private static var cache: (key: String, catalog: SessionCatalog)?
   private static var stateCache: (authJSON: String, catalogJSON: String, state: SessionListState)?
 
-  @MainActor
-  static func seed(userId: String, workspaceId: String, revision: Int, catalog: SessionCatalog, listChanged: Bool = true) {
-    var listRevision = revision
-    if !listChanged, revision > 0, let cache, cache.key == "\(userId):\(workspaceId):\(revision - 1)" {
-      listRevision = cache.listRevision ?? revision
-    }
-    cache = ("\(userId):\(workspaceId):\(revision)", catalog, listRevision)
+  static func seed(userId: String, workspaceId: String, revision: Int, catalog: SessionCatalog) {
+    cache = ("\(userId):\(workspaceId):\(revision)", catalog)
     stateCache = nil
   }
 
@@ -251,6 +255,7 @@ enum SessionPublished {
       var connected: Bool?
       var syncedAt: Int?
       var catalogRevision: Int?
+      var listRevision: Int?
       var presence: Lossy<Scoped>?
       var pendingSessions: [Lossy<SessionItem>]?
     }
@@ -282,11 +287,11 @@ enum SessionPublished {
       base = cache.catalog
     } else {
       base = SessionCatalog.decode(saved: Data(CatalogSession.published.raw.utf8)) ?? SessionCatalog()
-      cache = (key, base, published.catalogRevision)
+      cache = (key, base)
     }
     state.catalog = base
     state.catalogRevision = published.catalogRevision
-    state.listContentRevision = cache?.listRevision
+    state.listContentRevision = published.listRevision
     state.syncedAt = published.syncedAt
     let pending = (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
     state.pendingSessionIds = pending.map(\.id)

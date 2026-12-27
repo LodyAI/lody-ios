@@ -472,18 +472,12 @@ final class OutboxDispatcher {
       // Keep the original ID actionable. Only positive watermarks above may retire it.
       if isArchivedRecovery(record) {
         reconcileRetries.clear(id)
-        #if DEBUG
-        traceOutbox("skip_archived", record)
-        #endif
         return
       }
       guard record.creation == nil, !inflight.contains(id),
             inputs.connected, services.reconcilePendingInput != nil,
             phase == .unknown || !record.isGuide,
             reconcileRetries.canAttempt(record) else { return }
-      #if DEBUG
-      traceOutbox("background_reconcile", record)
-      #endif
       startReconcile(record, store: store, readOnly: false)
     case .waiting:
       let tracker = record.creation == nil ? sendSyncRetries : creationRetries
@@ -626,17 +620,6 @@ final class OutboxDispatcher {
     return retryableEnsureCodes.contains(detail)
   }
 
-  #if DEBUG
-  private func traceOutbox(_ action: StaticString, _ record: OutboxRecord) {
-    guard CommandLine.arguments.contains("--trace-roost") else { return }
-    let phase = record.typedPhase?.rawValue ?? "invalid"
-    let key = DiagnosticsStore.correlation(record.sessionId)
-    let watermark = inputs.sessionWatermarks[record.sessionId] == nil ? 0 : 1
-    let ms = Int(Date().timeIntervalSince1970 * 1000)
-    print("RH live \(ms) 0 \(action)_\(phase) \(key) \(watermark)")
-  }
-  #endif
-
   private func startReconcile(_ record: OutboxRecord, store: OutboxStore, readOnly: Bool) {
     guard let reconcilePendingInput = services.reconcilePendingInput else { return }
     let id = record.sessionId, sendId = record.sendId
@@ -733,9 +716,6 @@ final class OutboxDispatcher {
         return false
       }
     } catch {
-      #if DEBUG
-      traceOutbox("reconcile_failed", record)
-      #endif
       return false
     }
   }
@@ -841,9 +821,6 @@ final class OutboxDispatcher {
 
   private func dispatchSend(_ record: OutboxRecord, store: OutboxStore, userId: String, plan: Plan?) async {
     let id = record.sessionId
-    #if DEBUG
-    traceOutbox("dispatch_ensure", record)
-    #endif
     do {
       try await services.ensureSession(id)
     } catch {

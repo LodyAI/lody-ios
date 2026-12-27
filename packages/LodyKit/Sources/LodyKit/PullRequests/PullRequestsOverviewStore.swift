@@ -83,7 +83,7 @@ final class PullRequestsOverviewStore {
   private var hostedReposSettled = false
   private var discoveredGitLabRepos: [PullRequestOverviewKnownRepo] = []
   private var remotePrs: [RemotePullRequestSummary] = []
-  private var indexedRevision: Int?
+  private var indexedList: SessionListState.ListKey?
   private var indexedLinks: [PullRequestsOverviewModel.SessionLink]?
   private var nextSessionChange = Double.infinity
   private var knownRepos: [PullRequestOverviewKnownRepo] = []
@@ -180,7 +180,7 @@ final class PullRequestsOverviewStore {
       generation &+= 1
       loader.cancel()
       scopeKey = state.key
-      indexedRevision = nil
+      indexedList = nil
       indexedLinks = nil
       loadingSignature = nil
       hostedRepos = []
@@ -365,13 +365,13 @@ final class PullRequestsOverviewStore {
 
   private func updateSessionIndex(_ state: SessionListState, nowMs: Double) -> Bool {
     // Pending rows can change independently of a committed catalog revision.
-    let revision = state.listRevision
-    if let revision, indexedRevision == revision, nowMs < nextSessionChange { return false }
+    let revision = state.listKey
+    if let revision, indexedList == revision, nowMs < nextSessionChange { return false }
     let inputs = PullRequestsOverviewModel.sessionInputs(
       catalog: state.catalog, nowMs: nowMs,
       defaultSessionTitle: String(localized: "session.operation.untitled", bundle: .lody)
     )
-    indexedRevision = revision
+    indexedList = revision
     nextSessionChange = inputs.nextChange
     let repos = PullRequestsOverviewModel.knownRepos(from: state.catalog)
     let linksChanged = indexedLinks != inputs.links

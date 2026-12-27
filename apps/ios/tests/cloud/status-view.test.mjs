@@ -6,6 +6,7 @@ import { Flock } from '@loro-dev/flock-wasm/base64';
 import { projectRows } from '../../../../packages/cloud-runtime/src/protocol/catalog.ts';
 import {
   applyStatusViewWrites,
+  StatusViewProjection,
   catalogStatusView,
   pinSectionRows,
   planCommand,
@@ -694,9 +695,7 @@ test('catalog layouts agree with both command scopes, including hidden pinned an
   }
 });
 
-test('catalog layout cache respects permissions, changed rows, clocks and pin idle marks', async () => {
-  const { StatusViewProjection } =
-    await import('../../../../packages/cloud-runtime/src/runtime/status-view.ts');
+test('catalog layout cache respects permissions, changed rows, clocks and pin idle marks', () => {
   const projector = new StatusViewProjection();
   const state = sources([
     session('p', {
@@ -733,15 +732,14 @@ test('catalog layout cache respects permissions, changed rows, clocks and pin id
     sessions: [session('new', { pinned: true, lastMessageAt: NOW })],
   };
   check();
-  state.nowMs = NOW + 7 * 24 * 3600 * 1000;
+  assert.equal(projector.nextChangeAt, NOW + 7 * 24 * 3600 * 1000);
+  state.nowMs = projector.nextChangeAt;
   check();
   state.nowMs = NOW;
   check();
 });
 
-test('sparse status inputs reuse unchanged layouts and preserve scope, tree, Tab and unread semantics', async () => {
-  const { StatusViewProjection } =
-    await import('../../../../packages/cloud-runtime/src/runtime/status-view.ts');
+test('sparse status inputs reuse unchanged layouts and preserve scope, tree, Tab and unread semantics', () => {
   const cache = new StatusViewProjection();
   const state = sources([
     session('root'),

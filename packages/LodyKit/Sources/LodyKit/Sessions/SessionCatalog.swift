@@ -360,6 +360,7 @@ struct SessionIndex: Sendable {
   }
 
   let hasPending: Bool
+  private(set) var sessionCounts: [String: Int] = [:]
   let active: HomeFilterCounts
   let archived: HomeFilterCounts
 
@@ -377,6 +378,7 @@ struct SessionIndex: Sendable {
       if Self.hasPullRequest(row) { linked.append(i) }
       if ConversationActivityPolicy.status(for: row) != nil { activityPositions.insert(i) }
       if row.pending && !row.archived { pending = true }
+      if !row.archived, !row.projectId.isEmpty { sessionCounts[row.projectId, default: 0] += 1 }
       if SessionRows.isTab(row) {
         if !row.archived && row.childSessionPlacement != "side-panel" { tabs.append(i) }
       } else if row.archived {
@@ -398,7 +400,7 @@ struct SessionIndex: Sendable {
   }
 
   static func sameMembership(_ a: SessionItem, _ b: SessionItem) -> Bool {
-    a.id == b.id && a.archived == b.archived && a.pending == b.pending &&
+    a.id == b.id && a.projectId == b.projectId && a.archived == b.archived && a.pending == b.pending &&
       a.machineId == b.machineId && a.userId == b.userId &&
       a.parentSessionId == b.parentSessionId && a.childSessionPlacement == b.childSessionPlacement &&
       hasPullRequest(a) == hasPullRequest(b)
@@ -424,9 +426,39 @@ struct SessionCatalog: Equatable, Sendable {
   }
   private(set) var preparedIndex = SessionItem.IgnoredInEquality<SessionIndex?>(nil)
 
-  mutating func prepareIndex(reusing previous: SessionIndex? = nil) {
-    preparedIndex.value = previous ?? SessionIndex(sessions)
+  mutating func prepareIndex() {
+    preparedIndex.value = SessionIndex(sessions)
   }
+
+  enum SessionReuse { case unchanged, updated }
+
+  // Reuse an index only with the rows it describes. Reject the entire edit
+  // before mutating anything if any membership or project count could change.
+  mutating func reuseSessions(from base: Self, edits: [(Int, SessionItem)]) -> SessionReuse? {
+    guard var index = base.preparedIndex.value else { return nil }
+    var values = base.sessions
+    var reuse = SessionReuse.unchanged
+    for (i, value) in edits {
+      guard values.indices.contains(i), SessionIndex.sameMembership(values[i], value) else { return nil }
+      if values[i] == value { continue }
+      values[i] = value
+      index.updateActivity(at: i, for: value)
+      reuse = .updated
+    }
+    sessions = values
+    preparedIndex.value = index
+    return reuse
+  }
+
+  var listMetadata: Self {
+    var copy = self
+    copy.sessions = []
+    copy.projects = []
+    copy.statusView?.nowMs = 0
+    copy.statusView?.receivedAt = nil
+    return copy
+  }
+
   var machineIds: [String] = []
   /// Computers still waiting for their first :mf: snapshot. Older catalogs omit this signal.
   var pendingMachineCatalogs: Set<String>?
@@ -446,7 +478,10 @@ struct SessionCatalog: Equatable, Sendable {
   /// Pin section definitions in display order.
   var pinSections: [StatusViewPinSection] = []
 
-  func session(_ id: String) -> SessionItem? { sessions.first { $0.id == id } }
+  func session(_ id: String) -> SessionItem? {
+    if let index = preparedIndex.value { return index.positions[id].map { sessions[$0] } }
+    return sessions.first { $0.id == id }
+  }
 
   var sessionWatermarks: [String: CatalogSessionWatermarks] {
     Dictionary(sessions.map { ($0.id, $0.outboxWatermarks) }, uniquingKeysWith: { first, _ in first })
@@ -494,7 +529,12 @@ struct SessionCatalog: Equatable, Sendable {
   }
 
   static func decode(saved: Data, pending: [SessionItem] = []) -> SessionCatalog? {
+    decodeWithUsage(saved: saved, pending: pending)?.catalog
+  }
+
+  static func decodeWithUsage(saved: Data, pending: [SessionItem] = []) -> (catalog: SessionCatalog, usage: [String: AgentUsage])? {
     struct Shape: Decodable {
+      var agentUsage: Lossy<[String: AgentUsage]>?
       var projects: [Lossy<SessionProject>]
       var sessions: [Lossy<SessionItem>]
       var machineIds: [Lossy<String>]
@@ -520,13 +560,14 @@ struct SessionCatalog: Equatable, Sendable {
     var statusView = shape.statusView?.value
     if let sample = wrapper.statusNowMs { statusView?.nowMs = sample }
     statusView?.receivedAt = wrapper.syncedAt
-    return SessionCatalog(
+    let catalog = SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,
       machineIds: shape.machineIds.compactMap(\.value), pendingMachineCatalogs: shape.pendingMachineCatalogs?.value,
       machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineOwners: shape.machineOwners?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
       machineEmulators: shape.machineEmulators?.value ?? [:], machineCapabilities: shape.machineCapabilities?.value ?? [:],
       statusView: statusView, pinSections: (shape.pinSections ?? []).compactMap(\.value)
     )
+    return (catalog, shape.agentUsage?.value ?? [:])
   }
 }
 

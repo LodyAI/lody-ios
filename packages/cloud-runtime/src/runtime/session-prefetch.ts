@@ -499,48 +499,39 @@ export function createSessionPrefetchCoordinator(
     return eligible;
   };
 
-  const selectNextCandidate = (
-    now: number,
-  ): {
-    candidate?: PrefetchSessionSnapshot;
-    earliestRetryAt?: number;
-  } => {
-    const windowCandidates = computeWindowCandidates();
+  // Only the scheduler excludes the active run. Diagnostics include it.
+  const readyAt = (session: PrefetchSessionSnapshot, now: number) => {
+    const { id, lastMessageAt: activity } = session;
+    if (deps.isSessionLive(id) || deps.crashGuard?.isQuarantined(id, now))
+      return;
+    const covered = getSyncedThrough(id);
+    if (covered !== undefined && covered >= activity!) return;
+    if (
+      session.status === 'running' &&
+      covered !== undefined &&
+      policy.runningRePrefetchCooldownMs > 0
+    ) {
+      const until =
+        (lastSyncedAt.get(id) ?? startedAt) +
+        policy.runningRePrefetchCooldownMs;
+      if (until > now) return until;
+    }
+    if (
+      notFoundActivity.get(id) === activity ||
+      skippedActivity.get(id) === activity
+    )
+      return;
+    return retryAfter.get(id) ?? now;
+  };
+
+  const selectNextCandidate = (now: number) => {
     let earliestRetryAt: number | undefined;
-    for (const session of windowCandidates) {
-      const activity = session.lastMessageAt!;
-      if (deps.isSessionLive(session.id)) continue;
+    for (const session of computeWindowCandidates()) {
       if (activeRun?.sessionId === session.id) continue;
-      if (deps.crashGuard?.isQuarantined(session.id, now)) continue;
-      const covered = getSyncedThrough(session.id);
-      if (covered !== undefined && covered >= activity) continue;
-      if (
-        session.status === 'running' &&
-        covered !== undefined &&
-        policy.runningRePrefetchCooldownMs > 0
-      ) {
-        const baseline = lastSyncedAt.get(session.id) ?? startedAt;
-        const cooldownUntil = baseline + policy.runningRePrefetchCooldownMs;
-        if (cooldownUntil > now) {
-          if (
-            earliestRetryAt === undefined ||
-            cooldownUntil < earliestRetryAt
-          ) {
-            earliestRetryAt = cooldownUntil;
-          }
-          continue;
-        }
-      }
-      if (notFoundActivity.get(session.id) === activity) continue;
-      if (skippedActivity.get(session.id) === activity) continue;
-      const retryAt = retryAfter.get(session.id);
-      if (retryAt !== undefined && retryAt > now) {
-        if (earliestRetryAt === undefined || retryAt < earliestRetryAt) {
-          earliestRetryAt = retryAt;
-        }
-        continue;
-      }
-      return { candidate: session };
+      const at = readyAt(session, now);
+      if (at === undefined) continue;
+      if (at <= now) return { candidate: session };
+      earliestRetryAt = Math.min(earliestRetryAt ?? Infinity, at);
     }
     return { earliestRetryAt };
   };
@@ -801,25 +792,8 @@ export function createSessionPrefetchCoordinator(
       const now = clock.now();
       const candidates = computeWindowCandidates()
         .filter((session) => {
-          const activity = session.lastMessageAt!;
-          if (deps.isSessionLive(session.id)) return false;
-          if (deps.crashGuard?.isQuarantined(session.id, now)) return false;
-          const covered = getSyncedThrough(session.id);
-          if (covered !== undefined && covered >= activity) return false;
-          if (
-            session.status === 'running' &&
-            covered !== undefined &&
-            policy.runningRePrefetchCooldownMs > 0
-          ) {
-            const baseline = lastSyncedAt.get(session.id) ?? startedAt;
-            if (baseline + policy.runningRePrefetchCooldownMs > now)
-              return false;
-          }
-          if (notFoundActivity.get(session.id) === activity) return false;
-          if (skippedActivity.get(session.id) === activity) return false;
-          const retryAt = retryAfter.get(session.id);
-          if (retryAt !== undefined && retryAt > now) return false;
-          return true;
+          const at = readyAt(session, now);
+          return at !== undefined && at <= now;
         })
         .map((session) => session.id);
       return {

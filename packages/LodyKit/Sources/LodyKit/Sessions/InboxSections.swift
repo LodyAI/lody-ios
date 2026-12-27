@@ -143,7 +143,7 @@ enum InboxSections {
       if !filter.isEmpty {
         visible = visible.filter { filter.matches($0) }
       }
-      var families = SessionRows.tree(visible, indexed: indexed, parents: catalog.statusView?.parents)
+      var families = SessionRows.tree(visible, indexed: input.sessions, parents: catalog.statusView?.parents)
       if let owner, filter.ownerIds.isEmpty {
         families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }
       }
@@ -234,7 +234,7 @@ enum InboxSections {
     let filter = input.filter
     let effectiveLayout = input.layout
     let needsFamilies = !(grouping == .status && effectiveLayout != nil)
-    var home = HomeRows(catalog, now: now, owner: owner, layout: effectiveLayout, buildFamilies: needsFamilies, filter: filter, input: input)
+    var home = HomeRows(input, now: now, owner: owner, buildFamilies: needsFamilies)
     let pinned: [LodyListSection]
     if let layout = effectiveLayout {
       pinned = pinnedArea(layout, home: home, sections: catalog.pinSections.map(\.id))
@@ -499,7 +499,8 @@ enum InboxSections {
     _ catalog: SessionCatalog, owner: String? = nil, now: Double = LodyRelativeTime.now(),
     filter: HomeChatFilter = HomeChatFilter()
   ) -> [LodyListSection] {
-    timeline(HomeRows(catalog, now: now, owner: owner, archived: true, filter: filter))
+    let input = HomeInput(catalog, layout: nil, filter: filter)
+    return timeline(HomeRows(input, now: now, owner: owner, archived: true))
   }
 
   /// Activity buckets only (no pinned / status groups).
@@ -606,17 +607,13 @@ enum InboxSections {
 
     /// `archived` lists only archived chats (the view menu's Archived switch) instead of open ones.
     init(
-      _ catalog: SessionCatalog, now: Double, owner: String? = nil, layout: StatusViewLayout? = nil,
-      archived: Bool = false, buildFamilies: Bool = true, filter: HomeChatFilter = HomeChatFilter(),
-      input: HomeInput? = nil
+      _ input: HomeInput, now: Double, owner: String?, archived: Bool = false, buildFamilies: Bool = true
     ) {
-      index = input?.statusRows ?? layout?.index ?? [:]
-      let indexed = input?.sessions ?? IndexedSessions(
-        rows: catalog.sessions, positions: (catalog.preparedIndex.value ?? SessionIndex(catalog.sessions)).positions
-      )
-      // Compute Tab attention on the unfiltered catalog so internal Tabs preserve status marks through filters.
-      attention = SessionRows.conversationAttention(catalog.sessions, indexed: indexed, tabs: input?.tabs, tabsOnly: !buildFamilies)
-      sessions = indexed
+      let catalog = input.catalog, filter = input.filter
+      index = input.statusRows
+      sessions = input.sessions
+      // Tab attention uses the unfiltered catalog, even under owner and machine filters.
+      attention = SessionRows.conversationAttention(catalog.sessions, indexed: input.sessions, tabs: input.tabs, tabsOnly: !buildFamilies)
       self.now = now
       names = InboxSections.projectNames(catalog)
       repositories = Dictionary(catalog.projects.compactMap { project in project.repoFullName.map { (project.id, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -631,12 +628,12 @@ enum InboxSections {
       }
       // Partition first. Removing a family after nesting also removes children
       // that belong in a different section from their parent.
-      if let layout, !archived {
+      if let layout = input.layout, !archived {
         var lifted = layout.pinnedIds
         for row in layout.settled { lifted.formUnion(row.family.map(\.id)) }
         visible.removeAll { lifted.contains($0.id) }
       }
-      families = SessionRows.tree(visible, indexed: indexed, parents: archived ? nil : catalog.statusView?.parents)
+      families = SessionRows.tree(visible, indexed: input.sessions, parents: archived ? nil : catalog.statusView?.parents)
       // Determine My tasks ownership on the complete family when no explicit multi-select owner filter is active.
       if let owner, filter.ownerIds.isEmpty {
         families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }

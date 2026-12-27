@@ -1747,44 +1747,25 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
   globalThis.fetch = async () => {
     throw new Error('network_disabled');
   };
-  const retryWaiters = [];
+  // Control retry and machine batching independently of wall-clock speed.
+  const retries = new Set();
+  const machines = new Set();
   const origSetTimeout = globalThis.setTimeout;
   const origClearTimeout = globalThis.clearTimeout;
-  const pendingRetryTimers = new Set();
-  globalThis.setTimeout = (fn, ms, ...args) => {
-    if (ms === 30_000) {
-      let active = true;
-      const handle = {
-        __isMock30s: true,
-        cancel() {
-          active = false;
-        },
-        fire() {
-          if (!active) return;
-          active = false;
-          pendingRetryTimers.delete(handle);
-          fn(...args);
-        },
-      };
-      pendingRetryTimers.add(handle);
-      retryWaiters.push(handle);
-      return handle;
-    }
-    return origSetTimeout(fn, ms, ...args);
-  };
-  globalThis.clearTimeout = (handle) => {
-    if (handle && typeof handle === 'object' && handle.__isMock30s) {
-      handle.cancel();
-      pendingRetryTimers.delete(handle);
-      return;
-    }
-    return origClearTimeout(handle);
-  };
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 30_000 && ms !== 600) return origSetTimeout(fn, ms, ...args);
+    const timers = ms === 600 ? machines : retries;
+    const fire = () => {
+      if (timers.delete(fire)) fn(...args);
+    };
+    timers.add(fire);
+    return fire;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (timer) => {
+    if (!machines.delete(timer) && !retries.delete(timer))
+      origClearTimeout(timer);
+  });
   t.after(() => {
-    for (const h of pendingRetryTimers) h.cancel();
-    pendingRetryTimers.clear();
-    globalThis.setTimeout = origSetTimeout;
-    globalThis.clearTimeout = origClearTimeout;
     delete globalThis.__runtimeCoalesceRepo;
     delete globalThis.webkit;
     delete globalThis.dataRuntime;
@@ -1979,7 +1960,7 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
   );
 
   // Trigger repeated 404 retries for both :mf:missing and :wf:workspace.
-  for (const h of [...retryWaiters]) h.fire();
+  for (const fire of [...retries]) fire();
   await waitFor(() => missingMfJoins >= 2 && missingWsJoins >= 2);
   await new Promise((r) => origSetTimeout(r, 80));
 
@@ -1990,15 +1971,7 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
   );
   assert.equal(catalogs().length, catalogsBeforeRetry);
 
-  // Now burst 5 updates into :mf:m1 and measure scan count (100ms debounce).
-  let mfScanCount = 0;
-  const origMfScan = mfFlock.scan.bind(mfFlock);
-  mfFlock.scan = (opts) => {
-    mfScanCount += 1;
-    notifyWaiters();
-    return origMfScan(opts);
-  };
-
+  // A burst occupies one slot until the timer fires.
   for (let i = 0; i < 5; i += 1) {
     mfFlock.set(['localProject', `p-${i}`], {
       name: `Proj ${i}`,
@@ -2006,63 +1979,31 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
     });
     mfFlock.commit();
   }
-  // Within 10ms (after microtask, before 100ms debounce), scan must not have run yet.
-  await new Promise((r) => origSetTimeout(r, 10));
-  assert.equal(mfScanCount, 0);
-
-  await waitFor(() => mfScanCount >= 1);
-  await new Promise((r) => origSetTimeout(r, 100));
-  assert.equal(
-    mfScanCount,
-    1,
-    '5 :mf:* burst updates must coalesce into 1 scan',
-  );
-
-  // Hold the machine's normal projection timer. The faster meta publication
-  // must drain this caught-up machine and retire that timer.
+  assert.equal(machines.size, 1);
+  const [fire] = machines;
+  fire();
+  const published = () => catalogs().map((m) => JSON.parse(m.payload.catalog));
   await waitFor(() =>
-    envelopes.some(
-      (m) =>
-        m.method === 'catalog' &&
-        JSON.parse(m.payload.catalog).projects.some((p) => p.name === 'Proj 4'),
-    ),
+    published()
+      .at(-1)
+      .projects.some((p) => p.name === 'Proj 4'),
   );
-  const schedule = globalThis.setTimeout;
-  const cancel = globalThis.clearTimeout;
-  let held;
-  let retired = false;
-  globalThis.clearTimeout = (timer) => {
-    if (held && timer === held) retired = true;
-    cancel(timer);
-  };
-  globalThis.setTimeout = (fn, ms, ...args) => {
-    if (ms !== 600) return schedule(fn, ms, ...args);
-    held = origSetTimeout(fn, 60_000, ...args);
-    held.unref();
-    return held;
-  };
+
+  // The next burst is folded into the first publication of the new session.
   mfFlock.set(['localProject', 'extra'], {
     name: 'Concurrent',
     rootPath: '/tmp/extra',
   });
   mfFlock.commit();
+  assert.equal(machines.size, 1);
   metaFlock.set(['e', 'session-latest'], true);
   metaFlock.set(['m', 'session-latest'], { title: 'Latest', machineId: 'm1' });
   metaFlock.commit();
   const latest = () =>
-    envelopes.find(
-      (m) =>
-        m.method === 'catalog' &&
-        JSON.parse(m.payload.catalog).sessions.some((s) => s.id === 'latest'),
-    );
+    published().find((c) => c.sessions.some((s) => s.id === 'latest'));
   await waitFor(latest);
-  assert.ok(held);
-  assert.ok(
-    JSON.parse(latest().payload.catalog).projects.some(
-      (p) => p.name === 'Concurrent',
-    ),
-  );
-  assert.equal(retired, true);
+  assert.ok(latest().projects.some((p) => p.name === 'Concurrent'));
+  assert.equal(machines.size, 0);
 });
 
 test('negotiated catalog revisions send only changed rows and rebase after a gap', async () => {
@@ -2469,32 +2410,4 @@ test('catalog copies equal ends without reusing a duplicate source position', as
       sessions.map((s) => JSON.stringify(s)),
     );
   }
-});
-
-test('machine usage and commands do not invalidate creation options, but config deletions do', async () => {
-  const { affectsCreationOptions, bundleAffectsCreationOptions } =
-    await import('../../../../packages/cloud-runtime/src/runtime/catalog-sync.ts');
-  const bundle = (...keys) => ({
-    entries: Object.fromEntries(keys.map((key) => [JSON.stringify(key), null])),
-  });
-  const usage = ['agentUsage', 'a'];
-  const command = ['cmd', 'other', 'a'];
-  assert.equal(bundleAffectsCreationOptions(bundle(usage, command)), false);
-  for (const key of [
-    ['agentConfig', 'a'],
-    ['acpCapability', 'a'],
-    ['acpModelCapability', 'a'],
-    ['acpModelConfigOptions', 'a'],
-    ['acpModelConfigOptionsShape', 'a'],
-    ['localProject', 'p'],
-    ['cmd', 'deleteLocalProject', 'p'],
-  ]) {
-    assert.equal(affectsCreationOptions(key), true);
-    assert.equal(
-      bundleAffectsCreationOptions(bundle(usage, key, command)),
-      true,
-    );
-  }
-  assert.equal(bundleAffectsCreationOptions({}), true);
-  assert.equal(bundleAffectsCreationOptions({ entries: { bad: 1 } }), true);
 });
