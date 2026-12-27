@@ -166,13 +166,14 @@ test('production fetch wrapper and SDK socket options share the decision and coo
   }
   globalThis.WebSocket = Socket;
   const realFetch = globalThis.fetch;
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
   globalThis.fetch = async (url, init) => {
     if (String(url).endsWith('/readyz')) {
       assert.equal(init.credentials, 'omit');
       assert.equal(init.headers, undefined);
-      return new Response('ready', {
-        status: String(url).startsWith(direct) ? 503 : 200,
-      });
+      clock += String(url).startsWith(direct) ? 300 : 20;
+      return new Response('ready', { status: 200 });
     }
     seen.push([url, init.headers.get('Authorization')]);
     return new Response();
@@ -2020,4 +2021,108 @@ test('healthy steady-state deferral never overshoots the 60-minute quiet ceiling
   t.mock.timers.tick(1_000);
   await routes.refresh();
   assert.equal(probes, 6);
+});
+
+test('direct failure without a known-healthy alternate still shortens state.next to recover Tokyo within 60s', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  t.mock.method(Math, 'random', () => 1);
+  let tokyoUp = false;
+  const probed = [];
+  const routes = new StreamsRoutes(async (host) => {
+    probed.push(host);
+    if (host === gateway) return 50;
+    return tokyoUp ? 60 : Infinity;
+  });
+  t.after(() => routes.reset());
+
+  // Startup: direct succeeds, Tokyo is temporarily unreachable.
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), gateway + path);
+  probed.length = 0;
+
+  // Tokyo recovers while direct starts returning 503 Retry-After: 90.
+  tokyoUp = true;
+  const res = await request(
+    routes,
+    async (url) => {
+      assert.equal(url, gateway + path);
+      return new Response(null, {
+        status: 503,
+        headers: { 'Retry-After': '90' },
+      });
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(res.status, 503);
+  assert.equal(await selected(routes), gateway + path);
+
+  // Within 60s (instead of waiting 7.5..12.5 min), refresh probes recovered Tokyo
+  // (while skipping cooled-down direct) and immediately switches to Tokyo.
+  t.mock.timers.tick(60_001);
+  await routes.refresh();
+  assert.deepEqual(probed, [tokyo]);
+  assert.equal(await selected(routes), tokyo + path);
+});
+
+test('post-open WS 1006 or heartbeat_timeout preserves the only reachable HTTPS route when no healthy alternate exists', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  t.mock.method(Math, 'random', () => 0.5);
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {}
+  };
+  const routes = new StreamsRoutes(async (host) =>
+    host === tokyo ? 50 : Infinity,
+  );
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
+  });
+
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), tokyo + path);
+
+  // Open a Tokyo WS, then drop it with 1006: direct and GCP are known unreachable,
+  // so HTTP fetch() must stay on Tokyo and keep returning 200.
+  const ws1 = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  assert.equal(ws1.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  ws1.dispatchEvent(new Event('open'));
+  ws1.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+
+  const res1 = await request(
+    routes,
+    async (url) => {
+      assert.equal(url, tokyo + path);
+      return new Response('ok', { status: 200 });
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(res1.status, 200);
+
+  // Same for post-open heartbeat_timeout (4202): keep working Tokyo HTTPS alive.
+  const ws2 = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  ws2.dispatchEvent(new Event('open'));
+  ws2.dispatchEvent(Object.assign(new Event('close'), { code: 4202 }));
+  const res2 = await request(
+    routes,
+    async (url) => {
+      assert.equal(url, tokyo + path);
+      return new Response('ok', { status: 200 });
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(res2.status, 200);
 });

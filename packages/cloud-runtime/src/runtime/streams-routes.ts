@@ -1039,7 +1039,13 @@ export class StreamsRoutes {
     }
   }
 
-  private observe(state: Selection, route: Route, signal: SyncSignal, ms = 0) {
+  private observe(
+    state: Selection,
+    route: Route,
+    signal: SyncSignal,
+    ms = 0,
+    options?: { preserveIfNoHealthyAlternate?: boolean },
+  ) {
     const current = this.state;
     if (
       !current ||
@@ -1061,7 +1067,7 @@ export class StreamsRoutes {
     if (current.selected !== route || current.routeEpoch !== state.routeEpoch)
       return;
     if (signal !== 'ack' && signal !== 'http_ack') {
-      this.fail(current);
+      this.fail(current, options);
     } else if (review && !current.pending && !this.network?.constrained) {
       // Nonzero means this is a warm probe, so the startup race cannot
       // overwrite our preference before all quality scores are available.
@@ -1071,7 +1077,10 @@ export class StreamsRoutes {
     }
   }
 
-  private fail(state: Selection) {
+  private fail(
+    state: Selection,
+    options?: { preserveIfNoHealthyAlternate?: boolean },
+  ) {
     if (this.state !== state || !this.canProbe() || Date.now() >= state.expires)
       return;
     const now = Date.now();
@@ -1106,10 +1115,18 @@ export class StreamsRoutes {
       }
       if (best) {
         fallback = best;
-      } else if (state.selected === 'direct') {
+      } else if (
+        state.selected === 'direct' ||
+        options?.preserveIfNoHealthyAlternate
+      ) {
+        // No healthy alternate is currently known: preserve the current route
+        // (direct fallback, or the only reachable HTTPS route on a WS failure)
+        // and shorten state.next so a re-probe checks for recovery within 60s.
+        state.next = Math.min(state.next, now + retry);
         return;
       }
     } else if (state.selected === 'direct') {
+      state.next = Math.min(state.next, now + retry);
       return;
     }
     state.cancel?.abort();
@@ -1318,13 +1335,15 @@ export class StreamsRoutes {
             return;
           }
           if (current.quality === owner.quality) {
-            this.observe(owner, route, signal);
+            this.observe(owner, route, signal, 0, {
+              preserveIfNoHealthyAlternate: true,
+            });
           } else if (
             this.isOffered(current, route) &&
             current.selected === route &&
             current.routeEpoch === owner.routeEpoch
           ) {
-            this.fail(current);
+            this.fail(current, { preserveIfNoHealthyAlternate: true });
           }
         };
         const measured = socket as SyncSocket;
@@ -1356,7 +1375,9 @@ export class StreamsRoutes {
               opened = true;
               delete sent.wsBackoff[route];
             }
-            this.observe(sent, route, signal, performance.now() - start);
+            this.observe(sent, route, signal, performance.now() - start, {
+              preserveIfNoHealthyAlternate: true,
+            });
             // Ask the SDK to retire this socket only after other in-flight
             // writes settle. Never let a stale timeout retire a new path.
             return (
