@@ -406,4 +406,115 @@ final class HomeFilterTests: XCTestCase {
     let sectionsA = InboxSections.home(catalog, grouping: .status, owner: ownerA, layout: layoutA, now: now)
     XCTAssertTrue(sectionsA.flatMap(\.rows).isEmpty)
   }
+
+  func testLaterExtractedBeforeSettledWokenSortingAndProjectFilter() throws {
+    let now = 1_800_000_000_000.0
+    let catalog = SessionCatalog(
+      projects: [SessionProject(id: "p1", name: "Alpha"), SessionProject(id: "p2", name: "Beta")],
+      sessions: [
+        SessionItem(id: "newer", title: "Newer", projectId: "p1", lastMessageAt: now - 120_000, lastReadAt: now),
+        SessionItem(id: "woken", title: "Woken", projectId: "p1", lastMessageAt: now - 600_000, lastReadAt: now - 600_000),
+        SessionItem(id: "snoozed", title: "Snoozed", projectId: "p1", lastMessageAt: now - 60_000, snoozedUntil: now + 3_600_000),
+        SessionItem(id: "snoozed-child", title: "Child", projectId: "p1", openedBySessionId: "snoozed", lastMessageAt: now - 60_000),
+        SessionItem(id: "other-proj", title: "Other", projectId: "p2", lastMessageAt: now - 30_000),
+        SessionItem(id: "done", title: "Done", projectId: "p1", lastMessageAt: now - 900_000),
+      ]
+    )
+    let layout = StatusViewLayout(
+      pinned: [StatusViewPinnedSection(sectionId: "empty-sec", name: "Empty", rows: [])],
+      focus: [
+        StatusViewRow(id: "newer", tier: .focus, activityAt: now - 120_000),
+        StatusViewRow(id: "woken", tier: .focus, activityAt: now - 600_000, unread: false, woken: true),
+        StatusViewRow(id: "other-proj", tier: .focus, activityAt: now - 30_000),
+      ],
+      later: [
+        StatusViewRow(
+          id: "snoozed",
+          tier: .later,
+          children: [StatusViewRow(id: "snoozed-child", tier: .later, snoozedUntil: now + 3_600_000, followsParent: true)],
+          activityAt: now - 60_000,
+          snoozedUntil: now + 3_600_000
+        ),
+      ],
+      settled: [StatusViewRow(id: "done", tier: .settled, activityAt: now - 900_000)]
+    )
+
+    for grouping in [HomeGrouping.time, .project] {
+      let sections = InboxSections.home(catalog, grouping: grouping, layout: layout, now: now, clockOffset: 10_000)
+      XCTAssertEqual(sections.suffix(2).map(\.id), [InboxSections.laterId, InboxSections.settledId])
+      let laterRows = try XCTUnwrap(sections.first { $0.id == InboxSections.laterId }?.rows)
+      XCTAssertEqual(laterRows.map(\.id), ["snoozed", "snoozed-child"])
+      XCTAssertEqual(laterRows.first?.valueSymbol, "clock")
+      XCTAssertNotEqual(laterRows.last?.valueSymbol, "clock")
+      // Woken snooze keeps its real activity order, stays read, and carries the amber alarm mark.
+      let p1Rows = sections.dropLast(2).flatMap(\.rows).filter { $0.id == "woken" || $0.id == "newer" }
+      XCTAssertEqual(p1Rows.map(\.id), ["newer", "woken"])
+      XCTAssertFalse(p1Rows.last?.unread == true)
+      XCTAssertEqual(p1Rows.last?.valueSymbol, "alarm")
+      XCTAssertEqual(p1Rows.last?.valueSymbolTint, "warning")
+    }
+
+    let indexed = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let scopedLayout = layout.filtered(projectId: "p1", sessions: indexed)
+    XCTAssertTrue(scopedLayout.pinned.isEmpty)
+    XCTAssertEqual(scopedLayout.focus.map(\.id), ["newer", "woken"])
+    XCTAssertEqual(scopedLayout.later.map(\.id), ["snoozed"])
+  }
+
+  func testPreviewCapsAndSettledPlaceholdersAndSectionMenus() throws {
+    let now = 1_760_000_000_000.0
+    var sessions: [SessionItem] = []
+    var pinRows: [StatusViewRow] = []
+    for i in 0..<7 {
+      let id = "pin-\(i)"
+      sessions.append(SessionItem(id: id, title: "Pin \(i)", projectId: "p1", pinned: true, lastMessageAt: now - Double(i) * 1_000))
+      pinRows.append(StatusViewRow(id: id, tier: .pinned, activityAt: now - Double(i) * 1_000))
+    }
+    sessions.append(SessionItem(id: "live-parent", title: "Live Parent", projectId: "p1", lastMessageAt: now))
+    sessions.append(SessionItem(id: "done-1", title: "Done 1", projectId: "p1", openedBySessionId: "live-parent", settledAt: now - 40 * 86_400_000))
+    sessions.append(SessionItem(id: "done-2", title: "Done 2", projectId: "p1", openedBySessionId: "live-parent", settledAt: now - 2 * 86_400_000))
+    let catalog = SessionCatalog(projects: [ProjectSummary(id: "p1", name: "Alpha")], sessions: sessions)
+    let layout = StatusViewLayout(
+      pinned: [StatusViewPinGroup(sectionId: nil, name: nil, rows: pinRows, hiddenCount: 0)],
+      focus: [StatusViewRow(id: "live-parent", tier: .focus, activityAt: now)],
+      later: [],
+      settled: [
+        StatusViewRow(id: "done-1", tier: .settled, activityAt: now - 40 * 86_400_000, placeholderParentId: "live-parent"),
+        StatusViewRow(id: "done-2", tier: .settled, activityAt: now - 2 * 86_400_000, placeholderParentId: "live-parent"),
+      ]
+    )
+
+    let capped = InboxSections.home(catalog, grouping: .status, layout: layout, now: now)
+    let pinnedSection = try XCTUnwrap(capped.first { $0.id == InboxSections.pinnedId })
+    XCTAssertEqual(pinnedSection.rows.filter { !$0.id.hasPrefix("view:") }.count, InboxSections.previewLimit)
+    XCTAssertEqual(pinnedSection.firstHiddenRootId, "pin-5")
+    XCTAssertTrue(pinnedSection.rows.contains { $0.id == InboxSections.moreRowPrefix + InboxSections.pinnedId })
+
+    let expanded = InboxSections.home(
+      catalog, grouping: .status, layout: layout,
+      revealedBySection: [InboxSections.pinnedId: InboxSections.previewLimit], now: now
+    )
+    let expandedPin = try XCTUnwrap(expanded.first { $0.id == InboxSections.pinnedId })
+    XCTAssertEqual(expandedPin.rows.filter { !$0.id.hasPrefix("view:") }.count, 7)
+    XCTAssertTrue(expandedPin.rows.contains { $0.id == InboxSections.lessRowPrefix + InboxSections.pinnedId })
+
+    let settled = try XCTUnwrap(capped.first { $0.id == InboxSections.settledId })
+    XCTAssertEqual(settled.headerValue, "2")
+    XCTAssertEqual(settled.rows.map(\.id), ["placeholder:live-parent", "done-1", "done-2"])
+    XCTAssertEqual(settled.rows.first?.placeholderTargetId, "live-parent")
+
+    let readOnly = InboxSections.readOnly(capped)
+    let roPinned = try XCTUnwrap(readOnly.first { $0.id == InboxSections.pinnedId })
+    XCTAssertEqual(roPinned.headerMenu.map(\.id), [InboxSections.moreSectionActions.markRead])
+
+    // Decision 1: batch archive skips settled parent whose lifecycle reaches an unsettled child.
+    let unsafeParent = SessionItem(id: "sp", title: "Settled parent", settledAt: now - 40 * 86_400_000)
+    let activeKid = SessionItem(id: "ak", title: "Active kid", openedBySessionId: "sp")
+    let leafSettled = SessionItem(id: "ls", title: "Leaf settled", settledAt: now - 40 * 86_400_000)
+    let safeTargets = InboxSections.safeBatchArchiveTargets(
+      candidates: ["sp", "ls"],
+      sessions: [unsafeParent, activeKid, leafSettled]
+    )
+    XCTAssertEqual(safeTargets, ["ls"])
+  }
 }

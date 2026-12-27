@@ -9,6 +9,12 @@ struct LodyListAction: Equatable {
   var selected: Bool = false
   /// VoiceOver hint for a trailing action button (a provider Refresh's "Last read 5 minutes ago").
   var hint: String = ""
+  /// Renders the action disabled (for example "Mark all as read" when a section has no unread rows).
+  var disabled: Bool = false
+  /// Optional nested submenu items (for example Settled's Archive ▸ submenu).
+  var children: [LodyListAction] = []
+  /// When true, groups `children` inline with separators instead of a submenu.
+  var inline: Bool = false
 }
 
 /// A row's trailing action button: tappable, shown but unavailable while other work runs, or
@@ -82,6 +88,8 @@ struct LodyListRow {
   var trailingAction: LodyListAction? = nil
   var trailingActionState: LodyListTrailingState = .ready
   var valueSymbol: String = ""
+  /// Optional semantic tint for `valueSymbol` (e.g. `"warning"` for the woken alarm mark).
+  var valueSymbolTint: String = ""
   /// Chat list second line (`ChatListView`): project name (or localized "Chat" for project-less
   /// conversations), whether it is a GitHub repository or plain chat, branch, and the latest pull
   /// request state (open / merged / closed / draft).
@@ -93,6 +101,8 @@ struct LodyListRow {
   var prStatus: String = ""
   /// CI on the PR head: pass / fail / pending, empty when unknown.
   var prCI: String = ""
+  /// Non-empty for a Settled placeholder representing an unsettled parent conversation; tapping opens this id.
+  var placeholderTargetId: String = ""
 }
 
 struct LodyListVisualItem {
@@ -166,6 +176,12 @@ struct LodyListSection {
   var hasContent: Bool { project != nil || !rows.isEmpty }
   /// Chats list: the label's ⋯ menu (pin section management), emitted as `sectionAction`.
   var headerMenu: [LodyListAction] = []
+  /// Optional precomputed index tint covering rows hidden behind a preview cap.
+  var precomputedTint: String? = nil
+  /// First hidden top-level root id of a capped Pinned section so trailing drops stay visible.
+  var firstHiddenRootId: String? = nil
+  /// Full uncapped, unfolded real session ids belonging to this section (for Mark all as read / Archive).
+  var actionSessionIds: [String] = []
 }
 
 enum LodyListGap {

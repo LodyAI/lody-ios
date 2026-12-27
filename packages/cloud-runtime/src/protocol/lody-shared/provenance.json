@@ -59,7 +59,7 @@
     {
       "path": "status-view/tiers.ts",
       "upstream": "packages/shared/src/status-view/tiers.ts",
-      "sha256": "ef467f16b6473f928cd284f747396e8728fb7ef44a2dee234d71cdf63bb73c90",
+      "sha256": "f9712142470a1a9be0f976f86565f34a83f1c8d9833d8c4ae4f325a0dc718140",
       "adapt": []
     },
     {
@@ -71,7 +71,7 @@
     {
       "path": "status-view/layout.ts",
       "upstream": "packages/shared/src/status-view/layout.ts",
-      "sha256": "269e5818158ad263f5145fa1413d5a52ec5345b11f77bd95343bdfff549da27c",
+      "sha256": "5134511a1a9b44079dabed5c0d402e4576f227652964c271e38968c35a963e26",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -91,7 +91,7 @@
     {
       "path": "status-view/command.ts",
       "upstream": "packages/shared/src/status-view/command.ts",
-      "sha256": "9293f50e460045722f7ad175572fb879e76a87d891dbb128a9474ffe2f9b506b",
+      "sha256": "7a566acfeaa17c897334bd3ab6c88c167d6cd5aa3280bd50a2c2984bea71323b",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -115,14 +115,14 @@
     {
       "path": "status-view/vectors/layout.json",
       "upstream": "packages/shared/src/status-view/vectors/layout.json",
-      "sha256": "d39c454bec7f718bf98f1c34fa3468ffa05cd426d8c1faee917d8b7a5036d21b",
+      "sha256": "6c40ded85a7b0afb0d8ef0b20a6c3a0476afe876d671268475871d7f2a99f030",
       "adapt": [],
       "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
     },
     {
       "path": "status-view/vectors/commands.json",
       "upstream": "packages/shared/src/status-view/vectors/commands.json",
-      "sha256": "0254c952ea9acd17f2aca8072a706dce12326fa17124e8d033dfac6a41facd4e",
+      "sha256": "c7fa0c46b62cb17f694b4a451afa3edd7c35c5712211b6ef743ff64f7f0c1451",
       "adapt": [],
       "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
     }

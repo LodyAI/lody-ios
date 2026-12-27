@@ -433,15 +433,17 @@ final class ChatListSessionCell: ChatListBaseCell {
     let showInlinePR: Bool
     let showDetailPR: Bool
     let showsFamilyToggle: Bool
+    let isPlaceholder: Bool
 
     init(row: LodyListRow, details: ChatRowDetails, expanded: Bool?) {
       let nested = !row.parentId.isEmpty
-      let project = details.contains(.project) ? row.place : ""
-      let branch = details.contains(.branch) ? row.branch : ""
-      let hasPR = details.contains(.pullRequest) && ChatListStyleCache.isValidPRStatus(row.prStatus)
-      let snippet: String? = (row.wrapSubtitle && !row.subtitle.isEmpty) ? row.subtitle : nil
+      let isPlaceholder = !row.placeholderTargetId.isEmpty
+      let project = !isPlaceholder && details.contains(.project) ? row.place : ""
+      let branch = !isPlaceholder && details.contains(.branch) ? row.branch : ""
+      let hasPR = !isPlaceholder && details.contains(.pullRequest) && ChatListStyleCache.isValidPRStatus(row.prStatus)
+      let snippet: String? = (!isPlaceholder && row.wrapSubtitle && !row.subtitle.isEmpty) ? row.subtitle : nil
       let hasDetailLine = snippet == nil && (!project.isEmpty || !branch.isEmpty)
-      let attention = Attention(tint: row.imageTint, unread: row.unread)
+      let attention = isPlaceholder ? nil : Attention(tint: row.imageTint, unread: row.unread)
       self.nested = nested
       self.lastChild = nested && row.lastChild
       self.project = project
@@ -453,6 +455,7 @@ final class ChatListSessionCell: ChatListBaseCell {
       self.showInlinePR = hasPR && attention == nil && (snippet != nil || !hasDetailLine)
       self.showDetailPR = hasPR && hasDetailLine
       self.showsFamilyToggle = expanded == false
+      self.isPlaceholder = isPlaceholder
     }
   }
 
@@ -465,6 +468,7 @@ final class ChatListSessionCell: ChatListBaseCell {
     let snippet: String?
     let hasDetailLine: Bool
     let hasDetailPR: Bool
+    let isPlaceholder: Bool
 
     init(row: LodyListRow, details: ChatRowDetails, expanded: Bool?) {
       let p = SessionRowPresentation(row: row, details: details, expanded: expanded)
@@ -474,6 +478,7 @@ final class ChatListSessionCell: ChatListBaseCell {
       self.snippet = p.snippet
       self.hasDetailLine = p.hasDetailLine
       self.hasDetailPR = p.showDetailPR
+      self.isPlaceholder = p.isPlaceholder
     }
   }
 
@@ -574,6 +579,9 @@ final class ChatListSessionCell: ChatListBaseCell {
     }
     surface.labelProvider = { [weak self] in
       guard let self else { return nil }
+      if !self.row.placeholderTargetId.isEmpty {
+        return "\(self.row.title), \(String(localized: "home.status.placeholderParent", bundle: .lody))"
+      }
       if let ownerName = self.owner?.name, !ownerName.isEmpty {
         return ownerName + ", " + self.row.title
       }
@@ -799,7 +807,8 @@ final class ChatListSessionCell: ChatListBaseCell {
     let showDetailPR = presentation.showDetailPR
 
     applyFonts()
-    titleLabel.textColor = muted ? LodyUIColor.textTertiary : LodyUIColor.textPrimary
+    let isPlaceholder = presentation.isPlaceholder
+    titleLabel.textColor = (muted || isPlaceholder) ? LodyUIColor.textTertiary : LodyUIColor.textPrimary
     if titleLabel.text != row.title { titleLabel.text = row.title }
 
     if let attention {
@@ -810,10 +819,11 @@ final class ChatListSessionCell: ChatListBaseCell {
 
     applyPRIcon()
 
-    let showTrailingMeta = attention == nil && (showInlinePR || !row.value.isEmpty)
+    let showTrailingMeta = !isPlaceholder && attention == nil && (showInlinePR || !row.value.isEmpty)
     if showTrailingMeta && !row.valueSymbol.isEmpty, let symbol = ChatListStyleCache.valueSymbol(row.valueSymbol) {
       let view = ensureValueSymbolView()
       view.image = symbol
+      view.tintColor = row.valueSymbolTint == "warning" ? LodyUIColor.warningDefault : LodyUIColor.iconTertiary
       view.isHidden = false
     } else {
       valueSymbolView?.isHidden = true
@@ -826,7 +836,7 @@ final class ChatListSessionCell: ChatListBaseCell {
       valueLabel.isHidden = true
     }
 
-    if let owner {
+    if let owner, !isPlaceholder {
       ensureOwnerAvatar().configure(owner, traits: traitCollection)
     } else {
       ownerAvatar?.configure(nil, traits: traitCollection)
@@ -1495,6 +1505,24 @@ enum ChatSectionMenuButton {
     return button
   }
 
+  private static func menuElement(_ action: LodyListAction, onAction: @escaping (String) -> Void) -> UIMenuElement {
+    let image = action.symbol.isEmpty ? nil : UIImage(systemName: action.symbol)
+    if !action.children.isEmpty {
+      return UIMenu(
+        title: action.title,
+        image: image,
+        options: action.inline ? .displayInline : [],
+        children: action.children.map { menuElement($0, onAction: onAction) }
+      )
+    }
+    var attributes: UIMenuElement.Attributes = []
+    if action.destructive { attributes.insert(.destructive) }
+    if action.disabled { attributes.insert(.disabled) }
+    return UIAction(title: action.title, image: image, attributes: attributes) { _ in
+      onAction(action.id)
+    }
+  }
+
   static func configure(
     _ button: UIButton,
     actions: [LodyListAction],
@@ -1503,13 +1531,7 @@ enum ChatSectionMenuButton {
     onAction: @escaping (String) -> Void
   ) {
     button.accessibilityIdentifier = "label-menu:" + groupId
-    button.menu = actions.isEmpty ? nil : UIMenu(children: actions.map { action in
-      UIAction(
-        title: action.title,
-        image: UIImage(systemName: action.symbol),
-        attributes: action.destructive ? .destructive : []
-      ) { _ in onAction(action.id) }
-    })
+    button.menu = actions.isEmpty ? nil : UIMenu(children: actions.map { menuElement($0, onAction: onAction) })
     button.isHidden = !visible || actions.isEmpty
   }
 

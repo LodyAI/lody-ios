@@ -12,7 +12,7 @@
 
 - Team conversation lists show a compact circular owner avatar after the trailing time/status (including children), resolved from the workspace member cache with a name-initial fallback. My tasks omit this avatar; special status stays trailing. Titles and project details share the leading edge.
 
-- The Pinned area (every Home grouping) and the Status grouping's Focus / Later / Settled list the runtime layout in its order; Swift never sorts or classifies them ([Status view](../../../../../docs/rules/status-view.md)). Time and project buckets skip pinned and settled ids and end with the layout's global Settled section. Project pages pin flagged families; archived chats and Tabs never enter Pinned.
+- The Pinned area (every Home grouping) and the Status grouping's Focus / Later / Settled list the runtime layout in its order; Swift never sorts or classifies them ([Status view](../../../../../docs/rules/status-view.md)). Time, project, and per-project lists skip pinned, snoozed, and settled ids and end with the layout's global Later (when non-empty) and Settled sections. Archived chats and Tabs never enter Pinned, Later, or Settled.
 
 - Conversation list attention includes its non-archived internal Tabs on the same
   machine, with waiting, running, unseen failed, then unread priority. Side-panel
