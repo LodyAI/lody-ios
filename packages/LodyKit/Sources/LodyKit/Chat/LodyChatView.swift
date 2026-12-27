@@ -1698,6 +1698,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     incoming.quotesSupported = old.quotesSupported
     incoming.cardStyle = old.cardStyle
     incoming.restsCollapsed = old.restsCollapsed
+    incoming.input.textDropDelegate = old.input.textDropDelegate
+    old.input.textDropDelegate = nil
     incoming.setInputIdentifier("session-input")
     NSLayoutConstraint.deactivate(links)
     old.removeFromSuperview()

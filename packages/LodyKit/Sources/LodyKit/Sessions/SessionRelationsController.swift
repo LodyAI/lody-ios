@@ -56,6 +56,9 @@ final class SessionRelationsController: UIViewController, UICollectionViewDelega
         }
         return item
       }
+      cell.strip.referenceDrag = { [weak self] id in self?.reference(id) }
+      // The sheet covers the conversation and its composer, which take the drop.
+      cell.strip.onReferenceDragBegin = { [weak self] in LodyShell.shared.close(from: self) }
       cell.strip.configure(items)
       cell.strip.onSelect = { [weak self] id in self?.open(id) }
       if let index = orderedRows.firstIndex(where: { $0.session.id == row.session.id }) {
@@ -87,6 +90,13 @@ final class SessionRelationsController: UIViewController, UICollectionViewDelega
     snapshot.appendItems(tree.rows.map { $0.session.id })
     snapshot.reconfigureItems(snapshot.itemIdentifiers.filter { dataSource.snapshot().indexOfItem($0) != nil })
     dataSource.apply(snapshot, animatingDifferences: false)
+  }
+
+  /// The exact conversation a lifted row references; never the one the composer sends to.
+  private func reference(_ id: String) -> SessionReferenceDrag? {
+    let state = source.state
+    guard state.key == scope, id != current else { return nil }
+    return SessionReferenceDrag(state.catalog.session(id), state: state)
   }
 
   private func open(_ id: String) {

@@ -40,6 +40,11 @@ class ProjectController: UIViewController {
     list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     list.accessibilityIdentifier = "ipad-project-list"
     list.forwarded = { [weak self] name, body in self?.event(name, body) }
+    list.chats.referenceDrag = { [weak self] id in
+      guard let state = self?.source.state else { return nil }
+      return SessionReferenceDrag(state.catalog.session(id), state: state)
+    }
+    list.chats.onReferenceDragLeave = { HomeController.current?.uncoverConversationForDrop() }
     view.addSubview(list)
     observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyProjectGroupsDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in

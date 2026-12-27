@@ -7,6 +7,9 @@ struct ChatTabItem: Identifiable {
   let title: String
   let attention: Attention?
   let current: Bool
+  /// Dragging the row onto the page references the Tab in the composer; nil for the current Tab
+  /// and Tabs that cannot be referenced (drafts, closed).
+  var reference: SessionReferenceDrag? = nil
 }
 
 @MainActor
@@ -16,10 +19,22 @@ final class ChatTabsState: ObservableObject {
   @Published var busy: String?
   @Published var showingClosed = false
   var resize: ((CGFloat) -> Void)?
+  /// A row was lifted to reference its Tab: the panel steps aside so the page takes the drop.
+  var onReferenceDrag: (() -> Void)?
+  /// Open Tab rows in window coordinates, for the panel's UIKit drag (`ChatTabsOverlay`).
+  var rowFrames: [String: CGRect] = [:]
   init(tabs: [ChatTabItem], closed: [ChatTabItem]) { self.tabs = tabs; self.closed = closed }
   var height: CGFloat {
     let rows = showingClosed ? max(1, closed.count) + 1 : tabs.count + 1
     return min(420, CGFloat(rows) * LodySize.listRow + LodySpacing.xs * 2 + 1)
+  }
+}
+
+/// Where each open Tab row is, so the panel's UIKit drag finds the row under the finger.
+private struct ChatTabRowFrames: PreferenceKey {
+  static let defaultValue: [String: CGRect] = [:]
+  static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+    value.merge(nextValue()) { _, new in new }
   }
 }
 
@@ -93,6 +108,9 @@ struct ChatTabsPanel: View {
         }.frame(minHeight: LodySize.listRow).contentShape(Rectangle())
       }
       .buttonStyle(.plain).disabled(state.busy != nil)
+      .background(GeometryReader { proxy in
+        Color.clear.preference(key: ChatTabRowFrames.self, value: closed ? [:] : [tab.id: proxy.frame(in: .global)])
+      })
       .accessibilityIdentifier((closed ? "restoreTab:" : "tab:") + tab.id)
       .accessibilityHint(closed ? text("session.tabs.restore") : text("session.tabs.swipeClose"))
       .accessibilityAddTraits(tab.current && !closed ? [.isButton, .isSelected] : .isButton)
@@ -106,6 +124,10 @@ struct ChatTabsPanel: View {
       .listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
     .listStyle(.plain).scrollContentBackground(.hidden).scrollBounceBehavior(.basedOnSize)
+    .onPreferenceChange(ChatTabRowFrames.self) { [state] frames in
+      guard !closed else { return }
+      MainActor.assumeIsolated { state.rowFrames = frames }
+    }
     .environment(\.defaultMinListRowHeight, LodySize.listRow)
   }
 
@@ -134,9 +156,24 @@ final class ChatTabsOverlay: UIView {
   private var heightConstraint: NSLayoutConstraint?
   let state: ChatTabsState
   private var collapsedTransform = CGAffineTransform.identity
+  /// The lifted row, in the panel's coordinates.
+  private var liftFrame: CGRect?
+  private var steppedAside = false
+  private var closing = false
+
+  /// Hides the panel and lets drops reach the page below while keeping the drag source alive
+  /// until the drag session ends.
+  func stepAsideForDrop() {
+    steppedAside = true
+    isUserInteractionEnabled = false
+    accessibilityViewIsModal = false
+    UIView.animate(withDuration: LodyMotion.fast, delay: 0, options: [.beginFromCurrentState]) { self.alpha = 0 }
+  }
 
   /// The panel currently shown in `host`, if any.
-  static func shown(in host: UIView) -> ChatTabsOverlay? { host.subviews.compactMap { $0 as? ChatTabsOverlay }.first }
+  static func shown(in host: UIView) -> ChatTabsOverlay? {
+    host.subviews.compactMap { $0 as? ChatTabsOverlay }.first { !$0.closing }
+  }
 
   static func present(_ panel: ChatTabsPanel, tabs: Int, in host: UIViewController, source: UIView? = nil) -> ChatTabsOverlay {
     let overlay = ChatTabsOverlay(panel: panel)
@@ -163,6 +200,11 @@ final class ChatTabsOverlay: UIView {
     content.view.backgroundColor = .clear
     content.view.translatesAutoresizingMaskIntoConstraints = false
     card.contentView.addSubview(content.view)
+    // Tabs drag as conversation references through the same UIKit drag as Home's rows and the
+    // related-conversations sheet (lift, then the drag card), not SwiftUI's `onDrag`.
+    let drag = UIDragInteraction(delegate: self)
+    drag.isEnabled = true
+    content.view.addInteraction(drag)
     card.translatesAutoresizingMaskIntoConstraints = false
     addSubview(card)
     NSLayoutConstraint.activate([
@@ -253,14 +295,17 @@ final class ChatTabsOverlay: UIView {
 
   /// Fades the card back into the header, then removes the overlay.
   func close(then done: (() -> Void)? = nil) {
+    guard !closing else { done?(); return }
+    closing = true
     isUserInteractionEnabled = false
+    accessibilityViewIsModal = false
     let finish = {
       self.content.willMove(toParent: nil)
       self.content.removeFromParent()
       self.removeFromSuperview()
       done?()
     }
-    guard window != nil else { return finish() }
+    guard window != nil, !steppedAside, alpha > 0.01 else { return finish() }
     UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
       self.card.alpha = 0
       if !UIAccessibility.isReduceMotionEnabled { self.card.transform = self.collapsedTransform }
@@ -294,5 +339,45 @@ final class DirectoryTabsButton: UIButton {
   func setUnread(_ unread: Bool) {
     accessibilityValue = unread ? String(localized: "session.relations.unread", bundle: .lody) : nil
     status.isHidden = !unread
+  }
+}
+
+extension ChatTabsOverlay: UIDragInteractionDelegate {
+  /// The open Tab under `point` (in the panel's coordinates) that can be referenced, and its row.
+  private func referenceRow(at point: CGPoint) -> (reference: SessionReferenceDrag, frame: CGRect)? {
+    guard !state.showingClosed, state.busy == nil else { return nil }
+    let global = content.view.convert(point, to: nil)
+    for tab in state.tabs {
+      guard let reference = tab.reference, let frame = state.rowFrames[tab.id], frame.contains(global) else { continue }
+      return (reference, content.view.convert(frame, from: nil))
+    }
+    return nil
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+    guard let row = referenceRow(at: session.location(in: content.view)) else { return [] }
+    liftFrame = row.frame
+    return [row.reference.dragItem()]
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
+    guard let frame = liftFrame,
+          let snapshot = content.view.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero) else { return nil }
+    let parameters = UIDragPreviewParameters()
+    parameters.visiblePath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: frame.size), cornerRadius: LodyRadius.md)
+    parameters.backgroundColor = LodyUIColor.bgRaised
+    return UITargetedDragPreview(view: snapshot, parameters: parameters,
+      target: UIDragPreviewTarget(container: content.view, center: CGPoint(x: frame.midX, y: frame.midY)))
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
+
+  func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+    state.onReferenceDrag?()
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) {
+    liftFrame = nil
+    if steppedAside { close() }
   }
 }

@@ -87,6 +87,17 @@ try:
     assert not any(i.get('AXUniqueId') == 'home-schedules-list' for i in ui.state()), 'A conversation replaces Schedules'
     assert ui.element('home-create').get('AXLabel') == catalog.text('tabs.newSession')
     ui.capture('schedules-to-chat')
+    # Dragging another conversation from the list onto the page references it in the composer.
+    row = ui.element('ui-pinned')['frame']
+    prompt = ui.element('session-input')['frame']
+    x = row['x'] + row['width'] * .3
+    # Move as the row lifts. Waiting for the preview to finish opening selects a menu item instead.
+    ui.axe('drag', '--start-x', str(x), '--start-y', str(row['y'] + row['height'] / 2),
+           '--end-x', str(prompt['x'] + prompt['width'] / 2), '--end-y', str(prompt['y'] + prompt['height'] / 2),
+           '--hold', '.42', '--duration', '.8')
+    ui.wait(lambda items: any(i.get('AXUniqueId') == 'session-input' and '@置顶的首页会话' in (i.get('AXValue') or '')
+                              for i in items), 'The dropped conversation was not referenced in the composer')
+    ui.capture('reference-dropped')
 finally:
     rotation.restore_portrait(ui)
 pad.show_list(ui)
@@ -117,4 +128,4 @@ ui.capture('new-session')
 tap_label(catalog.text('accessibility.closeSheet', title=catalog.text('create.title')))
 ui.wait(lambda items: not any(item.get('AXUniqueId') == 'create-session-input' for item in items), 'New Session did not close')
 pad.show_list(ui)
-print('PASS: Workspace, search and view menu on top; Settings and New Session at the bottom; all remain usable.')
+print('PASS: Workspace, search and view menu on top; Settings and New Session at the bottom; a dragged conversation is referenced; all remain usable.')
