@@ -281,4 +281,164 @@ final class HomeCompactPlaceholderTests: XCTestCase {
     nav.syncBarVisibility(for: host, animated: false)
     XCTAssertFalse(nav.isNavigationBarHidden)
   }
+
+  func testBackButtonRemainsVisibleDuringCompactSplitPopLayout() throws {
+    let session = SessionItem(id: "s-pop-back", title: "Session", status: "idle")
+    let (window, home, _) = try makeFixture(sessions: [session])
+    let nav = try XCTUnwrap(compactNav(in: home))
+
+    UIView.performWithoutAnimation {
+      home.openSession(session.id)
+      window.layoutIfNeeded()
+    }
+    let sessionVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
+    let backButton = try XCTUnwrap(findView("BackButton", in: sessionVC.view))
+    let titleView = try XCTUnwrap(findView("chat-navigation-title", in: sessionVC.view))
+    let titleOriginBefore = titleView.convert(CGPoint.zero, to: sessionVC.view).x
+    XCTAssertFalse(backButton.isHidden, "Back button should be visible at rest on compact Home")
+
+    nav.popViewController(animated: true)
+    sessionVC.view.setNeedsLayout()
+    sessionVC.view.layoutIfNeeded()
+
+    let titleOriginDuringPop = titleView.convert(CGPoint.zero, to: sessionVC.view).x
+    XCTAssertFalse(
+      backButton.isHidden,
+      "Back button must not hide mid-pop (split=\(String(describing: sessionVC.splitViewController)), collapsed=\(String(describing: sessionVC.splitViewController?.isCollapsed)), navCount=\(sessionVC.navigationController?.viewControllers.count ?? -1))"
+    )
+    XCTAssertEqual(titleOriginDuringPop, titleOriginBefore, accuracy: 0.5, "Title must not shift left mid-pop")
+  }
+
+  func testBackButtonRemainsVisibleDuringDirectNavigationPopLayout() throws {
+    let workspaceId = "direct-pop-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
+    let session = SessionItem(id: "s-direct-pop", title: "Direct", status: "idle")
+    let state = SessionListState(
+      userId: "u-1",
+      accountEmail: "u@lody.ai",
+      workspaceId: workspaceId,
+      loading: false,
+      connected: true,
+      workspaces: [AuthWorkspace(id: workspaceId, name: "Plain", slug: "plain", image: nil, contentMode: .plaintext)],
+      catalog: SessionCatalog(sessions: [session])
+    )
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+    let sessionVC = SessionController(sessionId: session.id, source: source)
+    let page = LodyPageController(
+      spec: .init(title: "", style: "push", animation: "slide", dismissible: true, headerShown: true, headerVariant: "transparent"),
+      inSheet: false,
+      content: sessionVC
+    )
+    let nav = UINavigationController(rootViewController: UIViewController())
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    window.rootViewController = nav
+    window.makeKeyAndVisible()
+
+    UIView.performWithoutAnimation {
+      nav.pushViewController(page, animated: false)
+      window.layoutIfNeeded()
+    }
+    let backButton = try XCTUnwrap(findView("BackButton", in: sessionVC.view))
+    let titleView = try XCTUnwrap(findView("chat-navigation-title", in: sessionVC.view))
+    let titleOriginBefore = titleView.convert(CGPoint.zero, to: sessionVC.view).x
+    XCTAssertFalse(backButton.isHidden, "Back button should be visible when pushed on a navigation stack")
+
+    nav.popViewController(animated: true)
+    sessionVC.view.setNeedsLayout()
+    sessionVC.view.layoutIfNeeded()
+
+    let titleOriginDuringPop = titleView.convert(CGPoint.zero, to: sessionVC.view).x
+    XCTAssertFalse(
+      backButton.isHidden,
+      "Back button must not hide mid-pop on a direct navigation stack (navCount=\(sessionVC.navigationController?.viewControllers.count ?? -1))"
+    )
+    XCTAssertEqual(titleOriginDuringPop, titleOriginBefore, accuracy: 0.5, "Title must not shift left mid-pop")
+  }
+
+  func testBackButtonRemainsHiddenOnNavigationRootWhenChildPushed() throws {
+    let workspaceId = "root-push-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
+    let session = SessionItem(id: "s-root", title: "Root", status: "idle")
+    let state = SessionListState(
+      userId: "u-1",
+      accountEmail: "u@lody.ai",
+      workspaceId: workspaceId,
+      loading: false,
+      connected: true,
+      workspaces: [AuthWorkspace(id: workspaceId, name: "Plain", slug: "plain", image: nil, contentMode: .plaintext)],
+      catalog: SessionCatalog(sessions: [session])
+    )
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+    let sessionVC = SessionController(sessionId: session.id, source: source)
+    let page = LodyPageController(
+      spec: .init(title: "", style: "push", animation: "slide", dismissible: true, headerShown: true, headerVariant: "transparent"),
+      inSheet: false,
+      content: sessionVC
+    )
+    let nav = UINavigationController(rootViewController: page)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 768, height: 1024))
+    window.rootViewController = nav
+    window.makeKeyAndVisible()
+    window.layoutIfNeeded()
+
+    let backButton = try XCTUnwrap(findView("BackButton", in: sessionVC.view))
+    XCTAssertTrue(backButton.isHidden, "Root session without modal/collapsed split must hide Back")
+
+    UIView.performWithoutAnimation {
+      nav.pushViewController(UIViewController(), animated: false)
+      window.layoutIfNeeded()
+    }
+    sessionVC.view.setNeedsLayout()
+    sessionVC.view.layoutIfNeeded()
+    XCTAssertTrue(backButton.isHidden, "Pushing a child above root session must not reveal Back on the root session")
+  }
+
+  func testBackButtonUpdatesAcrossRegularAndCompactSplitTransitions() throws {
+    guard #available(iOS 17.0, *) else {
+      throw XCTSkip("Requires traitOverrides to switch horizontal size classes")
+    }
+    let session = SessionItem(id: "s-resize", title: "Resize", status: "idle")
+    let workspaceId = "split-resize-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
+    let state = SessionListState(
+      userId: "u-1",
+      accountEmail: "u@lody.ai",
+      workspaceId: workspaceId,
+      loading: false,
+      connected: true,
+      workspaces: [AuthWorkspace(id: workspaceId, name: "Plain", slug: "plain", image: nil, contentMode: .plaintext)],
+      catalog: SessionCatalog(sessions: [session])
+    )
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+    let home = HomeController(source: source)
+    home.traitOverrides.horizontalSizeClass = .regular
+    LodyShell.shared.start(in: window, content: home)
+    window.layoutIfNeeded()
+    UIView.performWithoutAnimation {
+      home.openSession(session.id)
+      window.layoutIfNeeded()
+    }
+    let sessionVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
+    let backButton = try XCTUnwrap(findView("BackButton", in: sessionVC.view))
+    XCTAssertTrue(backButton.isHidden, "Regular split detail must hide Back")
+
+    UIView.performWithoutAnimation {
+      window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+      home.traitOverrides.horizontalSizeClass = .compact
+      window.layoutIfNeeded()
+      sessionVC.view.setNeedsLayout()
+      sessionVC.view.layoutIfNeeded()
+    }
+    XCTAssertFalse(backButton.isHidden, "Collapsing split to compact must reveal Back live")
+
+    UIView.performWithoutAnimation {
+      window.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+      home.traitOverrides.horizontalSizeClass = .regular
+      window.layoutIfNeeded()
+      sessionVC.view.setNeedsLayout()
+      sessionVC.view.layoutIfNeeded()
+    }
+    XCTAssertTrue(backButton.isHidden, "Expanding split back to regular must hide Back live")
+  }
 }

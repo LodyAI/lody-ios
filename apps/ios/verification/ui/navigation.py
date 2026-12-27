@@ -143,7 +143,7 @@ def conversation_header_geometry(items=None):
     assert back['width'] >= 44 and back['height'] >= 44, back
     return (title['x'] - back['x'], title['y'] - back['y'], title['width'], back['width'])
 
-def held_pop():
+def held_pop(expected_title_offset):
     container = Path(ui.simctl('get_app_container', udid, 'ai.lody.mobile', 'data').stdout.strip())
     signal = container / 'tmp/lody-header-mid.json'
     evidence = container / 'tmp/lody-header-transition.json'
@@ -173,14 +173,18 @@ def held_pop():
     result = json.loads(evidence.read_text())
     (ui.output / 'header-transition.json').write_text(json.dumps(result))
     assert result['cancelled'], 'Short held drag must cancel'
+    assert not result.get('backHidden'), 'Back button hid during interactive pop'
     samples = [row for row in result['samples'] if .1 < row[0] < .8]
     assert samples and max(row[1] for row in samples) > 20, 'Page never moved'
     for column in (3, 5, 7):
         assert max(row[column] for row in samples) - min(row[column] for row in samples) < 1, ('Header moved relative to page', column)
+    for row in samples:
+        assert abs((row[5] - row[3]) - expected_title_offset) < 1, (
+            'Title shifted relative to back button during interactive pop', row[5] - row[3], expected_title_offset)
     assert max(row[2] for row in samples) - min(row[2] for row in samples) > 20, 'Back remained screen-owned'
 
 header_before_cancel = conversation_header_geometry(pushed_items)
-held_pop()
+held_pop(header_before_cancel[0])
 session('首页交互设计')
 cancelled_items = ui.capture('toolbar-pop-cancelled', reuse_state=True)
 no_home_search(cancelled_items)
