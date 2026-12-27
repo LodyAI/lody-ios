@@ -14,9 +14,10 @@ SDK version and App Group `group.ai.lody.mobile`.
 
 1. Configure this OneSignal App's iOS platform for `ai.lody.mobile` and its APNs key.
 2. Keep automatic signing and choose your Apple team. Register Push Notifications
-   and the App Group for the app, and the same group for the NSE identifier
-   `ai.lody.mobile.notification-service`.
-3. Run `pnpm prebuild`. XcodeGen creates the app, LodyKit, NSE, Share and Live Activity targets.
+   and the App Group for the app. Share the group with the notification service
+   `ai.lody.mobile.notification-service` and the existing WidgetKit extension
+   `ai.lody.mobile.LodyLiveActivityWidget`.
+3. Run `pnpm prebuild`. XcodeGen creates the app, LodyKit, NSE, Share and WidgetKit targets.
 4. Open the project with `pnpm ios` and Run in Xcode, or use `xcodebuild` with normal signing.
    The app embeds `LodyNotificationService.appex`, `LodyShare.appex` and `LodyLiveActivityWidget.appex`. Changing the OneSignal App ID or
    native configuration requires a new native build, not an OTA update.
@@ -26,6 +27,10 @@ SDK version and App Group `group.ai.lody.mobile`.
 ## Runtime behavior
 
 The conversation Live Activity shows the signed-in user’s sessions from the selected workspace. An encrypted workspace shows it once unlocked, unless “Show content on lock screen” is off, and its permission card has no Allow or Deny: approve in the app. The Dynamic Island uses the Web shell’s compact count, minimal mark and expanded session list or permission card. A permission push can supply the request ID and command. The app handles Allow and Deny with its Keychain credential. Turn the conversation Live Activity on or off with the Live Activities switch in Settings › Preferences › Notifications (on by default); the row below it opens the iOS Settings permission.
+
+The same WidgetKit extension hosts the [Home Screen widgets](../../README.md#home-screen-widgets).
+Their snapshots come from the foreground app and work independently of push
+registration and Live Activities.
 
 The app requests system notification permission at launch, independently of the
 provider. Login never prompts. Auth restoration supplies the raw account ID and

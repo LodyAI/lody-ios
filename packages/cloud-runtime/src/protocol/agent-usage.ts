@@ -74,7 +74,7 @@ function quota(
 export function projectAgentUsage(rows: Row[], machineId: string): AgentUsage {
   const configs: AgentUsage['configs'] = [];
   const quotas: AgentQuota[] = [];
-  const rateLimitConfigs = new Set<string>();
+  const rateLimitConfigs = new Map<string, Record<string, unknown>>();
   for (const { key, value } of rows) {
     if (
       key[0] === 'acpCapability' &&
@@ -82,7 +82,7 @@ export function projectAgentUsage(rows: Row[], machineId: string): AgentUsage {
       typeof key[1] === 'string' &&
       object(object(value).rateLimits).version === 1
     )
-      rateLimitConfigs.add(key[1]);
+      rateLimitConfigs.set(key[1], object(value));
   }
   for (const row of rows) {
     if (row.value === undefined || row.value === null) continue;
@@ -114,12 +114,22 @@ export function projectAgentUsage(rows: Row[], machineId: string): AgentUsage {
     )
       continue;
     const provider = text(value.agentType);
+    const capability = rateLimitConfigs.get(text(value.id));
+    const eligible = isSubscriptionQuotaEligible(value);
     configs.push({
       id: text(value.id),
       name: text(value.name),
       provider,
-      eligible: isSubscriptionQuotaEligible(value),
-      rateLimitsAvailable: rateLimitConfigs.has(text(value.id)),
+      eligible,
+      rateLimitsAvailable: capability !== undefined,
+      // A stored snapshot can be displayed without permission to ask the
+      // adapter for a fresh one. Never forward the capability or launch config.
+      rateLimitsQueryable:
+        eligible &&
+        value.needsReview !== true &&
+        capability?.agentType === provider &&
+        capability.cliType === value.cliType &&
+        object(capability.rateLimits).query === true,
     });
   }
   return { configs, quotas };

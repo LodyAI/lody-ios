@@ -69,6 +69,7 @@ struct AgentUsageConfig: Codable, Equatable, Sendable {
   var provider: String
   var eligible: Bool
   var rateLimitsAvailable: Bool?
+  var rateLimitsQueryable: Bool?
 }
 
 struct AgentUsage: Codable, Equatable, Sendable {

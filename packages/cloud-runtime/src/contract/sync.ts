@@ -19,6 +19,33 @@ export const MachinePresence = z
   })
   .meta({ id: 'MachinePresence' });
 
+// A local catalog publication cannot prove that the selected stream has
+// caught up. Only the foreground app with an installed widget asks for this.
+export const WidgetCatalogParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    revision: z.number().int().positive(),
+    machineId: z.string().min(1).optional(),
+    conversations: z.boolean(),
+  })
+  .meta({ id: 'WidgetCatalogParams' });
+
+export const WidgetCatalogResult = z
+  .object({ confirmed: z.boolean() })
+  .meta({ id: 'WidgetCatalogResult' });
+
+export const WidgetSessionPresence = z
+  .object({
+    sessionId: z.string().min(1).max(512),
+    waiting: z.boolean(),
+    expiresAt: z.number().finite().positive(),
+  })
+  .meta({ id: 'WidgetSessionPresence' });
+
+export const WidgetPresenceEvent = z
+  .object({ sessions: z.array(WidgetSessionPresence).max(256) })
+  .meta({ id: 'WidgetPresenceEvent' });
+
 export const PROMPT_SUGGESTION_LIMITS = {
   maxIdLength: 256,
   maxTextLength: 16_384,

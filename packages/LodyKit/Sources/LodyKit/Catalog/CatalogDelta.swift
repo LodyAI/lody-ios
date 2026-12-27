@@ -11,6 +11,7 @@ struct CatalogDelta {
   enum OptionsChange: Sendable { case unchanged, usageOnly, configuration }
 
   struct Update: Sendable {
+    let isBaseline: Bool
     let catalog: SessionCatalog
     let settingsCatalog: SettingsCatalog
     let agentUsage: [String: AgentUsage]
@@ -282,6 +283,7 @@ struct CatalogDelta {
     let rows = CatalogRows(metadata: newMetadata, projects: newProjects.map(\.storage),
                            sessions: storedSessions, syncedAt: time, nowMs: nowMs)
     return Update(
+      isBaseline: reset,
       catalog: next,
       settingsCatalog: settingsCatalog,
       agentUsage: nextAgentUsage,

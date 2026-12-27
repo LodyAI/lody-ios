@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeLedgerHistory","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","streamsPath","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeLedgerHistory","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","streamsPath","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","widgetCatalog","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -18253,6 +18253,86 @@ extension RuntimeContract {
     }
   }
 
+  public struct WidgetCatalogParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var revision: Int
+    public var machineId: String?
+    public var conversations: Bool
+    public init(workspaceId: String, revision: Int, machineId: String? = nil, conversations: Bool) {
+      self.workspaceId = workspaceId
+      self.revision = revision
+      self.machineId = machineId
+      self.conversations = conversations
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.revision = try c.decode(Int.self, forKey: Key("revision"))
+      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.conversations = try c.decode(Bool.self, forKey: Key("conversations"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.revision, forKey: Key("revision"))
+      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.conversations, forKey: Key("conversations"))
+    }
+  }
+
+  public struct WidgetCatalogResult: Codable, Sendable, Equatable {
+    public var confirmed: Bool
+    public init(confirmed: Bool) {
+      self.confirmed = confirmed
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.confirmed = try c.decode(Bool.self, forKey: Key("confirmed"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.confirmed, forKey: Key("confirmed"))
+    }
+  }
+
+  public struct WidgetPresenceEvent: Codable, Sendable, Equatable {
+    public var sessions: [WidgetSessionPresence]
+    public init(sessions: [WidgetSessionPresence]) {
+      self.sessions = sessions
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.sessions = try c.decode([WidgetSessionPresence].self, forKey: Key("sessions"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.sessions, forKey: Key("sessions"))
+    }
+  }
+
+  public struct WidgetSessionPresence: Codable, Sendable, Equatable {
+    public var sessionId: String
+    public var waiting: Bool
+    public var expiresAt: Double
+    public init(sessionId: String, waiting: Bool, expiresAt: Double) {
+      self.sessionId = sessionId
+      self.waiting = waiting
+      self.expiresAt = expiresAt
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.waiting = try c.decode(Bool.self, forKey: Key("waiting"))
+      self.expiresAt = try c.decode(Double.self, forKey: Key("expiresAt"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.waiting, forKey: Key("waiting"))
+      try c.encode(self.expiresAt, forKey: Key("expiresAt"))
+    }
+  }
+
   public enum WorkspaceChangesOkFilesItemKind: String, Codable, Sendable, Equatable, CaseIterable {
     case added = "added"
     case deleted = "deleted"
@@ -19468,6 +19548,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum WidgetCatalog: RuntimeCall {
+      public typealias Params = RuntimeContract.WidgetCatalogParams
+      public typealias Result = RuntimeContract.WidgetCatalogResult
+      public static let method = "widgetCatalog"
+      public static let timeout: Double = 6
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .widgetCatalog(let result) = value { return result }
+        return nil
+      }
+    }
     public enum WorkspaceChanges: RuntimeCall {
       public typealias Params = RuntimeContract.WorkspaceChangesParams
       public typealias Result = RuntimeContract.WorkspaceChanges
@@ -19644,6 +19734,7 @@ extension RuntimeContract {
     case todayResolveImage(RuntimeContract.TodayResolveImageResult)
     case turnDiff(RuntimeContract.DiffResult)
     case unlinkPullRequest(RuntimeContract.Empty)
+    case widgetCatalog(RuntimeContract.WidgetCatalogResult)
     case workspaceChanges(RuntimeContract.WorkspaceChanges)
   }
 
@@ -19695,6 +19786,7 @@ extension RuntimeContract {
     case syncError(RuntimeContract.SyncErrorEvent)
     case todayDatesChanged(RuntimeContract.TodayDatesChangedEvent)
     case todayPageUpdated(RuntimeContract.TodayPageSnapshotPayload)
+    case widgetPresence(RuntimeContract.WidgetPresenceEvent)
   }
 
   public enum Inbound: Sendable, Equatable {
@@ -19838,6 +19930,7 @@ extension RuntimeContract {
         case "todayResolveImage": message = .result(id: id, .todayResolveImage(try c.decode(RuntimeContract.TodayResolveImageResult.self, forKey: Key("payload"))))
         case "turnDiff": message = .result(id: id, .turnDiff(try c.decode(RuntimeContract.DiffResult.self, forKey: Key("payload"))))
         case "unlinkPullRequest": message = .result(id: id, .unlinkPullRequest(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "widgetCatalog": message = .result(id: id, .widgetCatalog(try c.decode(RuntimeContract.WidgetCatalogResult.self, forKey: Key("payload"))))
         case "workspaceChanges": message = .result(id: id, .workspaceChanges(try c.decode(RuntimeContract.WorkspaceChanges.self, forKey: Key("payload"))))
         default: message = .unsupported(kind: kind, method: method, id: id)
         }
@@ -19867,6 +19960,7 @@ extension RuntimeContract {
         case "syncError": message = .event(.syncError(try c.decode(RuntimeContract.SyncErrorEvent.self, forKey: Key("payload"))))
         case "todayDatesChanged": message = .event(.todayDatesChanged(try c.decode(RuntimeContract.TodayDatesChangedEvent.self, forKey: Key("payload"))))
         case "todayPageUpdated": message = .event(.todayPageUpdated(try c.decode(RuntimeContract.TodayPageSnapshotPayload.self, forKey: Key("payload"))))
+        case "widgetPresence": message = .event(.widgetPresence(try c.decode(RuntimeContract.WidgetPresenceEvent.self, forKey: Key("payload"))))
         default: message = .unsupported(kind: kind, method: method, id: id)
         }
       default:

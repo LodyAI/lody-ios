@@ -42,6 +42,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String) -> Void
   private let onRuntimeEvent: (RuntimeContract.Event) -> Void
+  // Capture the native decoder cycle before crossing the asynchronous SDK boundary.
+  var beginCatalogPull: (() -> (Bool) -> Void)?
 
   private struct PendingRouteSwitch: Equatable {
     let userId: String

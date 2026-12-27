@@ -179,6 +179,10 @@ export class CatalogPublication {
     this.previous = undefined;
   }
 
+  matches(revision: number) {
+    return this.previous !== undefined && this.revision === revision;
+  }
+
   publish(
     channel: Pick<ReturnType<typeof createChannel>, 'emit' | 'catalogDeltas'>,
     catalog: Catalog,

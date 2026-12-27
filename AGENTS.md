@@ -22,7 +22,7 @@ its rules. These triggers bind callers outside the owning directory as well.
 - For catalog sync, copy only from the same generation’s confirmed revision. Publish and cache a complete revision only after its matching `synced`. Recover gaps with a fresh baseline in the foreground. A heartbeat for the previous revision must never clear a pending refresh. Commit the row changes and their order in one SQLite transaction against the last saved revision, since writes can be coalesced.
 - For [catalog projections](packages/cloud-runtime/README.md#catalog-recovery), keep machine invalidation in `MachineRows`. A reconnect or disposal must cancel both scheduled and folded updates. Use `SessionListState.listKey` only for decoded list content. Pending rows can change under the same ID. Storage, settings and Outbox must still see every confirmed revision.
 - The Share Extension or its App Group snapshot: read [Share Extension](docs/rules/share-extension.md).
-- Push registration, the Notification Service Extension, notification navigation or Live Activities: read [Push notifications](docs/rules/push-notifications.md).
+- Push registration, the Notification Service Extension, notification navigation, Live Activities or Home Screen widgets: read [Push notifications](docs/rules/push-notifications.md). Renew widget data only on remote confirmation of its source. Require fresh session presence for running indicators.
 - Repository identity, PR marks, the new-chat permission face, creation keyboard handling or the conversation Tab panel: read the [cross-platform rules](../docs/rules/cross-platform.md), shared with Android.
 
 ## Two test tiers

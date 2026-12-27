@@ -286,6 +286,17 @@ them yet.
 - **Remote Workspace File Tree**: Browse project directories and files on remote Macs or servers at any time, with previews in the native `FileContentController` or system Quick Look.
 - **Project Files from More**: a live conversation in a local project offers Project Files in its More menu (`SessionController.openProjectFiles`). `FilesController` lists folders through runtime `listDir`, which lists the conversation's own folder (its worktree when it has one) with the machine's `file/list-dir`, or the local project's folder on machines without the `sessionDirectoryListing` capability; a file opens in `FileContentController` through `readFile`, which renders Markdown with a Source toggle and opens relative Markdown links in place. Android mirrors this in `chat/ProjectFiles.kt` ([Android README](../android/README.md#project-files)).
 
+### Home Screen widgets
+
+Search for Lody in the iOS widget gallery and choose a small or medium widget.
+Tap it to open the app and refresh the selected standard workspace.
+
+- **Conversation progress** shows your highest-priority conversation or up to three conversations, with requests for a response first. When a running session stops reporting activity, it drops back to unread or disappears.
+- **Token usage** shows the workspace total and hourly activity. The medium widget also shows the top models or a breakdown when available.
+- **Agent limits** shows the remaining allowance and reset times reported by your computers. Offline results are marked as cached.
+
+The app supplies local snapshots independently of Live Activities. Conversation progress and agent limits expire 15 minutes after their last remote confirmation. Reopening the app offline leaves that deadline in place. Token usage expires 15 minutes after the window end reported by the server.
+
 ### Live Preview & Simulator Streaming
 
 - **Preview Chip**: Tap the reported dev server above the composer to open the browser immediately. The panel connects through the computer's Quick Tunnel and offers Retry if the connection fails. Reopening a cached page checks the link in the background. With previewControl v2 the app goes directly to the computer over workspace RPC. Older computers, stopping the server and device control still use signed requests.
@@ -333,7 +344,7 @@ apps/ios/Lody.xcodeproj              # Generated Xcode project
 apps/ios/project.yml                # XcodeGen: app, extensions and verify hosts
 apps/ios/App/                       # UIKit entry, plist, entitlements and app assets
 apps/ios/App/Resources/             # Images, file icons and dependency notices
-apps/ios/Extensions/                # Share, notification service and Live Activity
+apps/ios/Extensions/                # Share, notification service, Live Activity and Home Screen widgets
 apps/ios/.generated/                # Generated plist, XcodeGen input and runtime assets
 apps/ios/runtime/genui/             # Genui bundle entry
 apps/ios/scripts/                   # Asset generation and source checks

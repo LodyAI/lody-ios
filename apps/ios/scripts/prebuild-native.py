@@ -23,7 +23,7 @@ def generate(root, environment):
         'include': ['project.yml'],
         'settings': {'base': {'MARKETING_VERSION': version, 'CURRENT_PROJECT_VERSION': build}},
     }
-    spec['targets'] = {name: {'info': {'properties': {'LodyBackends': backends}}} for name in ['LodyShare', 'LodyNotificationService']}
+    spec['targets'] = {name: {'info': {'properties': {'LodyBackends': backends}}} for name in ['LodyShare', 'LodyNotificationService', 'LodyLiveActivityWidget']}
     profiles = json.loads(environment.get('IOS_PROFILE_MAP', '{}'))
     if profiles:
         # Release signing is another XcodeGen input, never a post-generation project edit.

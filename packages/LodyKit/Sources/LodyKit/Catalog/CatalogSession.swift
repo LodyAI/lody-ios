@@ -136,6 +136,13 @@ final class CatalogSession {
     reconcile()
   }
 
+  /// A live projection can be checked for freshness. Restored rows cannot.
+  var widgetCatalog: HomeWidgetCoordinator.Catalog? {
+    guard let watch, let runtime, watch.owner == runtime.owner, watch.received,
+          snapshot.connected, !snapshot.loading, snapshot.connection.state == "live" else { return nil }
+    return runtime.widgetCatalog
+  }
+
   func refresh() {
     refreshes += 1
     reconcile()

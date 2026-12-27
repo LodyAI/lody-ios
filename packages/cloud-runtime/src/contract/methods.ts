@@ -151,6 +151,9 @@ import {
   PromptSuggestionsEvent,
   SyncErrorEvent,
   SyncedEvent,
+  WidgetCatalogParams,
+  WidgetCatalogResult,
+  WidgetPresenceEvent,
 } from './sync.ts';
 import {
   DirectoryListing,
@@ -291,6 +294,11 @@ export const runtimeCalls = {
     timeoutMs: 10_000,
   },
   requestCatalog: { params: Empty, result: Empty, timeoutMs: 10_000 },
+  widgetCatalog: {
+    params: WidgetCatalogParams,
+    result: WidgetCatalogResult,
+    timeoutMs: 6_000,
+  },
   ping: { params: Empty, result: Empty, timeoutMs: 5_000 },
   promptShortcuts: {
     params: PromptShortcutsParams,
@@ -815,6 +823,7 @@ export const runtimeEvents = {
   creationOptionsChanged: Empty,
   e2eeStateChanged: E2eeStateEvent,
   machinePresence: MachinePresence,
+  widgetPresence: WidgetPresenceEvent,
   promptSuggestions: PromptSuggestionsEvent,
   synced: SyncedEvent,
   syncError: SyncErrorEvent,

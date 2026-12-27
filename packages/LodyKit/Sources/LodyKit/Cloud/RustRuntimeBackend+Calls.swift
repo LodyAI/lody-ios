@@ -95,7 +95,11 @@ extension RustRuntimeBackend {
     if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params, client: client) {
       return todayResult
     }
+    let finishPull = C.method == RuntimeContract.Calls.RequestCatalog.method ? beginCatalogPull?() : nil
+    var pulled = false
+    defer { finishPull?(pulled && scope == generation && activeClient === client && !Task.isCancelled) }
     let result = try await performJsonBackedCall(call, params, client: client)
+    pulled = true
     // An ambiguous write must go through Outbox reconciliation. A receipt for
     // another session, turn or client generation cannot acknowledge this input.
     if let receipt = result as? RuntimeContract.CreateSessionResult {
