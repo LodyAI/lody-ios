@@ -284,10 +284,10 @@ final class CatalogSession {
       let rawById = update.sessionRawById
       setCatalog(
         update.saved,
-        watermarks: catalog.sessionWatermarks,
+        watermarks: update.sessionWatermarks,
         sessionRaw: { rawById[$0] },
         settingsCatalog: update.settingsCatalog,
-        agentUsage: update.agentUsage
+        agentUsage: update.agentUsage, listChanged: update.listChanged
       )
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
@@ -376,14 +376,15 @@ final class CatalogSession {
     watermarks: [String: CatalogSessionWatermarks],
     sessionRaw: (@Sendable (String) -> String?)? = nil,
     settingsCatalog: SettingsCatalog = SettingsCatalog(),
-    agentUsage: [String: AgentUsage] = [:]
+    agentUsage: [String: AgentUsage] = [:],
+    listChanged: Bool = true
   ) {
     raw = value
     self.sessionRaw = sessionRaw
     sessionWatermarks = watermarks
     self.settingsCatalog = settingsCatalog
     self.agentUsage = agentUsage
-    snapshot.catalogRevision += 1
+    snapshot.advance(listChanged: listChanged)
   }
 
   func outboxChanged() {
@@ -393,7 +394,7 @@ final class CatalogSession {
   private func publish() {
     let outbox = OutboxSession.shared
     let allowPending = OutboxSession.allowsSend(snapshot.workspaceId)
-    snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: Set(sessionWatermarks.keys)) : []
+    snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: sessionWatermarks.keys) : []
     let workspacePresence: SettingsMachinePresence = snapshot.presence.workspaceId == snapshot.workspaceId
       ? SettingsMachinePresence(snapshot.presence.presence)
       : .unknown

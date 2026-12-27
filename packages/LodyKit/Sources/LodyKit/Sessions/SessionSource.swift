@@ -10,6 +10,21 @@ struct SessionListState: Equatable, Sendable {
   var workspaces: [AuthWorkspace] = []
   var catalog = SessionCatalog()
   var catalogRevision: Int?
+  // The complete revision still versions raw session lookups and settings.
+  // Only lists using the decoded SessionCatalog can reuse this narrower key.
+  var listContentRevision: Int?
+  struct ListKey: Equatable {
+    let userId: String
+    let workspaceId: String
+    let revision: Int
+  }
+
+  // Pending rows can change under the same ID between publications.
+  var listKey: ListKey? {
+    guard pendingSessionIds.isEmpty, let revision = listContentRevision ?? catalogRevision else { return nil }
+    return ListKey(userId: userId, workspaceId: workspaceId, revision: revision)
+  }
+
   var syncedAt: Int?
   var pendingSessionIds: [String] = []
 
@@ -214,7 +229,6 @@ enum SessionPublished {
   private static var cache: (key: String, catalog: SessionCatalog)?
   private static var stateCache: (authJSON: String, catalogJSON: String, state: SessionListState)?
 
-  @MainActor
   static func seed(userId: String, workspaceId: String, revision: Int, catalog: SessionCatalog) {
     cache = ("\(userId):\(workspaceId):\(revision)", catalog)
     stateCache = nil
@@ -241,6 +255,7 @@ enum SessionPublished {
       var connected: Bool?
       var syncedAt: Int?
       var catalogRevision: Int?
+      var listRevision: Int?
       var presence: Lossy<Scoped>?
       var pendingSessions: [Lossy<SessionItem>]?
     }
@@ -276,10 +291,11 @@ enum SessionPublished {
     }
     state.catalog = base
     state.catalogRevision = published.catalogRevision
+    state.listContentRevision = published.listRevision
     state.syncedAt = published.syncedAt
     let pending = (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
     state.pendingSessionIds = pending.map(\.id)
-    state.catalog.sessions += pending
+    if !pending.isEmpty { state.catalog.sessions += pending }
     stateCache = (authJSON, catalogJSON, state)
     return state
   }

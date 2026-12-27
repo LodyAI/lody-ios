@@ -71,6 +71,7 @@ import {
 } from './flock-stage.ts';
 import { machineRpc } from './machine-rpc';
 import { retrySessionRead } from './session-read';
+import { MachineRows } from './machine-rows.ts';
 import { providerRows } from './provider-settings';
 import { encodeFrame } from '../frames';
 import {
@@ -83,13 +84,12 @@ import { watchMachinePresence } from './machine-presence';
 import { watchPromptSuggestions } from './prompt-suggestions';
 import {
   applyStatusViewWrites,
-  catalogStatusView,
+  StatusViewProjection,
   conversationOf,
   pinSectionRows,
   planCommand,
   setSessionPatch,
   type StatusViewDirtyReplica,
-  statusViewNextChangeAt,
   WORKSPACE_STREAM,
   type StatusViewSources,
 } from './status-view.ts';
@@ -100,7 +100,10 @@ import type {
   SessionRuntimeEvent,
   ShareRequestParams,
 } from '../contract/methods.ts';
-import { CatalogPublication } from './catalog-publication.ts';
+import {
+  CatalogPublication,
+  SessionCreationOrder,
+} from './catalog-publication.ts';
 import { ContractError, createChannel } from './channel.ts';
 import type {
   MetaObserverBatch,
@@ -488,6 +491,9 @@ async function resetWorkspaceRepo() {
   lastMetaProjectedGeneration = -1;
   metaSessionIndexById.clear();
   machineCatalogVersions.clear();
+  pendingMachineApplies.clear();
+  creationOrder = new SessionCreationOrder();
+  statusProjection = new StatusViewProjection();
   publication.reset();
   lastPublishedAt = 0;
   const existing = workspaceRepo;
@@ -889,11 +895,17 @@ setSessionUsageReader((sessionId, modelId) => {
 });
 const acquireCatalogBootstrap = catalogBootstrapSlots(2);
 const publication = new CatalogPublication();
+let creationOrder = new SessionCreationOrder();
+let statusProjection = new StatusViewProjection();
 e2eeSession.onStateChange((event) => {
-  if (event.workspaceId === state.workspace && event.state !== 'unlocked')
+  if (event.workspaceId === state.workspace && event.state !== 'unlocked') {
+    creationOrder = new SessionCreationOrder();
+    statusProjection = new StatusViewProjection();
     publication.reset();
+  }
 });
 channel.handle('requestCatalog', () => {
+  statusProjection = new StatusViewProjection();
   publication.reset();
   publish();
   return {};
@@ -909,6 +921,9 @@ let metaDirty: {
   rooms: Set<string>;
 } = { flock: undefined, full: true, rooms: new Set() };
 const machineCatalogVersions = new Map<string, number>();
+// A machine can have a pending 600 ms projection when a faster meta change
+// publishes. Include it in that same revision instead of sending a second one.
+const pendingMachineApplies = new Set<() => void>();
 let publishTimer: ReturnType<typeof setTimeout> | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
 let foreground = false;
@@ -1260,6 +1275,7 @@ function publishNow() {
   for (const machine of orderedMachines)
     if (!watchers.has(machine)) watch(machine);
   if (!watchers.has(WORKSPACE_STREAM)) watch(WORKSPACE_STREAM);
+  for (const apply of pendingMachineApplies) apply();
   refreshSessionUsage();
   const nextCreationOptionsSignature = JSON.stringify({
     workspace: state.workspace,
@@ -1312,16 +1328,14 @@ function publishNow() {
       projects: [...projects.values()].sort((a, b) =>
         a.name.localeCompare(b.name),
       ),
-      sessions: [...meta.sessions].sort((a, b) =>
-        b.createdAt < a.createdAt ? -1 : b.createdAt > a.createdAt ? 1 : 0,
-      ),
+      sessions: creationOrder.sorted(meta.sessions),
     },
     { projects: state.knownProjects },
   );
   state.knownProjects = merged.projects;
   const sources = statusSources();
-  const statusView = sources && catalogStatusView(sources);
-  scheduleStatusRefresh(statusView ? statusViewNextChangeAt(statusView) : null);
+  const statusView = sources && statusProjection.project(sources);
+  scheduleStatusRefresh(statusView ? statusProjection.nextChangeAt : null);
   const catalogChanged = publication.publish(
     channel,
     {
@@ -1453,19 +1467,26 @@ function watch(mode: string) {
       }
       publish();
     };
+    type Projection = 'initial' | 'refresh' | 'incremental' | 'fold';
+    let machineRows: MachineRows | undefined;
+    const releaseMachineRows = () => {
+      machineRows?.dispose();
+      machineRows = undefined;
+    };
+    signal.addEventListener('abort', releaseMachineRows, { once: true });
     const publishCatalogFlock = (
       flock: Flock,
       client: StreamsClient,
-      incremental = false,
-      force = false,
+      projection: Projection,
     ) => {
+      const baseline = projection === 'initial' || projection === 'refresh';
       if (mode === 'meta') {
         const first = !state.metaReplica;
         const replaced = state.metaReplica?.flock !== flock;
         const wasUnhealthy = unhealthy.has(mode);
         const changed =
-          force || !incremental || first || replaced || wasUnhealthy
-            ? projectMeta(flock, force)
+          baseline || first || replaced || wasUnhealthy
+            ? projectMeta(flock, projection === 'refresh')
             : projectMetaRooms(flock);
         // Keep the replica's identity across polls: in-flight calls
         // compare it to detect a reconnect, not a routine update.
@@ -1475,24 +1496,40 @@ function watch(mode: string) {
         if (first || replaced || wasUnhealthy || failures > 0) resumeSessions();
         if (!changed && !first && !replaced && !wasUnhealthy) return;
       } else {
-        const rows = flock.scan({ includeRaw: false });
-        catalogs.set(mode, projectRows(rows, mode));
+        if (baseline || machineRows?.flock !== flock || unhealthy.has(mode)) {
+          releaseMachineRows();
+          machineRows = new MachineRows(flock, mode);
+        }
+        const {
+          catalog,
+          providerRows: rows,
+          optionsChanged,
+        } = machineRows.takeChanges();
+        const publishMachine = optionsChanged || catalogs.get(mode) !== catalog;
+        catalogs.set(mode, catalog);
+        if (optionsChanged) {
+          machineCatalogVersions.set(
+            mode,
+            (machineCatalogVersions.get(mode) ?? 0) + 1,
+          );
+        }
         machineReplicas.set(mode, flock);
-        machineCatalogVersions.set(
-          mode,
-          (machineCatalogVersions.get(mode) ?? 0) + 1,
-        );
         unhealthy.delete(mode);
         endCatchUp();
-        const nextSignature = JSON.stringify(
-          providerRows(flock, mode, false, rows),
-        );
-        if (nextSignature !== providerSignature) {
-          providerSignature = nextSignature;
-          channel.emit('agentProvidersChanged', { machineId: mode });
+        if (rows) {
+          const nextSignature = JSON.stringify(
+            providerRows(flock, mode, false, rows),
+          );
+          if (nextSignature !== providerSignature) {
+            providerSignature = nextSignature;
+            channel.emit('agentProvidersChanged', { machineId: mode });
+          }
         }
+        // Commands and provider-only changes can leave the cached catalog
+        // intact. Provider notifications above are independent of the list.
+        if (!publishMachine) return;
       }
-      publish();
+      if (projection !== 'fold') publish();
     };
 
     const handleMissingWorkspace = (
@@ -1561,23 +1598,18 @@ function watch(mode: string) {
         let activeRepoSession: WorkspaceRepoSession | undefined;
         let metaClient: StreamsClient | undefined;
         let errorGraceTimer: ReturnType<typeof setTimeout> | undefined;
-        let applyTimer: ReturnType<typeof setTimeout> | undefined;
+        let cancelApply: (() => void) | undefined;
         const clearErrorGrace = () => {
           if (errorGraceTimer !== undefined) {
             clearTimeout(errorGraceTimer);
             errorGraceTimer = undefined;
           }
         };
-        const clearApplyTimer = () => {
-          if (applyTimer !== undefined) {
-            clearTimeout(applyTimer);
-            applyTimer = undefined;
-          }
-        };
         let releaseBootstrap = () => {};
         const cleanupRoom = () => {
+          releaseMachineRows();
           clearErrorGrace();
-          clearApplyTimer();
+          cancelApply?.();
           unsubFlock?.();
           unsubFlock = undefined;
           unsubStatus?.();
@@ -1650,7 +1682,6 @@ function watch(mode: string) {
           }
           let syncedOnce = false;
           let wasDown = false;
-          let pendingApply = false;
           let rejectTerminalLoss: ((error: Error) => void) | undefined;
           let terminalLossError: Error | undefined;
           const terminalLoss = new Promise<never>((_resolve, reject) => {
@@ -1658,31 +1689,39 @@ function watch(mode: string) {
           });
           // Avoid unhandled rejections if a terminal status arrives before we await terminalLoss.
           terminalLoss.catch(() => {});
-          const applyCurrent = (incremental = false, force = false) => {
+          const applyCurrent = (projection: Projection) => {
+            cancelApply?.();
             if (signal.aborted) return;
             if (workspaceStream) {
               if (stream !== `${state.workspace}:wf:workspace`) return;
               publishWorkspaceFlock(flock, client);
             } else {
-              publishCatalogFlock(flock, client, incremental, force);
+              publishCatalogFlock(flock, client, projection);
             }
           };
-          const applyDelayMs = mode === 'meta' || workspaceStream ? 100 : 600;
+          // Each room owns one queued update. A publish can consume a machine
+          // update before its timer. Reconnect and disposal discard both paths.
+          const machine = mode !== 'meta' && !workspaceStream;
+          const fold = () => applyCurrent('fold');
           const scheduleApply = () => {
-            if (pendingApply || signal.aborted) return;
-            pendingApply = true;
-            applyTimer = setTimeout(() => {
-              applyTimer = undefined;
-              pendingApply = false;
-              if (!signal.aborted && syncedOnce) applyCurrent(true);
-            }, applyDelayMs);
+            if (cancelApply || !syncedOnce || wasDown || signal.aborted) return;
+            const timer = setTimeout(
+              () => applyCurrent('incremental'),
+              machine ? 600 : 100,
+            );
+            if (machine) pendingMachineApplies.add(fold);
+            cancelApply = () => {
+              clearTimeout(timer);
+              pendingMachineApplies.delete(fold);
+              cancelApply = undefined;
+            };
           };
           // Subscribe before catch-up so remote imports arriving during or right
           // after waitFor() advance the Flock generation without any gap.
           unsubFlock = flock.subscribe((batch) => {
             if (signal.aborted) return;
             if (mode === 'meta') recordMetaBatch(flock, batch);
-            if (syncedOnce) scheduleApply();
+            scheduleApply();
           });
           unsubStatus = subscription.onStatusChange((status) => {
             if (signal.aborted) return;
@@ -1696,12 +1735,13 @@ function watch(mode: string) {
                   stage: 'repo_room_recovered',
                   stream: mode,
                 });
-                applyCurrent(false, true);
+                applyCurrent('refresh');
                 if (mode === 'meta') resumeSessions();
               }
             } else if (status === 'reconnecting' || status === 'disconnected') {
               clearErrorGrace();
               wasDown = true;
+              cancelApply?.();
               if (workspaceStream && state.workspaceReplica) {
                 state.workspaceReplica.synced = false;
               }
@@ -1765,6 +1805,7 @@ function watch(mode: string) {
                     return;
                   }
                   wasDown = true;
+                  cancelApply?.();
                   if (workspaceStream && state.workspaceReplica) {
                     state.workspaceReplica.synced = false;
                   }
@@ -1806,11 +1847,12 @@ function watch(mode: string) {
           }
           channel.emit('diagnostic', { stage: 'repo_synced', stream: mode });
           syncedOnce = true;
+          wasDown = false;
           metaProvisionAttempted = false;
           // Force a complete baseline projection after every catch-up so updates
           // imported into a reused Flock while disconnected are never skipped.
           if (mode === 'meta') bumpFlockGeneration(flock);
-          applyCurrent(false, true);
+          applyCurrent('refresh');
           if (
             subscription.status === 'joined' &&
             errorGraceTimer === undefined &&
@@ -2100,7 +2142,11 @@ function watch(mode: string) {
           } else if (upToDate) {
             await checkpoint();
             caughtUp = true;
-            publishCatalogFlock(flock, client, publishedOnce);
+            publishCatalogFlock(
+              flock,
+              client,
+              publishedOnce ? 'incremental' : 'initial',
+            );
             publishedOnce = true;
             releaseBootstrap();
             checkedWindow = false;
@@ -2200,9 +2246,9 @@ function watch(mode: string) {
               flock,
               next.payload.body,
               checkpoint,
-              mode === 'meta'
-                ? (bundle) => recordMetaBundle(flock, bundle)
-                : undefined,
+              (bundle) => {
+                if (mode === 'meta') recordMetaBundle(flock, bundle);
+              },
             );
           }
           if (next.nextOffset === offset && !next.upToDate)
@@ -2255,6 +2301,7 @@ function watch(mode: string) {
           return;
         }
       } finally {
+        releaseMachineRows();
         tail?.close();
         releaseBootstrap();
         endCatchUp();

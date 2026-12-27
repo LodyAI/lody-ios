@@ -104,12 +104,18 @@ struct StatusViewLayout: Equatable, Sendable {
   var nextChangeAt: Double?
 
   /// Every row by id, children included, each with the tier it renders in.
-  var index: [String: StatusViewRow] {
+  var index: [String: StatusViewRow] { indexed { _ in } }
+
+  /// Visit each first occurrence in display order while building the row lookup.
+  func indexed(onFirst: (String) -> Void) -> [String: StatusViewRow] {
     var result: [String: StatusViewRow] = [:]
     result.reserveCapacity(focus.count + later.count + settled.count)
     func add(_ rows: [StatusViewRow]) {
       for row in rows {
-        if result[row.id] == nil { result[row.id] = row }
+        if result[row.id] == nil {
+          result[row.id] = row
+          onFirst(row.id)
+        }
         if !row.children.isEmpty { add(row.children) }
       }
     }

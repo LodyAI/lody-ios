@@ -185,6 +185,49 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     }
   }
 
+  func testArchivedRecoveryKeepsOriginalUntilUnarchivedWithoutOpeningHistory() async {
+    let store = await memoryStore(initial: [
+      record(sessionId: "old", startedAt: 1, phase: .unknown),
+      record(sessionId: "active", sendId: "turn-2", startedAt: 2, phase: .uploaded),
+    ])
+    var probes: [String] = []
+    var services = makeServices(
+      now: 100, ensureSession: { _ in XCTFail("unexpected reserve") },
+      reconcile: { _, _, _ in XCTFail("unexpected foreground recovery"); return .pending }
+    )
+    services.probeBackgroundInput = { id, input in
+      probes.append(id + "/" + input)
+      return .settled
+    }
+    let dispatcher = OutboxDispatcher(services: services, inflight: OutboxInflight()) { $0 }
+    var inputs = OutboxDispatcher.Inputs(userId: "u1", connected: true,
+      sessionWatermarks: ["old": .init(archived: true)])
+    dispatcher.update(store: store, inputs: inputs)
+    await waitUntil(store) { $0.count == 1 }
+    XCTAssertEqual(probes, ["active/turn-2"])
+    XCTAssertEqual(store.snapshot.records.first?.sendId, "turn-1")
+    XCTAssertEqual(store.snapshot.records.first?.typedPhase, .unknown)
+    inputs.sessionWatermarks["old"]?.archived = false
+    dispatcher.update(store: store, inputs: inputs)
+    await waitUntil(store) { $0.isEmpty }
+    XCTAssertEqual(probes, ["active/turn-2", "old/turn-1"])
+  }
+
+  func testBackgroundRecoveryRechecksRecordAfterReserve() async {
+    let store = await memoryStore(initial: [record(startedAt: 1, phase: .unknown)])
+    let released = expectation(description: "release after record removal")
+    let services = makeServices(
+      now: 100,
+      ensureSession: { id in _ = await store.remove(id).result },
+      reconcile: { _, _, _ in XCTFail("Record already removed"); return .pending },
+      releaseReserve: { _ in released.fulfill() }
+    )
+    let dispatcher = OutboxDispatcher(services: services, inflight: OutboxInflight()) { $0 }
+    dispatcher.update(store: store, inputs: .init(userId: "u1", connected: true))
+    await fulfillment(of: [released], timeout: 3)
+    withExtendedLifetime(dispatcher) {}
+  }
+
   func testOutboxDispatcherBackgroundWatermarkRemovesSettledRecord() async {
     let baseNow: Double = 1_700_000_000_000
     let oldStartedAt = baseNow - 21 * 3_600 * 1_000

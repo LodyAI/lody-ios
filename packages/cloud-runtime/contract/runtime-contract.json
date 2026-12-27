@@ -6860,6 +6860,7 @@
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "inputId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "background": { "type": "boolean" },
         "readOnly": { "type": "boolean" }
       },
       "required": ["sessionId", "inputId"]

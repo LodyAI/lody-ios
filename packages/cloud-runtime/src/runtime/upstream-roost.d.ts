@@ -132,7 +132,11 @@ export type RoostHistoryReplica = {
         ) => Promise<boolean>;
       }
   >;
-  lookupUserTurnById(turnId: string): Promise<RoostUserTurnLookupResult>;
+  compareIndexedTurnOrder(left: string, right: string): Promise<number | null>;
+  lookupUserTurnById(
+    turnId: string,
+    options?: { indexedOnly?: boolean },
+  ): Promise<RoostUserTurnLookupResult>;
   replaceTurn(turnId: string, turn: RoostTurn): Promise<void>;
   respondPermission(
     requestId: string,

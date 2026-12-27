@@ -298,12 +298,68 @@ enum PullRequestsOverviewModel {
     nowMs: Double,
     defaultSessionTitle: String = "Untitled"
   ) -> [PullRequestOverviewItem] {
-    var sessionsById: [String: SessionItem] = [:]
-    for session in catalog.sessions {
-      sessionsById[session.id] = session
-    }
-    let statusRows = catalog.statusView?.team.index ?? catalog.statusView?.mine.index ?? [:]
+    let inputs = sessionInputs(catalog: catalog, nowMs: nowMs, defaultSessionTitle: defaultSessionTitle)
+    return buildSessionPullRequestIndex(links: inputs.links)
+  }
 
+  /// Only fields consumed by the PR overview. A change to an unrelated conversation
+  /// should not force URL normalization, grouping and sorting of all linked PRs.
+  struct SessionLink: Equatable {
+    let owner: PullRequestOverviewLinkedSession
+    let prs: [SessionPullRequest]
+  }
+
+  static func sessionInputs(
+    catalog: SessionCatalog, nowMs: Double, defaultSessionTitle: String
+  ) -> (links: [SessionLink], nextChange: Double) {
+    let sessions = catalog.sessions
+    let index = catalog.preparedIndex.value
+    let linked = index?.linked ?? sessions.indices.filter { SessionIndex.hasPullRequest(sessions[$0]) }
+    guard !linked.isEmpty else { return ([], .infinity) }
+    let parents: [String: Int]
+    if let index, index.positions.count == sessions.count {
+      parents = index.positions
+    } else {
+      // Keep the previous last-parent rule for malformed duplicate ids.
+      let parentIds = Set(linked.compactMap { sessions[$0].parentSessionId })
+      var found: [String: Int] = [:]
+      if !parentIds.isEmpty {
+        for i in sessions.indices where parentIds.contains(sessions[i].id) { found[sessions[i].id] = i }
+      }
+      parents = found
+    }
+    let statusRows = catalog.statusView?.team.index ?? [:]
+    var nextChange = Double.infinity
+    var links: [SessionLink] = []
+    links.reserveCapacity(linked.count)
+    for i in linked {
+      let session = sessions[i]
+      let owner = sessions[session.parentSessionId.flatMap { parents[$0] } ?? i]
+      let state = resolveSessionState(owner, statusRow: statusRows[owner.id], nowMs: nowMs)
+      // These states can expire without a new catalog revision.
+      if state == .working, let seen = owner.lastRunningSeen, seen.isFinite {
+        nextChange = min(nextChange, (seen + heartbeatTTLMs).nextUp)
+      }
+      if let until = owner.snoozedUntil, until > nowMs { nextChange = min(nextChange, until) }
+      let branch = (session.branchName ?? owner.branchName)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let title = owner.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      let link = PullRequestOverviewLinkedSession(
+        sessionId: owner.id,
+        title: title.isEmpty ? defaultSessionTitle : title,
+        userId: owner.userId,
+        machineId: owner.machineId.isEmpty ? nil : owner.machineId,
+        branchName: branch?.isEmpty == false ? branch : nil,
+        state: state,
+        isArchived: owner.archived,
+        isCurrentWorkPr: false,
+        lastActivityAtMs: max(sessionActivityMs(owner), sessionActivityMs(session))
+      )
+      links.append(SessionLink(owner: link, prs: collectSessionPullRequests(session)))
+    }
+    return (links, nextChange)
+  }
+
+  static func buildSessionPullRequestIndex(links: [SessionLink]) -> [PullRequestOverviewItem] {
     struct MutableRecord {
       var key: String
       var provider: PullRequestOverviewProvider
@@ -324,28 +380,11 @@ enum PullRequestsOverviewModel {
 
     var byKey: [String: MutableRecord] = [:]
 
-    for session in catalog.sessions {
-      let ownerSession: SessionItem
-      if let parentId = session.parentSessionId, let parent = sessionsById[parentId] {
-        ownerSession = parent
-      } else {
-        ownerSession = session
-      }
-      let prs = collectSessionPullRequests(session)
-      if prs.isEmpty { continue }
-
-      let ownerState = resolveSessionState(ownerSession, statusRow: statusRows[ownerSession.id], nowMs: nowMs)
-      let ownerActivityMs = max(
-        sessionActivityMs(ownerSession),
-        sessionActivityMs(session)
-      )
-      let rawBranch = session.branchName ?? ownerSession.branchName
-      let branchName = rawBranch?.trimmingCharacters(in: .whitespacesAndNewlines)
-      let cleanBranch = (branchName?.isEmpty == false) ? branchName : nil
-      let cleanTitle = ownerSession.title.trimmingCharacters(in: .whitespacesAndNewlines)
-      let displayTitle = cleanTitle.isEmpty ? defaultSessionTitle : cleanTitle
-      let machineId = ownerSession.machineId.isEmpty ? nil : ownerSession.machineId
-
+    for link in links {
+      let prs = link.prs
+      let ownerId = link.owner.sessionId
+      let ownerActivityMs = link.owner.lastActivityAtMs
+      let cleanBranch = link.owner.branchName
       for (index, pr) in prs.enumerated() {
         guard pr.number > 0, !pr.repository.isEmpty else { continue }
         let provider: PullRequestOverviewProvider = pr.isGitLab ? .gitlab : .github
@@ -367,28 +406,18 @@ enum PullRequestsOverviewModel {
         let terminal = status.isTerminal
         let merge: String? = terminal ? nil : pr.merge
         let resolvedDisplay = displayStatus(status: status, merge: merge)
-        let isCurrentWork = index == prs.count - 1
-        let linkedEntry = PullRequestOverviewLinkedSession(
-          sessionId: ownerSession.id,
-          title: displayTitle,
-          userId: ownerSession.userId,
-          machineId: machineId,
-          branchName: cleanBranch,
-          state: ownerState,
-          isArchived: ownerSession.archived,
-          isCurrentWorkPr: isCurrentWork,
-          lastActivityAtMs: ownerActivityMs
-        )
+        var linkedEntry = link.owner
+        linkedEntry.isCurrentWorkPr = index == prs.count - 1
 
         if var existing = byKey[key] {
-          if let prev = existing.sessionsByOwnerId[ownerSession.id] {
+          if let prev = existing.sessionsByOwnerId[ownerId] {
             var merged = prev
             merged.isCurrentWorkPr = prev.isCurrentWorkPr || linkedEntry.isCurrentWorkPr
             merged.lastActivityAtMs = max(prev.lastActivityAtMs, linkedEntry.lastActivityAtMs)
             if merged.branchName == nil { merged.branchName = linkedEntry.branchName }
-            existing.sessionsByOwnerId[ownerSession.id] = merged
+            existing.sessionsByOwnerId[ownerId] = merged
           } else {
-            existing.sessionsByOwnerId[ownerSession.id] = linkedEntry
+            existing.sessionsByOwnerId[ownerId] = linkedEntry
           }
 
           if status.priority > existing.status.priority {
@@ -426,7 +455,7 @@ enum PullRequestsOverviewModel {
             providerUpdatedAtMs: 0,
             updatedAtMs: ownerActivityMs,
             headRefName: cleanBranch,
-            sessionsByOwnerId: [ownerSession.id: linkedEntry]
+            sessionsByOwnerId: [ownerId: linkedEntry]
           )
         }
       }
@@ -464,6 +493,7 @@ enum PullRequestsOverviewModel {
   }
 
   private static func collectSessionPullRequests(_ session: SessionItem) -> [SessionPullRequest] {
+    if session.projectRun == nil && session.pullRequests.count == 1 { return session.pullRequests }
     var result: [SessionPullRequest] = []
     var seen = Set<String>()
     for pr in session.pullRequests {
