@@ -11,6 +11,12 @@ extension RuntimeError {
     if code == "upstream_unavailable" && message == "e2ee workspace is locked" { return false }
     return isConnectionFailure(code)
   }
+
+  fileprivate static func canRetryLedgerSync(_ error: Error) -> Bool {
+    // The ledger or the follow-up key delivery can be throttled after a verified local unlock.
+    if case MobileClientError.failed("rate_limited", _) = error { return true }
+    return isConnectionFailure(error)
+  }
 }
 
 /// Pin the mode, unlock and syncLedger before set_active. Unknown modes cannot
@@ -666,7 +672,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
           } catch {
             guard !Task.isCancelled, self.generation == scope else { return }
             self.recordBackendError(operation: "sync_ledger", error: error)
-            guard RuntimeError.isConnectionFailure(error) else {
+            guard RuntimeError.canRetryLedgerSync(error) else {
               self.lockE2EE(.workspace(WorkspaceId(workspace), .ledgerRejected))
               self.publish(.securityBlocked, reason: "rust_security_blocked")
               return
