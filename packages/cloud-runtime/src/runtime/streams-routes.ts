@@ -1091,20 +1091,20 @@ export class StreamsRoutes {
     // failure must not send the next write back to the first failed route.
     const fresh =
       !state.pending && state.scores !== undefined && now < state.next;
+    const candidateSource = state.scores;
     const scores: Partial<Scores> | undefined = fresh
       ? { ...state.scores, [state.selected]: Infinity }
       : undefined;
-    let fallback: Route = 'direct';
-    if (fresh && scores) {
+    let best: Route | undefined;
+    if (candidateSource) {
       const candidateScore = (route: Route): number => {
         if (route === state.selected) return Infinity;
         if (!this.isOffered(state, route)) return Infinity;
         if (this.isHttpBlocked(state, route, now)) return Infinity;
-        const base = scores[route];
+        const base = candidateSource[route];
         if (base === undefined || !Number.isFinite(base)) return Infinity;
         return base + state.quality.penalty(route, at);
       };
-      let best: Route | undefined;
       let bestCost = Infinity;
       for (const route of routeOrder) {
         const cost = candidateScore(route);
@@ -1113,18 +1113,19 @@ export class StreamsRoutes {
           best = route;
         }
       }
-      if (best) {
-        fallback = best;
-      } else if (
-        state.selected === 'direct' ||
-        options?.preserveIfNoHealthyAlternate
-      ) {
-        // No healthy alternate is currently known: preserve the current route
-        // (direct fallback, or the only reachable HTTPS route on a WS failure)
-        // and shorten state.next so a re-probe checks for recovery within 60s.
+    }
+    let fallback: Route = 'direct';
+    if (best && (fresh || options?.preserveIfNoHealthyAlternate)) {
+      fallback = best;
+    } else if (options?.preserveIfNoHealthyAlternate && !best) {
+      // No confirmed reachable alternate exists (all others scored Infinity,
+      // a probe is still in flight, or scores expired/cleared): preserve the
+      // current HTTPS route and do not abort an in-flight probe.
+      if (!state.pending) {
         state.next = Math.min(state.next, now + retry);
-        return;
+        if (now >= state.next) void this.refresh();
       }
+      return;
     } else if (state.selected === 'direct') {
       state.next = Math.min(state.next, now + retry);
       return;
@@ -1375,15 +1376,30 @@ export class StreamsRoutes {
               opened = true;
               delete sent.wsBackoff[route];
             }
+            const beforeEpoch = this.state?.routeEpoch;
             this.observe(sent, route, signal, performance.now() - start, {
               preserveIfNoHealthyAlternate: true,
             });
-            // Ask the SDK to retire this socket only after other in-flight
-            // writes settle. Never let a stale timeout retire a new path.
+            const current = this.state;
+            if (
+              signal !== 'ack_timeout' ||
+              !current ||
+              current.scope !== state.scope ||
+              current.pathId !== state.pathId ||
+              current.quality !== sent.quality ||
+              !this.canProbe() ||
+              transport !== this.network?.transport ||
+              Date.now() >= current.expires
+            ) {
+              return false;
+            }
+            // Ask the SDK to retire this socket after other in-flight writes
+            // settle whenever this timeout belongs to the live generation —
+            // even when preserveIfNoHealthyAlternate kept HTTP on the same route.
             return (
-              signal === 'ack_timeout' &&
-              this.state?.quality === sent.quality &&
-              this.state.selected !== route
+              current.selected !== route ||
+              (beforeEpoch === sent.routeEpoch &&
+                current.routeEpoch === sent.routeEpoch)
             );
           };
         };

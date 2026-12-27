@@ -2126,3 +2126,122 @@ test('post-open WS 1006 or heartbeat_timeout preserves the only reachable HTTPS 
   );
   assert.equal(res2.status, 200);
 });
+
+test('when Tokyo is the only reachable route, write ack_timeout still retires the faulty socket while preserving Tokyo HTTPS', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {}
+  };
+  const routes = new StreamsRoutes(async (host) =>
+    host === tokyo ? 50 : Infinity,
+  );
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
+  });
+
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), tokyo + path);
+
+  const ws = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  ws.dispatchEvent(new Event('open'));
+  const finishWrite = ws.lodyWriteObserver();
+  // Retire the broken socket even though HTTP stays on Tokyo (no healthy alternate).
+  assert.equal(finishWrite('ack_timeout'), true);
+  assert.equal(await selected(routes), tokyo + path);
+});
+
+test('when Tokyo is the only reachable route, WS 1006 during an in-flight probe or after score expiry preserves Tokyo HTTPS without aborting the probe', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  t.mock.method(Math, 'random', () => 0.5);
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {}
+  };
+  let probeRound = 0;
+  let inFlightGate;
+  let inFlightSignal;
+  const routes = new StreamsRoutes(async (host, signal) => {
+    if (probeRound === 1) {
+      inFlightSignal = signal;
+      await inFlightGate.promise;
+    }
+    return host === tokyo ? 50 : Infinity;
+  });
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
+  });
+
+  await routes.configure(
+    gateway,
+    ['tokyo', 'gcp'],
+    Date.now() + 3 * 3_600_000,
+    new Set(),
+    null,
+  );
+  assert.equal(await selected(routes), tokyo + path);
+
+  // 1) In-flight probe (state.pending) during WS 1006: do not abort probe or leave Tokyo.
+  const ws1 = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  ws1.dispatchEvent(new Event('open'));
+  probeRound = 1;
+  inFlightGate = Promise.withResolvers();
+  // Advance past the 60-min quiet ceiling so refresh() launches a real in-flight probe.
+  t.mock.timers.tick(60 * 60_000);
+  const pending = routes.refresh();
+  assert.ok(pending);
+  ws1.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+  assert.equal(inFlightSignal.aborted, false);
+  const resDuringPending = await request(
+    routes,
+    async (url) => {
+      assert.equal(url, tokyo + path);
+      return new Response('ok', { status: 200 });
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(resDuringPending.status, 200);
+  inFlightGate.resolve();
+  await pending;
+  assert.equal(await selected(routes), tokyo + path);
+
+  // 2) Expired scores (now >= state.next, !fresh) during WS 1006: preserve Tokyo HTTPS and trigger refresh.
+  probeRound = 2;
+  const ws2 = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  ws2.dispatchEvent(new Event('open'));
+  // Advance past routine interval (10 min) so scores are no longer fresh.
+  t.mock.timers.tick(10 * 60_000 + 1);
+  ws2.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+  const resAfterExpiry = await request(
+    routes,
+    async (url) => {
+      assert.equal(url, tokyo + path);
+      return new Response('ok', { status: 200 });
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(resAfterExpiry.status, 200);
+  await flush();
+  assert.equal(await selected(routes), tokyo + path);
+});
