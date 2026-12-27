@@ -164,7 +164,9 @@ final class InboxController: UIViewController {
     }
     list.chats.onProjectFoldChanged = { [weak self] in self?.render() }
     list.chats.referenceDrag = { [weak self] id in
-      guard let state = self?.source.state else { return nil }
+      guard let self, !HomeArchive.shown else { return nil }
+      let state = self.source.state
+      guard self.holds.archived(of: id, in: state.key) != true else { return nil }
       return SessionReferenceDrag(state.catalog.session(id), state: state)
     }
     list.chats.onReferenceDragLeave = { HomeController.current?.uncoverConversationForDrop() }

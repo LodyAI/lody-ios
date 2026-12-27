@@ -1646,7 +1646,7 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
     guard movable || reference != nil else { return [] }
     // The reference payload rides every lift: dropped in this list the row moves, dropped on a
     // conversation page it is referenced there. Never text, which the composer would paste.
-    let drag = reference?.dragItem() ?? UIDragItem(itemProvider: NSItemProvider(object: "" as NSString))
+    let drag = reference?.dragItem() ?? UIDragItem(itemProvider: NSItemProvider())
     if reference == nil { drag.localObject = item.row }
     session.localContext = movable ? item : nil
     return [drag]
@@ -1710,7 +1710,10 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
     stopDragScroll()
     hideDropIndicators()
     lastDropTarget = nil
-    if !SessionReferenceDrag.payloads(in: session).isEmpty, session.location(in: self).x >= bounds.maxX - 1 {
+    let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+    let x = session.location(in: self).x
+    let leftPastTrailing = isRTL ? x <= bounds.minX + 1 : x >= bounds.maxX - 1
+    if !SessionReferenceDrag.payloads(in: session).isEmpty, leftPastTrailing {
       onReferenceDragLeave?()
     }
   }

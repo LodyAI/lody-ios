@@ -472,12 +472,33 @@ final class ChatComposerInput: TextView {
     return nodes
   }
 
+  private nonisolated static let sessionLinkRegex = try? NSRegularExpression(
+    pattern: "^\(ChatReferenceCopy.sessionWirePattern)$",
+    options: []
+  )
+
+  /// Normalizes a pasted expanded session link (`[@Title](lody://session/<id>)`) back to its
+  /// canonical `@session:<id>` wire token so duplicate-drop checks catch pasted chips too.
+  nonisolated static func canonicalSessionToken(from wire: String) -> String? {
+    guard wire.contains("](lody://session/"), let regex = sessionLinkRegex else { return nil }
+    let ns = wire as NSString
+    guard let match = regex.firstMatch(in: wire, range: NSRange(location: 0, length: ns.length)),
+          match.range(at: 2).location != NSNotFound else { return nil }
+    let sessionId = ns.substring(with: match.range(at: 2))
+    return sessionId.isEmpty ? nil : "@session:" + sessionId
+  }
+
   /// What the prompt's chips send (`@session:<id>`, `@role:<id>`, `@path`…).
   var referenceWireTokens: Set<String> {
+    let legacy = labelledReferences
     var tokens: Set<String> = []
     try? editor.read {
       func collect(_ node: Node) {
-        if let reference = node as? ChatReferenceNode, let token = reference.referenceToken { tokens.insert(token) }
+        if let reference = node as? ChatReferenceNode {
+          let token = reference.resolvedWireToken(legacy: legacy)
+          tokens.insert(token)
+          if let canonical = Self.canonicalSessionToken(from: token) { tokens.insert(canonical) }
+        }
         (node as? ElementNode)?.getChildren().forEach(collect)
       }
       getRoot().map(collect)
@@ -1518,10 +1539,23 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       location = NSMaxRange(input.selectedRange)
     }
     location = min(max(0, location), text.length)
+    if location > 0, location < text.length {
+      let composed = text.rangeOfComposedCharacterSequence(at: location)
+      if composed.location < location { location = NSMaxRange(composed) }
+      var chipRange = NSRange()
+      if location < input.textStorage.length,
+         input.textStorage.attribute(.lodyReferenceChip, at: location, effectiveRange: &chipRange) != nil,
+         location > chipRange.location, location < NSMaxRange(chipRange) {
+        location = (location - chipRange.location) < (NSMaxRange(chipRange) - location)
+          ? chipRange.location
+          : NSMaxRange(chipRange)
+      }
+    }
     var segments: [ChatComposerSegment] = []
-    if location > 0, let before = Unicode.Scalar(text.character(at: location - 1)),
-       !CharacterSet.whitespacesAndNewlines.contains(before) {
-      segments.append(.plain(" "))
+    if location > 0 {
+      let previous = text.character(at: location - 1)
+      let isWhitespace = Unicode.Scalar(previous).map(CharacterSet.whitespacesAndNewlines.contains) ?? false
+      if !isWhitespace { segments.append(.plain(" ")) }
     }
     for (index, reference) in references.enumerated() {
       if index > 0 { segments.append(.plain(" ")) }

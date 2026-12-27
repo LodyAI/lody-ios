@@ -158,17 +158,22 @@ final class ChatTabsOverlay: UIView {
   private var collapsedTransform = CGAffineTransform.identity
   /// The lifted row, in the panel's coordinates.
   private var liftFrame: CGRect?
+  private var steppedAside = false
+  private var closing = false
 
   /// Hides the panel and lets drops reach the page below while keeping the drag source alive
   /// until the drag session ends.
   func stepAsideForDrop() {
+    steppedAside = true
     isUserInteractionEnabled = false
     accessibilityViewIsModal = false
-    UIView.animate(withDuration: LodyMotion.fast) { self.alpha = 0 }
+    UIView.animate(withDuration: LodyMotion.fast, delay: 0, options: [.beginFromCurrentState]) { self.alpha = 0 }
   }
 
   /// The panel currently shown in `host`, if any.
-  static func shown(in host: UIView) -> ChatTabsOverlay? { host.subviews.compactMap { $0 as? ChatTabsOverlay }.first }
+  static func shown(in host: UIView) -> ChatTabsOverlay? {
+    host.subviews.compactMap { $0 as? ChatTabsOverlay }.first { !$0.closing }
+  }
 
   static func present(_ panel: ChatTabsPanel, tabs: Int, in host: UIViewController, source: UIView? = nil) -> ChatTabsOverlay {
     let overlay = ChatTabsOverlay(panel: panel)
@@ -290,14 +295,17 @@ final class ChatTabsOverlay: UIView {
 
   /// Fades the card back into the header, then removes the overlay.
   func close(then done: (() -> Void)? = nil) {
+    guard !closing else { done?(); return }
+    closing = true
     isUserInteractionEnabled = false
+    accessibilityViewIsModal = false
     let finish = {
       self.content.willMove(toParent: nil)
       self.content.removeFromParent()
       self.removeFromSuperview()
       done?()
     }
-    guard window != nil else { return finish() }
+    guard window != nil, !steppedAside, alpha > 0.01 else { return finish() }
     UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
       self.card.alpha = 0
       if !UIAccessibility.isReduceMotionEnabled { self.card.transform = self.collapsedTransform }
@@ -370,5 +378,6 @@ extension ChatTabsOverlay: UIDragInteractionDelegate {
 
   func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) {
     liftFrame = nil
+    if steppedAside { close() }
   }
 }
