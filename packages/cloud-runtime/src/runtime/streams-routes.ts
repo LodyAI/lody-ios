@@ -197,6 +197,7 @@ function rank(samples: Sample[], route: Route) {
 type Selection = {
   scope: symbol;
   pathId: symbol;
+  routeEpoch: number;
   samples: Sample[];
   quality: StreamsQuality;
   direct: string;
@@ -334,15 +335,66 @@ export class StreamsRoutes {
     return routes;
   }
 
-  private blockedUntil(state: Selection, route: Route): number {
+  private isOffered(
+    state: Pick<Selection, 'tokyo' | 'three'>,
+    route: Route,
+  ): boolean {
+    if (route === 'direct') return true;
+    if (route === 'tokyo') return state.tokyo;
+    return state.three;
+  }
+
+  private httpBlockedUntil(state: Selection, route: Route): number {
+    return state.cooldownUntil[route] ?? 0;
+  }
+
+  private isHttpBlocked(state: Selection, route: Route, now = Date.now()) {
+    return now < this.httpBlockedUntil(state, route);
+  }
+
+  private wsBlockedUntil(state: Selection, route: Route): number {
     return Math.max(
       state.cooldownUntil[route] ?? 0,
       state.wsBackoff[route]?.until ?? 0,
     );
   }
 
-  private isRouteBlocked(state: Selection, route: Route, now = Date.now()) {
-    return now < this.blockedUntil(state, route);
+  private isWsBlocked(state: Selection, route: Route, now = Date.now()) {
+    return now < this.wsBlockedUntil(state, route);
+  }
+
+  private pickWsRoute(state: Selection, now = Date.now()): Route {
+    if (
+      this.isOffered(state, state.selected) &&
+      !this.isWsBlocked(state, state.selected, now)
+    ) {
+      return state.selected;
+    }
+    const at = performance.now();
+    let best: Route | undefined;
+    let bestCost = Infinity;
+    for (const route of routeOrder) {
+      if (!this.isOffered(state, route)) continue;
+      if (this.isWsBlocked(state, route, now)) continue;
+      let score = state.scores?.[route];
+      if (score === undefined && state.samples.length > 0) {
+        score = rank(state.samples, route);
+      }
+      if (score === undefined || !Number.isFinite(score)) continue;
+      const cost = score + state.quality.penalty(route, at);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = route;
+      }
+    }
+    if (best) return best;
+    for (const route of routeOrder) {
+      if (this.isOffered(state, route) && !this.isWsBlocked(state, route, now))
+        return route;
+    }
+    // Every offered route is WS-blocked: fall back to direct without looping
+    // on a broken proxy or disrupting working HTTPS selection.
+    return 'direct';
   }
 
   private applyCooldown(state: Selection, route: Route, retryAfterMs: number) {
@@ -358,6 +410,27 @@ export class StreamsRoutes {
     if (until > existing) this.state.cooldownUntil[route] = until;
     this.state.failedSinceRace = true;
     this.state.forceProbe = true;
+  }
+
+  private applyResponseRetryAfter(
+    state: Selection,
+    route: Route,
+    response: Response,
+    aborted: boolean,
+  ): boolean {
+    if (
+      aborted ||
+      (response.status !== 429 && response.status !== 503) ||
+      !this.state ||
+      this.state.scope !== state.scope ||
+      this.state.pathId !== state.pathId
+    ) {
+      return false;
+    }
+    const retryAfterMs = parseRetryAfter(response.headers?.get('Retry-After'));
+    if (retryAfterMs === undefined) return false;
+    this.applyCooldown(state, route, retryAfterMs);
+    return true;
   }
 
   private recordWsFailure(state: Selection, route: Route) {
@@ -376,8 +449,6 @@ export class StreamsRoutes {
     );
     const wait = jitteredCooldown(base, wsBackoffMaxMs);
     current.wsBackoff[route] = { failures, until: Date.now() + wait };
-    current.failedSinceRace = true;
-    current.forceProbe = true;
   }
 
   private hasOpenSocketOn(route: Route): boolean {
@@ -393,7 +464,7 @@ export class StreamsRoutes {
     }
     if (now - state.lastRaceAt >= healthyQuietMaxMs) return false;
     const route = state.selected;
-    if (this.isRouteBlocked(state, route, now)) return false;
+    if (this.isHttpBlocked(state, route, now)) return false;
     const at = performance.now();
     if (state.quality.penalty(route, at) > 0) return false;
     return (
@@ -512,6 +583,7 @@ export class StreamsRoutes {
         expires,
         scope: Symbol(),
         pathId: Symbol(),
+        routeEpoch: 0,
         origins: validOrigins,
         samples: [],
         quality: new StreamsQuality(),
@@ -557,7 +629,7 @@ export class StreamsRoutes {
         state === this.state &&
         Date.now() < state.expires &&
         !state.next &&
-        !this.isRouteBlocked(state, warm)
+        !this.isHttpBlocked(state, warm)
       )
         state.selected = warm;
       if (localTrial)
@@ -575,13 +647,13 @@ export class StreamsRoutes {
             const now = Date.now();
             const scores = state.scores ?? {};
             const verified: Scores = {
-              direct: this.isRouteBlocked(state, 'direct', now)
+              direct: this.isHttpBlocked(state, 'direct', now)
                 ? Infinity
                 : (scores.direct ?? Infinity),
-              tokyo: this.isRouteBlocked(state, 'tokyo', now)
+              tokyo: this.isHttpBlocked(state, 'tokyo', now)
                 ? Infinity
                 : (scores.tokyo ?? Infinity),
-              gcp: this.isRouteBlocked(state, 'gcp', now)
+              gcp: this.isHttpBlocked(state, 'gcp', now)
                 ? Infinity
                 : (scores.gcp ?? Infinity),
             };
@@ -760,17 +832,20 @@ export class StreamsRoutes {
     if (now < state.next) return;
     // Healthy steady-state suppression: if this is a routine timer expiry and
     // the current route has an active socket or recent fast ACKs with no
-    // failures/penalties, defer probing by another jittered interval.
+    // failures/penalties, defer probing without exceeding the 60-minute ceiling.
     if (state.next > 1 && this.isHealthySteadyState(state, now)) {
-      state.next = now + this.routineWait();
+      state.next = Math.min(
+        now + this.routineWait(),
+        state.lastRaceAt + healthyQuietMaxMs,
+      );
       return;
     }
     const offered = this.offeredRoutes(state);
     const unblocked = offered.filter(
-      (route) => !this.isRouteBlocked(state, route, now),
+      (route) => !this.isHttpBlocked(state, route, now),
     );
     // If every route is cooled down, or only the already-selected route is
-    // eligible after an earlier race, defer until the earliest unblock deadline.
+    // eligible after an earlier race, defer until the earliest cooldown ends.
     if (
       unblocked.length === 0 ||
       (unblocked.length === 1 &&
@@ -779,7 +854,7 @@ export class StreamsRoutes {
     ) {
       let earliest = Infinity;
       for (const route of offered) {
-        const until = this.blockedUntil(state, route);
+        const until = this.httpBlockedUntil(state, route);
         if (until > now && until < earliest) earliest = until;
       }
       state.next = Number.isFinite(earliest)
@@ -793,7 +868,7 @@ export class StreamsRoutes {
     state.scores = scores;
     const skipped = new Set<Route>();
     const score = async (route: Route, base: string) => {
-      if (this.isRouteBlocked(state, route, Date.now())) {
+      if (this.isHttpBlocked(state, route, Date.now())) {
         skipped.add(route);
         scores[route] = Infinity;
         return Infinity;
@@ -844,13 +919,14 @@ export class StreamsRoutes {
           .filter((x) => at - x.at < 5 * interval)
           .slice(-4);
         state.samples.push({ at, scores: sampleScores });
-        if (Number.isFinite(Math.min(direct, via, hk))) {
+        const anyFinite = Number.isFinite(Math.min(direct, via, hk));
+        if (anyFinite) {
           state.lastRaceAt = doneAt;
           state.failedSinceRace = false;
           state.forceProbe = false;
         }
         const cost = (route: Route) => {
-          if (this.isRouteBlocked(state, route, doneAt)) return Infinity;
+          if (this.isHttpBlocked(state, route, doneAt)) return Infinity;
           if (!state.three) return raw[route];
           return rank(state.samples, route) + state.quality.penalty(route, at);
         };
@@ -860,11 +936,36 @@ export class StreamsRoutes {
           gcp: cost('gcp'),
         };
         const currentForChoose =
-          coldTrial || this.isRouteBlocked(state, state.selected, doneAt)
+          coldTrial || this.isHttpBlocked(state, state.selected, doneAt)
             ? undefined
             : state.selected;
         const selected = choose(currentForChoose, ranked);
-        state.next = doneAt + this.routineWait();
+        let earliestCooldown = Infinity;
+        let hasUnselectedCooldown = false;
+        for (const route of offered) {
+          const until = this.httpBlockedUntil(state, route);
+          if (until > doneAt) {
+            if (until < earliestCooldown) earliestCooldown = until;
+            if (route !== selected) hasUnselectedCooldown = true;
+          }
+        }
+        if (!anyFinite) {
+          // Every route failed or was cooled down: recover at the earliest
+          // cooldown expiry or after the short retry window, not ~10 minutes.
+          state.next = Math.min(earliestCooldown, doneAt + retry);
+        } else {
+          let nextAt = doneAt + this.routineWait();
+          if (
+            Number.isFinite(earliestCooldown) &&
+            (hasUnselectedCooldown || state.failedSinceRace)
+          ) {
+            nextAt = Math.min(
+              nextAt,
+              Math.max(doneAt + retryAfterMinMs, earliestCooldown),
+            );
+          }
+          state.next = nextAt;
+        }
         if (state.selected !== selected)
           this.state = {
             ...state,
@@ -902,13 +1003,11 @@ export class StreamsRoutes {
         // GCP counts only if it has already finished; never wait for it here.
         const hk = scores.gcp ?? Infinity;
         const startupScores: Scores = {
-          direct: this.isRouteBlocked(state, 'direct', atStartup)
+          direct: this.isHttpBlocked(state, 'direct', atStartup)
             ? Infinity
             : direct,
-          tokyo: this.isRouteBlocked(state, 'tokyo', atStartup)
-            ? Infinity
-            : via,
-          gcp: this.isRouteBlocked(state, 'gcp', atStartup) ? Infinity : hk,
+          tokyo: this.isHttpBlocked(state, 'tokyo', atStartup) ? Infinity : via,
+          gcp: this.isHttpBlocked(state, 'gcp', atStartup) ? Infinity : hk,
         };
         if (
           !Number.isFinite(
@@ -944,20 +1043,23 @@ export class StreamsRoutes {
     const current = this.state;
     if (
       !current ||
-      !current.three ||
+      current.scope !== state.scope ||
+      current.pathId !== state.pathId ||
       current.quality !== state.quality ||
+      !this.isOffered(current, route) ||
       !this.canProbe() ||
       Date.now() >= current.expires ||
       !Number.isFinite(ms) ||
       ms < 0
     )
       return;
-    this.record(route, signal, ms);
+    if (current.three) this.record(route, signal, ms);
     const review = current.quality.observe(route, signal, ms);
     if (signal !== 'ack' && signal !== 'http_ack') {
       current.failedSinceRace = true;
     }
-    if (current.selected !== route || current !== state) return;
+    if (current.selected !== route || current.routeEpoch !== state.routeEpoch)
+      return;
     if (signal !== 'ack' && signal !== 'http_ack') {
       this.fail(current);
     } else if (review && !current.pending && !this.network?.constrained) {
@@ -979,10 +1081,7 @@ export class StreamsRoutes {
     // Keep only recent, successful candidates on this network. A second
     // failure must not send the next write back to the first failed route.
     const fresh =
-      state.three &&
-      !state.pending &&
-      state.scores !== undefined &&
-      now < state.next;
+      !state.pending && state.scores !== undefined && now < state.next;
     const scores: Partial<Scores> | undefined = fresh
       ? { ...state.scores, [state.selected]: Infinity }
       : undefined;
@@ -990,9 +1089,8 @@ export class StreamsRoutes {
     if (fresh && scores) {
       const candidateScore = (route: Route): number => {
         if (route === state.selected) return Infinity;
-        if (route === 'tokyo' && !state.tokyo) return Infinity;
-        if (route === 'gcp' && !state.three) return Infinity;
-        if (this.isRouteBlocked(state, route, now)) return Infinity;
+        if (!this.isOffered(state, route)) return Infinity;
+        if (this.isHttpBlocked(state, route, now)) return Infinity;
         const base = scores[route];
         if (base === undefined || !Number.isFinite(base)) return Infinity;
         return base + state.quality.penalty(route, at);
@@ -1018,6 +1116,7 @@ export class StreamsRoutes {
     // Invalidate in-flight probe results and late errors from this generation.
     this.state = {
       ...state,
+      routeEpoch: state.routeEpoch + 1,
       pending: undefined,
       startup: undefined,
       selected: fallback,
@@ -1045,12 +1144,12 @@ export class StreamsRoutes {
     )
       return;
     void this.refresh();
-    if (this.isRouteBlocked(state, state.selected, now)) {
+    if (this.isHttpBlocked(state, state.selected, now)) {
       this.fail(state);
     }
     const active = this.state;
     if (!active || active.scope !== state.scope) return;
-    if (active.three || active.selected !== 'direct') return active;
+    return active;
   }
 
   async fetch(
@@ -1064,7 +1163,6 @@ export class StreamsRoutes {
     const route = state.selected;
     const started = performance.now();
     const append =
-      state.three &&
       init?.method?.toUpperCase() === 'POST' &&
       /^\/ds\/[^/]+\/[^/]+$/u.test(target.pathname);
     const direct = route === 'direct';
@@ -1098,21 +1196,15 @@ export class StreamsRoutes {
         this.reportedHttp = true;
         this.report(state.selected + '_http_ok');
       }
-      if (
-        (response.status === 429 || response.status === 503) &&
-        !init?.signal?.aborted &&
-        state === this.state
-      ) {
-        const retryAfterMs = parseRetryAfter(
-          response.headers?.get('Retry-After'),
-        );
-        if (retryAfterMs !== undefined) {
-          this.applyCooldown(state, route, retryAfterMs);
-          if (response.status === 429) {
-            this.fail(state);
-            return response;
-          }
-        }
+      const cooled = this.applyResponseRetryAfter(
+        state,
+        route,
+        response,
+        Boolean(init?.signal?.aborted),
+      );
+      if (cooled && response.status === 429) {
+        if (this.state === state) this.fail(state);
+        return response;
       }
       if (
         response.status < 500 ||
@@ -1151,14 +1243,36 @@ export class StreamsRoutes {
       next.selected !== 'direct' &&
       next.selected !== route
     ) {
-      const origin = next.selected === 'tokyo' ? tokyo : gcp;
-      return original(origin + target.pathname + target.search, {
-        ...init,
-        credentials: 'omit',
-        redirect: 'error',
-      });
+      const retryRoute = next.selected;
+      const origin = retryRoute === 'tokyo' ? tokyo : gcp;
+      const retryResponse = await original(
+        origin + target.pathname + target.search,
+        {
+          ...init,
+          credentials: 'omit',
+          redirect: 'error',
+        },
+      );
+      const retryCooled = this.applyResponseRetryAfter(
+        next,
+        retryRoute,
+        retryResponse,
+        Boolean(init?.signal?.aborted),
+      );
+      if (retryCooled && this.state === next) this.fail(next);
+      return retryResponse;
     }
-    return original(input, init);
+    const fallbackResponse = await original(input, init);
+    if (next && next.scope === state.scope && next.pathId === state.pathId) {
+      const fallbackCooled = this.applyResponseRetryAfter(
+        next,
+        'direct',
+        fallbackResponse,
+        Boolean(init?.signal?.aborted),
+      );
+      if (fallbackCooled && this.state === next) this.fail(next);
+    }
+    return fallbackResponse;
   }
 
   webSocketFactory: Factory = (url, init) => {
@@ -1168,10 +1282,9 @@ export class StreamsRoutes {
       target.protocol === 'wss:' && target.pathname === '/ds/ws'
         ? this.route(target)
         : undefined;
-    const route = state?.selected ?? 'direct';
-    const proxied = state && route !== 'direct';
-    if (proxied)
-      target.host = new URL(state.selected === 'gcp' ? gcp : tokyo).host;
+    const route = state ? this.pickWsRoute(state) : 'direct';
+    const proxied = state !== undefined && route !== 'direct';
+    if (proxied) target.host = new URL(route === 'gcp' ? gcp : tokyo).host;
     try {
       const socket = new WebSocket(proxied ? target.href : url, [
         ...init.protocols,
@@ -1188,65 +1301,71 @@ export class StreamsRoutes {
           if (ended || this.closingSockets.has(socket)) return;
           ended = true;
           this.openSockets.delete(socket);
+          const current = this.state;
           const sameNetwork =
-            this.state?.scope === state.scope &&
-            this.state.pathId === state.pathId &&
+            current !== undefined &&
+            current.scope === state.scope &&
+            current.pathId === state.pathId &&
             transport === this.network?.transport &&
             this.canProbe() &&
-            Date.now() < this.state.expires;
-          if (!opened && sameNetwork) {
+            Date.now() < current.expires;
+          if (!sameNetwork) return;
+          if (!opened) {
+            // Pre-open WS handshake failure (e.g. MITM stripping Upgrade: websocket):
+            // record exponential WS backoff without disabling working HTTPS.
             this.recordWsFailure(owner, route);
+            if (current.three) this.record(route, signal);
+            return;
           }
-          if (sameNetwork && this.state?.three) {
+          if (current.quality === owner.quality) {
             this.observe(owner, route, signal);
           } else if (
-            sameNetwork &&
-            this.state &&
-            this.state.selected === route
+            this.isOffered(current, route) &&
+            current.selected === route &&
+            current.routeEpoch === owner.routeEpoch
           ) {
-            this.fail(this.state);
+            this.fail(current);
           }
         };
-        if (state.three) {
-          const measured = socket as SyncSocket;
-          measured.lodySyncSample = (signal) => {
-            // Heartbeat timeouts only occur after a socket has already opened.
-            if (signal === 'heartbeat_timeout') opened = true;
-            end(signal);
+        const measured = socket as SyncSocket;
+        measured.lodySyncSample = (signal) => {
+          // Heartbeat timeouts only occur after a socket has already opened.
+          if (signal === 'heartbeat_timeout') opened = true;
+          end(signal);
+        };
+        // A retained socket may outlive a foreground transition or partial offer
+        // change. Capture each write's generation at send, not at open or ACK.
+        measured.lodyWriteObserver = () => {
+          const sent = this.state;
+          if (
+            ended ||
+            !sent ||
+            sent.scope !== state.scope ||
+            sent.pathId !== state.pathId ||
+            !this.isOffered(sent, route) ||
+            !this.canProbe() ||
+            transport !== this.network?.transport ||
+            Date.now() >= sent.expires
+          )
+            return;
+          owner = sent;
+          const start = performance.now();
+          return (signal) => {
+            if (ended) return false;
+            if (signal === 'ack') {
+              opened = true;
+              delete sent.wsBackoff[route];
+            }
+            this.observe(sent, route, signal, performance.now() - start);
+            // Ask the SDK to retire this socket only after other in-flight
+            // writes settle. Never let a stale timeout retire a new path.
+            return (
+              signal === 'ack_timeout' &&
+              this.state?.quality === sent.quality &&
+              this.state.selected !== route
+            );
           };
-          // A retained socket may outlive a foreground transition. Capture
-          // each write's generation at send, not at open or ACK delivery.
-          measured.lodyWriteObserver = () => {
-            const sent = this.state;
-            if (
-              ended ||
-              !sent ||
-              sent.scope !== state.scope ||
-              sent.pathId !== state.pathId ||
-              !this.canProbe() ||
-              transport !== this.network?.transport ||
-              Date.now() >= sent.expires
-            )
-              return;
-            owner = sent;
-            const start = performance.now();
-            return (signal) => {
-              if (ended) return false;
-              if (signal === 'ack') {
-                opened = true;
-                delete sent.wsBackoff[route];
-              }
-              this.observe(sent, route, signal, performance.now() - start);
-              // Ask the SDK to retire this socket only after other in-flight
-              // writes settle. Never let a stale timeout retire a new path.
-              return (
-                signal === 'ack_timeout' &&
-                this.state?.quality === sent.quality &&
-                this.state.selected !== route
-              );
-            };
-          };
-        }
+        };
         socket.addEventListener('open', () => {
           if (ended) return;
           opened = true;
@@ -1302,7 +1421,6 @@ export class StreamsRoutes {
     } catch (error) {
       if (state) {
         this.recordWsFailure(state, route);
-        this.fail(state);
       }
       throw error;
     }

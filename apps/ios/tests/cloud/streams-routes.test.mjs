@@ -155,7 +155,10 @@ test('production fetch wrapper and SDK socket options share the decision and coo
       super();
       this.protocol = protocols[0];
       seen.push([url, protocols]);
-      queueMicrotask(() => this.onopen?.());
+      queueMicrotask(() => {
+        this.onopen?.();
+        this.dispatchEvent(new Event('open'));
+      });
     }
     close(code) {
       this.closed = code;
@@ -857,6 +860,7 @@ test('old sockets, ordinary closure, auth rejection and cancelled uploads do not
     ['selected', 'selected'],
   );
   const broken = open();
+  broken.dispatchEvent(new Event('open'));
   broken.dispatchEvent(new Event('error'));
   broken.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
   assert.deepEqual(
@@ -1216,7 +1220,7 @@ test('default probe uses stateless GET /readyz only, never opens anonymous WebSo
   assert.notEqual(chosen, tokyo + path);
 });
 
-test('a route whose /readyz succeeds but business WS handshake fails enters exponential backoff and falls back without looping', async (t) => {
+test('a route whose /readyz succeeds but business WS handshake fails enters exponential WS backoff without disabling working HTTPS', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
   t.mock.method(Math, 'random', () => 0);
   let perfClock = 1_000;
@@ -1235,91 +1239,121 @@ test('a route whose /readyz succeeds but business WS handshake fails enters expo
       this.closed = code;
     }
   };
-  const probedHosts = [];
   const times = { [gateway]: 400, [tokyo]: 50, [gcp]: 150 };
-  const routes = new StreamsRoutes(async (host) => {
-    probedHosts.push(host);
-    return times[host];
+  const routes = new StreamsRoutes(async (host) => times[host]);
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
   });
+  const openWs = () =>
+    routes.webSocketFactory(gateway.replace('https:', 'wss:') + '/ds/ws', {
+      protocols: ['loro-ds-v1'],
+    });
+
+  routes.networkChanged(hint(1, { transport: 'wifi' }));
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), tokyo + path);
+
+  // Business WS to Tokyo fails before open (MITM stripping Upgrade: websocket).
+  const tokyoSock1 = openWs();
+  assert.equal(tokyoSock1.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  tokyoSock1.dispatchEvent(new Event('error'));
+  tokyoSock1.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+
+  // WS immediately switches to the second-best route (GCP), not looping on Tokyo,
+  // while working HTTPS continues using Tokyo.
+  assert.equal(await selected(routes), tokyo + path);
+  const gcpSock = openWs();
+  assert.equal(gcpSock.url, 'wss://streams-api.loro.dev/ds/ws');
+
+  // If GCP also fails WS before open (e.g. 1002 PROTOCOL_ERROR), WS falls back to direct.
+  gcpSock.dispatchEvent(Object.assign(new Event('close'), { code: 1002 }));
+  const directSock = openWs();
+  assert.equal(directSock.url, gateway.replace('https:', 'wss:') + '/ds/ws');
+
+  // During the 60s WS backoff window, WS does not retry Tokyo or GCP.
+  advance(59_000);
+  assert.equal(openWs().url, gateway.replace('https:', 'wss:') + '/ds/ws');
+
+  // Once the 1st WS backoff (60s) expires, Tokyo WS is tried again; a 2nd
+  // pre-open failure doubles its backoff to 120s.
+  advance(1_001);
+  const tokyoSock2 = openWs();
+  assert.equal(tokyoSock2.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  tokyoSock2.lodySyncSample('connect_timeout');
+  // GCP's 1st backoff already expired, so WS immediately falls back to GCP.
+  assert.equal(openWs().url, 'wss://streams-api.loro.dev/ds/ws');
+
+  // At +60s, Tokyo is STILL inside its 120s 2nd-level WS backoff (no loop back to Tokyo).
+  advance(60_001);
+  assert.equal(openWs().url, 'wss://streams-api.loro.dev/ds/ws');
+
+  // At +120s total, Tokyo's 2nd-level WS backoff expires and a successful open clears backoff.
+  advance(60_000);
+  const tokyoSock3 = openWs();
+  assert.equal(tokyoSock3.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  tokyoSock3.dispatchEvent(new Event('open'));
+
+  // A later pre-open failure triggers backoff, which a network switch clears immediately.
+  const tokyoSock4 = openWs();
+  tokyoSock4.dispatchEvent(new Event('error'));
+  assert.equal(openWs().url, 'wss://streams-api.loro.dev/ds/ws');
+  routes.networkChanged(hint(2, { transport: 'cellular' }));
+  advance(400);
+  await flush();
+  await routes.refresh();
+  assert.equal(openWs().url, 'wss://tokyo-streams.lody.ai/ds/ws');
+});
+
+test('when direct and GCP are unreachable, Tokyo WS failure still keeps working Tokyo HTTPS alive', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  t.mock.method(Math, 'random', () => 0);
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {}
+  };
+  const routes = new StreamsRoutes(async (host) =>
+    host === tokyo ? 50 : Infinity,
+  );
   t.after(() => {
     routes.reset();
     globalThis.WebSocket = originalWs;
   });
 
-  routes.networkChanged(hint(1, { transport: 'wifi' }));
   await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
   assert.equal(await selected(routes), tokyo + path);
-  probedHosts.length = 0;
 
-  // Business WS to Tokyo fails before open (MITM stripping Upgrade: websocket).
-  const tokyoSock1 = routes.webSocketFactory(
+  // Tokyo WS handshake fails before open.
+  const ws1 = routes.webSocketFactory(
     gateway.replace('https:', 'wss:') + '/ds/ws',
     { protocols: ['loro-ds-v1'] },
   );
-  assert.equal(tokyoSock1.url, 'wss://tokyo-streams.lody.ai/ds/ws');
-  tokyoSock1.dispatchEvent(new Event('error'));
-  tokyoSock1.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+  assert.equal(ws1.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  ws1.dispatchEvent(new Event('error'));
+  ws1.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
 
-  // Immediately falls back to the second-best route (GCP), not looping back to Tokyo.
-  assert.equal(await selected(routes), gcp + path);
-
-  // Even if GCP also fails WS before open (e.g. 1002 PROTOCOL_ERROR), falls back to direct.
-  const gcpSock = routes.webSocketFactory(
+  // Next WS attempt avoids looping on WS-blocked Tokyo.
+  const ws2 = routes.webSocketFactory(
     gateway.replace('https:', 'wss:') + '/ds/ws',
     { protocols: ['loro-ds-v1'] },
   );
-  assert.equal(gcpSock.url, 'wss://streams-api.loro.dev/ds/ws');
-  gcpSock.dispatchEvent(Object.assign(new Event('close'), { code: 1002 }));
-  assert.equal(await selected(routes), gateway + path);
+  assert.notEqual(ws2.url, 'wss://tokyo-streams.lody.ai/ds/ws');
 
-  // During the 60s WS backoff window, neither Tokyo nor GCP is probed or selected.
-  advance(59_000);
-  await routes.refresh();
-  assert.deepEqual(probedHosts, []);
-  assert.equal(await selected(routes), gateway + path);
-
-  // Once both the 1st WS backoff (60s) and quality penalty (120s) expire, Tokyo can be tried again.
-  advance(62_000);
-  await routes.refresh();
-  assert.ok(probedHosts.includes(tokyo));
-  assert.equal(await selected(routes), tokyo + path);
-  probedHosts.length = 0;
-
-  // A 2nd pre-open WS failure on Tokyo doubles its WS backoff to 120s.
-  const tokyoSock2 = routes.webSocketFactory(
-    gateway.replace('https:', 'wss:') + '/ds/ws',
-    { protocols: ['loro-ds-v1'] },
+  // HTTPS fetch() MUST keep using Tokyo and return 200 rather than failing onto 503 direct.
+  const res = await request(
+    routes,
+    async (url) => {
+      assert.equal(url, tokyo + path);
+      return new Response('ok', { status: 200 });
+    },
+    {},
+    gateway + path,
   );
-  tokyoSock2.lodySyncSample('connect_timeout');
-  assert.equal(await selected(routes), gcp + path);
-
-  // At +60s (1st retry), Tokyo is STILL inside its 120s 2nd-level WS backoff (not even probed).
-  advance(60_001);
-  await routes.refresh();
-  assert.ok(!probedHosts.includes(tokyo));
-  assert.notEqual(await selected(routes), tokyo + path);
-
-  // At +120s (after 2nd-level backoff and penalty expire), Tokyo wins again; open resets backoff.
-  advance(600_000);
-  await routes.refresh();
-  assert.equal(await selected(routes), tokyo + path);
-  const tokyoSock3 = routes.webSocketFactory(
-    gateway.replace('https:', 'wss:') + '/ds/ws',
-    { protocols: ['loro-ds-v1'] },
-  );
-  tokyoSock3.dispatchEvent(new Event('open'));
-
-  // A later pre-open failure triggers backoff, which a network switch clears immediately.
-  const tokyoSock4 = routes.webSocketFactory(
-    gateway.replace('https:', 'wss:') + '/ds/ws',
-    { protocols: ['loro-ds-v1'] },
-  );
-  tokyoSock4.dispatchEvent(new Event('error'));
-  routes.networkChanged(hint(2, { transport: 'cellular' }));
-  advance(400);
-  await flush();
-  await routes.refresh();
-  assert.equal(await selected(routes), tokyo + path);
+  assert.equal(res.status, 200);
 });
 
 test('configure renews in place when old grant expired slightly before renewal and candidate set is unchanged', async (t) => {
@@ -1428,14 +1462,21 @@ test('revoking only GCP keeps Tokyo sockets open and closes only GCP sockets wit
       protocols: ['loro-ds-v1'],
     });
 
-  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  await routes.configure(
+    gateway,
+    ['tokyo', 'gcp'],
+    Date.now() + 3 * 3_600_000,
+    new Set(),
+    null,
+  );
   const tokyoSocket = openSocket();
   assert.equal(tokyoSocket.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+  tokyoSocket.dispatchEvent(new Event('open'));
 
-  // Switch selection to GCP on routine race and open a GCP socket too.
+  // Switch selection to GCP on routine race (past the 60-min healthy quiet ceiling) and open a GCP socket too.
   times[tokyo] = 500;
   times[gcp] = 50;
-  t.mock.timers.tick(600_001);
+  t.mock.timers.tick(60 * 60_000);
   await routes.refresh();
   const gcpSocket = openSocket();
   assert.equal(gcpSocket.url, 'wss://streams-api.loro.dev/ds/ws');
@@ -1451,7 +1492,7 @@ test('revoking only GCP keeps Tokyo sockets open and closes only GCP sockets wit
   gcpSocket.lodySyncSample('connect_timeout');
   assert.equal(await selected(routes), tokyo + path);
 
-  // After downgrading from 3-route to 2-route mode, a retained Tokyo socket
+  // After downgrading from 3-route to 2-route mode, a retained open Tokyo socket
   // failing with 1006 must still fall back to direct instead of being dropped.
   tokyoSocket.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
   assert.equal(await selected(routes), gateway + path);
@@ -1461,6 +1502,7 @@ test('revoking only GCP keeps Tokyo sockets open and closes only GCP sockets wit
   times[gcp] = 40;
   await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
   assert.equal(await selected(routes), gcp + path);
+  assert.equal(openSocket().url, 'wss://streams-api.loro.dev/ds/ws');
 });
 
 test('resume skips immediate re-probe within 5 minutes unless a failure occurred', async (t) => {
@@ -1739,4 +1781,243 @@ test('routine interval applies ±25% jitter and healthy steady-state routes defe
   advance(13 * 60_000);
   await routes.refresh();
   assert.equal(probes, 12);
+});
+
+test('two-route mode observes direct WS failure and direct 503 Retry-After and switches to Tokyo', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  t.mock.method(Math, 'random', () => 0);
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {}
+  };
+  const probed = [];
+  const routes = new StreamsRoutes(async (host) => {
+    probed.push(host);
+    return host === gateway ? 50 : 200;
+  });
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
+  });
+
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), gateway + path);
+  probed.length = 0;
+
+  // Direct business WS fails before open: next WS switches to Tokyo immediately.
+  const ws1 = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  assert.equal(ws1.url, gateway.replace('https:', 'wss:') + '/ds/ws');
+  ws1.dispatchEvent(new Event('error'));
+  ws1.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+
+  const ws2 = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  assert.equal(ws2.url, 'wss://tokyo-streams.lody.ai/ds/ws');
+
+  // Direct HTTP fetch receives 503 Retry-After: 90s -> switches HTTP to Tokyo
+  // and suppresses probing direct during its cooldown.
+  const res = await request(
+    routes,
+    async (url) => {
+      assert.equal(url, gateway + path);
+      return new Response(null, {
+        status: 503,
+        headers: { 'Retry-After': '90' },
+      });
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(res.status, 503);
+  assert.equal(await selected(routes), tokyo + path);
+  t.mock.timers.tick(61_000);
+  await routes.refresh();
+  assert.ok(!probed.includes(gateway));
+});
+
+test('when all routes enter Retry-After cooldown, refresh recovers at the earliest unblock time instead of waiting ~10 minutes', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  t.mock.method(Math, 'random', () => 0);
+  const probed = [];
+  let throttled = true;
+  const routes = new StreamsRoutes(async (host) => {
+    probed.push(host);
+    if (!throttled) return host === tokyo ? 40 : 400;
+    if (host === tokyo) return { ms: Infinity, retryAfterMs: 30_000 };
+    return { ms: Infinity, retryAfterMs: 300_000 };
+  });
+  t.after(() => routes.reset());
+
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(probed.length, 3);
+  probed.length = 0;
+
+  // Before 30s, nothing is probed.
+  throttled = false;
+  t.mock.timers.tick(29_000);
+  await routes.refresh();
+  assert.deepEqual(probed, []);
+
+  // Right after Tokyo's 30s cooldown expires, Tokyo is probed and selected
+  // while direct and GCP remain suppressed under their 300s cooldowns.
+  t.mock.timers.tick(1_001);
+  await routes.refresh();
+  assert.deepEqual(probed, [tokyo]);
+  assert.equal(await selected(routes), tokyo + path);
+});
+
+test('retained sockets across offer upgrades and downgrades still observe ACK timeouts and disconnects', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close(code) {
+      this.closed = code;
+    }
+  };
+  const times = { [gateway]: 400, [tokyo]: 60, [gcp]: 150 };
+  const routes = new StreamsRoutes(async (host) => times[host]);
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
+  });
+
+  // Start in 2-route mode (['tokyo']) and open a Tokyo socket.
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  const tokyoSocket = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  tokyoSocket.dispatchEvent(new Event('open'));
+  assert.equal(typeof tokyoSocket.lodyWriteObserver, 'function');
+
+  // Upgrade offer to ['tokyo', 'gcp']: Tokyo socket is retained and its ACK timeout switches to GCP.
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(tokyoSocket.closed, undefined);
+  assert.equal(await selected(routes), tokyo + path);
+  const finishUpgradeWrite = tokyoSocket.lodyWriteObserver();
+  assert.equal(finishUpgradeWrite('ack_timeout'), true);
+  assert.equal(await selected(routes), gcp + path);
+
+  // Now open a fresh Tokyo socket in 3-route mode, start a write, then downgrade to ['tokyo'].
+  await routes.pathChanged();
+  assert.equal(await selected(routes), tokyo + path);
+  const retained2 = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  retained2.dispatchEvent(new Event('open'));
+  const inFlightBeforeDowngrade = retained2.lodyWriteObserver();
+  await routes.configure(gateway, ['tokyo'], expiry(), new Set(), null);
+  assert.equal(retained2.closed, undefined);
+  assert.equal(await selected(routes), tokyo + path);
+  assert.equal(inFlightBeforeDowngrade('ack_timeout'), true);
+  assert.equal(await selected(routes), gateway + path);
+});
+
+test('safe GET retry responses with 429 or 503 Retry-After also record cooldown without extra retries', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  t.mock.method(Math, 'random', () => 0);
+  const probed = [];
+  const routes = new StreamsRoutes(async (host) => {
+    probed.push(host);
+    if (host === tokyo) return 50;
+    if (host === gcp) return 150;
+    return 400;
+  });
+  t.after(() => routes.reset());
+
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), tokyo + path);
+  probed.length = 0;
+
+  // Tokyo returns 503 -> safe GET retries once on GCP -> GCP returns 429 Retry-After: 90.
+  const calls = [];
+  const res = await request(
+    routes,
+    async (url) => {
+      calls.push(url);
+      if (url === tokyo + path) return new Response(null, { status: 503 });
+      return new Response(null, {
+        status: 429,
+        headers: { 'Retry-After': '90' },
+      });
+    },
+    {},
+    gateway + path,
+  );
+  assert.equal(res.status, 429);
+  // Retried at most once (Tokyo -> GCP, never a 3rd request).
+  assert.deepEqual(calls, [tokyo + path, gcp + path]);
+  // GCP is cooled down and selection moved to direct; refresh skips probing GCP during cooldown.
+  assert.equal(await selected(routes), gateway + path);
+  t.mock.timers.tick(61_000);
+  await routes.refresh();
+  assert.ok(!probed.includes(gcp));
+  assert.ok(probed.includes(tokyo));
+});
+
+test('healthy steady-state deferral never overshoots the 60-minute quiet ceiling', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  t.mock.method(Math, 'random', () => 1);
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {}
+  };
+  let probes = 0;
+  const routes = new StreamsRoutes(async (host) => {
+    probes++;
+    return host === tokyo ? 60 : 400;
+  });
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
+  });
+
+  const longExpiry = Date.now() + 3 * 3_600_000;
+  await routes.configure(
+    gateway,
+    ['tokyo', 'gcp'],
+    longExpiry,
+    new Set(),
+    null,
+  );
+  assert.equal(probes, 3);
+  const ws = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  ws.dispatchEvent(new Event('open'));
+
+  // With random() = 1, routineWait() is 12.5 min (750s). Advance in 12.5-min
+  // steps up to 50 min (4 * 750s = 3000s): each step defers without probing.
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(750_000);
+    await routes.refresh();
+    assert.equal(probes, 3);
+  }
+  // At 50 min, the next deferral must be clamped to 60 min (remaining 10 min,
+  // NOT 12.5 min = 62.5 min).
+  t.mock.timers.tick(599_000);
+  await routes.refresh();
+  assert.equal(probes, 3);
+  t.mock.timers.tick(1_000);
+  await routes.refresh();
+  assert.equal(probes, 6);
 });
