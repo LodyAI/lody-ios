@@ -16,7 +16,6 @@ final class CatalogSession {
     let mode: WorkspaceContentMode
     let generation: Int
     var received = false
-    var confirmedGeneration: Int?
     var saveErrorShown = false
     var state = "syncing"
     var machines = 0
@@ -140,8 +139,8 @@ final class CatalogSession {
   /// Disk restores and a live transport without a confirmed catalog must
   /// never move a Home Screen snapshot's expiry forward.
   var hasLiveCatalog: Bool {
-    guard let watch, let runtime, watch.owner == runtime.owner,
-          watch.confirmedGeneration == runtime.generation else { return false }
+    guard let watch, let runtime, watch.owner == runtime.owner, watch.received,
+          runtime.hasLiveCatalog else { return false }
     return snapshot.connected && !snapshot.loading && snapshot.connection.state == "live"
   }
 
@@ -240,7 +239,6 @@ final class CatalogSession {
     watch.cancelPersist()
     runtime?.resetCatalogDecoder()
     watch.received = false
-    watch.confirmedGeneration = nil
     watch.readLocal = false
     watch.machines = 0
     watch.syncedAt = nil
@@ -289,7 +287,6 @@ final class CatalogSession {
       let catalog = update.catalog
       runtime?.knownRepos = catalog.repos
       watch.received = true
-      watch.confirmedGeneration = runtime?.generation
       watch.syncedAt = update.syncedAt
       watch.machines = catalog.machineIds.count
       let rawById = update.sessionRawById

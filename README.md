@@ -295,7 +295,7 @@ Tap it to open the app and refresh the selected standard workspace.
 - **Token usage** shows the workspace total and hourly activity. The medium widget also shows the top models or a breakdown when available.
 - **Agent limits** shows the remaining allowance and reset times reported by your computers. Offline results are marked as cached.
 
-The app supplies local snapshots independently of Live Activities. They expire after 15 minutes. The usage window ends at the time reported by the server.
+The app supplies local snapshots independently of Live Activities. They expire after 15 minutes. Conversation progress and agent limits keep their original expiry while the app reconnects, until the catalog syncs again. Token usage expires 15 minutes after the window end reported by the server.
 
 ### Live Preview & Simulator Streaming
 

@@ -249,9 +249,19 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case idle, receiving(until: TimeInterval), paused(remaining: TimeInterval)
     case deferred, refreshing(until: TimeInterval)
   }
-  private var catalogDecoder = CatalogDecoder()
+  // Transport readiness can precede a replacement baseline, even in the same
+  // runtime generation. Only a matching synced in this cycle can renew widgets.
+  private var catalogCycle = 0
+  private var confirmedCatalogCycle: Int?
+  private var catalogDecoder = CatalogDecoder() {
+    didSet { catalogCycle += 1 }
+  }
   private var catalogWait = CatalogWait.idle
   private var catalogFailureEpoch = 0
+  var hasLiveCatalog: Bool {
+    !backgrounded && phase == "live" && confirmedCatalogCycle == catalogCycle
+  }
+  var onCatalogReconfirmed: (() -> Void)?
   var onCatalogUpdate: ((_ owner: String, _ state: String, _ update: CatalogDelta.Update?) -> Void)?
   var onMachinePresence: ((_ owner: String, _ presence: RuntimeContract.MachinePresence?) -> Void)?
   var knownRepos: [String: String] = [:]
@@ -324,6 +334,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       },
       performResume: { [weak self] in
         guard let self else { return }
+        // A cancelled drain never suspended the backend and has no new sync to await.
+        self.catalogCycle += 1
         self.backgrounded = false
         self.activeBackend.resume()
         if self.backendKind == .rust { self.resumeCatalogWait() }
@@ -1319,6 +1331,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func receiveCatalog(_ input: CatalogDelta.Input) {
     let decoder = catalogDecoder
     let epoch = catalogFailureEpoch
+    let cycle = catalogCycle
     decoder.submit(input) { [weak self, weak decoder] output in
       guard let self, self.catalogDecoder === decoder else { return }
       switch output {
@@ -1348,6 +1361,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           return
         }
         let becameLive = self.phase != "live"
+        let wasConfirmed = self.hasLiveCatalog
+        self.confirmedCatalogCycle = cycle
         if becameLive || update != nil {
           self.publish("live", reason: "synced", update: update)
           let options: CatalogDelta.OptionsChange = becameLive ? .configuration : (update?.optionsChange ?? .unchanged)
@@ -1357,6 +1372,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
             self.emitStatus(["creationOptionsChanged": true,
                              "shareOptionsChanged": options == .configuration])
           }
+        } else if !wasConfirmed && self.hasLiveCatalog {
+          // WebView can confirm the existing revision on resume without any
+          // changed rows or connection state to trigger a catalog notification.
+          self.onCatalogReconfirmed?()
         }
       }
     }
@@ -1372,6 +1391,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       receiveCatalog(.synced(value.revision))
     case .syncError(let value):
       catalogFailureEpoch += 1
+      confirmedCatalogCycle = nil
       if value.reason == .catalogLimit { resetCatalogDecoder() }
       publish("offline", reason: value.reason.rawValue)
       if let rust = activeBackend as? RustRuntimeBackend {

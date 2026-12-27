@@ -264,23 +264,137 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     try sendRuntimeEvent(listener, seq: 7, method: "machinePresence", payload: presence)
     try await waitForBridge { machines == [presence] }
     XCTAssertTrue(catalogs.isEmpty)
+    XCTAssertFalse(runtime.hasLiveCatalog)
     try sendRuntimeEvent(listener, seq: 8, method: "synced", payload: RuntimeContract.SyncedEvent(revision: 1, streams: 1))
     try await waitForBridge { catalogs.count == 1 }
     XCTAssertEqual(catalogs, [SessionCatalog(
       projects: [.init(id: "p", name: "Project")],
       sessions: [.init(id: "s", title: "Session", projectId: "p", machineId: "m")], machineIds: ["m"])])
     XCTAssertEqual(runtime.phase, "live")
-    try sendRuntimeEvent(listener, seq: 9, method: "syncError",
+    XCTAssertTrue(runtime.hasLiveCatalog)
+
+    // An intact decoder can confirm an unchanged revision after suspension.
+    // There are no new rows to trigger the usual publication in this case.
+    runtime.enterBackground()
+    runtime.resumeFromBackground()
+    XCTAssertFalse(runtime.hasLiveCatalog)
+    let reconfirmed = expectation(description: "unchanged catalog available again")
+    runtime.onCatalogReconfirmed = { reconfirmed.fulfill() }
+    try sendRuntimeEvent(listener, seq: 9, method: "synced", payload: RuntimeContract.SyncedEvent(revision: 1, streams: 1))
+    await fulfillment(of: [reconfirmed], timeout: 5)
+    XCTAssertTrue(runtime.hasLiveCatalog)
+    XCTAssertEqual(catalogs.count, 1)
+
+    try sendRuntimeEvent(listener, seq: 10, method: "syncError",
                          payload: RuntimeContract.SyncErrorEvent(reason: .networkOrAuth, stream: "metadata"))
     try await waitForBridge { runtime.phase == "offline" }
     XCTAssertEqual(runtime.status()["state"] as? String, "offline")
+    XCTAssertFalse(runtime.hasLiveCatalog)
 
-    try sendRuntimeEvent(listener, seq: 10, method: "synced", payload: RuntimeContract.SyncedEvent(revision: 3, streams: 1))
+    try sendRuntimeEvent(listener, seq: 11, method: "synced", payload: RuntimeContract.SyncedEvent(revision: 3, streams: 1))
     try await waitForBridge { client.runtimeCalls.count == 2 }
     XCTAssertEqual(client.runtimeCalls.map(\.method), ["requestCatalog", "requestCatalog"])
     XCTAssertEqual(runtime.phase, "syncing")
+    XCTAssertFalse(runtime.hasLiveCatalog)
     XCTAssertEqual(catalogs.count, 1)
     XCTAssertNil(runtime.channel)
+  }
+
+  func testWidgetExpirySurvivesRustResumeUntilCatalogIsConfirmedAgain() async throws {
+    let client = RuntimeClientProbe()
+    let runtime = try startCatalogRuntime(in: makeTempDirectory(), client: client)
+    defer { runtime.stop() }
+    let listener = try XCTUnwrap(client.eventListener)
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = try XCTUnwrap(HomeWidgetStore(defaults: defaults, isPlaintext: { $0 == "ws" }))
+    var now = Date(timeIntervalSince1970: 100_000)
+    var list = SessionListState(userId: "user", workspaceId: "ws")
+    list.workspaces = [.init(id: "ws", name: "Studio", slug: nil, image: nil)]
+    var usage: [String: AgentUsage] = [:]
+    let coordinator = HomeWidgetCoordinator(read: {
+      .init(account: "user", mode: .plaintext, runtimeUser: runtime.userId, runtimeWorkspace: runtime.workspace,
+            runtimeOwner: runtime.owner, generation: runtime.generation, synced: runtime.hasLiveCatalog,
+            list: list, usage: usage)
+    }, write: { _ = store.apply($0) }, fetchUsage: { _ in nil }, refreshLimits: { _, _ in }, now: { now })
+    defer { coordinator.background() }
+
+    func deliver(_ expected: String, _ send: () throws -> Void) async throws {
+      let received = expectation(description: expected)
+      runtime.onCatalogUpdate = { _, phase, update in
+        if let update {
+          list.catalog = update.catalog
+          usage = update.agentUsage
+        }
+        if (update == nil ? phase : "synced") == expected { received.fulfill() }
+      }
+      defer { runtime.onCatalogUpdate = nil }
+      try send()
+      await fulfillment(of: [received], timeout: 5)
+    }
+    func confirm(_ revision: Int, sequence: UInt64) throws {
+      let rows: [(RuntimeContract.CatalogDeltaEventTable, String)] = [
+        (.projects, #"{"id":"p","name":"Project"}"#),
+        (.sessions, #"{"id":"s","projectId":"p","machineId":"m","userId":"user","title":"Build","status":"running","lastMessageAt":7}"#),
+        (.metadata, """
+          {"machineIds":["m"],"machineOwners":{"m":"user"},"agentUsage":{"m":{
+            "configs":[{"id":"c","name":"Codex","provider":"codex","eligible":true,"rateLimitsAvailable":true}],
+            "quotas":[{"id":"q","provider":"codex","agentConfigId":"c","windows":[{"duration":18000,"usedPercent":70}]}]
+          }}}
+          """),
+      ]
+      for (index, row) in rows.enumerated() {
+        let frame = RuntimeContract.CatalogDeltaEvent(
+          revision: revision, baseRevision: 0, index: index, total: rows.count,
+          table: row.0, runs: [.insert(.init(rows: [row.1]))])
+        try sendRuntimeEvent(listener, seq: sequence + UInt64(index), method: "catalogDelta", payload: frame)
+      }
+      try sendRuntimeEvent(listener, seq: sequence + UInt64(rows.count), method: "synced",
+                           payload: RuntimeContract.SyncedEvent(revision: revision, streams: 1))
+    }
+    func snapshots() throws -> [HomeWidgetSnapshot] {
+      try [HomeWidgetKind.conversations, .limits].map { try XCTUnwrap(store.load($0, now: now)) }
+    }
+    try await deliver("synced") { try confirm(1, sequence: 4) }
+    let installed: Set<HomeWidgetKind> = [.conversations, .limits]
+    coordinator.activate(installed: installed)
+    let first = try snapshots()
+    guard case .conversations(let items) = first[0].content, case .limits(let providers) = first[1].content
+    else { return XCTFail("Missing widget data") }
+    XCTAssertEqual(items.first?.title, "Build")
+    XCTAssertEqual(providers.first?.windows.first?.remainingPercent, 30)
+    coordinator.background()
+    runtime.enterBackground()
+    now.addTimeInterval(1800)
+    XCTAssertTrue(first.allSatisfy { !$0.isFresh(at: now) })
+    runtime.resumeFromBackground()
+    coordinator.activate(installed: installed)
+    XCTAssertEqual(try snapshots(), first)
+    func ready(_ seq: UInt64) {
+      listener.onClientEvent(event: .init(seq: seq, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "ws"))))
+    }
+    try await deliver("live") { ready(8) }
+    coordinator.reconcile(force: true)
+    try await deliver("offline") {
+      try sendRuntimeEvent(listener, seq: 9, method: "syncError",
+                           payload: RuntimeContract.SyncErrorEvent(reason: .networkOrAuth, stream: "meta"))
+    }
+    coordinator.reconcile(force: true)
+    XCTAssertEqual(try snapshots(), first)
+    try await deliver("synced") { try confirm(2, sequence: 10) }
+    coordinator.reconcile(force: true)
+    let recovered = try snapshots()
+    XCTAssertTrue(recovered.allSatisfy { $0.isFresh(at: now) })
+
+    // A repeated Ready also replaces the baseline after broadcast lag, without suspension.
+    now.addTimeInterval(301)
+    try await deliver("live") { ready(14) }
+    coordinator.reconcile(force: true)
+    XCTAssertEqual(try snapshots(), recovered)
+    try await deliver("synced") { try confirm(3, sequence: 15) }
+    coordinator.reconcile(force: true)
+    XCTAssertTrue(try snapshots().allSatisfy { $0.updatedAt == now })
   }
 
   func testNewWorkspaceStateCannotUnlockCurrentCatalogOrChangeItsScope() async throws {

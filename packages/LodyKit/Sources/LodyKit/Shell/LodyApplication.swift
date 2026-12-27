@@ -80,6 +80,10 @@ public final class LodyApplication {
     DataRuntime.current = runtime
     configureCacheVault()
     runtime.onRuntimeStart = { [weak self] in self?.configureCacheVault() }
+    runtime.onCatalogReconfirmed = { [weak self] in
+      guard !LodyUIVerify.enabled else { return }
+      self?.homeWidgets.reconcile()
+    }
     AuthSession.shared.presenter = { LodyShell.shared.presenter }
     AuthSession.shared.lockRuntime = { [weak self] reason in
       self?.runtime.lockE2EE(.allWorkspaces(reason))
