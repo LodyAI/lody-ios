@@ -293,6 +293,25 @@ final class AuthSession {
     await save(current, generation: fence.generation)
   }
 
+  /// Keep the authenticated request in the app. Only the projected counts
+  /// reach WidgetKit, even if the service returns per-member details.
+  func hourlyWidgetUsage(_ owner: HomeWidgetOwner) async throws -> Data? {
+    let session = try requireSignedIn()
+    guard session.accountId == owner.userId, !busy,
+          account?.workspaces.first(where: { $0.id == owner.workspaceId })?.resolvedMode == .plaintext else {
+      throw CancellationError()
+    }
+    let response = try await ConvexCloud.callRaw(
+      "query", path: "usage:getWorkspaceUsageTimeline",
+      args: ["workspaceId": owner.workspaceId, "range": "day", "granularity": "hour"],
+      expectedCredential: session.credential
+    )
+    guard fence == session else { throw CancellationError() }
+    if response.status == 401 || response.status == 403 { return nil }
+    guard response.ok else { throw GitHubCloud.failure() }
+    return response.valueJSON
+  }
+
   func createWorkspace(name: String) async throws -> AuthWorkspace {
     let fence = try requireSignedIn()
     var created = try await api.createWorkspace(token: fence.credential, name: name)

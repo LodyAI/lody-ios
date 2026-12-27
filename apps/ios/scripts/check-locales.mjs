@@ -148,6 +148,9 @@ function readCatalog(file) {
 
 const strings = readCatalog(path.join(kit, 'Resources/Localizable.xcstrings'));
 const info = readCatalog(path.join(root, 'App/InfoPlist.xcstrings'));
+const widgets = readCatalog(
+  path.join(root, 'Extensions/LiveActivity/Localizable.xcstrings'),
+);
 const liveActivity = readCatalog(
   path.join(root, 'Extensions/LiveActivity/LiveActivity.xcstrings'),
 );
@@ -177,6 +180,12 @@ for (const base of [kit, path.join(root, 'Extensions')]) {
     )) {
       if (!(match[1] in liveActivity))
         problems.push(`${file}: missing LiveActivity catalog key ${match[1]}`);
+    }
+    for (const match of source.matchAll(
+      /"((?:homeWidget|quotaWidget|tokenWidget)\.[\w.]+)"/g,
+    )) {
+      if (!(match[1] in widgets))
+        problems.push(`${file}: missing Home Screen widget key ${match[1]}`);
     }
     source.split('\n').forEach((line, index) => {
       if (/[㐀-鿿豈-﫿！-｠]/.test(line))

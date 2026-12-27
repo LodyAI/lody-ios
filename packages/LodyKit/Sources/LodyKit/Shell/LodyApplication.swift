@@ -8,6 +8,7 @@ public final class LodyApplication {
   public static let shared = LodyApplication()
   private let accent = LodyAccentLifecycle()
   private let activities = ConversationActivities()
+  private let homeWidgets = HomeWidgetCoordinator()
   private let push = PushLifecycle()
 
   private struct PendingSessionLink {
@@ -32,14 +33,22 @@ public final class LodyApplication {
     push.applicationDidBecomeActive(.shared)
     let auth = AuthSession.shared.snapshot
     shares.requestWake(ready: auth.localReady && !auth.busy)
-    if !LodyUIVerify.enabled { LodyAppIcon.publishMark(); activities.handleDidBecomeActive(); presentEncryptionLink() }
+    if !LodyUIVerify.enabled {
+      LodyAppIcon.publishMark()
+      homeWidgets.activate()
+      activities.handleDidBecomeActive()
+      presentEncryptionLink()
+    }
   }
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
   public func pushRegistrationFailed() { DiagnosticsStore.shared.record("notification", "apns_registration_failed") }
   public func background() {
     AuthSession.shared.setMembershipForeground(false)
     push.applicationDidEnterBackground(.shared)
-    if !LodyUIVerify.enabled { activities.handleDidEnterBackground() }
+    if !LodyUIVerify.enabled {
+      homeWidgets.background()
+      activities.handleDidEnterBackground()
+    }
   }
   public func geometryChanged(in scene: UIWindowScene) { HomeController.current?.geometryChanged(in: scene) }
 
@@ -76,6 +85,7 @@ public final class LodyApplication {
       self?.runtime.lockE2EE(.allWorkspaces(reason))
     }
     AuthSession.shared.stopRuntime = { [weak self] in
+      self?.homeWidgets.invalidate()
       self?.clearPendingLinkTimeout()
       if self?.pendingEncryptionLink?.recipient != nil { self?.pendingEncryptionLink = nil }
       if let page = self?.encryptionPage { LodyShell.shared.close(from: page) }
@@ -110,6 +120,12 @@ public final class LodyApplication {
         MainActor.assumeIsolated { self?.reconcile() }
       })
     }
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyWorkspaceEncryptionObserved, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard !LodyUIVerify.enabled else { return }
+        self?.homeWidgets.reconcile()
+      }
+    })
     // After `CatalogSession`, which has cleared the list by now.
     observers.append(NotificationCenter.default.addObserver(forName: .lodyE2EEWorkspaceDidClose, object: nil, queue: .main) { note in
       guard let id = note.userInfo?["workspaceId"] as? String else { return }
@@ -150,6 +166,7 @@ public final class LodyApplication {
       MainActor.assumeIsolated {
         guard !LodyUIVerify.enabled else { return }
         self?.activities.redrawMark()
+        self?.homeWidgets.redrawMark()
       }
     })
     PushNotifications.shared.onClickAvailable = { [weak self] in self?.reconcile() }
@@ -273,6 +290,7 @@ public final class LodyApplication {
   private func reconcile() {
     guard !LodyUIVerify.enabled else { return }
     let auth = AuthSession.shared.snapshot
+    if auth.localReady && (auth.account == nil || !auth.busy) { homeWidgets.reconcile() }
     guard auth.localReady, !auth.busy else { return }
     activities.refresh()
     if auth.account == nil {

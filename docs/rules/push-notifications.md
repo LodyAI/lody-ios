@@ -19,3 +19,25 @@ Read before changing push registration, the Notification Service Extension or no
   permission. See `apps/ios/PUSH_NOTIFICATIONS.md` for setup and verification limits.
 
 - The conversation Live Activity uses the signed-in user and selected workspace. An encrypted workspace shows it once unlocked (`ConversationActivityPolicy.contentAccess`): `clearsNotifications` states and the lock-screen content switch end it, and a pending unlock leaves it unchanged. With that switch off the widget also hides titles as it draws, because a push can start an activity while the app is not running; it shows them only for workspaces in the App Group list of verified standard workspaces (`setPlaintext`), so an unread workspace fails closed. Judge each activity by its own workspace, also while the selected one is loading, and never reconcile before `AuthSession` is `localReady`. Permission approvals happen in the app. The Notifications page's Live Activities switch (`LodyPreferences.liveActivitiesEnabled`, on by default) ends the activity when turned off and lets reconciliation start it again when turned on; the iOS Settings permission still applies.
+
+## Home Screen widgets
+
+The three Home Screen widgets share the Live Activity extension. Preserve the
+WidgetKit kinds in `HomeWidgetKind`. Keep them independent of push authorization
+and the Live Activities preference. Tapping opens the app normally.
+
+`HomeWidgetCoordinator` in LodyKit publishes display fields to a backend-scoped
+App Group cache. Require a matching account, workspace and runtime and a verified
+standard workspace. Clear on loss of scope. The extension checks the standard
+workspace list again and never queries the network. Keep credentials, message
+bodies, member details and raw provider records out of the cache.
+
+A loading catalog may retain the same owner's snapshot without renewing it.
+Publish conversation and limit data only from a confirmed live catalog. Only
+configured widgets trigger foreground requests. The authenticated hourly usage
+query is independent of catalog readiness. Restrict limit refreshes to eligible
+profiles on the user's own online computers with the query capability. If the
+catalog omits the query flag, require explicit confirmation from the matching
+provider detail and recheck scope before the request. Read values from the
+catalog, including after a refresh. Expire snapshots at 15
+minutes, measured from the server window end for usage. Hide a limit at its reset.

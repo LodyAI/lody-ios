@@ -18,6 +18,7 @@ export type AgentUsage = {
     provider: string;
     eligible: boolean;
     rateLimitsAvailable?: boolean;
+    rateLimitsQueryable?: boolean;
   }[];
   quotas: AgentQuota[];
 };

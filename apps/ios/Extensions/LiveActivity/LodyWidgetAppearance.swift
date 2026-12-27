@@ -36,6 +36,7 @@ struct LodyLogoMark: View {
 struct LodyAgentLogo: View {
     let kind: String
     let text: String
+    @Environment(\.colorScheme) private var colorScheme
 
     private var normalizedKind: String {
         switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -62,7 +63,7 @@ struct LodyAgentLogo: View {
         let logoKind = normalizedKind
         ZStack {
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(agentLogoBackground(logoKind))
+                .fill(agentLogoBackground(logoKind, colorScheme: colorScheme))
 
             switch logoKind {
             case "codex":
@@ -118,7 +119,7 @@ private struct AgentAssetImage: View {
     }
 }
 
-private func agentLogoBackground(_ kind: String) -> Color {
+private func agentLogoBackground(_ kind: String, colorScheme: ColorScheme) -> Color {
     switch kind {
     case "codex":
         return Color(red: 0.11, green: 0.15, blue: 0.14)
@@ -131,6 +132,6 @@ private func agentLogoBackground(_ kind: String) -> Color {
     case "minimax":
         return Color(red: 0.20, green: 0.22, blue: 0.88)
     default:
-        return Color.white.opacity(0.12)
+        return colorScheme == .dark ? Color.white.opacity(0.12) : LodyWidgetAppearance.background.opacity(0.72)
     }
 }

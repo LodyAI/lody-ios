@@ -54,7 +54,7 @@ function pluralEntry(en, overrides = {}) {
   };
 }
 
-test('String Catalog checks validate all 8 locales, plurals, arguments, and LiveActivity keys', async () => {
+test('String Catalog checks validate all 8 locales, plurals, arguments, and widget keys', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'lody-localization-'));
   const app = path.join(root, 'apps/ios');
   const kit = path.join(root, 'packages/LodyKit/Sources/LodyKit');
@@ -62,6 +62,10 @@ test('String Catalog checks validate all 8 locales, plurals, arguments, and Live
   const liveActivityCatalog = path.join(
     app,
     'Extensions/LiveActivity/LiveActivity.xcstrings',
+  );
+  const widgetCatalog = path.join(
+    app,
+    'Extensions/LiveActivity/Localizable.xcstrings',
   );
   const save = (file, strings) =>
     writeFile(
@@ -101,13 +105,23 @@ test('String Catalog checks validate all 8 locales, plurals, arguments, and Live
     await save(liveActivityCatalog, {
       'liveActivity.more': simpleEntry('+%d more'),
     });
+    await save(widgetCatalog, {
+      'homeWidget.name': simpleEntry('Conversation progress'),
+      'tokenWidget.stale.title': simpleEntry('Refresh usage'),
+      'quotaWidget.remaining': simpleEntry('Remaining'),
+    });
     await writeFile(
       path.join(kit, 'Copy.swift'),
       'let title = String(localized: "summary", bundle: .lody)',
     );
     await writeFile(
       path.join(app, 'Extensions/LiveActivity/Widget.swift'),
-      'let more = lodyLiveActivityLocalized("liveActivity.more")',
+      [
+        'let more = lodyLiveActivityLocalized("liveActivity.more")',
+        'let title = widgetText("homeWidget.name")',
+        'let stale = "tokenWidget.stale.title"',
+        'let label = text("quotaWidget.remaining")',
+      ].join('\n'),
     );
 
     // Valid all-8-locale catalog with reordered arguments and Russian 4-category plurals.
@@ -199,9 +213,20 @@ test('String Catalog checks validate all 8 locales, plurals, arguments, and Live
       'liveActivity.more': simpleEntry('+%d more'),
     });
     await save(catalog, {});
+    await save(widgetCatalog, {});
     result = run();
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /missing catalog key summary/);
+    for (const key of [
+      'homeWidget.name',
+      'tokenWidget.stale.title',
+      'quotaWidget.remaining',
+    ]) {
+      assert.ok(
+        result.stderr.includes('missing Home Screen widget key ' + key),
+        result.stderr,
+      );
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

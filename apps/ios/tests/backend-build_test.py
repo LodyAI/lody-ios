@@ -62,7 +62,7 @@ class GeneratedConfiguration(unittest.TestCase):
             self.assertTrue(backends['STORAGE_SUFFIX'].startswith('-'))
             self.assertNotIn('NSAppTransportSecurity', info)
             targets = json.loads((root / '.generated/project.json').read_text())['targets']
-            for target in ['LodyShare', 'LodyNotificationService']:
+            for target in ['LodyShare', 'LodyNotificationService', 'LodyLiveActivityWidget']:
                 self.assertEqual(targets[target]['info']['properties']['LodyBackends'], backends)
             policy.validate(info, 'Release')
 

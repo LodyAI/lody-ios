@@ -133,6 +133,8 @@ targets:
         group: Shared Extension Sources
         createIntermediateGroups: false
         includes:
+          - Widgets/HomeWidgetSnapshot.swift
+          - Cloud/BackendEnvironment.swift
           - Notifications/LodyConversationLiveActivityAttributes.swift
           - Notifications/SealedNotification.swift
           - Appearance/LodyAppIconMark.swift

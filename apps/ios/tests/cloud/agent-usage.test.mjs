@@ -44,7 +44,34 @@ test('machine replica changes reach usage rows, preserve zero/expired limits and
   machine.commit();
   const read = () => projectRows(machine.scan(), 'm1').agentUsage.m1;
   const quota = (usage, id) => usage.quotas.find((q) => q.id === id);
+  const capability = {
+    cliType: 'builtin',
+    agentType: 'codex',
+    rateLimits: { version: 1, query: true },
+  };
+  for (const id of ['official', 'api']) {
+    machine.set(['acpCapability', id], capability);
+  }
+  machine.commit();
   const initial = read();
+  assert.deepEqual(
+    initial.configs.filter((c) => c.rateLimitsQueryable).map((c) => c.id),
+    ['official'],
+  );
+  machine.set(['acpCapability', 'official'], {
+    ...capability,
+    rateLimits: { version: 1, query: false },
+  });
+  machine.commit();
+  const passive = read().configs.find((c) => c.id === 'official');
+  assert.equal(passive.rateLimitsAvailable, true);
+  assert.equal(passive.rateLimitsQueryable, false);
+  machine.set(['acpCapability', 'official'], {
+    ...capability,
+    agentType: 'claude',
+  });
+  machine.commit();
+  assert.ok(read().configs.every((c) => c.rateLimitsQueryable === false));
   assert.equal(initial.configs.length, 2);
   assert.ok(!JSON.stringify(initial).includes('synthetic-secret'));
   assert.equal(

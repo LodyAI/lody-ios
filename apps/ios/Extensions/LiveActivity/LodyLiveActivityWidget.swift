@@ -6,6 +6,9 @@ import WidgetKit
 @main
 struct LodyLiveActivityWidgetBundle: WidgetBundle {
     var body: some Widget {
+        LodyHomeScreenWidget()
+        LodyTokenUsageWidget()
+        LodyProviderQuotaWidget()
         LodyLiveActivityWidget()
     }
 }
