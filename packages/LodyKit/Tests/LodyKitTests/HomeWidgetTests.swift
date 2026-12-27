@@ -270,6 +270,57 @@ final class HomeWidgetTests: XCTestCase {
   }
 
   @MainActor
+  func testUsageDenialClearsOnlyTokensAndAllowsRecovery() async throws {
+    let name = suite
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let store = try XCTUnwrap(HomeWidgetStore(defaults: defaults, isPlaintext: { _ in true }))
+    let ctx = try XCTUnwrap(context(usage: ["mac": report]))
+    let success = ConvexCloud.RawReply(ok: true, status: 200, valueJSON: Data(timeline.utf8), errorCode: nil)
+    var reply: Result<ConvexCloud.RawReply, Error> = .success(success)
+    var reloads: [HomeWidgetKind] = []
+    let coordinator = HomeWidgetCoordinator(
+      read: { ctx }, write: { reloads += store.apply($0) },
+      fetchUsage: { _ in try await AuthSession.widgetUsageData { try reply.get() } },
+      refreshLimits: { _, _ in }, now: { self.now }
+    )
+    defer { coordinator.background() }
+    coordinator.activate(installed: Set(HomeWidgetKind.allCases))
+    await coordinator.usageTask?.value
+    let tokens = try XCTUnwrap(store.load(.tokens, now: now))
+    let conversations = try XCTUnwrap(store.load(.conversations, now: now))
+    let limits = try XCTUnwrap(store.load(.limits, now: now))
+
+    func refresh(_ result: Result<ConvexCloud.RawReply, Error>) async {
+      reply = result
+      reloads.removeAll()
+      coordinator.reconcile(force: true)
+      await coordinator.usageTask?.value
+    }
+    await refresh(.failure(URLError(.notConnectedToInternet)))
+    XCTAssertEqual(store.load(.tokens, now: now), tokens)
+    await refresh(.failure(NSError(domain: "unrelated", code: 401)))
+    XCTAssertEqual(store.load(.tokens, now: now), tokens)
+    await refresh(.success(.init(ok: false, status: 503, valueJSON: nil, errorCode: "unavailable")))
+    XCTAssertEqual(store.load(.tokens, now: now), tokens)
+    XCTAssertTrue(reloads.isEmpty)
+    await refresh(.failure(ConvexCloud.failure(code: 401, message: "unauthorized")))
+    XCTAssertNil(store.load(.tokens, now: now))
+    XCTAssertEqual(reloads, [.tokens])
+    await refresh(.success(success))
+    XCTAssertEqual(store.load(.tokens, now: now), tokens)
+    await refresh(.success(.init(ok: false, status: 403, valueJSON: nil, errorCode: "forbidden")))
+    XCTAssertNil(store.load(.tokens, now: now))
+    XCTAssertEqual(reloads, [.tokens])
+    await refresh(.success(success))
+    await refresh(.failure(ConvexCloud.failure(code: 403, message: "convex_token_failed")))
+    XCTAssertNil(store.load(.tokens, now: now))
+    XCTAssertEqual(reloads, [.tokens])
+    XCTAssertEqual(store.load(.conversations, now: now), conversations)
+    XCTAssertEqual(store.load(.limits, now: now), limits)
+  }
+
+  @MainActor
   func testLateUsageCannotReplaceANewGenerationOrSurviveLogout() async throws {
     let name = suite
     let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

@@ -301,12 +301,26 @@ final class AuthSession {
           account?.workspaces.first(where: { $0.id == owner.workspaceId })?.resolvedMode == .plaintext else {
       throw CancellationError()
     }
-    let response = try await ConvexCloud.callRaw(
-      "query", path: "usage:getWorkspaceUsageTimeline",
-      args: ["workspaceId": owner.workspaceId, "range": "day", "granularity": "hour"],
-      expectedCredential: session.credential
-    )
-    guard fence == session else { throw CancellationError() }
+    let data = try await Self.widgetUsageData {
+      try await ConvexCloud.callRaw(
+        "query", path: "usage:getWorkspaceUsageTimeline",
+        args: ["workspaceId": owner.workspaceId, "range": "day", "granularity": "hour"],
+        expectedCredential: session.credential
+      )
+    }
+    guard !Task.isCancelled, fence == session else { throw CancellationError() }
+    return data
+  }
+
+  static func widgetUsageData(_ query: () async throws -> ConvexCloud.RawReply) async throws -> Data? {
+    // callRaw retries a rejected JWT itself. A final 401 is thrown, while
+    // the usage query can return a 403 as a normal HTTP reply.
+    let response: ConvexCloud.RawReply
+    do {
+      response = try await query()
+    } catch let error as NSError where ConvexCloud.isAccessDenied(error) {
+      return nil
+    }
     if response.status == 401 || response.status == 403 { return nil }
     guard response.ok else { throw GitHubCloud.failure() }
     return response.valueJSON

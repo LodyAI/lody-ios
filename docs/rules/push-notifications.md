@@ -35,9 +35,13 @@ bodies, member details and raw provider records out of the cache.
 A loading catalog may retain the same owner's snapshot without renewing it.
 Publish conversation and limit data only from a confirmed live catalog. Only
 configured widgets trigger foreground requests. The authenticated hourly usage
-query is independent of catalog readiness. Restrict limit refreshes to eligible
-profiles on the user's own online computers with the query capability. If the
-catalog omits the query flag, require explicit confirmation from the matching
-provider detail and recheck scope before the request. Read values from the
-catalog, including after a refresh. Expire snapshots at 15
-minutes, measured from the server window end for usage. Hide a limit at its reset.
+query is independent of catalog readiness. A final 401 or 403 for the current
+session clears only the token usage snapshot. A network failure leaves its
+original expiry in place.
+
+Restrict limit refreshes to eligible profiles on the user's own online computers
+with the query capability. If the catalog omits the query flag, require explicit
+confirmation from the matching provider detail and recheck scope before the
+request. Read values from the catalog, including after a refresh. Expire snapshots
+at 15 minutes, measured from the server window end for usage. Hide a limit at its
+reset.

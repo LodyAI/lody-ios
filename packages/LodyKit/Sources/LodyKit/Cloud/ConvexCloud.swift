@@ -3,6 +3,8 @@ import Foundation
 /// Shared native Convex HTTP + JWT broker. Long-lived Better Auth credentials
 /// and short-lived Convex JWTs stay in native memory and never enter WebViews.
 @MainActor enum ConvexCloud {
+  private static let errorDomain = "LodyKit.ConvexCloud"
+
   struct RawReply: Sendable {
     let ok: Bool
     let status: Int
@@ -109,7 +111,7 @@ import Foundation
       guard (200..<300).contains(status),
             let auth = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let jwt = auth["token"] as? String, !jwt.isEmpty else {
-        throw failure(code: status == 401 ? 401 : 1, message: "convex_token_failed")
+        throw failure(code: status == 401 || status == 403 ? status : 1, message: "convex_token_failed")
       }
       return jwt
     }
@@ -188,7 +190,11 @@ import Foundation
     return raw
   }
 
+  static func isAccessDenied(_ error: NSError) -> Bool {
+    error.domain == errorDomain && (error.code == 401 || error.code == 403)
+  }
+
   static func failure(code: Int, message: String) -> NSError {
-    NSError(domain: "LodyKit.ConvexCloud", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    NSError(domain: errorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: message])
   }
 }
