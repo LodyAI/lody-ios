@@ -198,7 +198,7 @@ final class ScheduleEditorController: LodyFormController {
             }
             self.item = item
             self.zones = list
-            self.header?.title = item.title
+            self.setPageTitle(item.title)
           }
           let fresh = try await service.detail(workspaceId, scheduleId)
           guard let self, self.cache.valid, !self.cache.pending.contains(scheduleId), self.loadRevision == generation, self.stateRevision == revision else { return }
@@ -249,6 +249,7 @@ final class ScheduleEditorController: LodyFormController {
     draftConflict = false
     if let detail {
       item = detail.item
+      setPageTitle(detail.item.title)
       nameField.text = detail.item.title
       destination = detail.item.destination == .ownSession ? .ownSession : .newSession
       machineId = detail.item.machineId
@@ -642,6 +643,12 @@ final class ScheduleEditorController: LodyFormController {
     return ScheduleFormat.text(keys[kind] ?? "repeat.custom")
   }
 
+  private func setPageTitle(_ value: String) {
+    title = value
+    parent?.title = value
+    header?.title = value
+  }
+
   private func renderHeader() {
     guard let header else { return }
     header.rightBarButtonItems = barItems()
@@ -649,7 +656,7 @@ final class ScheduleEditorController: LodyFormController {
 
   private func barItems() -> [UIBarButtonItem] {
     var items: [UIBarButtonItem] = []
-    if !readOnly, !chatBound {
+    if (isNew || item != nil), !readOnly, !chatBound {
       saveItem.isEnabled = loaded && !busy && canSaveDraft && supported && draft() != nil
       items.append(saveItem)
     }
@@ -824,6 +831,7 @@ final class ScheduleEditorController: LodyFormController {
     failure = ""
     closeAndWrite(
       close: { [self] in LodyShell.shared.close(from: self) },
+      canReopen: { [cache] in cache.valid },
       failure: { ScheduleFailure.message($0, write: true) }
     ) { [self] in
       guard cache.valid else { return }

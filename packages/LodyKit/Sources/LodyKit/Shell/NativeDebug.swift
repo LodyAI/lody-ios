@@ -505,7 +505,8 @@ enum NativeHomeFixture {
     let search = LodyUIVerify.has("--ui-verify-search")
     var preview = fixture[search ? "searchPreviewCache" : "previewCache"] as! String
     if LodyUIVerify.has("--ui-verify-schedule-card") {
-      HomeScope.store(.team)
+      HomeBarPreferences.reset()
+      HomeScope.store(.team, for: "ui-home:ui-home")
       preview = SessionPreviewController.scheduleCards
     }
     try LocalStore.queue.sync {

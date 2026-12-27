@@ -55,6 +55,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   let pullRequestPage: @MainActor (SessionPullRequest, SessionListState) -> PullRequestController
   weak var processPage: ProcessController?
   weak var tasksPage: TasksController?
+  weak var activeProposalSchedulePage: LodyPageController?
   var permissionPage: PermissionController?
   /// The page opened by itself (not from the transcript), so a plan approval can hand it back.
   var permissionOpenedAutomatically = false

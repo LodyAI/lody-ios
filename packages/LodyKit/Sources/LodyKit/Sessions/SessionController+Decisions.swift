@@ -47,20 +47,41 @@ extension SessionController {
     }
   }
 
+  /// Resolves a schedule's `lastSessionId` for opening from a chat card, including archived chats
+  /// (matching `SchedulesController.openChat`), while excluding side-panel or orphan child targets.
+  static func proposalScheduleChatTarget(_ id: String, in catalog: SessionCatalog) -> String? {
+    guard let session = catalog.session(id), session.childSessionPlacement != "side-panel" else { return nil }
+    if let parent = session.parentSessionId {
+      guard let root = catalog.session(parent), root.parentSessionId == nil,
+            root.childSessionPlacement != "side-panel" else { return nil }
+    }
+    return id
+  }
+
   func openProposalSchedule(_ id: String, service: ScheduleService = .live) {
     let state = source.state
     guard !state.key.isEmpty, !id.isEmpty else { return }
-    let editor = ScheduleEditorController(workspaceId: state.workspaceId, scheduleId: id, catalog: state.catalog, service: service)
+    if let existing = activeProposalSchedulePage, !existing.closed,
+       !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
+       !existing.isMovingFromParent {
+      return
+    }
+    let cache = ScheduleCache(scopedTo: source, key: state.key)
+    let editor = ScheduleEditorController(
+      workspaceId: state.workspaceId, scheduleId: id, catalog: state.catalog, service: service, cache: cache
+    )
     editor.openChat = { [weak self, weak editor] item in
       guard let self, let last = item.lastSessionId,
-            let target = SessionRelations.target(last, sessions: self.source.state.catalog.sessions) else {
+            let target = Self.proposalScheduleChatTarget(last, in: self.source.state.catalog) else {
         LodyToastOverlay.shared.show(message: String(localized: "session.toast.openFailed", bundle: .lody), kind: .error)
         return
       }
       if target == self.sessionId { LodyShell.shared.close(from: editor) }
       else { LodyShell.shared.openSessionFromExternal(target) }
     }
-    LodyShell.shared.pushNative(editor, title: String(localized: "native.chat.proposal.schedules", bundle: .lody), from: self)
+    activeProposalSchedulePage = LodyShell.shared.pushNative(
+      editor, title: String(localized: "native.chat.proposal.schedules", bundle: .lody), from: self
+    )
   }
 
   /// Save / create or dismiss an Agent's proposal (`decideProposal`); never retried on its own.

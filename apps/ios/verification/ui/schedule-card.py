@@ -26,9 +26,18 @@ def back():
 
 
 def home(create):
-    tabs = {'home-tab-' + name for name in ('chats', 'today', 'schedules', 'settings')}
-    ui.wait(lambda items: tabs <= {item.get('AXUniqueId') for item in items}, 'Missing Home tabs')
+    tabs = {'home-tab-chats', 'home-tab-settings', 'home-tab-more'}
+    ui.wait(lambda items: tabs <= {item.get('AXUniqueId') for item in items}, 'Missing Home bottom bar')
     assert ui.element('home-new-session').get('AXLabel') == catalog.text(create)
+
+
+def open_tab(destination):
+    tab_id = f'home-tab-{destination}'
+    if any(item.get('AXUniqueId') == tab_id for item in ui.state()):
+        tap(tab_id)
+        return
+    tap('home-tab-more')
+    tap(f'home-menu-item-{destination}')
 
 
 def list_state(state):
@@ -71,13 +80,13 @@ ui.element(receipt)
 back()
 home('tabs.newSession')
 ui.capture('back-to-chats', reuse_state=True)
-tap('home-tab-schedules')
+open_tab('schedules')
 tap(task)
 editor()
 back()
 ui.element(task)
 home('schedules.new')
 ui.capture('back-to-schedules', reuse_state=True)
-tap('home-tab-chats')
+open_tab('chats')
 ui.element('ui-design')
 home('tabs.newSession')

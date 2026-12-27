@@ -15,6 +15,35 @@ final class ScheduleCache {
   var result: RuntimeContract.SchedulesResult?
   var details: [String: RuntimeContract.ScheduleDetail] = [:]
   var options: CreationOptions?
+  private var observers: [NSObjectProtocol] = []
+
+  init() {}
+
+  /// Invalidates this cache whenever the session source leaves the originating account or workspace.
+  init(scopedTo source: SessionSource, key: String) {
+    guard !key.isEmpty, source.state.key == key else {
+      valid = false
+      return
+    }
+    observers = source.changes.map { name in
+      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, self.valid, source.state.key != key else { return }
+          self.valid = false
+          self.stopObserving()
+        }
+      }
+    }
+  }
+
+  isolated deinit {
+    stopObserving()
+  }
+
+  private func stopObserving() {
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    observers = []
+  }
 
   func update(_ item: ScheduleItem) {
     guard valid else { return }

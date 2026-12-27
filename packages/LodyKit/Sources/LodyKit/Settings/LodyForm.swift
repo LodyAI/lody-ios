@@ -60,6 +60,7 @@ class LodyFormController: UIViewController {
   /// failure's notice can open it again with everything the user entered.
   func closeAndWrite(
     close: (() -> Void)? = nil,
+    canReopen: @escaping @MainActor () -> Bool = { true },
     failure: @escaping @MainActor (any Error) -> String,
     write: @escaping @MainActor () async throws -> Void
   ) {
@@ -76,11 +77,11 @@ class LodyFormController: UIViewController {
       } catch {
         writing = false
         let message = failure(error)
-        guard AuthSession.shared.snapshot.account?.user.id == account else { return }
+        guard AuthSession.shared.snapshot.account?.user.id == account, canReopen() else { return }
         LodyToastOverlay.shared.show(
           message: message, kind: .error, actionTitle: String(localized: "common.edit", bundle: .lody)
         ) { [self] in
-          guard viewIfLoaded?.window == nil else { return }
+          guard viewIfLoaded?.window == nil, canReopen() else { return }
           LodyShell.shared.reopen(self, from: page)
         }
       }
