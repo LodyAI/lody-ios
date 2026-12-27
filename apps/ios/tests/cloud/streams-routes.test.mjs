@@ -2245,3 +2245,50 @@ test('when Tokyo is the only reachable route, WS 1006 during an in-flight probe 
   await flush();
   assert.equal(await selected(routes), tokyo + path);
 });
+
+test('retained socket still registers write observers and retires on ack_timeout after routes.online()', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  const originalWs = globalThis.WebSocket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+    }
+    close() {}
+  };
+  const routes = new StreamsRoutes(async (host) => (host === tokyo ? 50 : 400));
+  t.after(() => {
+    routes.reset();
+    globalThis.WebSocket = originalWs;
+  });
+
+  await routes.configure(gateway, ['tokyo', 'gcp'], expiry(), new Set(), null);
+  assert.equal(await selected(routes), tokyo + path);
+
+  const socket = routes.webSocketFactory(
+    gateway.replace('https:', 'wss:') + '/ds/ws',
+    { protocols: ['loro-ds-v1'] },
+  );
+  socket.dispatchEvent(new Event('open'));
+  const preOnlineWrite = socket.lodyWriteObserver();
+  assert.equal(typeof preOnlineWrite, 'function');
+
+  // Browser online event invalidates pathId while keeping the open socket alive.
+  routes.online();
+  t.mock.timers.tick(400);
+  await flush();
+  await routes.refresh();
+  assert.equal(await selected(routes), tokyo + path);
+
+  // Late timeout from a write started BEFORE online() must not poison the new
+  // path or retire the socket.
+  assert.equal(preOnlineWrite('ack_timeout'), false);
+  assert.equal(await selected(routes), tokyo + path);
+
+  // A new write started AFTER online() on the retained socket must obtain an
+  // active observer and return true on ack_timeout so the SDK retires it.
+  const postOnlineWrite = socket.lodyWriteObserver();
+  assert.equal(typeof postOnlineWrite, 'function');
+  assert.equal(postOnlineWrite('ack_timeout'), true);
+  assert.equal(await selected(routes), gateway + path);
+});
