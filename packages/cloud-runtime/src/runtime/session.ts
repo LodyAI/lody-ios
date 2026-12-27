@@ -22,6 +22,8 @@ import {
   identityAt,
   itemRev,
   projectSession,
+  retainProjectedWindow,
+  type Envelope,
 } from './project';
 import {
   getHistoryIndex,
@@ -2265,6 +2267,8 @@ function loroWindowStart(state: SessionState, history: LoroList) {
   if (state.historyAnchor !== undefined)
     for (let i = history.length - 1; i >= 0; i--)
       if (entryField(history.get(i), 'id') === state.historyAnchor) return i;
+  // The previous anchor can disappear on a history replacement.
+  state.historyClipped = false;
   const latest = pageStart(history, history.length, HISTORY_PAGE_TURNS);
   const start =
     state.ready &&
@@ -2532,7 +2536,6 @@ function flush(state: SessionState) {
       state.rpcDeliveredTurns,
       interruptingQueueIds,
     );
-  state.historyClipped = false;
   let snapshot = project();
   // The composer comes from the whole history, so every window shares this catalog usage.
   const quota = readUsage(state.id, snapshot.composer?.modelId);
@@ -2560,18 +2563,26 @@ function flush(state: SessionState) {
       });
     else delete snapshot.billableTurnCount;
   }
-  let session = JSON.stringify(snapshot);
-  // A window of long turns can still exceed the host limit: keep the newest
-  // half of its turns until it fits or one turn remains. Older history then
-  // stays unavailable, because loading it would exceed the limit again.
-  while (loro && envelopeBytes(session) > ENVELOPE_BUDGET_BYTES) {
+  let session = loro ? encodeWindow(snapshot) : JSON.stringify(snapshot);
+  // Never build a giant candidate string just to measure it. Persist the
+  // accepted boundary so the next token cannot reopen the rejected prefix.
+  const oversized = session === undefined;
+  while (session === undefined) {
     const turns = userTurnsFrom(history, start);
-    if (turns <= 1) break;
+    if (turns <= 1) {
+      session = JSON.stringify(snapshot);
+      break;
+    }
     start = pageStart(history, history.length, Math.ceil(turns / 2));
-    state.historyClipped = true;
+    if (state.ready) {
+      const anchor = entryField(history.get(start), 'id');
+      state.historyAnchor = typeof anchor === 'string' ? anchor : undefined;
+      state.historyClipped = true;
+    }
     snapshot = finish(project());
-    session = JSON.stringify(snapshot);
+    session = encodeWindow(snapshot);
   }
+  if (oversized) retainProjectedWindow(state.doc, snapshot.entries);
   const roostAnchorId = state.roostWindow?.turns[0]?.id;
   let resumePosition:
     { historyStart: number } | { historyAnchorId: string } | undefined;
@@ -2595,12 +2606,55 @@ function flush(state: SessionState) {
     session,
   });
 }
-const encoder = new TextEncoder();
-/** A UTF-16 code unit encodes to at most three UTF-8 bytes. */
-const envelopeBytes = (json: string) =>
-  json.length * 3 <= ENVELOPE_BUDGET_BYTES
-    ? json.length
-    : encoder.encode(json).length;
+// Item summaries are immutable. A delivery/status change can replace the
+// surrounding entry without changing a single byte of its item bodies.
+const encodedItems = new WeakMap<object, { json: string; bytes: number }>();
+function utf8Size(value: string) {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 128) bytes++;
+    else if (code < 2048) bytes += 2;
+    else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      (value.charCodeAt(i + 1) & 0xfc00) === 0xdc00
+    ) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+function encodeWindow({ entries, ...header }: Envelope): string | undefined {
+  const prefix = JSON.stringify(header).slice(0, -1) + ',"entries":[';
+  let size = utf8Size(prefix) + 2;
+  const parts = [prefix];
+  for (const { items, ...entry } of entries) {
+    const head =
+      (parts.length > 1 ? ',' : '') +
+      JSON.stringify(entry).slice(0, -1) +
+      ',"items":[';
+    size += utf8Size(head) + 2;
+    parts.push(head);
+    for (const [position, item] of items.entries()) {
+      let encoded = encodedItems.get(item);
+      if (!encoded) {
+        const json = JSON.stringify(item);
+        encoded = { json, bytes: utf8Size(json) };
+        encodedItems.set(item, encoded);
+      }
+      size += encoded.bytes + (position ? 1 : 0);
+      if (size > ENVELOPE_BUDGET_BYTES) return;
+      if (position) parts.push(',');
+      parts.push(encoded.json);
+    }
+    parts.push(']}');
+  }
+  if (size > ENVELOPE_BUDGET_BYTES) return;
+  parts.push(']}');
+  return parts.join('');
+}
 function isWorking(state: SessionState) {
   if (state.doc.getMovableList('mq').length) return true;
   // An idle session can reach the beginning of history. Stay in the cached

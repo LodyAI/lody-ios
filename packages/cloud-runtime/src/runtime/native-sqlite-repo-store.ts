@@ -21,6 +21,9 @@ import {
   attachDiagnosticError,
   SessionLimitError,
 } from './workspace-repo-errors.ts';
+import { base64ToBytes, bytesToBase64 } from './repo-storage-base64.ts';
+
+export { base64ToBytes, bytesToBase64 } from './repo-storage-base64.ts';
 
 export type NativeRepoStorageCall = (
   params: RepoStorageParams,
@@ -35,12 +38,17 @@ export class NativeSqliteStorageError extends Error {
   }
 }
 
-const BASE64_CHUNK_SIZE = 8192;
 const DIGEST_CACHE_LIMIT = 1024;
 const WARM_LOAD_COMPACTION_UPDATE_COUNT_THRESHOLD = 32;
 // Align warm-load byte threshold with flock compaction (1 MiB) so single-turn deltas
 // do not trigger multi-MB full-snapshot rewrites on every warm start or prefetch open.
 const WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD = 1024 * 1024;
+// A Loro snapshot may contain both state and history. An update log that
+// fits the 32 MiB native read limit can grow past it during compaction.
+const LARGE_SESSION_BYTES = 16 * 1024 * 1024;
+// Large tool results can be duplicated in a snapshot. Only attempt a large
+// export for fragmented, update-heavy logs where framing overhead adds up.
+const SMALL_UPDATE_BYTES = 64 * 1024;
 const FLOCK_FILE_MAGIC_V1 = [70, 76, 79, 75] as const;
 const FLOCK_FILE_MAGIC_V2 = [70, 76, 75, 50] as const;
 const DEFAULT_FLOCK_FILE_EXPORT_BUDGET_MS = 8;
@@ -77,45 +85,6 @@ const incompleteRecoverySchema = z.object({
   attempts: z.number().int().nonnegative(),
   updatedAtMs: z.number().finite(),
 });
-
-type Uint8ArrayWithBase64 = Uint8Array & { toBase64?: () => string };
-type Uint8ArrayConstructorWithBase64 = Uint8ArrayConstructor & {
-  fromBase64?: (encoded: string) => Uint8Array;
-};
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  if (bytes.byteLength === 0) return '';
-  const nativeToBase64 = (bytes as Uint8ArrayWithBase64).toBase64;
-  if (typeof nativeToBase64 === 'function') {
-    return nativeToBase64.call(bytes);
-  }
-  const parts: string[] = [];
-  for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_SIZE) {
-    const end = Math.min(offset + BASE64_CHUNK_SIZE, bytes.byteLength);
-    parts.push(
-      String.fromCharCode.apply(
-        null,
-        bytes.subarray(offset, end) as unknown as number[],
-      ),
-    );
-  }
-  return btoa(parts.length === 1 ? parts[0]! : parts.join(''));
-}
-
-export function base64ToBytes(encoded: string): Uint8Array {
-  if (!encoded) return new Uint8Array(0);
-  const nativeFromBase64 = (Uint8Array as Uint8ArrayConstructorWithBase64)
-    .fromBase64;
-  if (typeof nativeFromBase64 === 'function') {
-    return nativeFromBase64.call(Uint8Array, encoded);
-  }
-  const binary = atob(encoded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
 
 function matchesMagic(
   bytes: Uint8Array,
@@ -764,10 +733,13 @@ export class NativeSqliteRepoStore {
     );
     const updateRows = result.updates ?? [];
     if (!result.snapshot && updateRows.length === 0) return undefined;
-    const baseBytes = result.snapshot
-      ? base64ToBytes(result.snapshot)
-      : undefined;
-    const doc = baseBytes ? LoroDoc.fromSnapshot(baseBytes) : new LoroDoc();
+    const baseSize = result.snapshot
+      ? Math.floor((result.snapshot.length * 3) / 4)
+      : 0;
+    const doc = result.snapshot
+      ? LoroDoc.fromSnapshot(base64ToBytes(result.snapshot))
+      : new LoroDoc();
+    result.snapshot = undefined;
     try {
       if (result.snapshotDigest) {
         this.cacheDocDigest(docId, result.snapshotDigest);
@@ -781,16 +753,33 @@ export class NativeSqliteRepoStore {
       for (const row of updateRows) {
         if (row.id > maxId) maxId = row.id;
         const bytes = base64ToBytes(row.data);
+        row.data = '';
         totalUpdateBytes += bytes.byteLength;
         updateBytes.push(bytes);
       }
       const complete = applyStoredDocUpdates(doc, updateBytes);
+      updateBytes.length = 0;
+      const storedBytes = baseSize + totalUpdateBytes;
+      const largeSession =
+        docId.startsWith('session-') && storedBytes >= LARGE_SESSION_BYTES;
+      if (
+        largeSession &&
+        (totalUpdateBytes < baseSize ||
+          totalUpdateBytes > updateRows.length * SMALL_UPDATE_BYTES)
+      )
+        return doc;
       const shouldCompact =
         complete &&
         (updateRows.length >= WARM_LOAD_COMPACTION_UPDATE_COUNT_THRESHOLD ||
           totalUpdateBytes >= WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD);
       if (!shouldCompact) return doc;
       const consolidated = doc.export({ mode: 'snapshot' });
+      if (largeSession && consolidated.byteLength >= storedBytes) return doc;
+      if (
+        docId.startsWith('session-') &&
+        consolidated.byteLength > 32 * 1024 * 1024
+      )
+        return doc;
       const saved = await this.invoke(
         {
           operation: 'saveDocSnapshot',
@@ -800,8 +789,20 @@ export class NativeSqliteRepoStore {
           snapshot: bytesToBase64(consolidated),
           deleteUpdatesUpTo: maxId,
         },
-        true,
-      );
+        false,
+      ).catch((error: unknown) => {
+        // Replaying the durable prefix already succeeded. A busy staging
+        // buffer can defer this optional write without failing the session.
+        if (
+          error instanceof NativeSqliteStorageError &&
+          error.code === 'doc_transfer_busy'
+        )
+          return undefined;
+        this.onWriteFailure?.(error);
+        throw error;
+      });
+      if (!saved) return doc;
+
       if (saved.snapshotDigest) {
         this.cacheDocDigest(docId, saved.snapshotDigest);
       }

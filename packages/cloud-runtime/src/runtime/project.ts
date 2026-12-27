@@ -294,7 +294,7 @@ type CachedLoroItem = {
   value: ItemSummary;
 };
 type Projection = {
-  revs: Map<string, { rev: number; fingerprint: string }>;
+  revs: Map<string, { rev: number; fingerprint?: string }>;
   entries: Map<
     string,
     { fingerprint: string; value: EntrySummary & { userTurnId?: string } }
@@ -316,6 +316,26 @@ function projectionFor(doc: LoroDoc) {
   }
   return projection;
 }
+// Clipping is uncommon. Drop rejected bodies and their cached encodings
+// together, keeping revision counters monotonic for outstanding detail reads.
+export function retainProjectedWindow(doc: LoroDoc, entries: EntrySummary[]) {
+  const cached = projections.get(doc);
+  if (!cached) return;
+  const visible = new Set(entries.map((entry) => entry.id));
+  for (const [key, entry] of cached.loroEntries)
+    if (!visible.has(entry.value.id)) cached.loroEntries.delete(key);
+  for (const [key, item] of cached.loroItems)
+    if (!visible.has(item.entryId)) cached.loroItems.delete(key);
+  for (const key of cached.entries.keys())
+    if (!visible.has(key)) cached.entries.delete(key);
+  for (const [key, item] of cached.revs) {
+    let end = key.indexOf('/');
+    while (end >= 0 && !visible.has(key.slice(0, end)))
+      end = key.indexOf('/', end + 1);
+    if (end < 0) delete item.fingerprint;
+  }
+}
+
 export function disposeProjection(doc: LoroDoc) {
   projections.delete(doc);
   disposeHistoryIndex(doc);
@@ -521,6 +541,7 @@ function summarizeItem(
   entryId: string,
   identity: string,
   parentItemId?: string,
+  detailVersion?: string,
 ) {
   const type = String(raw?.type ?? 'unknown');
   const localId =
@@ -825,9 +846,11 @@ function summarizeItem(
       added: diff?.added,
       removed: diff?.removed,
       hasDetail:
-        (Array.isArray(raw.content) && raw.content.length > 0) ||
-        raw.rawInput != null ||
-        raw.rawOutput != null,
+        detailVersion !== undefined
+          ? raw.hasDetail
+          : (Array.isArray(raw.content) && raw.content.length > 0) ||
+            raw.rawInput != null ||
+            raw.rawOutput != null,
       ...(plan ? { plan } : {}),
       ...(activityKind ? { activityKind } : {}),
       permission,
@@ -835,12 +858,14 @@ function summarizeItem(
     summary.rev = bump(
       projection,
       key,
-      JSON.stringify({
-        ...summary,
-        content: raw.content,
-        rawInput: raw.rawInput,
-        rawOutput: raw.rawOutput,
-      }),
+      detailVersion === undefined
+        ? JSON.stringify({
+            ...summary,
+            content: raw.content,
+            rawInput: raw.rawInput,
+            rawOutput: raw.rawOutput,
+          })
+        : JSON.stringify([detailVersion, summary]),
     );
     return summary as ItemSummary;
   }
@@ -1264,6 +1289,44 @@ function summarizeLoroSubagentTask(
   return summary as ItemSummary;
 }
 
+// A tool card needs diff statistics, plan text and permission state. The
+// original output stays in Loro for itemDetail. The index invalidates the
+// owning item even when only a nested output changes.
+function readToolCard(item: LoroMap) {
+  const kind = readString(item.get('kind'));
+  const blocks = item.get('content');
+  const content: unknown[] = Array.isArray(blocks) ? blocks : [];
+  if (isLoroList(blocks)) {
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks.get(i);
+      const type = readString(readField(block, 'type'));
+      if (type === 'diff' || (kind === 'switch_mode' && type === 'content')) {
+        content.push(readContainerValue(block));
+      }
+    }
+  }
+  const plan =
+    kind === 'switch_mode'
+      ? readString(readField(item.get('rawInput'), 'plan'))
+      : undefined;
+  return {
+    type: 'tool_call',
+    kind,
+    toolCallId: readString(item.get('toolCallId')),
+    title: readScalar(item.get('title')),
+    toolName: readScalar(item.get('toolName')),
+    status: readScalar(item.get('status')),
+    activityKind: readScalar(item.get('activityKind')),
+    permissionRequest: readContainerValue(item.get('permissionRequest')),
+    content,
+    rawInput: plan !== undefined ? { plan } : undefined,
+    // get('rawOutput') can copy a large scalar out of WASM too.
+    hasDetail:
+      ((isLoroList(blocks) || Array.isArray(blocks)) && blocks.length > 0) ||
+      item.keys().some((key) => key === 'rawInput' || key === 'rawOutput'),
+  };
+}
+
 function summarizeLoroItem(
   projection: Projection,
   index: LoroHistoryIndex,
@@ -1319,7 +1382,8 @@ function summarizeLoroItem(
         parentItemId,
       );
     } else {
-      const materialized: any = rawItem.toJSON();
+      const materialized =
+        type === 'tool_call' ? readToolCard(rawItem) : rawItem.toJSON();
       const adjusted = parentItemId
         ? { value: materialized, overridden: false }
         : applyPendingOverrideToItem(
@@ -1330,7 +1394,16 @@ function summarizeLoroItem(
           );
       const input =
         role === 'user' ? presentUserTextItem(adjusted.value) : adjusted.value;
-      value = summarizeItem(projection, input, entryId, identity, parentItemId);
+      value = summarizeItem(
+        projection,
+        input,
+        entryId,
+        identity,
+        parentItemId,
+        type === 'tool_call'
+          ? [rawItem.id, generation, version].join('/')
+          : undefined,
+      );
       if (adjusted.overridden) return value;
     }
 

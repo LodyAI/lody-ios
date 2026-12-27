@@ -12804,6 +12804,37 @@ extension RuntimeContract {
     }
   }
 
+  public struct RepoDocPage: Codable, Sendable, Equatable {
+    public var snapshotDigest: String?
+    public var firstId: Int
+    public var lastId: Int
+    public var rowId: Int
+    public var offset: Int
+    public init(snapshotDigest: String? = nil, firstId: Int, lastId: Int, rowId: Int, offset: Int) {
+      self.snapshotDigest = snapshotDigest
+      self.firstId = firstId
+      self.lastId = lastId
+      self.rowId = rowId
+      self.offset = offset
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.snapshotDigest = try c.decodeIfPresent(String.self, forKey: Key("snapshotDigest"))
+      self.firstId = try c.decode(Int.self, forKey: Key("firstId"))
+      self.lastId = try c.decode(Int.self, forKey: Key("lastId"))
+      self.rowId = try c.decode(Int.self, forKey: Key("rowId"))
+      self.offset = try c.decode(Int.self, forKey: Key("offset"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.snapshotDigest, forKey: Key("snapshotDigest"))
+      try c.encode(self.firstId, forKey: Key("firstId"))
+      try c.encode(self.lastId, forKey: Key("lastId"))
+      try c.encode(self.rowId, forKey: Key("rowId"))
+      try c.encode(self.offset, forKey: Key("offset"))
+    }
+  }
+
   public struct RepoStorageCheckpoint: Codable, Sendable, Equatable {
     public var generation: String
     public var cursorsJson: String
@@ -12824,35 +12855,80 @@ extension RuntimeContract {
   }
 
   public struct RepoStorageParamsLoadDoc: Codable, Sendable, Equatable {
+    public var page: RepoDocPage?
     public var workspaceId: String
     public var accountId: String
     public var docId: String
-    public init(workspaceId: String, accountId: String, docId: String) {
+    public init(page: RepoDocPage? = nil, workspaceId: String, accountId: String, docId: String) {
+      self.page = page
       self.workspaceId = workspaceId
       self.accountId = accountId
       self.docId = docId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
+      self.page = try c.decodeIfPresent(RepoDocPage.self, forKey: Key("page"))
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.accountId = try c.decode(String.self, forKey: Key("accountId"))
       self.docId = try c.decode(String.self, forKey: Key("docId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.page, forKey: Key("page"))
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.accountId, forKey: Key("accountId"))
       try c.encode(self.docId, forKey: Key("docId"))
     }
   }
 
+  public struct RepoStorageParamsStageDocChunk: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var docId: String
+    public var transferId: String
+    public var offset: Int
+    public var totalBytes: Int
+    public var data: String
+    public init(workspaceId: String, accountId: String, docId: String, transferId: String, offset: Int, totalBytes: Int, data: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.docId = docId
+      self.transferId = transferId
+      self.offset = offset
+      self.totalBytes = totalBytes
+      self.data = data
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+      self.transferId = try c.decode(String.self, forKey: Key("transferId"))
+      self.offset = try c.decode(Int.self, forKey: Key("offset"))
+      self.totalBytes = try c.decode(Int.self, forKey: Key("totalBytes"))
+      self.data = try c.decode(String.self, forKey: Key("data"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.docId, forKey: Key("docId"))
+      try c.encode(self.transferId, forKey: Key("transferId"))
+      try c.encode(self.offset, forKey: Key("offset"))
+      try c.encode(self.totalBytes, forKey: Key("totalBytes"))
+      try c.encode(self.data, forKey: Key("data"))
+    }
+  }
+
   public struct RepoStorageParamsSaveDocSnapshot: Codable, Sendable, Equatable {
+    public var transferId: String?
     public var workspaceId: String
     public var accountId: String
     public var docId: String
     public var snapshot: String
     public var deleteUpdatesUpTo: Int?
-    public init(workspaceId: String, accountId: String, docId: String, snapshot: String, deleteUpdatesUpTo: Int? = nil) {
+    public init(transferId: String? = nil, workspaceId: String, accountId: String, docId: String, snapshot: String, deleteUpdatesUpTo: Int? = nil) {
+      self.transferId = transferId
       self.workspaceId = workspaceId
       self.accountId = accountId
       self.docId = docId
@@ -12861,6 +12937,7 @@ extension RuntimeContract {
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
+      self.transferId = try c.decodeIfPresent(String.self, forKey: Key("transferId"))
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.accountId = try c.decode(String.self, forKey: Key("accountId"))
       self.docId = try c.decode(String.self, forKey: Key("docId"))
@@ -12869,6 +12946,7 @@ extension RuntimeContract {
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.transferId, forKey: Key("transferId"))
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.accountId, forKey: Key("accountId"))
       try c.encode(self.docId, forKey: Key("docId"))
@@ -13268,6 +13346,7 @@ extension RuntimeContract {
 
   public enum RepoStorageParams: Codable, Sendable, Equatable {
     case loadDoc(RepoStorageParamsLoadDoc)
+    case stageDocChunk(RepoStorageParamsStageDocChunk)
     case saveDocSnapshot(RepoStorageParamsSaveDocSnapshot)
     case deleteDoc(RepoStorageParamsDeleteDoc)
     case captureReplica(RepoStorageParamsCaptureReplica)
@@ -13289,6 +13368,7 @@ extension RuntimeContract {
       let tag = try c.decode(String.self, forKey: Key("operation"))
       switch tag {
       case "loadDoc": self = .loadDoc(try RepoStorageParamsLoadDoc(from: decoder))
+      case "stageDocChunk": self = .stageDocChunk(try RepoStorageParamsStageDocChunk(from: decoder))
       case "saveDocSnapshot": self = .saveDocSnapshot(try RepoStorageParamsSaveDocSnapshot(from: decoder))
       case "deleteDoc": self = .deleteDoc(try RepoStorageParamsDeleteDoc(from: decoder))
       case "captureReplica": self = .captureReplica(try RepoStorageParamsCaptureReplica(from: decoder))
@@ -13313,6 +13393,9 @@ extension RuntimeContract {
       switch self {
       case .loadDoc(let value):
         try c.encode("loadDoc", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .stageDocChunk(let value):
+        try c.encode("stageDocChunk", forKey: Key("operation"))
         try value.encode(to: encoder)
       case .saveDocSnapshot(let value):
         try c.encode("saveDocSnapshot", forKey: Key("operation"))
@@ -13370,16 +13453,18 @@ extension RuntimeContract {
     public var snapshot: String?
     public var snapshotDigest: String?
     public var updates: [RepoStorageUpdateRow]?
+    public var nextPage: RepoDocPage?
     public var checkpoint: RepoStorageCheckpoint?
     public var applied: Bool?
     public var digests: [String: String]?
     public var urls: [String]?
     public var cursorJson: String?
     public var recordJson: String?
-    public init(snapshot: String? = nil, snapshotDigest: String? = nil, updates: [RepoStorageUpdateRow]? = nil, checkpoint: RepoStorageCheckpoint? = nil, applied: Bool? = nil, digests: [String: String]? = nil, urls: [String]? = nil, cursorJson: String? = nil, recordJson: String? = nil) {
+    public init(snapshot: String? = nil, snapshotDigest: String? = nil, updates: [RepoStorageUpdateRow]? = nil, nextPage: RepoDocPage? = nil, checkpoint: RepoStorageCheckpoint? = nil, applied: Bool? = nil, digests: [String: String]? = nil, urls: [String]? = nil, cursorJson: String? = nil, recordJson: String? = nil) {
       self.snapshot = snapshot
       self.snapshotDigest = snapshotDigest
       self.updates = updates
+      self.nextPage = nextPage
       self.checkpoint = checkpoint
       self.applied = applied
       self.digests = digests
@@ -13392,6 +13477,7 @@ extension RuntimeContract {
       self.snapshot = try c.decodeIfPresent(String.self, forKey: Key("snapshot"))
       self.snapshotDigest = try c.decodeIfPresent(String.self, forKey: Key("snapshotDigest"))
       self.updates = try c.decodeIfPresent([RepoStorageUpdateRow].self, forKey: Key("updates"))
+      self.nextPage = try c.decodeIfPresent(RepoDocPage.self, forKey: Key("nextPage"))
       self.checkpoint = try c.decodeIfPresent(RepoStorageCheckpoint.self, forKey: Key("checkpoint"))
       self.applied = try c.decodeIfPresent(Bool.self, forKey: Key("applied"))
       self.digests = try c.decodeIfPresent([String: String].self, forKey: Key("digests"))
@@ -13404,6 +13490,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.snapshot, forKey: Key("snapshot"))
       try c.encodeIfPresent(self.snapshotDigest, forKey: Key("snapshotDigest"))
       try c.encodeIfPresent(self.updates, forKey: Key("updates"))
+      try c.encodeIfPresent(self.nextPage, forKey: Key("nextPage"))
       try c.encodeIfPresent(self.checkpoint, forKey: Key("checkpoint"))
       try c.encodeIfPresent(self.applied, forKey: Key("applied"))
       try c.encodeIfPresent(self.digests, forKey: Key("digests"))
@@ -13435,22 +13522,26 @@ extension RuntimeContract {
   public struct RepoStorageWriteItemDocSnapshot: Codable, Sendable, Equatable {
     public var docId: String
     public var data: String
+    public var transferId: String?
     public var expectedDigest: String?
-    public init(docId: String, data: String, expectedDigest: String? = nil) {
+    public init(docId: String, data: String, transferId: String? = nil, expectedDigest: String? = nil) {
       self.docId = docId
       self.data = data
+      self.transferId = transferId
       self.expectedDigest = expectedDigest
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.docId = try c.decode(String.self, forKey: Key("docId"))
       self.data = try c.decode(String.self, forKey: Key("data"))
+      self.transferId = try c.decodeIfPresent(String.self, forKey: Key("transferId"))
       self.expectedDigest = try c.decodeIfPresent(String.self, forKey: Key("expectedDigest"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.docId, forKey: Key("docId"))
       try c.encode(self.data, forKey: Key("data"))
+      try c.encodeIfPresent(self.transferId, forKey: Key("transferId"))
       try c.encodeIfPresent(self.expectedDigest, forKey: Key("expectedDigest"))
     }
   }
@@ -13458,19 +13549,23 @@ extension RuntimeContract {
   public struct RepoStorageWriteItemDocUpdate: Codable, Sendable, Equatable {
     public var docId: String
     public var data: String
-    public init(docId: String, data: String) {
+    public var transferId: String?
+    public init(docId: String, data: String, transferId: String? = nil) {
       self.docId = docId
       self.data = data
+      self.transferId = transferId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.docId = try c.decode(String.self, forKey: Key("docId"))
       self.data = try c.decode(String.self, forKey: Key("data"))
+      self.transferId = try c.decodeIfPresent(String.self, forKey: Key("transferId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.docId, forKey: Key("docId"))
       try c.encode(self.data, forKey: Key("data"))
+      try c.encodeIfPresent(self.transferId, forKey: Key("transferId"))
     }
   }
 
