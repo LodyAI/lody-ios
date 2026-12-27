@@ -180,6 +180,14 @@ class NativeBuildTests(unittest.TestCase):
             command = build.xcodebuild(arguments)
         self.assertIn('COMPILATION_CACHE_ENABLE_CACHING=YES', command)
 
+    def test_generic_ios_simulator_uses_supported_arch_on_apple_silicon(self):
+        build = load('build')
+        with patch.object(build.platform, 'machine', return_value='arm64'):
+            arguments = build.parser.parse_args(['--destination', build.GENERIC_DESTINATION])
+            self.assertIn('ARCHS=arm64', build.xcodebuild(arguments))
+            arguments = build.parser.parse_args(['--destination', 'id=DEVICE'])
+            self.assertNotIn('ARCHS=arm64', build.xcodebuild(arguments))
+
     def test_sync_rust_xcframework_build_state_invalidates_only_on_change(self):
         build = load('build')
         with tempfile.TemporaryDirectory() as directory:
@@ -210,6 +218,12 @@ class NativeBuildTests(unittest.TestCase):
             lodykit_build.mkdir(parents=True)
             self.assertFalse(build.sync_rust_xcframework_build_state(cache, root=root))
             self.assertTrue(lodykit_build.exists())
+
+            # A different Rust archive may expose exactly the same Swift API.
+            (swift_dir / '.rust-sdk.json').write_text('{"source":"mobile-uniffi-next"}')
+            self.assertTrue(build.sync_rust_xcframework_build_state(cache, root=root))
+            self.assertFalse(lodykit_build.exists())
+            self.assertFalse(build.sync_rust_xcframework_build_state(cache, root=root))
 
 
 if __name__ == '__main__':

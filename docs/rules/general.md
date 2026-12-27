@@ -30,6 +30,8 @@ Read before any change under `apps/mobile/ios`. These rules bind every caller of
 
 - Build-time backends are resolved by the shared `../backend-config.mjs`; see [backend configuration](../backend-configuration.md). Keep Swift and bundled runtime configuration identical; nonproduction storage must never reuse production credentials or caches. All configurations require public HTTPS origins; never relax TLS validation.
 
+- Default builds install the verified Rust SDK from `packages/LodyKit/rust-uniffi.lock.json` before Swift package resolution. Keep the WebView and local SDK development paths explicit. Linking the SDK does not select the runtime. See [Rust SDK builds](../../README.md#releases).
+
 - Generate native runtime assets before prebuild/build. Preserve dependency licenses beside generated resources. Startup deadlines are covered in `RuntimeWatchdogTests`.
 
 - Untrusted HTML previews must enforce `HTMLPreviewDocumentPolicy` before authored markup and block external navigation and popups. Keep this policy separate from the trusted cloud data runtime. Computer files, including authored `file://` URLs and website-root paths of an absolutely opened document, load only through the session's `readFile`. HTTPS static resources remain allowed with the [documented isolation limit](../../../../../.agents/notes/implemented/bug-fix/2026-11-12-local-ipc-and-native-preview-security.md).
