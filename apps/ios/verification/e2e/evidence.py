@@ -193,18 +193,32 @@ class Evidence:
                 if ':res:' in stream and frame['id'] in requests:
                     return frame['id']
 
-    def attachment(self, sid, digest, size):
-        events = [e for e in self.events() if e['port'] == self.ports['cfWorkerUrl']
-                  and e['path'].startswith(f'/api/workspaces/{self.workspace}/session-encrypted-files/')
-                  and e.get('matchedIssuedToken') is True and e.get('code') == 200
-                  and e.get('sha256') == digest and e.get('cipherBytes') == size + 16]
-        require(any(e['method'] == 'POST' and e['path'].endswith('/upload') for e in events)
-                and any(e['method'] == 'GET' and e['path'].endswith(f'/{sid}/{digest}') for e in events),
-                'No matching authenticated encrypted upload and download')
-        payload = Path(str(self.log) + '.' + digest)
-        require(hashlib.sha256(payload.read_bytes()).hexdigest() == digest, 'Captured ciphertext digest mismatch')
-        require(all(n.encode() not in payload.read_bytes() for n in self.needles), 'Attachment leaked plaintext')
-        return dict(sha256=digest, cipherBytes=size + 16)
+    def attachment(self, sid, size, *, after):
+        base = f'/api/workspaces/{self.workspace}/session-encrypted-files/'
+        uploaded = None
+        downloaded = False
+        for event in self.events()[after:]:
+            if (event.get('port') != self.ports['cfWorkerUrl'] or event.get('tls') is not True
+                    or event.get('matchedIssuedToken') is not True or event.get('code') != 200
+                    or event.get('cipherBytes') != size + 16):
+                continue
+            digest = event.get('sha256')
+            if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+                continue
+            if (event['method'] == 'POST' and event['path'] == base + 'upload'
+                    and event.get('sessionId') == sid):
+                require(uploaded is None or uploaded == digest, 'Ambiguous ciphertext uploads for this session')
+                uploaded = digest
+            elif (event['method'] == 'GET' and digest == uploaded
+                    and event['path'] == base + f'{sid}/{digest}'):
+                downloaded = True
+        require(uploaded, 'Missing authenticated ciphertext upload for this session')
+        require(downloaded, 'No matching authenticated encrypted download after upload')
+        payload = Path(str(self.log) + '.' + uploaded).read_bytes()
+        require(len(payload) == size + 16 and hashlib.sha256(payload).hexdigest() == uploaded,
+                'Captured ciphertext size or digest mismatch')
+        require(all(n.encode() not in payload for n in self.needles), 'Attachment leaked plaintext')
+        return dict(sha256=uploaded, cipherBytes=len(payload))
 
     def acp_event(self, marker, event, **fields):
         return next(self._acp_events(marker, event, **fields), None)

@@ -4286,22 +4286,26 @@ extension RuntimeContract {
     public var name: String
     public var slug: String?
     public var recoveryPassword: String?
-    public init(name: String, slug: String? = nil, recoveryPassword: String? = nil) {
+    public var resumeOnly: Bool?
+    public init(name: String, slug: String? = nil, recoveryPassword: String? = nil, resumeOnly: Bool? = nil) {
       self.name = name
       self.slug = slug
       self.recoveryPassword = recoveryPassword
+      self.resumeOnly = resumeOnly
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.name = try c.decode(String.self, forKey: Key("name"))
       self.slug = try c.decodeIfPresent(String.self, forKey: Key("slug"))
       self.recoveryPassword = try c.decodeIfPresent(String.self, forKey: Key("recoveryPassword"))
+      self.resumeOnly = try c.decodeIfPresent(Bool.self, forKey: Key("resumeOnly"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.name, forKey: Key("name"))
       try c.encodeIfPresent(self.slug, forKey: Key("slug"))
       try c.encodeIfPresent(self.recoveryPassword, forKey: Key("recoveryPassword"))
+      try c.encodeIfPresent(self.resumeOnly, forKey: Key("resumeOnly"))
     }
   }
 

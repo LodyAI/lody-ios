@@ -2632,7 +2632,8 @@
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "slug": { "type": "string", "minLength": 1 },
-        "recoveryPassword": { "type": "string" }
+        "recoveryPassword": { "type": "string" },
+        "resumeOnly": { "type": "boolean" }
       },
       "required": ["name"]
     },

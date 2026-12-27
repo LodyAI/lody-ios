@@ -998,9 +998,27 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
   );
   const pendingKey = pendingKeys[0];
 
+  assert.equal(
+    pendingKey,
+    `${accountId}::workspace.create.pending.v1.7658f1f2e24c347d748944891d712aff`,
+  );
+
+  // A full-quota retry without its original intent cannot create a new one.
+  await assert.rejects(
+    () =>
+      onboarding.handlers.e2eeCreateWorkspace({
+        name: 'Different Workspace',
+        recoveryPassword: 'strong-recovery-password-1',
+        resumeOnly: true,
+      }),
+    /free_workspace_limit_reached/,
+  );
+  assert.equal(createCalls.length, 1);
+
   // Attempt 2: retry with same workspace name reuses exact requestId & device keys and unlocks.
   const result = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Acme Encrypted',
+    resumeOnly: true,
     recoveryPassword: 'strong-recovery-password-1',
   });
   assert.equal(createCalls.length, 2);
