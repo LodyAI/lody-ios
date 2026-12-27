@@ -6475,6 +6475,33 @@
       },
       "required": ["workspaceId", "sessionId", "title"]
     },
+    "RepoDocPage": {
+      "type": "object",
+      "properties": {
+        "snapshotDigest": { "type": "string" },
+        "firstId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lastId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "rowId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["firstId", "lastId", "rowId", "offset"]
+    },
     "RepoStorageCheckpoint": {
       "type": "object",
       "properties": {
@@ -6489,6 +6516,7 @@
           "type": "object",
           "properties": {
             "operation": { "type": "string", "const": "loadDoc" },
+            "page": { "$ref": "RepoDocPage" },
             "workspaceId": { "type": "string", "minLength": 1 },
             "accountId": { "type": "string" },
             "docId": { "type": "string", "minLength": 1 }
@@ -6498,7 +6526,39 @@
         {
           "type": "object",
           "properties": {
+            "operation": { "type": "string", "const": "stageDocChunk" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 },
+            "transferId": { "type": "string", "minLength": 1 },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "totalBytes": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "data": { "type": "string" }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "docId",
+            "transferId",
+            "offset",
+            "totalBytes",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "operation": { "type": "string", "const": "saveDocSnapshot" },
+            "transferId": { "type": "string" },
             "workspaceId": { "type": "string", "minLength": 1 },
             "accountId": { "type": "string" },
             "docId": { "type": "string", "minLength": 1 },
@@ -6732,6 +6792,7 @@
           "type": "array",
           "items": { "$ref": "RepoStorageUpdateRow" }
         },
+        "nextPage": { "$ref": "RepoDocPage" },
         "checkpoint": { "$ref": "RepoStorageCheckpoint" },
         "applied": { "type": "boolean" },
         "digests": {
@@ -6760,6 +6821,7 @@
             "type": { "type": "string", "const": "doc-snapshot" },
             "docId": { "type": "string", "minLength": 1 },
             "data": { "type": "string" },
+            "transferId": { "type": "string" },
             "expectedDigest": { "type": "string" }
           },
           "required": ["type", "docId", "data"]
@@ -6769,7 +6831,8 @@
           "properties": {
             "type": { "type": "string", "const": "doc-update" },
             "docId": { "type": "string", "minLength": 1 },
-            "data": { "type": "string" }
+            "data": { "type": "string" },
+            "transferId": { "type": "string" }
           },
           "required": ["type", "docId", "data"]
         },

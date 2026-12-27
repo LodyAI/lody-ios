@@ -30,7 +30,7 @@ final class RepoSqliteStore: @unchecked Sendable {
 
   /// Persisted byte ceiling for a single `session-*` Loro doc before Base64/JSON/WASM
   /// expansion inside WKWebView risks an iOS Jetsam kill of the shared WebContent process.
-  static let defaultMaxSessionDocBytes = 16 * 1024 * 1024
+  static let defaultMaxSessionDocBytes = 32 * 1024 * 1024
 
   private var db: OpaquePointer?
   private let url: URL
@@ -53,6 +53,7 @@ final class RepoSqliteStore: @unchecked Sendable {
   }
 
   func close() {
+    transfers.removeAll()
     guard let db else { return }
     sqlite3_close_v2(db)
     self.db = nil
@@ -69,6 +70,7 @@ final class RepoSqliteStore: @unchecked Sendable {
 
   func removeWorkspace(accountId: String, workspaceId: String) throws {
     try open()
+    transfers = transfers.filter { $0.value.scope != Self.scope(accountId, workspaceId) }
     let tables = [
       "docs", "doc_updates", "flock_docs", "flock_doc_updates", "meta_snapshot", "meta_updates",
       "doc_cursor_urls", "remote_cursors", "replica_checkpoints", "incomplete_recovery",
@@ -84,12 +86,15 @@ final class RepoSqliteStore: @unchecked Sendable {
     try open()
     switch params {
     case .loadDoc(let p):
-      return try loadDoc(scope: Self.scope(p.accountId, p.workspaceId), docId: p.docId)
+      return try loadDoc(scope: Self.scope(p.accountId, p.workspaceId), docId: p.docId, page: p.page)
+    case .stageDocChunk(let p):
+      try stage(p)
+      return .init()
     case .saveDocSnapshot(let p):
       return try saveDocSnapshot(
         scope: Self.scope(p.accountId, p.workspaceId),
         docId: p.docId,
-        snapshotBase64: p.snapshot,
+        snapshotBase64: p.snapshot, transferId: p.transferId,
         deleteUpdatesUpTo: p.deleteUpdatesUpTo
       )
     case .deleteDoc(let p):
@@ -309,27 +314,160 @@ final class RepoSqliteStore: @unchecked Sendable {
 
   // MARK: - Operations
 
-  private func loadDoc(scope: String, docId: String) throws -> RuntimeContract.RepoStorageResult {
+  // Never keep a SQLite read transaction open between WebView calls. A page pins
+  // the snapshot digest and the immutable update prefix. Appends can proceed,
+  // but compaction or replacement must restart the read from its new baseline.
+  private func loadSessionPage(
+    scope: String, docId: String, page: RuntimeContract.RepoDocPage?
+  ) throws -> RuntimeContract.RepoStorageResult {
+    let key: [BindValue] = [.text(scope), .text(docId)]
+    let snapshot = try queryOne(
+      "SELECT rowid, length(snapshot), snapshot_digest FROM docs WHERE scope = ? AND doc_id = ?", key
+    ) { (sqlite3_column_int64($0, 0), Int(sqlite3_column_int64($0, 1)), readText($0, 2)) }
+    let last = page?.lastId ?? Int.max
+    let updates = try queryOne(
+      """
+      SELECT COALESCE(MIN(id), 0), COALESCE(MAX(id), 0), COALESCE(SUM(length(update_data)), 0)
+      FROM doc_updates WHERE scope = ? AND doc_id = ? AND id <= ?
+      """, key + [.int64(Int64(last))]
+    ) { (Int(sqlite3_column_int64($0, 0)), Int(sqlite3_column_int64($0, 1)), Int(sqlite3_column_int64($0, 2))) } ?? (0, 0, 0)
+    let total = (snapshot?.1 ?? 0) + updates.2
+    if maxSessionDocBytes > 0 && total > maxSessionDocBytes {
+      throw RepoSqliteError(
+        code: "session_too_large", sqliteCode: SQLITE_TOOBIG, retryable: false,
+        detail: "session_doc_bytes=\(total) limit=\(maxSessionDocBytes)"
+      )
+    }
+    let changed = RepoSqliteError(code: "doc_page_changed", sqliteCode: SQLITE_ABORT, retryable: true)
+    if let page {
+      guard page.snapshotDigest == snapshot?.2, page.firstId == updates.0, page.lastId == updates.1,
+            page.rowId >= 0, page.offset >= 0 else { throw changed }
+    }
+    let row = page?.rowId ?? 0
+    var result = RuntimeContract.RepoStorageResult(snapshotDigest: snapshot?.2, updates: [])
+    var remaining = Self.chunkBytes
+    func read(_ id: Int, _ rowID: Int64, _ length: Int) throws -> String? {
+      let offset = row == id ? page?.offset ?? 0 : 0
+      guard offset <= length else { throw changed }
+      var count = min(remaining, length - offset)
+      // Intermediate pieces have no Base64 padding, even on a mixed page.
+      if count < length - offset {
+        count -= count % 3
+        result.nextPage = .init(
+          snapshotDigest: snapshot?.2, firstId: updates.0, lastId: updates.1,
+          rowId: id, offset: offset + count
+        )
+        if count == 0 { return nil }
+      }
+      var blob: OpaquePointer?
+      let status = sqlite3_blob_open(
+        db, "main", id == 0 ? "docs" : "doc_updates", id == 0 ? "snapshot" : "update_data", rowID, 0, &blob
+      )
+      guard status == SQLITE_OK else { throw Self.makeSqliteError(status) }
+      defer { sqlite3_blob_close(blob) }
+      var bytes = Data(count: count)
+      let readStatus = bytes.withUnsafeMutableBytes {
+        sqlite3_blob_read(blob, $0.baseAddress, Int32(count), Int32(offset))
+      }
+      guard readStatus == SQLITE_OK else { throw Self.makeSqliteError(readStatus) }
+      remaining -= count
+      return bytes.base64EncodedString()
+    }
+    if row == 0, let snapshot {
+      result.snapshot = try read(0, snapshot.0, snapshot.1)
+      if result.nextPage != nil { return result }
+    }
+    let sizes = try queryAll(
+      """
+      SELECT id, length(update_data) FROM doc_updates
+      WHERE scope = ? AND doc_id = ? AND id >= ? AND id <= ? ORDER BY id LIMIT 257
+      """, key + [.int64(Int64(row)), .int64(Int64(updates.1))]
+    ) { (Int(sqlite3_column_int64($0, 0)), Int(sqlite3_column_int64($0, 1))) }
+    if row > 0, sizes.first?.0 != row { throw changed }
+    for (index, size) in sizes.enumerated() {
+      if index == 256 {
+        result.nextPage = .init(
+          snapshotDigest: snapshot?.2, firstId: updates.0, lastId: updates.1,
+          rowId: size.0, offset: 0
+        )
+        break
+      }
+      if let data = try read(size.0, Int64(size.0), size.1) {
+        result.updates?.append(.init(id: size.0, data: data))
+      }
+      if result.nextPage != nil { break }
+    }
+    return result
+  }
+
+  // Staged bytes are never visible to readers. Only the original save operation
+  // can consume a complete transfer, inside its usual transaction.
+  private struct Transfer {
+    let scope: String
+    let docId: String
+    let total: Int
+    var data = Data()
+    var touched = ProcessInfo.processInfo.systemUptime
+  }
+  private var transfers: [String: Transfer] = [:]
+  private static let chunkBytes = 768 * 1024
+  private static let invalidChunk = RepoSqliteError(code: "invalid_doc_chunk", sqliteCode: SQLITE_MISMATCH, retryable: false)
+
+  // A WebContent process can disappear between chunks. Release its buffers even
+  // when another large document is never opened.
+  private func expireTransfer(_ id: String) {
+    Self.queue.asyncAfter(deadline: .now() + 60) { [weak self] in
+      guard let self, let transfer = self.transfers[id] else { return }
+      if ProcessInfo.processInfo.systemUptime - transfer.touched >= 60 {
+        self.transfers.removeValue(forKey: id)
+      } else {
+        self.expireTransfer(id)
+      }
+    }
+  }
+
+  private func stage(_ p: RuntimeContract.RepoStorageParamsStageDocChunk) throws {
+    let scope = Self.scope(p.accountId, p.workspaceId)
+    guard p.docId.hasPrefix("session-"), p.totalBytes > 0,
+          p.data.utf8.count <= Self.chunkBytes * 4 / 3 else { throw Self.invalidChunk }
+    let bound = maxSessionDocBytes > 0 ? maxSessionDocBytes : Self.defaultMaxSessionDocBytes
+    guard p.totalBytes <= bound else {
+      throw RepoSqliteError(code: "session_too_large", sqliteCode: SQLITE_TOOBIG, retryable: false)
+    }
+    let chunk = try decodeBase64(p.data)
+    if p.offset == 0 {
+      guard transfers[p.transferId] == nil, transfers.count < 512,
+            transfers.values.reduce(p.totalBytes, { $0 + $1.total }) <= bound else {
+        throw RepoSqliteError(code: "doc_transfer_busy", sqliteCode: SQLITE_BUSY, retryable: true)
+      }
+      var transfer = Transfer(scope: scope, docId: p.docId, total: p.totalBytes)
+      transfer.data.reserveCapacity(p.totalBytes)
+      transfers[p.transferId] = transfer
+      expireTransfer(p.transferId)
+    }
+    guard transfers[p.transferId]?.scope == scope, transfers[p.transferId]?.docId == p.docId,
+          var transfer = transfers.removeValue(forKey: p.transferId), transfer.total == p.totalBytes,
+          transfer.data.count == p.offset, !chunk.isEmpty, chunk.count <= transfer.total - p.offset
+    else { throw Self.invalidChunk }
+    transfer.data.append(chunk)
+    transfer.touched = ProcessInfo.processInfo.systemUptime
+    transfers[p.transferId] = transfer
+  }
+
+  private func docBytes(_ data: String, _ id: String?, _ scope: String, _ docId: String) throws -> Data {
+    guard let id else { return try decodeBase64(data) }
+    guard data.isEmpty, transfers[id]?.scope == scope, transfers[id]?.docId == docId,
+          let transfer = transfers.removeValue(forKey: id), transfer.data.count == transfer.total
+    else { throw Self.invalidChunk }
+    return transfer.data
+  }
+
+  private func loadDoc(
+    scope: String, docId: String, page: RuntimeContract.RepoDocPage?
+  ) throws -> RuntimeContract.RepoStorageResult {
     try transaction(immediate: false) {
-      if docId.hasPrefix("session-"), maxSessionDocBytes > 0 {
-        let totalBytes = try queryOne(
-          """
-          SELECT
-            COALESCE((SELECT LENGTH(snapshot) FROM docs WHERE scope = ? AND doc_id = ?), 0)
-            + COALESCE((SELECT SUM(LENGTH(update_data)) FROM doc_updates WHERE scope = ? AND doc_id = ?), 0)
-          """,
-          [.text(scope), .text(docId), .text(scope), .text(docId)]
-        ) { stmt in
-          sqlite3_column_int64(stmt, 0)
-        } ?? 0
-        if totalBytes > Int64(maxSessionDocBytes) {
-          throw RepoSqliteError(
-            code: "session_too_large",
-            sqliteCode: SQLITE_TOOBIG,
-            retryable: false,
-            detail: "session_doc_bytes=\(totalBytes) limit=\(maxSessionDocBytes)"
-          )
-        }
+      if docId.hasPrefix("session-") {
+        return try loadSessionPage(scope: scope, docId: docId, page: page)
       }
       let snapshotRow = try queryOne(
         "SELECT snapshot, snapshot_digest FROM docs WHERE scope = ? AND doc_id = ?",
@@ -357,10 +495,10 @@ final class RepoSqliteStore: @unchecked Sendable {
   private func saveDocSnapshot(
     scope: String,
     docId: String,
-    snapshotBase64: String,
+    snapshotBase64: String, transferId: String?,
     deleteUpdatesUpTo: Int?
   ) throws -> RuntimeContract.RepoStorageResult {
-    let data = try decodeBase64(snapshotBase64)
+    let data = try docBytes(snapshotBase64, transferId, scope, docId)
     let digest = Self.sha256Hex(data)
     let now = Self.nowMs()
     let maxId = deleteUpdatesUpTo ?? 0
@@ -397,6 +535,7 @@ final class RepoSqliteStore: @unchecked Sendable {
   }
 
   private func deleteDoc(scope: String, docId: String) throws {
+    transfers = transfers.filter { $0.value.scope != scope || $0.value.docId != docId }
     try transaction(immediate: true) {
       try run("DELETE FROM docs WHERE scope = ? AND doc_id = ?", [.text(scope), .text(docId)])
       try run("DELETE FROM doc_updates WHERE scope = ? AND doc_id = ?", [.text(scope), .text(docId)])
@@ -621,7 +760,7 @@ final class RepoSqliteStore: @unchecked Sendable {
       for payload in payloads {
         switch payload {
         case .docSnapshot(let item):
-          let data = try decodeBase64(item.data)
+          let data = try docBytes(item.data, item.transferId, scope, item.docId)
           let digest = Self.sha256Hex(data)
           let existingDigest = try queryOne(
             "SELECT snapshot_digest FROM docs WHERE scope = ? AND doc_id = ?",
@@ -644,7 +783,7 @@ final class RepoSqliteStore: @unchecked Sendable {
           digests["doc:\(item.docId)"] = digest
 
         case .docUpdate(let item):
-          let data = try decodeBase64(item.data)
+          let data = try docBytes(item.data, item.transferId, scope, item.docId)
           try run(
             "INSERT INTO doc_updates (scope, doc_id, update_data, created_at) VALUES (?, ?, ?, ?)",
             [.text(scope), .text(item.docId), .blob(data), .int64(now)]

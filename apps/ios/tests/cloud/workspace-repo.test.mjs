@@ -3399,3 +3399,112 @@ test('openWorkspaceRepo captures concrete corrupt-zstd and CRDT import details o
     'destroying the last WorkspaceRepoSession restores console.error',
   );
 });
+
+test('native session transfers reassemble complete frames and restart after a concurrent compaction', async () => {
+  const { withSessionDocTransfers } =
+    await import('../../../../packages/cloud-runtime/src/runtime/session-doc-transfer.ts');
+  const scope = { workspaceId: 'w1', accountId: 'a', docId: 'session-large' };
+  const data = Buffer.alloc(2 * 1024 * 1024 + 1, 219).toString('base64');
+  const chunks = [];
+  let attempts = 0;
+  const call = withSessionDocTransfers(async (request) => {
+    if (request.operation === 'stageDocChunk') {
+      assert.equal(request.totalBytes, 2 * 1024 * 1024 + 1);
+      assert.equal(request.offset, chunks.length * 768 * 1024);
+      assert.ok(request.data.length <= 1024 * 1024);
+      chunks.push(request);
+      return {};
+    }
+    if (request.operation === 'saveMany') {
+      assert.equal(request.payloads[0].data, '');
+      assert.equal(request.payloads[1].data, 'AA==');
+      assert.ok(
+        chunks.every(
+          (chunk) => chunk.transferId === request.payloads[0].transferId,
+        ),
+      );
+      assert.equal(chunks.map((chunk) => chunk.data).join(''), data);
+      return {};
+    }
+    assert.equal(request.operation, 'loadDoc');
+    const cursor = { firstId: 1, lastId: 1, rowId: 0, offset: 3 };
+    if (!request.page) {
+      attempts++;
+      if (attempts === 1) return { snapshot: 'AAAA', nextPage: cursor };
+      return { snapshot: chunks[0].data, nextPage: cursor };
+    }
+    if (attempts === 1)
+      throw Object.assign(new Error('replaced'), { code: 'doc_page_changed' });
+    if (request.page.rowId === 0)
+      return {
+        snapshot: chunks[1].data + chunks[2].data,
+        updates: [{ id: 1, data: 'YWJj' }],
+        nextPage: { ...cursor, rowId: 1 },
+      };
+    return { updates: [{ id: 1, data: 'ZA==' }] };
+  });
+  await call({
+    operation: 'saveMany',
+    workspaceId: 'w1',
+    accountId: 'a',
+    payloads: [
+      { type: 'doc-snapshot', docId: scope.docId, data },
+      { type: 'doc-update', docId: scope.docId, data: 'AA==' },
+    ],
+  });
+  const result = await call({ operation: 'loadDoc', ...scope });
+  assert.equal(result.snapshot, data);
+  assert.deepEqual(result.updates, [{ id: 1, data: 'YWJjZA==' }]);
+  assert.equal(attempts, 2);
+});
+
+test('a large session update log stays readable without a larger snapshot on reopen', async (t) => {
+  const { NativeSqliteRepoStore } = await loadWorkspaceRepoModules();
+  const source = new LoroDoc();
+  const history = source.getList('history');
+  const output = crypto
+    .createHash('shake256', { outputLength: 512 * 1024 })
+    .update('long-history-tool')
+    .digest('base64');
+  const updates = [];
+  for (let i = 0; i < 25; i++) {
+    const from = source.version();
+    history.push({
+      id: 'reply-' + i,
+      role: 'assistant',
+      items: [{ type: 'tool_call', rawOutput: output }],
+    });
+    source.commit();
+    updates.push(
+      Buffer.from(source.export({ mode: 'update', from })).toString('base64'),
+    );
+  }
+  source.free();
+  assert.ok(
+    updates.reduce(
+      (bytes, data) => bytes + Buffer.byteLength(data, 'base64'),
+      0,
+    ) >
+      16 * 1024 * 1024,
+  );
+  const store = new NativeSqliteRepoStore({
+    accountId: 'test',
+    workspaceId: 'w',
+    async callHost(params) {
+      assert.equal(
+        params.operation,
+        'loadDoc',
+        'Reopening large history must leave the durable log intact',
+      );
+      return { updates: updates.map((data, i) => ({ id: i + 1, data })) };
+    },
+  });
+  t.after(() => store.close());
+  const loaded = await store.storage.loadDoc('session-above-16-mib');
+  try {
+    assert.equal(loaded.getList('history').length, 25);
+    assert.equal(loaded.getList('history').get(24).items[0].rawOutput, output);
+  } finally {
+    loaded.free();
+  }
+});

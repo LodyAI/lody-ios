@@ -267,6 +267,7 @@ extension DataRuntime {
   private static func repoStorageScope(_ params: RuntimeContract.RepoStorageParams) -> (accountId: String, workspaceId: String) {
     switch params {
     case .loadDoc(let p): return (p.accountId, p.workspaceId)
+    case .stageDocChunk(let p): return (p.accountId, p.workspaceId)
     case .saveDocSnapshot(let p): return (p.accountId, p.workspaceId)
     case .deleteDoc(let p): return (p.accountId, p.workspaceId)
     case .captureReplica(let p): return (p.accountId, p.workspaceId)
@@ -289,7 +290,7 @@ extension DataRuntime {
     switch params {
     case .loadDoc, .captureReplica, .docCursorIndexLoad, .loadCursor, .loadRecovery:
       return true
-    case .saveDocSnapshot, .deleteDoc, .compactFlock, .deleteFlockDoc, .writeCheckpoint, .saveMany,
+    case .stageDocChunk, .saveDocSnapshot, .deleteDoc, .compactFlock, .deleteFlockDoc, .writeCheckpoint, .saveMany,
          .docCursorIndexAdd, .docCursorIndexDelete, .saveCursor, .deleteCursor, .saveRecovery, .deleteRecovery:
       return false
     }

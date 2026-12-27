@@ -341,6 +341,107 @@ final class RepoSqliteStoreTests: XCTestCase {
     }
   }
 
+  func testLargeSessionReadsOneStablePrefixAcrossPagesAndConcurrentAppends() throws {
+    let (store, dir) = makeTempStore()
+    defer { store.close(); try? FileManager.default.removeItem(at: dir) }
+    let id = "session-large"
+    let chunk = 768 * 1024
+    let snapshot = Data(repeating: 0x53, count: 17 * 1024 * 1024 + 1)
+    let update = Data(repeating: 0x33, count: chunk + 5)
+    func read(_ page: RuntimeContract.RepoDocPage? = nil) throws -> RuntimeContract.RepoStorageResult {
+      try store.execute(.loadDoc(.init(page: page, workspaceId: "w", accountId: "a", docId: id)))
+    }
+    func append(_ data: Data) throws {
+      _ = try store.execute(.saveMany(.init(workspaceId: "w", accountId: "a", payloads: [
+        .docUpdate(.init(docId: id, data: data.base64EncodedString())),
+      ])))
+    }
+    for offset in stride(from: 0, to: snapshot.count, by: chunk) {
+      _ = try store.execute(.stageDocChunk(.init(
+        workspaceId: "w", accountId: "a", docId: id, transferId: "snapshot", offset: offset,
+        totalBytes: snapshot.count, data: snapshot[offset..<min(offset + chunk, snapshot.count)].base64EncodedString()
+      )))
+    }
+    XCTAssertNil(try read().snapshot)
+    _ = try store.execute(.saveDocSnapshot(.init(
+      transferId: "snapshot", workspaceId: "w", accountId: "a", docId: id, snapshot: ""
+    )))
+    try append(update)
+    var response = try read()
+    let stale = try XCTUnwrap(response.nextPage)
+    try append(Data([99]))
+    var stored = Data()
+    var delta = Data()
+    while true {
+      let part = try XCTUnwrap(Data(base64Encoded: response.snapshot ?? ""))
+      let changes = try (response.updates ?? []).map { try XCTUnwrap(Data(base64Encoded: $0.data)) }
+      XCTAssertLessThanOrEqual(part.count + changes.reduce(0) { $0 + $1.count }, chunk)
+      stored.append(part)
+      for bytes in changes { delta.append(bytes) }
+      guard let next = response.nextPage else { break }
+      response = try read(next)
+    }
+    XCTAssertEqual(stored, snapshot)
+    XCTAssertEqual(delta, update)
+    _ = try store.execute(.saveDocSnapshot(.init(
+      workspaceId: "w", accountId: "a", docId: id, snapshot: "AQ==", deleteUpdatesUpTo: stale.lastId
+    )))
+    XCTAssertThrowsError(try read(stale)) {
+      XCTAssertEqual(($0 as? RepoSqliteError)?.code, "doc_page_changed")
+    }
+    XCTAssertEqual(try read().updates?.map(\.data), ["Yw=="])
+  }
+
+  func testIncompleteOrForeignTransferCannotReplaceSavedHistoryOrDeleteUpdates() throws {
+    let (store, dir) = makeTempStore()
+    defer { store.close(); try? FileManager.default.removeItem(at: dir) }
+    let id = "session-partial"
+    _ = try store.execute(.saveMany(.init(workspaceId: "w", accountId: "a", payloads: [
+      .docSnapshot(.init(docId: id, data: "AQ==")), .docUpdate(.init(docId: id, data: "Ag==")),
+    ])))
+    for (transfer, workspace, count) in [("partial", "w", 2), ("foreign", "other", 1)] {
+      _ = try store.execute(.stageDocChunk(.init(workspaceId: workspace, accountId: "a", docId: id,
+        transferId: transfer, offset: 0, totalBytes: count, data: "Aw==")))
+      XCTAssertThrowsError(try store.execute(.saveDocSnapshot(.init(
+        transferId: transfer, workspaceId: "w", accountId: "a", docId: id,
+        snapshot: "", deleteUpdatesUpTo: 100
+      ))))
+    }
+    let doc = try store.execute(.loadDoc(.init(workspaceId: "w", accountId: "a", docId: id)))
+    XCTAssertEqual(doc.snapshot, "AQ==")
+    XCTAssertEqual(doc.updates?.map(\.data), ["Ag=="])
+  }
+
+  func testPagedReplayKeepsTheOrderOfStagedAndInlineUpdatesAcrossACompactionBoundary() throws {
+    let (store, dir) = makeTempStore()
+    defer { store.close(); try? FileManager.default.removeItem(at: dir) }
+    let id = "session-replay"
+    let prefix = (0..<256).map { Data([UInt8($0)]).base64EncodedString() }
+    _ = try store.execute(.saveMany(.init(workspaceId: "w", accountId: "a", payloads:
+      prefix.map { .docUpdate(.init(docId: id, data: $0)) }
+    )))
+    for (offset, data) in [(0, "AQID"), (3, "BA==")] {
+      _ = try store.execute(.stageDocChunk(.init(
+        workspaceId: "w", accountId: "a", docId: id, transferId: "delta", offset: offset,
+        totalBytes: 4, data: data
+      )))
+    }
+    _ = try store.execute(.saveMany(.init(workspaceId: "w", accountId: "a", payloads: [
+      .docUpdate(.init(docId: id, data: "", transferId: "delta")),
+      .docUpdate(.init(docId: id, data: "BQ==")),
+    ])))
+    let first = try store.execute(.loadDoc(.init(workspaceId: "w", accountId: "a", docId: id)))
+    let page = try XCTUnwrap(first.nextPage)
+    let last = try store.execute(.loadDoc(.init(page: page, workspaceId: "w", accountId: "a", docId: id)))
+    XCTAssertEqual(first.updates?.map(\.data), prefix)
+    XCTAssertEqual(last.updates?.map(\.data), ["AQIDBA==", "BQ=="])
+    XCTAssertNil(last.nextPage)
+    _ = try store.execute(.saveDocSnapshot(.init(workspaceId: "w", accountId: "a", docId: id,
+      snapshot: "Bg==", deleteUpdatesUpTo: first.updates?.last?.id)))
+    let replay = try store.execute(.loadDoc(.init(workspaceId: "w", accountId: "a", docId: id)))
+    XCTAssertEqual(replay.updates?.map(\.id), last.updates?.map(\.id))
+  }
+
   func testOversizedSessionDocThrowsSessionTooLargeWithoutBlockingOtherDocs() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let file = dir.appendingPathComponent("repo.sqlite")
