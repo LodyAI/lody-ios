@@ -92,6 +92,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private let moreButton = SessionMoreMenuButton(type: .system)
   private let moreMenuAnchor = UIView()
   private let backButton = UIButton(type: .system)
+  private var activeDepartureTransitions: Set<UUID> = []
   private let sidebarButton = UIButton(type: .system)
   private var sidebarAction: UIAction?
   private let pageHeader = UIStackView()
@@ -381,6 +382,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    if activeDepartureCoordinator() == nil {
+      activeDepartureTransitions.removeAll()
+    }
     updatePageBack()
     view.setNeedsLayout()
     renderPermission()
@@ -389,6 +393,27 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    if let coordinator = activeDepartureCoordinator() {
+      let token = UUID()
+      activeDepartureTransitions.insert(token)
+      let scheduled = coordinator.animate(alongsideTransition: nil) { [weak self] context in
+        guard let self else { return }
+        if context.isCancelled {
+          // UIKit may restore navigation/split hierarchy immediately after the completion block.
+          DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.activeDepartureTransitions.remove(token)
+            self.updatePageBack()
+            self.updateSideRail()
+          }
+        } else {
+          self.activeDepartureTransitions.remove(token)
+        }
+      }
+      if !scheduled {
+        activeDepartureTransitions.remove(token)
+      }
+    }
     #if DEBUG || targetEnvironment(simulator)
     if LodyUIVerify.enabled, let coordinator = transitionCoordinator ?? parent?.transitionCoordinator,
        coordinator.isInteractive {
@@ -1149,8 +1174,59 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     sidebarButton.isHidden = item == nil
   }
 
+  private static func containsDescendant(_ ancestor: UIViewController, _ descendant: UIViewController) -> Bool {
+    var current: UIViewController? = descendant
+    while let controller = current {
+      if controller === ancestor { return true }
+      current = controller.parent
+    }
+    return false
+  }
+
+  /// Returns an active view-controller transition coordinator moving this page (or an ancestor
+  /// container holding it) out of view. Size/trait transitions have `nil` `.from`/`.to` controllers
+  /// and return `nil`, so split collapse/expand still updates the Back button live.
+  private func activeDepartureCoordinator() -> UIViewControllerTransitionCoordinator? {
+    var current: UIViewController? = self
+    while let controller = current {
+      if let coordinator = controller.transitionCoordinator,
+         let from = coordinator.viewController(forKey: .from),
+         Self.containsDescendant(from, self) {
+        let to = coordinator.viewController(forKey: .to)
+        let stayingInTo = to.map { Self.containsDescendant($0, self) } ?? false
+        if !stayingInTo {
+          return coordinator
+        }
+      }
+      current = controller.parent
+    }
+    return nil
+  }
+
+  private var isTransitioningOut: Bool {
+    if !activeDepartureTransitions.isEmpty { return true }
+    var current: UIViewController? = self
+    while let controller = current {
+      if controller.isMovingFromParent || controller.isBeingDismissed {
+        return true
+      }
+      current = controller.parent
+    }
+    return activeDepartureCoordinator() != nil
+  }
+
   private func updatePageBack() {
-    let canPop = (navigationController?.viewControllers.count ?? 0) > 1
+    // UIKit detaches the outgoing controller from its navigation stack / split hierarchy before
+    // an interactive or animated pop settles; keep Back visibility stable while leaving so the
+    // button does not disappear and shift the title left mid-swipe or during a cancel animation.
+    guard !isTransitioningOut else { return }
+    let canPop: Bool
+    if let navigation = navigationController {
+      let index = navigation.viewControllers.firstIndex { Self.containsDescendant($0, self) }
+      canPop = (index ?? 0) > 0
+    } else {
+      canPop = false
+    }
     let canDismiss = navigationController?.presentingViewController != nil
     let collapsed = splitViewController?.isCollapsed == true
     backButton.isHidden = !canPop && !canDismiss && !collapsed
@@ -1371,6 +1447,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private let coordinator: UIViewControllerTransitionCoordinator
   private var link: CADisplayLink?
   private var samples: [[Double]] = []
+  private var backHidden = false
   private var heldSince = CACurrentMediaTime()
   private var reportedHold = false
 
@@ -1386,6 +1463,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
 
   @objc private func sample() {
     guard let page, let window = page.window, samples.count < 600 else { return }
+    if controls.first?.isHidden == true { backHidden = true }
     let layer = page.layer.presentation() ?? page.layer
     let root = window.layer.presentation() ?? window.layer
     var values = [Double(coordinator.percentComplete), Double(layer.convert(.zero, to: root).x)]
@@ -1406,7 +1484,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   func finish(cancelled: Bool) {
     link?.invalidate()
     link = nil
-    let result: [String: Any] = ["cancelled": cancelled, "samples": samples]
+    let result: [String: Any] = ["cancelled": cancelled, "backHidden": backHidden, "samples": samples]
     if let data = try? JSONSerialization.data(withJSONObject: result) {
       try? data.write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lody-header-transition.json"), options: .atomic)
     }
