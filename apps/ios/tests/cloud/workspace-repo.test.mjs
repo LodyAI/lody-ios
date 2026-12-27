@@ -3508,3 +3508,59 @@ test('a large session update log stays readable without a larger snapshot on reo
     loaded.free();
   }
 });
+
+test('fragmented session logs above 16 MiB can shrink and a busy snapshot transfer leaves replay usable', async (t) => {
+  const { NativeSqliteRepoStore } = await loadWorkspaceRepoModules();
+  const source = new LoroDoc();
+  const message = source.getMap('message');
+  const updates = [];
+  const text = crypto
+    .createHash('shake256', { outputLength: 19 * 1024 })
+    .update('fragment')
+    .digest('base64');
+  // A writer can persist overlapping updates before a checkpoint advances.
+  let from = source.version();
+  for (let i = 0; i < 500; i++) {
+    if (i % 2 === 0) from = source.version();
+    message.set('reply', text + i);
+    source.commit();
+    updates.push(
+      Buffer.from(source.export({ mode: 'update', from })).toString('base64'),
+    );
+  }
+  source.free();
+  const bytes = updates.reduce(
+    (sum, u) => sum + Buffer.byteLength(u, 'base64'),
+    0,
+  );
+  assert.ok(bytes > 16 * 1024 * 1024);
+  let attempts = 0;
+  const store = new NativeSqliteRepoStore({
+    accountId: 'test',
+    workspaceId: 'w',
+    onWriteFailure() {
+      assert.fail('optional staging contention must not invalidate the repo');
+    },
+    async callHost(params) {
+      if (params.operation === 'loadDoc')
+        return { updates: updates.map((data, i) => ({ id: i + 1, data })) };
+      assert.equal(params.operation, 'saveDocSnapshot');
+      assert.equal(params.deleteUpdatesUpTo, updates.length);
+      const snapshot = Buffer.from(params.snapshot, 'base64');
+      assert.ok(snapshot.length < bytes);
+      if (++attempts === 1)
+        throw Object.assign(new Error('busy'), { code: 'doc_transfer_busy' });
+      const restored = LoroDoc.fromSnapshot(snapshot);
+      assert.equal(restored.getMap('message').get('reply'), text + 499);
+      restored.free();
+      return {};
+    },
+  });
+  t.after(() => store.close());
+  for (let i = 0; i < 2; i++) {
+    const doc = await store.storage.loadDoc('session-fragmented');
+    assert.equal(doc.getMap('message').get('reply'), text + 499);
+    doc.free();
+  }
+  assert.equal(attempts, 2);
+});

@@ -45,7 +45,10 @@ const WARM_LOAD_COMPACTION_UPDATE_COUNT_THRESHOLD = 32;
 const WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD = 1024 * 1024;
 // A Loro snapshot may contain both state and history. An update log that
 // fits the 32 MiB native read limit can grow past it during compaction.
-const SESSION_COMPACTION_INPUT_LIMIT = 16 * 1024 * 1024;
+const LARGE_SESSION_BYTES = 16 * 1024 * 1024;
+// Large tool results can be duplicated in a snapshot. Only attempt a large
+// export for fragmented, update-heavy logs where framing overhead adds up.
+const SMALL_UPDATE_BYTES = 64 * 1024;
 const FLOCK_FILE_MAGIC_V1 = [70, 76, 79, 75] as const;
 const FLOCK_FILE_MAGIC_V2 = [70, 76, 75, 50] as const;
 const DEFAULT_FLOCK_FILE_EXPORT_BUDGET_MS = 8;
@@ -756,9 +759,13 @@ export class NativeSqliteRepoStore {
       }
       const complete = applyStoredDocUpdates(doc, updateBytes);
       updateBytes.length = 0;
+      const storedBytes = baseSize + totalUpdateBytes;
+      const largeSession =
+        docId.startsWith('session-') && storedBytes >= LARGE_SESSION_BYTES;
       if (
-        docId.startsWith('session-') &&
-        baseSize + totalUpdateBytes >= SESSION_COMPACTION_INPUT_LIMIT
+        largeSession &&
+        (totalUpdateBytes < baseSize ||
+          totalUpdateBytes > updateRows.length * SMALL_UPDATE_BYTES)
       )
         return doc;
       const shouldCompact =
@@ -767,6 +774,7 @@ export class NativeSqliteRepoStore {
           totalUpdateBytes >= WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD);
       if (!shouldCompact) return doc;
       const consolidated = doc.export({ mode: 'snapshot' });
+      if (largeSession && consolidated.byteLength >= storedBytes) return doc;
       if (
         docId.startsWith('session-') &&
         consolidated.byteLength > 32 * 1024 * 1024
@@ -781,8 +789,20 @@ export class NativeSqliteRepoStore {
           snapshot: bytesToBase64(consolidated),
           deleteUpdatesUpTo: maxId,
         },
-        true,
-      );
+        false,
+      ).catch((error: unknown) => {
+        // Replaying the durable prefix already succeeded. A busy staging
+        // buffer can defer this optional write without failing the session.
+        if (
+          error instanceof NativeSqliteStorageError &&
+          error.code === 'doc_transfer_busy'
+        )
+          return undefined;
+        this.onWriteFailure?.(error);
+        throw error;
+      });
+      if (!saved) return doc;
+
       if (saved.snapshotDigest) {
         this.cacheDocDigest(docId, saved.snapshotDigest);
       }
