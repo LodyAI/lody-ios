@@ -1323,7 +1323,7 @@ export class StreamsRoutes {
           const sameNetwork =
             current !== undefined &&
             current.scope === state.scope &&
-            current.pathId === state.pathId &&
+            current.pathId === owner.pathId &&
             transport === this.network?.transport &&
             this.canProbe() &&
             Date.now() < current.expires;
@@ -1361,7 +1361,6 @@ export class StreamsRoutes {
             ended ||
             !sent ||
             sent.scope !== state.scope ||
-            sent.pathId !== state.pathId ||
             !this.isOffered(sent, route) ||
             !this.canProbe() ||
             transport !== this.network?.transport ||
@@ -1385,7 +1384,7 @@ export class StreamsRoutes {
               signal !== 'ack_timeout' ||
               !current ||
               current.scope !== state.scope ||
-              current.pathId !== state.pathId ||
+              current.pathId !== sent.pathId ||
               current.quality !== sent.quality ||
               !this.canProbe() ||
               transport !== this.network?.transport ||
