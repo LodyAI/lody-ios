@@ -77,6 +77,8 @@ import { providerRows } from './provider-settings';
 import { encodeFrame } from '../frames';
 import {
   catalogImportCheckpoint,
+  confirmCatalogTail,
+  noteCatalogOffset,
   importCatalogUpdates,
   readCatalogRefresh,
   catalogBootstrapSlots,
@@ -672,9 +674,56 @@ function retryAfterOf(error: unknown): number {
 
 const streamErrorFrom = streamErrorFromResult;
 
+let widgetForeground: AbortController | undefined;
+let widgetConversations = false;
+let widgetEntries: ReadonlyMap<
+  string,
+  { status: { type: string }; expiresAt: number }
+> = new Map();
+let lastWidgetPresence = '';
+function publishWidgetPresence() {
+  if (
+    !foreground ||
+    !widgetConversations ||
+    state.workspaceMode !== 'plaintext'
+  )
+    return;
+  const sessions = [];
+  const rows = catalogs.get('meta')?.sessions;
+  const now = Date.now();
+  for (const [sessionId, entry] of widgetEntries) {
+    const i = metaSessionIndexById.get(sessionId);
+    const row = i === undefined ? undefined : rows?.[i];
+    if (
+      !row ||
+      row.id !== sessionId ||
+      row.userId !== state.userId ||
+      row.archived ||
+      sessionId.length > 512 ||
+      entry.expiresAt <= now
+    )
+      continue;
+    sessions.push({
+      sessionId,
+      waiting: entry.status.type === 'requestPermission',
+      expiresAt: entry.expiresAt,
+    });
+    if (sessions.length === 256) break;
+  }
+  const key = JSON.stringify(sessions);
+  if (key === lastWidgetPresence) return;
+  lastWidgetPresence = key;
+  channel.emit('widgetPresence', { sessions });
+}
+
 let stopPresenceWatch: (() => void) | undefined;
 let stopPromptSuggestionsWatch: (() => void) | undefined;
 function stopPresence() {
+  widgetForeground?.abort();
+  widgetForeground = undefined;
+  widgetConversations = false;
+  widgetEntries = new Map();
+  lastWidgetPresence = '';
   stopPresenceWatch?.();
   stopPresenceWatch = undefined;
   stopPromptSuggestionsWatch?.();
@@ -684,6 +733,7 @@ function stopPresence() {
 }
 function startPresence() {
   stopPresence();
+  widgetForeground = new AbortController();
   stopPresenceWatch = watchMachinePresence(
     state.workspace,
     getGrant,
@@ -697,6 +747,10 @@ function startPresence() {
     (liveReader) => {
       setSessionLiveStatusReader(liveReader);
       refreshSessionLiveStatus();
+    },
+    (entries) => {
+      widgetEntries = entries;
+      publishWidgetPresence();
     },
   );
   if (!state.workspace || state.workspaceMode === 'e2ee') {
@@ -921,6 +975,65 @@ channel.handle('requestCatalog', () => {
   publish();
   return {};
 });
+// Ask WebKit to bypass its cache. An author-supplied Cache-Control header
+// would also require the Streams gateway to allow it in its CORS preflight.
+const catalogFetch: typeof fetch = (input, init) =>
+  fetch(input, init?.method === 'HEAD' ? { ...init, cache: 'no-store' } : init);
+const catalogClients = new WeakMap<Flock, StreamsClient>();
+const unprojected = new WeakSet<Flock>();
+let unpublished = new WeakSet<Flock>();
+channel.handle(
+  'widgetCatalog',
+  async ({ workspaceId, revision, machineId, conversations }) => {
+    const active = widgetForeground?.signal;
+    const mode = machineId ?? 'meta';
+    const watcher = watchers.get(mode);
+    const current = () =>
+      machineId === undefined
+        ? state.metaReplica?.flock
+        : machineReplicas.get(machineId);
+    const flock = current();
+    const client = flock && catalogClients.get(flock);
+    const allowed = () =>
+      foreground &&
+      active !== undefined &&
+      !active.aborted &&
+      workspaceId === state.workspace &&
+      state.workspaceMode === 'plaintext' &&
+      !unhealthy.has(mode) &&
+      !state.catchingUp?.has(mode) &&
+      watchers.get(mode) === watcher &&
+      (machineId === undefined ||
+        catalogs.get('meta')?.machineOwners?.[machineId] === state.userId);
+    if (!active || !watcher || !flock || !client || !allowed())
+      return { confirmed: false };
+    if (machineId === undefined) {
+      widgetConversations = conversations;
+      lastWidgetPresence = '';
+      publishWidgetPresence();
+    }
+    // A persistence checkpoint can advance before the projection is sent to
+    // Swift. Never verify that newer cursor against the previous UI revision.
+    if (
+      unprojected.has(flock) ||
+      unpublished.has(flock) ||
+      !publication.matches(revision)
+    )
+      return { confirmed: false };
+    const confirmed = await confirmCatalogTail(
+      client,
+      flock,
+      AbortSignal.any([active, watcher.signal]),
+    );
+    return {
+      confirmed:
+        confirmed &&
+        allowed() &&
+        current() === flock &&
+        catalogClients.get(flock) === client,
+    };
+  },
+);
 let lastPublishedAt = 0;
 let lastCreationOptionsSignature = '';
 let lastMetaProjectedFlock: Flock | undefined;
@@ -1360,7 +1473,9 @@ function publishNow() {
     serverClock.offset(),
     watchers.size,
   );
+  unpublished = new WeakSet();
   if (catalogChanged) {
+    publishWidgetPresence();
     lastPublishedAt = Date.now();
     onCatalogSessionsPublished?.(merged.sessions);
   }
@@ -1490,6 +1605,8 @@ function watch(mode: string) {
       client: StreamsClient,
       projection: Projection,
     ) => {
+      catalogClients.set(flock, client);
+      unprojected.delete(flock);
       const baseline = projection === 'initial' || projection === 'refresh';
       if (mode === 'meta') {
         const first = !state.metaReplica;
@@ -1540,6 +1657,7 @@ function watch(mode: string) {
         // intact. Provider notifications above are independent of the list.
         if (!publishMachine) return;
       }
+      unpublished.add(flock);
       if (projection !== 'fold') publish();
     };
 
@@ -1645,6 +1763,7 @@ function watch(mode: string) {
           const stream = streamNameFor();
           const roomKey = mode === 'meta' ? 'meta' : `flock:${stream}`;
           const rawClient = new StreamsClient({
+            fetch: catalogFetch,
             url: `${repoSession.gatewayBaseUrl}/ds/${encodeURIComponent(repoSession.bucketId)}/${encodeURIComponent(stream)}`,
             auth: async () => (await getGrant()).token,
             ...streamsWebSocketFor(
@@ -1731,6 +1850,7 @@ function watch(mode: string) {
           // after waitFor() advance the Flock generation without any gap.
           unsubFlock = flock.subscribe((batch) => {
             if (signal.aborted) return;
+            unprojected.add(flock);
             if (mode === 'meta') recordMetaBatch(flock, batch);
             scheduleApply();
           });
@@ -2002,6 +2122,7 @@ function watch(mode: string) {
           state.workspaceMode === 'e2ee',
         );
         const rawClient = new StreamsClient({
+          fetch: catalogFetch,
           url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(stream)}`,
           auth: async () => (await getGrant()).token,
           ...streamsWebSocketFor(
@@ -2153,6 +2274,7 @@ function watch(mode: string) {
           } else if (upToDate) {
             await checkpoint();
             caughtUp = true;
+            noteCatalogOffset(flock, offset);
             publishCatalogFlock(
               flock,
               client,

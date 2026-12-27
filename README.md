@@ -291,11 +291,11 @@ them yet.
 Search for Lody in the iOS widget gallery and choose a small or medium widget.
 Tap it to open the app and refresh the selected standard workspace.
 
-- **Conversation progress** shows your highest-priority conversation or up to three conversations, with requests for a response first.
+- **Conversation progress** shows your highest-priority conversation or up to three conversations, with requests for a response first. When a running session stops reporting activity, it drops back to unread or disappears.
 - **Token usage** shows the workspace total and hourly activity. The medium widget also shows the top models or a breakdown when available.
 - **Agent limits** shows the remaining allowance and reset times reported by your computers. Offline results are marked as cached.
 
-The app supplies local snapshots independently of Live Activities. They expire after 15 minutes. Conversation progress and agent limits keep their original expiry while the app reconnects, until the catalog syncs again. Token usage expires 15 minutes after the window end reported by the server.
+The app supplies local snapshots independently of Live Activities. Conversation progress and agent limits expire 15 minutes after their last remote confirmation. Reopening the app offline leaves that deadline in place. Token usage expires 15 minutes after the window end reported by the server.
 
 ### Live Preview & Simulator Streaming
 

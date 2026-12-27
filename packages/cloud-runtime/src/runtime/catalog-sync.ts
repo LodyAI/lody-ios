@@ -6,6 +6,40 @@ import { bumpFlockGeneration } from './flock-stage.ts';
 const byteOffset = (value: string | undefined) =>
   value && /^\d{1,20}$/.test(value) ? BigInt(value) : undefined;
 
+// A checkpoint belongs to one Flock object. Never transfer its offset to a
+// replacement replica, or use the last response from a different workspace.
+const appliedOffsets = new WeakMap<object, string>();
+
+export function noteCatalogOffset(flock: object, offset?: string) {
+  if (offset === undefined) appliedOffsets.delete(flock);
+  else appliedOffsets.set(flock, offset);
+}
+
+// A healthy socket and a local synced event can both precede the first
+// network reply after suspension. A read-only tail check also proves an
+// unchanged stream, without appending or opening another replica.
+export async function confirmCatalogTail(
+  client: Pick<StreamsClient, 'head'>,
+  flock: object,
+  signal: AbortSignal,
+) {
+  const applied = byteOffset(appliedOffsets.get(flock));
+  if (applied === undefined || signal.aborted) return false;
+  try {
+    const head = await client.head({
+      signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+    });
+    return (
+      !signal.aborted &&
+      head.ok &&
+      !head.result.closed &&
+      byteOffset(head.result.nextOffset) === applied
+    );
+  } catch {
+    return false;
+  }
+}
+
 // HEAD is an optional optimization. Unknown sizes/offsets and unavailable
 // metadata retain the safe incremental path; normal reads own auth/retry.
 export async function preferCatalogSnapshot(

@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 
 enum HomeWidgetProjection {
   static func text(_ value: String, limit: Int) -> String {
@@ -7,25 +8,56 @@ enum HomeWidgetProjection {
     return String(trimmed.unicodeScalars.prefix(limit))
   }
 
-  @MainActor static func conversations(_ list: SessionListState, usage: [String: AgentUsage]) -> [WidgetConversation] {
-    // Reuse the indexed owner filter, attention policy and deterministic order
-    // without requiring ActivityKit authorization or an existing Live Activity.
-    ConversationActivities.summary(list).items.prefix(3).compactMap { item in
-      guard let session = list.catalog.session(item.id), session.userId == list.userId else { return nil }
+  typealias LiveSessions = [String: RuntimeContract.WidgetSessionPresence]
+
+  // Durable metadata can outlive a disconnected computer. Include presence-only
+  // candidates even when the last persisted row was idle and already read.
+  @MainActor static func conversations(_ list: SessionListState, usage: [String: AgentUsage],
+                                        live: LiveSessions, now: Date) -> [WidgetConversation] {
+    let index = list.catalog.preparedIndex.value
+    let rows = list.catalog.sessions
+    var positions = index?.activityPositions ?? IndexSet(integersIn: rows.indices)
+    if let index {
+      for id in live.keys {
+        if let position = index.positions[id] { positions.insert(position) }
+      }
+    }
+    let nowMs = now.timeIntervalSince1970 * 1000
+    var candidates: [ConversationActivityPolicy.CandidateRow] = []
+    var expiries: [String: Date] = [:]
+    for i in positions {
+      let session = rows[i]
+      guard !session.archived, session.userId == list.userId else { continue }
+      let status: WidgetConversation.Status
+      let priority: Int
+      if (session.awaitingUserSince ?? 0) > 0 || (!session.isTabClosed && session.autoDelivery?.isStalled == true) {
+        status = .waiting
+        priority = 0
+      } else if let entry = live[session.id], entry.sessionId == session.id,
+                entry.expiresAt > nowMs, entry.expiresAt <= nowMs + 180_000 {
+        status = entry.waiting ? .waiting : .running
+        priority = entry.waiting ? 0 : 1
+        expiries[session.id] = Date(timeIntervalSince1970: entry.expiresAt / 1000)
+      } else if SessionRows.isUnread(session) {
+        status = .unread
+        priority = 2
+      } else { continue }
+      candidates.append(.init(id: session.id, status: status.rawValue, priority: priority,
+                              activityAt: session.activityAt.isFinite ? session.activityAt : 0))
+    }
+    return ConversationActivityPolicy.stabilizeOrder(candidates: candidates, existingItems: [], limit: 3).compactMap { item in
+      guard let session = list.catalog.session(item.id), session.userId == list.userId, !session.archived,
+            let status = WidgetConversation.Status(rawValue: item.status) else { return nil }
       let config = usage[session.machineId]?.configs.first { $0.id == session.agentConfigId }
       let configured = text(config?.name ?? "", limit: 48)
       let fallback = RemoteSettingsSections.agentName(session.agentType)
       let name = configured.isEmpty ? text(fallback, limit: 48) : configured
-      let status: WidgetConversation.Status
-      switch item.status {
-      case .permission, .question: status = .waiting
-      case .running: status = .running
-      case .unread: status = .unread
-      }
+      let kind = LodyAgentIcon.liveActivityLogoKind(for: session.agentType)
       return WidgetConversation(
-        title: text(item.title, limit: 96), status: status,
-        agentLogoKind: text(item.agentLogoKind, limit: 48), agentLogoText: text(item.agentLogoText, limit: 3),
-        agentName: name.isEmpty ? "Agent" : name, updatedAt: max(0, item.updatedAt)
+        title: text(session.title, limit: 96), status: status,
+        agentLogoKind: text(kind, limit: 48), agentLogoText: String(kind.prefix(2)).uppercased(),
+        agentName: name.isEmpty ? "Agent" : name, updatedAt: max(0, item.activityAt),
+        liveUntil: expiries[item.id], unreadAfterExpiry: expiries[item.id] != nil && SessionRows.isUnread(session)
       )
     }
   }
@@ -38,6 +70,7 @@ enum HomeWidgetProjection {
 
   struct Limits: Equatable, Sendable {
     var providers: [WidgetProvider]
+    var origins: [RefreshTarget]
     var targets: [RefreshTarget]
   }
 
@@ -105,7 +138,7 @@ enum HomeWidgetProjection {
         online: item.online, windows: Array(windows.prefix(2)), additionalWindows: min(999, max(0, windows.count - 2))
       )
     }
-    return Limits(providers: providers, targets: select(refreshable).map(\.target))
+    return Limits(providers: providers, origins: selected.map(\.target), targets: select(refreshable).map(\.target))
   }
 
   private static func window(_ value: UsageWindow) -> WidgetProvider.Window? {

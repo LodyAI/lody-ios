@@ -136,12 +136,11 @@ final class CatalogSession {
     reconcile()
   }
 
-  /// Disk restores and a live transport without a confirmed catalog must
-  /// never move a Home Screen snapshot's expiry forward.
-  var hasLiveCatalog: Bool {
+  /// A live projection can be checked for freshness. Restored rows cannot.
+  var widgetCatalog: HomeWidgetCoordinator.Catalog? {
     guard let watch, let runtime, watch.owner == runtime.owner, watch.received,
-          runtime.hasLiveCatalog else { return false }
-    return snapshot.connected && !snapshot.loading && snapshot.connection.state == "live"
+          snapshot.connected, !snapshot.loading, snapshot.connection.state == "live" else { return nil }
+    return runtime.widgetCatalog
   }
 
   func refresh() {

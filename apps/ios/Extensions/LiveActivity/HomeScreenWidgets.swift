@@ -57,7 +57,7 @@ struct HomeWidgetEntry: TimelineEntry {
         let fresh = snapshot?.isFresh(at: date) == true
         stale = snapshot != nil && !fresh
         workspaceName = fresh ? snapshot?.workspaceName : nil
-        content = fresh ? snapshot?.content : nil
+        content = snapshot?.visibleContent(at: date)
     }
 }
 
@@ -95,7 +95,8 @@ extension HomeWidgetEntry {
             content = .conversations(samples.map { status, name, title, age in
                 WidgetConversation(title: title, status: status, agentLogoKind: name.lowercased(),
                                    agentLogoText: String(name.prefix(2)), agentName: name,
-                                   updatedAt: (now.timeIntervalSince1970 - age) * 1000)
+                                   updatedAt: (now.timeIntervalSince1970 - age) * 1000,
+                                   liveUntil: status == .running ? now.addingTimeInterval(90) : nil)
             })
         case .tokens:
             let end = floor(now.timeIntervalSince1970 * 1000)

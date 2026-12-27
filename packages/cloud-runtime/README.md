@@ -409,6 +409,15 @@ requests a new baseline via `requestCatalog` on the existing channel. Cached
 snapshots are for display until the first live baseline arrives. Hosts without
 delta negotiation receive the legacy catalog string.
 
+An iOS Home Screen widget can call `widgetCatalog` for the published revision
+of the current standard workspace. A local `synced` can repeat before a
+reconnect. The call checks the applied cursor of the exact Meta or owned
+machine replica against a read-only remote HEAD. A pending projection,
+a different tail or a lost foreground scope leaves the old expiry intact.
+With Conversation progress installed, `widgetPresence` also forwards the
+current user's session IDs, waiting flags and expiry times from the existing
+ephemeral subscription. No permission contents enter these events.
+
 Each source row can be copied once. A decoder that skips an unreadable
 record must preserve its slot for future offsets. The publisher caches row
 JSON by object identity, so changes must replace the row object. Metadata

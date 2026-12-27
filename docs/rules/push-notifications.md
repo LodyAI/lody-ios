@@ -33,10 +33,20 @@ workspace list again and never queries the network. Keep credentials, message
 bodies, member details and raw provider records out of the cache.
 
 A loading catalog may retain the same owner's snapshot without renewing it.
-After suspension or a catalog decoder reset, wait for a matching `synced`
-before renewing conversation progress or agent limits. A transport can report
-`live` before the new baseline arrives. An unchanged revision can confirm an
-intact baseline when no refresh is pending.
+A matching `synced` commits local rows. It can replay on resume before a
+network reply. Anchor expiry to the start of a successful check in the
+current foreground, account, workspace, runtime generation and catalog cycle.
+WebView compares the applied Meta cursor and each relevant computer cursor
+with their [remote tails](../../packages/cloud-runtime/README.md#catalog-recovery).
+Rust requires a successful `requestCatalog` and a decoded reset baseline.
+Its per-computer pulls are best effort, so only a successful refresh of the
+matching profile can renew its limits.
+
+Conversation progress uses live session presence. A persisted running flag,
+machine online status or pending input pointer cannot establish activity.
+Keep a durable request for a response ahead of live work. Add a timeline entry
+at each live status expiry so it falls back to unread or disappears while the
+app is closed. Keep Live Activity policy independent.
 
 Only configured widgets trigger foreground requests. The authenticated hourly usage
 query is independent of catalog readiness. A final 401 or 403 for the current

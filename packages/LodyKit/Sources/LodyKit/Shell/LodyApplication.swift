@@ -80,7 +80,7 @@ public final class LodyApplication {
     DataRuntime.current = runtime
     configureCacheVault()
     runtime.onRuntimeStart = { [weak self] in self?.configureCacheVault() }
-    runtime.onCatalogReconfirmed = { [weak self] in
+    runtime.onWidgetInputsChanged = { [weak self] in
       guard !LodyUIVerify.enabled else { return }
       self?.homeWidgets.reconcile()
     }

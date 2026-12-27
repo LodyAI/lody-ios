@@ -307,6 +307,12 @@ export function watchMachinePresence(
   publish: (value: MachinePresence) => void,
   onSessionReader?: (reader: SessionPresenceReader | undefined) => void,
   onLiveSessionStatuses?: (reader: LiveSessionStatusReader | undefined) => void,
+  onEntries?: (
+    entries: ReadonlyMap<
+      string,
+      { status: LiveSessionStatus; expiresAt: number }
+    >,
+  ) => void,
 ) {
   let last = '';
   let lastSessionStatuses = '';
@@ -351,6 +357,7 @@ export function watchMachinePresence(
   const unknown = () => {
     live = false;
     cachedLiveEntries.clear();
+    onEntries?.(cachedLiveEntries);
     onSessionReader?.(undefined);
     if (hasLiveReader) {
       hasLiveReader = false;
@@ -379,6 +386,7 @@ export function watchMachinePresence(
           : {}),
       });
       emitSessionStatuses(sessionStatuses, readLiveSessionStatus);
+      onEntries?.(sessionEntries);
     },
   });
 }

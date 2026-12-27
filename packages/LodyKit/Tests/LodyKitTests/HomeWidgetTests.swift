@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 import XCTest
 @testable import LodyKit
 
@@ -23,7 +24,9 @@ final class HomeWidgetTests: XCTestCase {
     usage: [String: AgentUsage] = [:]
   ) -> Context? {
     Context(account: account, mode: mode, runtimeUser: user, runtimeWorkspace: workspace,
-            runtimeOwner: "runtime", generation: generation, synced: synced, list: list ?? self.list, usage: usage)
+            runtimeOwner: "runtime", generation: generation,
+            catalog: synced ? .init(cycle: 1, revision: 1, rustBaselineAt: now) : nil,
+            list: list ?? self.list, usage: usage)
   }
 
   private var timeline: String {
@@ -80,18 +83,261 @@ final class HomeWidgetTests: XCTestCase {
             lastMessageAt: 1, awaitingUserSince: 1, branchName: "private-branch", machineId: "pc", agentType: "codex"),
       .init(id: "a", title: "Archived", status: "waiting", archived: true, userId: "me", lastMessageAt: 99),
       .init(id: "b", title: "Foreign", status: "waiting", userId: "someone", lastMessageAt: 105),
-      .init(id: "c", title: "Running", status: "running", userId: "me", lastMessageAt: 7, agentType: "claude"),
+      .init(id: "c", title: "Running", status: "idle", userId: "me", lastMessageAt: 7, lastReadAt: 7, agentType: "claude"),
       .init(id: "d", title: "Read", userId: "me", lastMessageAt: 50, lastReadAt: 50),
       .init(id: "e", title: "Reply", userId: "me", lastMessageAt: 20, lastReadAt: 10),
       .init(id: "f", title: "Older", userId: "me", lastMessageAt: 12, lastReadAt: 10),
     ]
     value.catalog.prepareIndex()
-    let items = HomeWidgetProjection.conversations(value, usage: ["pc": report])
+    let live: HomeWidgetProjection.LiveSessions = ["c": .init(sessionId: "c", waiting: false, expiresAt: 91_875_000)]
+    let items = HomeWidgetProjection.conversations(value, usage: ["pc": report], live: live, now: now)
     XCTAssertEqual(items.map(\.status), [.waiting, .running, .unread])
     XCTAssertEqual(items.map(\.title), ["Answer this", "Running", "Reply"])
     XCTAssertEqual(items.first?.agentName, "My Codex")
     let snapshot = try XCTUnwrap(context(list: value)).snapshot(.conversations(items), at: now)
     XCTAssertFalse(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).contains("private"))
+  }
+
+  @MainActor
+  func testOnlyLivePresenceCanShowWorkAndTheTimelineWithdrawsItWithoutTheApp() throws {
+    var value = list
+    value.presence = .init(state: "live", onlineMachineIds: [])
+    value.catalog.sessions = [
+      .init(id: "old", title: "Stopped", status: "running", userId: "me",
+            lastMessageAt: 100, lastReadAt: 200, lastRunningSeen: 100, machineId: "mac"),
+      .init(id: "answer", title: "Approval", status: "running", userId: "me",
+            lastMessageAt: 99, awaitingUserSince: 7, machineId: "pc"),
+      .init(id: "reply", title: "Response", status: "initializing", userId: "me",
+            lastMessageAt: 80, lastReadAt: 50, machineId: "mac"),
+      .init(id: "live", title: "New", userId: "me", lastMessageAt: 5, lastReadAt: 5),
+      .init(id: "other", title: "Not mine", userId: "someone"),
+    ]
+    value.catalog.prepareIndex()
+    func items(_ live: HomeWidgetProjection.LiveSessions) -> [WidgetConversation] {
+      HomeWidgetProjection.conversations(value, usage: [:], live: live, now: now)
+    }
+    XCTAssertEqual(items([:]).map(\.title), ["Approval", "Response"])
+    XCTAssertEqual(items([:]).map(\.status), [.waiting, .unread])
+    value.presence = .init(state: "live", onlineMachineIds: ["mac"])
+    XCTAssertEqual(items([:]).map(\.status), [.waiting, .unread])
+    let live: HomeWidgetProjection.LiveSessions = [
+      "old": .init(sessionId: "old", waiting: false, expiresAt: 91_800_000),
+      "other": .init(sessionId: "other", waiting: true, expiresAt: 91_890_000),
+      "answer": .init(sessionId: "answer", waiting: false, expiresAt: 91_815_000),
+      "reply": .init(sessionId: "reply", waiting: false, expiresAt: 91_820_000),
+      "live": .init(sessionId: "live", waiting: true, expiresAt: 91_830_000),
+    ]
+    let active = items(live)
+    XCTAssertEqual(active.map(\.title), ["Approval", "New", "Response"])
+    XCTAssertEqual(active.map(\.status), [.waiting, .waiting, .running])
+    let snapshot = try XCTUnwrap(context(list: value)).snapshot(.conversations(active), at: now)
+    let first = now.addingTimeInterval(20), last = now.addingTimeInterval(30)
+    XCTAssertEqual(snapshot.timelineDates(from: now), [now, first, last, snapshot.expiresAt])
+    guard case .conversations(let expired) = snapshot.visibleContent(at: last) else { return XCTFail("Missing timeline") }
+    XCTAssertEqual(expired.map(\.title), ["Approval", "Response"])
+    XCTAssertEqual(expired.map(\.status), [.waiting, .unread])
+    XCTAssertNil(snapshot.visibleContent(at: snapshot.expiresAt))
+  }
+
+  @MainActor
+  func testWidgetCatalogReplayCannotRenewEitherSnapshotWithoutRemoteConfirmation() async throws {
+    let name = suite
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let store = try XCTUnwrap(HomeWidgetStore(defaults: defaults, isPlaintext: { _ in true }))
+    var date = now
+    var cycle = 1, revision = 1
+    final class Streams { var meta = true, machine = true }
+    let remote = Streams()
+    var connected = true
+    var value = list
+    value.catalog.sessions = [.init(id: "a", title: "Reply", userId: "me", lastMessageAt: 7)]
+    let coordinator = HomeWidgetCoordinator(read: {
+      Context(account: "me", mode: .plaintext, runtimeUser: "me", runtimeWorkspace: "studio",
+              runtimeOwner: "runtime", generation: 1,
+              catalog: connected ? .init(cycle: cycle, revision: revision, rustBaselineAt: nil) : nil,
+              list: value, usage: ["mac": self.report])
+    }, write: { _ = store.apply($0) }, fetchUsage: { _ in Data(self.timeline.utf8) },
+       refreshLimits: { _, _ in }, verify: { _, _, source, _ in
+         source == .meta ? remote.meta : remote.machine
+       }, now: { date })
+    defer { coordinator.background() }
+    func finishChecks() async {
+      await coordinator.checks[.meta]?.value
+      await coordinator.checks[.machine("mac")]?.value
+    }
+    func snapshots() throws -> [HomeWidgetSnapshot] {
+      try [HomeWidgetKind.conversations, .limits].map { try XCTUnwrap(store.load($0, now: date)) }
+    }
+    let installed = Set(HomeWidgetKind.allCases)
+    coordinator.activate(installed: installed)
+    await finishChecks()
+    await coordinator.usageTask?.value
+    let initial = try snapshots()
+    XCTAssertTrue(initial.allSatisfy { $0.updatedAt == date })
+    value.catalog.sessions[0].title = "New reply"
+    date.addTimeInterval(210)
+    revision += 1
+    coordinator.reconcile(force: true)
+    let edited = try snapshots()
+    XCTAssertNotEqual(initial[0].content, edited[0].content)
+    XCTAssertEqual(initial.map(\.expiresAt), edited.map(\.expiresAt))
+    coordinator.background()
+    cycle += 1
+    date = now.addingTimeInterval(1800)
+    remote.meta = false
+    coordinator.activate(installed: installed)
+    await finishChecks()
+    XCTAssertEqual(try snapshots(), edited)
+    revision += 1 // A purely local clock or metadata change.
+    coordinator.reconcile(force: true)
+    await finishChecks()
+    XCTAssertEqual(try snapshots(), edited)
+    connected = false
+    coordinator.reconcile(force: true)
+    XCTAssertTrue(try snapshots().allSatisfy { !$0.isFresh(at: date) })
+    connected = true
+    remote.meta = true
+    remote.machine = false
+    coordinator.reconcile(force: true)
+    await finishChecks()
+    let partial = try snapshots()
+    XCTAssertTrue(partial[0].isFresh(at: date))
+    XCTAssertEqual(partial[1], edited[1])
+    remote.machine = true
+    coordinator.reconcile(force: true)
+    await finishChecks()
+    XCTAssertTrue(try snapshots().allSatisfy { $0.isFresh(at: date) })
+    date.addTimeInterval(901)
+    remote.meta = false
+    coordinator.reconcile(force: true)
+    await finishChecks()
+    XCTAssertTrue(try snapshots().allSatisfy { !$0.isFresh(at: date) })
+  }
+
+  @MainActor
+  func testIndependentComputerChecksGateBothDisplayedLimitsAndRefreshRequests() async throws {
+    let name = suite
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let store = try XCTUnwrap(HomeWidgetStore(defaults: defaults, isPlaintext: { _ in true }))
+    var value = list
+    value.catalog.machineCapabilities["pc"] = ["providerRateLimitsRefresh": 1]
+    value.presence = .init(state: "live", onlineMachineIds: ["mac", "pc"])
+    var usage = ["mac": report, "pc": report]
+    usage["pc"]?.configs[0].name = "Other Codex"
+    var computerReady = false
+    let coordinator = HomeWidgetCoordinator(read: {
+      Context(account: "me", mode: .plaintext, runtimeUser: "me", runtimeWorkspace: "studio",
+              runtimeOwner: "runtime", generation: 1, catalog: .init(cycle: 1, revision: 1, rustBaselineAt: nil),
+              list: value, usage: usage)
+    }, write: { _ = store.apply($0) }, fetchUsage: { _ in Data(self.timeline.utf8) },
+       refreshLimits: { _, target in
+         if !computerReady && target.machine == "pc" { XCTFail("The PC's catalog has not caught up") }
+         usage[target.machine]?.quotas = self.report.quotas
+         usage[target.machine]?.quotas[0].windows[0].usedPercent = 20
+       }, verify: { _, _, source, _ in source != .machine("pc") || computerReady }, now: { self.now })
+    defer { coordinator.background() }
+    func settle() async {
+      await coordinator.usageTask?.value
+      await coordinator.checks[.meta]?.value
+      for task in Array(coordinator.checks.values) { await task.value }
+      for task in Array(coordinator.quotaRequests.values) { await task.value }
+    }
+    func providers() throws -> [WidgetProvider] {
+      let snapshot = try XCTUnwrap(store.load(.limits, now: now))
+      guard case .limits(let providers) = snapshot.content else { XCTFail("Wrong timeline"); return [] }
+      return providers
+    }
+    coordinator.activate(installed: Set(HomeWidgetKind.allCases))
+    await settle()
+    XCTAssertNotNil(store.load(.tokens, now: now))
+    XCTAssertNotNil(store.load(.conversations, now: now))
+    XCTAssertEqual(try providers().map(\.name), ["My Codex"])
+    XCTAssertEqual(usage["pc"]?.quotas[0].windows[0].usedPercent, 90)
+    usage["pc"]?.quotas = [] // Still a refresh target, with no cached limit.
+    computerReady = true
+    coordinator.reconcile(force: true)
+    await settle()
+    coordinator.background()
+    coordinator.activate(installed: [.limits])
+    await settle()
+    XCTAssertEqual(try providers().map(\.name), ["My Codex", "Other Codex"])
+    XCTAssertEqual(try providers().map { $0.windows[0].remainingPercent }, [80, 80])
+  }
+
+  @MainActor
+  func testLateTailReplyCannotValidateANewerForegroundOrPreventTokenRefresh() async throws {
+    let name = suite
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let store = try XCTUnwrap(HomeWidgetStore(defaults: defaults, isPlaintext: { _ in true }))
+    var cycle = 1
+    var active = true
+    let started = expectation(description: "Meta verification in flight")
+    var pending: CheckedContinuation<Bool, Never>?
+    let coordinator = HomeWidgetCoordinator(read: {
+      guard active else { return nil }
+      return Context(account: "me", mode: .plaintext, runtimeUser: "me", runtimeWorkspace: "studio",
+                     runtimeOwner: "runtime", generation: 1,
+                     catalog: .init(cycle: cycle, revision: 1, rustBaselineAt: nil), list: self.list, usage: [:])
+    }, write: { _ = store.apply($0) }, fetchUsage: { _ in Data(self.timeline.utf8) },
+       refreshLimits: { _, _ in }, verify: { _, catalog, _, _ in
+         if catalog.cycle != 1 { return false }
+         return await withCheckedContinuation { pending = $0; started.fulfill() }
+       }, now: { self.now })
+    defer { coordinator.background() }
+    coordinator.activate(installed: [.tokens, .conversations])
+    await fulfillment(of: [started], timeout: 5)
+    let prior = try XCTUnwrap(coordinator.checks[.meta])
+    await coordinator.usageTask?.value
+    XCTAssertNotNil(store.load(.tokens, now: now))
+    XCTAssertNil(store.load(.conversations, now: now))
+    coordinator.background()
+    cycle += 1
+    coordinator.activate(installed: [.tokens, .conversations])
+    await coordinator.checks[.meta]?.value
+    pending?.resume(returning: true)
+    await prior.value
+    XCTAssertNil(store.load(.conversations, now: now))
+    active = false
+    coordinator.reconcile()
+    XCTAssertNil(store.load(.tokens, now: now))
+  }
+
+  @MainActor
+  func testRustWidgetUsesPresenceOnlyAndDropsPendingPointers() async throws {
+    var value = list
+    let machines = ["offline": "pc", "shared": "other"]
+    value.catalog.sessions = ["running", "waiting", "pointer", "offline", "shared"].map {
+      .init(id: $0, title: $0, status: "running", userId: "me", lastMessageAt: 4, lastReadAt: 4,
+            machineId: machines[$0] ?? "mac")
+    }
+    let ctx = try XCTUnwrap(context(list: value))
+    var date = now
+    var visible: [WidgetConversation] = []
+    let coordinator = HomeWidgetCoordinator(read: { ctx }, write: {
+      if case .publish(let snapshot) = $0, case .conversations(let items) = snapshot.content { visible = items }
+    }, fetchUsage: { _ in nil }, refreshLimits: { _, _ in },
+       rustStatus: { _, id in
+         if id == "offline" || id == "shared" { XCTFail("Unexpected computer lookup") }
+         if id == "pointer" {
+           XCTAssertEqual(date, self.now, "An unconfirmed pointer must not start a poll loop")
+           return .init(sessionId: id, state: .busy, detail: .initializing, source: .pointer)
+         }
+         return .init(sessionId: id, state: .busy, detail: id == "waiting" ? .waiting : .running, source: .presence)
+       }, now: { date })
+    defer { coordinator.background() }
+    coordinator.activate(installed: [.conversations])
+    await coordinator.presenceTask?.value
+    XCTAssertEqual(visible.map(\.title), ["waiting", "running"])
+    XCTAssertEqual(visible.map(\.status), [.waiting, .running])
+    XCTAssertTrue(visible.allSatisfy { $0.visible(at: now.addingTimeInterval(90)) == nil })
+    date.addTimeInterval(20)
+    coordinator.reconcile(force: true)
+    await coordinator.presenceTask?.value
+    XCTAssertTrue(visible.allSatisfy { $0.visible(at: self.now.addingTimeInterval(35)) != nil })
+    XCTAssertTrue(visible.allSatisfy { $0.visible(at: self.now.addingTimeInterval(50)) == nil })
   }
 
   func testHourlyCountsUseSourceWindowAndExcludeMembersAndCost() throws {
@@ -287,6 +533,7 @@ final class HomeWidgetTests: XCTestCase {
     defer { coordinator.background() }
     coordinator.activate(installed: Set(HomeWidgetKind.allCases))
     await coordinator.usageTask?.value
+    for task in Array(coordinator.quotaRequests.values) { await task.value }
     let tokens = try XCTUnwrap(store.load(.tokens, now: now))
     let conversations = try XCTUnwrap(store.load(.conversations, now: now))
     let limits = try XCTUnwrap(store.load(.limits, now: now))
@@ -367,6 +614,10 @@ final class HomeWidgetTests: XCTestCase {
     var mac = report
     mac.configs[0].rateLimitsQueryable = nil
     var current = context(usage: ["mac": mac])
+    _ = store.apply(.bind(owner))
+    let old = try XCTUnwrap(current).snapshot(.limits(HomeWidgetProjection.limits(list, usage: ["mac": mac]).providers),
+                                               at: now.addingTimeInterval(-600))
+    _ = store.apply(.publish(old))
     let coordinator = HomeWidgetCoordinator(
       read: { current }, write: { _ = store.apply($0) },
       fetchUsage: { _ in XCTFail("Usage widget is not installed"); return nil },
@@ -381,8 +632,9 @@ final class HomeWidgetTests: XCTestCase {
     defer { coordinator.background() }
     coordinator.activate(installed: [.limits])
     let lookup = try XCTUnwrap(coordinator.quotaRequests.values.first)
-    XCTAssertNotNil(store.load(.limits, now: now))
+    XCTAssertEqual(store.load(.limits, now: now), old)
     await lookup.value
+    XCTAssertEqual(store.load(.limits, now: now), old)
     coordinator.reconcile()
     XCTAssertNil(store.load(.limits, now: now))
   }
@@ -393,7 +645,12 @@ final class HomeWidgetTests: XCTestCase {
     let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let store = try XCTUnwrap(HomeWidgetStore(defaults: defaults, isPlaintext: { _ in true }))
-    var current = context(usage: ["mac": report])
+    func web(_ list: SessionListState, usage: [String: AgentUsage] = [:]) -> Context? {
+      Context(account: "me", mode: .plaintext, runtimeUser: "me", runtimeWorkspace: "studio",
+              runtimeOwner: "runtime", generation: 1, catalog: .init(cycle: 1, revision: 1, rustBaselineAt: nil),
+              list: list, usage: usage)
+    }
+    var current = web(list, usage: ["mac": report])
     let (responses, feed) = AsyncStream<Result<Data, URLError>>.makeStream()
     feed.yield(.failure(URLError(.networkConnectionLost)))
     feed.yield(.success(Data(timeline.utf8)))
@@ -403,10 +660,12 @@ final class HomeWidgetTests: XCTestCase {
       read: { current }, write: { _ = store.apply($0) }, fetchUsage: { _ in
         for await result in responses { return try result.get() }
         return nil
-      }, refreshLimits: { _, _ in throw URLError(.timedOut) }, now: { self.now }
+      }, refreshLimits: { _, _ in throw URLError(.timedOut) }, verify: { _, _, _, _ in true }, now: { self.now }
     )
     defer { coordinator.background() }
     coordinator.activate(installed: Set(HomeWidgetKind.allCases))
+    await coordinator.checks[.meta]?.value
+    await coordinator.checks[.machine("mac")]?.value
     let outbound = Array(coordinator.quotaRequests.values)
     await coordinator.usageTask?.value
     for request in outbound { await request.value }
@@ -416,7 +675,7 @@ final class HomeWidgetTests: XCTestCase {
     XCTAssertNil(store.load(.tokens, now: now))
     var waiting = list
     waiting.catalog.pendingMachineCatalogs = ["mac"]
-    current = context(list: waiting)
+    current = web(waiting)
     coordinator.reconcile(force: true)
     await coordinator.usageTask?.value
     XCTAssertEqual(store.load(.limits, now: now), cached)

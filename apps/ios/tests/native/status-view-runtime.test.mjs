@@ -10,6 +10,7 @@ const DAY = 86_400_000;
 async function runtimeFixture({
   signal,
   serverOffset,
+  streamHead,
   workspaceMissing = false,
   failAppend = () => false,
   beforeAppend = undefined,
@@ -57,6 +58,9 @@ async function runtimeFixture({
   globalThis.__statusClient = class {
     constructor({ url }) {
       this.stream = decodeURIComponent(url.split('/ds/lody/')[1]);
+    }
+    async head() {
+      return streamHead(this.stream);
     }
     async bootstrap() {
       bootstraps.push(this.stream);
@@ -212,6 +216,9 @@ async function runtimeFixture({
                 ? `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export const StreamsClient = globalThis.__statusClient;`
                 : `export const EphemeralStoreAdaptor = store => store;
                    export class EphemeralStreamCrdt {
+                     constructor({streamUrl, adaptor}) {
+                       if (streamUrl.endsWith('?ephemeral=presence')) globalThis.__statusPresence = adaptor;
+                     }
                      async join({ onStatusChange }) {
                        onStatusChange('joined');
                        return { ok: true, value: { unsubscribe() {} } };
@@ -301,6 +308,7 @@ async function runtimeFixture({
     dispose() {
       delete globalThis.webkit;
       delete globalThis.__statusClient;
+      delete globalThis.__statusPresence;
       delete globalThis.dataRuntime;
       globalThis.fetch = previousFetch;
       globalThis.BroadcastChannel = previousBroadcastChannel;
@@ -534,6 +542,121 @@ test(
       );
     } finally {
       await runtime.call('setActive', { active: false });
+      runtime.dispose();
+    }
+  },
+);
+
+test(
+  'widget freshness needs the current remote tail even after a foreground synced replay',
+  { timeout: 30000 },
+  async (t) => {
+    const tails = new Map([
+      ['w1:meta', '1'],
+      ['w1:mf:m1', '1'],
+    ]);
+    let hold;
+    const runtime = await runtimeFixture({
+      signal: t.signal,
+      serverOffset: 0,
+      streamHead: (stream) => {
+        if (hold) return hold();
+        const nextOffset = tails.get(stream);
+        if (!nextOffset) throw new Error('network_error');
+        return { ok: true, result: { nextOffset, closed: false } };
+      },
+    });
+    const { call, events, waitForEvent } = runtime;
+    try {
+      await call('hello', { protocol: 1, gen: 1, catalogDeltas: true });
+      await call('start', { workspaceId: 'w1', userId: 'u1', active: true });
+      await waitForEvent((items) =>
+        items.some((e) => e.method === 'synced' && e.payload.streams === 3),
+      );
+      await runtime.waitForPoller('w1:mf:m1');
+      // The very first synced can still contain a pending machine catalog.
+      const pending = events.length;
+      await call('requestCatalog', {});
+      await waitForEvent((items) =>
+        items.slice(pending).some((e) => e.method === 'synced'),
+      );
+      const revision = () =>
+        events.findLast((e) => e.method === 'synced').payload.revision;
+      const verify = async (
+        machineId,
+        workspaceId = 'w1',
+        rev = revision(),
+      ) => {
+        const reply = await call('widgetCatalog', {
+          workspaceId,
+          revision: rev,
+          conversations: true,
+          machineId,
+        });
+        assert.equal(reply.kind, 'result');
+        return reply.payload.confirmed;
+      };
+      assert.equal(await verify(), true);
+      assert.equal(await verify('m1'), true);
+      assert.equal(await verify('foreign'), false);
+      assert.equal(await verify(undefined, 'other'), false);
+      assert.equal(await verify(undefined, 'w1', revision() + 1), false);
+
+      const now = Date.now();
+      const put = (id, type, updatedAt) =>
+        globalThis.__statusPresence.set(id, {
+          kind: 'session',
+          sessionId: id,
+          status: { type, requestId: 'private' },
+          updatedAt,
+        });
+      put('recent', 'running', now);
+      put('other', 'requestPermission', now - 1000);
+      put('unlisted', 'running', now);
+      const live = () =>
+        events.findLast((e) => e.method === 'widgetPresence').payload.sessions;
+      await waitForEvent(() => live().length === 2);
+      assert.deepEqual(
+        live().sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
+        [
+          { sessionId: 'other', waiting: true, expiresAt: now + 89000 },
+          { sessionId: 'recent', waiting: false, expiresAt: now + 90000 },
+        ],
+      );
+      put('recent', 'running', now - 90000);
+      await waitForEvent(() => live().length === 1);
+      assert.equal(live()[0].sessionId, 'other');
+
+      const started = Promise.withResolvers();
+      const delayed = Promise.withResolvers();
+      hold = () => {
+        started.resolve();
+        return delayed.promise;
+      };
+      const oldCheck = verify();
+      await started.promise;
+      hold = undefined;
+      await call('setActive', { active: false });
+      assert.equal(await verify(), false);
+      const previous = events.length;
+      tails.clear();
+      await call('setActive', { active: true });
+      await waitForEvent((items) =>
+        items.slice(previous).some((e) => e.method === 'synced'),
+      );
+      delayed.resolve({ ok: true, result: { nextOffset: '1', closed: false } });
+      assert.equal(await oldCheck, false);
+      assert.equal(await verify(), false);
+      assert.deepEqual(live(), []);
+      tails.set('w1:meta', '2');
+      assert.equal(await verify(), false);
+      tails.set('w1:meta', '00000000000000000001');
+      assert.equal(await verify(), true);
+      assert.equal(await verify('m1'), false);
+      tails.set('w1:mf:m1', '1');
+      assert.equal(await verify('m1'), true);
+    } finally {
+      await call('setActive', { active: false });
       runtime.dispose();
     }
   },

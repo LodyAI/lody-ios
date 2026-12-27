@@ -15,11 +15,22 @@ struct HomeWidgetOwner: Codable, Equatable, Sendable {
 struct WidgetConversation: Codable, Equatable, Sendable {
   enum Status: String, Codable { case waiting, running, unread }
   let title: String
-  let status: Status
+  var status: Status
   let agentLogoKind: String
   let agentLogoText: String
   let agentName: String
   let updatedAt: Double
+  var liveUntil: Date?
+  var unreadAfterExpiry: Bool?
+
+  func visible(at date: Date) -> Self? {
+    guard let liveUntil else { return status == .running ? nil : self }
+    if date < liveUntil { return self }
+    guard unreadAfterExpiry == true else { return nil }
+    var unread = self
+    unread.status = .unread
+    return unread
+  }
 }
 
 struct WidgetTokenUsage: Codable, Equatable, Sendable {
@@ -169,9 +180,20 @@ struct HomeWidgetSnapshot: Codable, Equatable, Sendable {
     date.timeIntervalSince1970 >= updatedAt.timeIntervalSince1970 && date.timeIntervalSince1970 < expiresAt.timeIntervalSince1970
   }
 
+  func visibleContent(at date: Date) -> Content? {
+    guard isFresh(at: date) else { return nil }
+    guard case .conversations(let items) = content else { return content }
+    let visible = items.compactMap { $0.visible(at: date) }
+    return .conversations(visible.filter { $0.status != .unread } +
+      visible.filter { $0.status == .unread }.sorted { $0.updatedAt > $1.updatedAt })
+  }
+
   func timelineDates(from now: Date) -> [Date] {
     guard isFresh(at: now) else { return [now] }
     var dates: Set<Date> = [now, expiresAt]
+    if case .conversations(let items) = content {
+      for expiry in items.compactMap(\.liveUntil) where expiry > now && expiry < expiresAt { dates.insert(expiry) }
+    }
     if case .limits(let providers) = content {
       for provider in providers {
         for reset in provider.windows.compactMap(\.resetsAt) where reset > now.timeIntervalSince1970 && reset < expiresAt.timeIntervalSince1970 {

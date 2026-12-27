@@ -1,4 +1,5 @@
 import { streamsRoutes } from './streams-routes.ts';
+import { noteCatalogOffset } from './catalog-sync.ts';
 import type { Flock } from '@loro-dev/flock-wasm/base64';
 import type { LoroDoc } from 'loro-crdt/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
@@ -1078,6 +1079,7 @@ export function wrapAdapterPersistence(
         async load(url) {
           await flushRoom(roomKey).catch(() => {});
           const cursor = await trackPersistence(roomKey, () => store.load(url));
+          noteCatalogOffset(target.flock);
           if (!cursor) {
             forced.delete(target.flock);
             return null;
@@ -1093,11 +1095,18 @@ export function wrapAdapterPersistence(
             forced.delete(target.flock);
             return null;
           }
+          noteCatalogOffset(target.flock, cursor.nextOffset);
           return cursor;
         },
-        save: (cursor) => saveCoalescedCursor(roomKey, store, cursor),
+        save: async (cursor) => {
+          await saveCoalescedCursor(roomKey, store, cursor);
+          noteCatalogOffset(target.flock, cursor.nextOffset);
+        },
         delete: store.delete
-          ? (url) => deleteCoalescedCursor(roomKey, store, url)
+          ? (url) => {
+              noteCatalogOffset(target.flock);
+              return deleteCoalescedCursor(roomKey, store, url);
+            }
           : undefined,
       };
     },

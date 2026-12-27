@@ -31,6 +31,8 @@ async function loadWorkspaceRepoModules() {
     stdin: {
       contents: `
         export * from './packages/cloud-runtime/src/runtime/workspace-repo.ts';
+        export { confirmCatalogTail } from './packages/cloud-runtime/src/runtime/catalog-sync.ts';
+        export { StreamsClient } from '@loro-dev/streams-client';
         export * from './packages/cloud-runtime/src/runtime/native-sqlite-repo-store.ts';
         export { Flock } from '@loro-dev/flock-wasm/base64';
         export { bindMetaClient, stageFlockAppend } from './packages/cloud-runtime/src/runtime/flock-stage.ts';
@@ -128,6 +130,7 @@ async function startSyntheticStreamsServer(streams) {
 
     if (req.method === 'HEAD') {
       res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
         'Stream-Next-Offset': tailOffset,
         'Stream-Up-To-Date': 'true',
       });
@@ -342,6 +345,20 @@ test(
     assert.equal(ws1.flock.get(['pinSection', 'sec1'])?.name, 'Urgent');
     assert.equal(doc1.doc.getList('history').toJSON()[0].id, 'turn-1');
 
+    // The widget verifies the exact live replica. An identical-looking Flock
+    // without that checkpoint must not inherit either stream's freshness.
+    const confirms = (flock, id) =>
+      mod.confirmCatalogTail(
+        new mod.StreamsClient({
+          url: `${server.baseUrl}/ds/lody/${encodeURIComponent(id)}`,
+          retry: { maxAttempts: 1 },
+        }),
+        flock,
+        t.signal,
+      );
+    assert.equal(await confirms(meta1.flock, 'w1:meta'), true);
+    assert.equal(await confirms(metaFlock, 'w1:meta'), false);
+    assert.equal(await confirms(ws1.flock, 'w1:wf:workspace'), true);
     const coldBootstraps = server.requests.filter(
       (r) => r.kind === 'bootstrap',
     );
@@ -388,6 +405,7 @@ test(
         encodeFrame(sessionDoc.export({ mode: 'update', from: docV1 })),
       );
 
+    assert.equal(await confirms(ws1.flock, 'w1:wf:workspace'), false);
     // Clear request log before warm restart.
     server.requests.length = 0;
 
@@ -414,6 +432,8 @@ test(
     assert.equal(wsWait2.status, 'complete');
     assert.equal(docWait2.status, 'complete');
 
+    assert.equal(await confirms(meta2.flock, 'w1:meta'), true);
+    assert.equal(await confirms(ws2.flock, 'w1:wf:workspace'), true);
     // Persisted state + incremental catch-up updates both present.
     assert.equal(
       meta2.flock.get(['m', 'session-s1', 'title']),

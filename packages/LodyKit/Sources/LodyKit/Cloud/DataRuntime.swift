@@ -249,19 +249,37 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case idle, receiving(until: TimeInterval), paused(remaining: TimeInterval)
     case deferred, refreshing(until: TimeInterval)
   }
-  // Transport readiness can precede a replacement baseline, even in the same
-  // runtime generation. Only a matching synced in this cycle can renew widgets.
+  // A committed revision only identifies the local projection. Widget
+  // freshness is checked separately against the current remote streams.
   private var catalogCycle = 0
-  private var confirmedCatalogCycle: Int?
+  private var committedCycle: Int?
+  private var committedRevision = 0
+  private let widgetClock: () -> Date
+  private var rustBaselines = 0
+  private var rustPull: (after: Int, date: Date)?
+  private(set) var pullingCatalog = false
+  private var rustBaselineAt: Date? {
+    guard let rustPull, rustBaselines > rustPull.after else { return nil }
+    return rustPull.date
+  }
+  private(set) var widgetPresence: HomeWidgetProjection.LiveSessions = [:]
   private var catalogDecoder = CatalogDecoder() {
-    didSet { catalogCycle += 1 }
+    didSet { invalidateWidgetCatalog() }
+  }
+  private func invalidateWidgetCatalog() {
+    catalogCycle += 1
+    committedCycle = nil
+    rustPull = nil
+    pullingCatalog = false
+    widgetPresence.removeAll()
   }
   private var catalogWait = CatalogWait.idle
   private var catalogFailureEpoch = 0
-  var hasLiveCatalog: Bool {
-    !backgrounded && phase == "live" && confirmedCatalogCycle == catalogCycle
+  var widgetCatalog: HomeWidgetCoordinator.Catalog? {
+    guard !backgrounded, phase == "live", committedCycle == catalogCycle else { return nil }
+    return .init(cycle: catalogCycle, revision: committedRevision, rustBaselineAt: rustBaselineAt)
   }
-  var onCatalogReconfirmed: (() -> Void)?
+  var onWidgetInputsChanged: (() -> Void)?
   var onCatalogUpdate: ((_ owner: String, _ state: String, _ update: CatalogDelta.Update?) -> Void)?
   var onMachinePresence: ((_ owner: String, _ presence: RuntimeContract.MachinePresence?) -> Void)?
   var knownRepos: [String: String] = [:]
@@ -272,6 +290,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionCacheDebounceNanoseconds: UInt64 = 15_000_000_000,
     backend: (any DataRuntimeBackend)? = nil,
     preferredBackend: DataRuntimeBackendKind? = nil,
+    widgetClock: @escaping () -> Date = Date.init,
     rustClientFactory: RustRuntimeBackend.ClientFactory? = nil,
     backendKindResolver: (@MainActor () -> DataRuntimeBackendKind)? = nil,
     isBackgroundedProvider: (@MainActor () -> Bool)? = nil,
@@ -281,6 +300,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     hasInFlightSends: (@MainActor () -> Bool)? = nil
   ) {
     self.localStore = localStore
+    self.widgetClock = widgetClock
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
@@ -335,7 +355,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       performResume: { [weak self] in
         guard let self else { return }
         // A cancelled drain never suspended the backend and has no new sync to await.
-        self.catalogCycle += 1
+        self.invalidateWidgetCatalog()
         self.backgrounded = false
         self.activeBackend.resume()
         if self.backendKind == .rust { self.resumeCatalogWait() }
@@ -366,7 +386,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case .webview:
       return WebViewRuntimeBackend(runtime: self)
     case .rust:
-      return RustRuntimeBackend(
+      let backend = RustRuntimeBackend(
         modePins: modePins,
         clientFactory: rustClientFactory,
         hasInFlightUploads: { [weak self] in !(self?.attachmentTasks.isEmpty ?? true) },
@@ -393,6 +413,21 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         },
         onRuntimeEvent: { [weak self] event in self?.handle(event) }
       )
+      backend.beginCatalogPull = { [weak self] in
+        guard let self else { return { _ in } }
+        let cycle = self.catalogCycle, baseline = self.rustBaselines, start = self.widgetClock()
+        self.pullingCatalog = true
+        return { [weak self] success in
+          guard let self, self.catalogCycle == cycle else { return }
+          self.pullingCatalog = false
+          guard success, !self.backgrounded else { return }
+          // The reset frames and the RPC result travel on different queues.
+          // Either can arrive first. Require both within this foreground cycle.
+          self.rustPull = (baseline, start)
+          self.onWidgetInputsChanged?()
+        }
+      }
+      return backend
     }
   }
 
@@ -1361,8 +1396,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           return
         }
         let becameLive = self.phase != "live"
-        let wasConfirmed = self.hasLiveCatalog
-        self.confirmedCatalogCycle = cycle
+        let wasAvailable = self.widgetCatalog != nil
+        if cycle == self.catalogCycle, case .synced(let revision) = input {
+          // Ready asks the Rust SDK for a remote pull followed by a reset
+          // baseline. A heartbeat or an incremental replay cannot replace it.
+          if self.backendKind == .rust, update?.isBaseline == true { self.rustBaselines += 1 }
+          self.committedCycle = cycle
+          self.committedRevision = revision
+        }
         if becameLive || update != nil {
           self.publish("live", reason: "synced", update: update)
           let options: CatalogDelta.OptionsChange = becameLive ? .configuration : (update?.optionsChange ?? .unchanged)
@@ -1372,10 +1413,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
             self.emitStatus(["creationOptionsChanged": true,
                              "shareOptionsChanged": options == .configuration])
           }
-        } else if !wasConfirmed && self.hasLiveCatalog {
-          // WebView can confirm the existing revision on resume without any
-          // changed rows or connection state to trigger a catalog notification.
-          self.onCatalogReconfirmed?()
+        } else if !wasAvailable && self.widgetCatalog != nil {
+          // Reusing unchanged rows can start a tail check, never renew by itself.
+          self.onWidgetInputsChanged?()
         }
       }
     }
@@ -1391,7 +1431,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       receiveCatalog(.synced(value.revision))
     case .syncError(let value):
       catalogFailureEpoch += 1
-      confirmedCatalogCycle = nil
+      invalidateWidgetCatalog()
       if value.reason == .catalogLimit { resetCatalogDecoder() }
       publish("offline", reason: value.reason.rawValue)
       if let rust = activeBackend as? RustRuntimeBackend {
@@ -1411,6 +1451,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       NotificationCenter.default.post(name: .lodyProviderRefreshProgress, object: value, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .shareProgress(let value):
       NotificationCenter.default.post(name: .lodyShareProgress, object: value)
+    case .widgetPresence(let value):
+      guard !backgrounded, backendKind == .webview, let workspace,
+            modePins.allowsPlaintextOnlyFeature(workspace) else { return }
+      let entries = Dictionary(value.sessions.map { ($0.sessionId, $0) }, uniquingKeysWith: { _, last in last })
+      guard widgetPresence != entries else { return }
+      widgetPresence = entries
+      onWidgetInputsChanged?()
     case .machinePresence(let value):
       guard !backgrounded, value.onlineMachineIds.reduce(0, { $0 + $1.utf8.count }) <= 1024 * 1024 else { return }
       if lastPresenceEvent == value { return }
