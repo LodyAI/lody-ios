@@ -123,7 +123,7 @@ public final class LodyApplication {
     observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
       let info = note.userInfo
       guard info?["session"] == nil && info?["sessionId"] == nil else { return }
-      let optionsChanged = info?["creationOptionsChanged"] as? Bool == true
+      let optionsChanged = info?["creationOptionsChanged"] as? Bool == true && info?["shareOptionsChanged"] as? Bool != false
       let live = info?["state"] as? String == "live"
       MainActor.assumeIsolated {
         guard let self else { return }

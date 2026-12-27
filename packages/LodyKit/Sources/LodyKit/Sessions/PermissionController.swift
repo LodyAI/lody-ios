@@ -14,15 +14,17 @@ class PermissionController: UIViewController {
   private var options: [SessionPermission.Option] = []
   private var command = ""
   private var error = ""
-  private var busy = false
   private var detailFailed = false
   private var revision = 0
   private var detailTask: Task<Void, Never>?
-  private var sendTask: Task<Void, Never>?
   private enum Phase { case open, closing, closed }
   private var phase = Phase.open
   private var outcome: (answer: String?, cancelled: Bool) = (nil, true)
   var onClose: ((String?, Bool) -> Void)?
+  /// Asks to open the request again after its answer did not arrive, with what was typed.
+  var onUnsent: ((SessionPermission, [PermissionQuestionView.Draft]?) -> Void)?
+  /// Answers typed earlier for the request this sheet opens on.
+  var restoredDrafts: [PermissionQuestionView.Draft]?
 
   init(sessionId: String, service: PermissionService = .live, source: PermissionSource? = nil) {
     self.sessionId = sessionId
@@ -34,7 +36,7 @@ class PermissionController: UIViewController {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  isolated deinit { unobserve?(); detailTask?.cancel(); sendTask?.cancel() }
+  isolated deinit { unobserve?(); detailTask?.cancel() }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -80,7 +82,6 @@ class PermissionController: UIViewController {
       phase = .closing
       stopObserving()
       detailTask?.cancel()
-      sendTask?.cancel()
     }
   }
 
@@ -90,7 +91,6 @@ class PermissionController: UIViewController {
     phase = .closed
     stopObserving()
     detailTask?.cancel()
-    sendTask?.cancel()
     onClose?(outcome.answer, outcome.cancelled)
   }
 
@@ -102,8 +102,6 @@ class PermissionController: UIViewController {
       if !ready {
         revision += 1
         detailTask?.cancel()
-        sendTask?.cancel()
-        busy = false
       }
       render()
     }
@@ -118,7 +116,8 @@ class PermissionController: UIViewController {
     options = next.options ?? []
     loadViewIfNeeded()
     if let meta = next.questionMeta {
-      let questionView = PermissionQuestionView(meta: meta)
+      let questionView = PermissionQuestionView(meta: meta, drafts: restoredDrafts)
+      restoredDrafts = nil
       questions = questionView
       questionView.frame = view.bounds
       questionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -157,9 +156,7 @@ class PermissionController: UIViewController {
   private func resetTarget() {
     revision += 1
     detailTask?.cancel()
-    sendTask?.cancel()
     target = nil
-    busy = false
     error = ""
     command = ""
     detailFailed = false
@@ -199,33 +196,31 @@ class PermissionController: UIViewController {
   }
 
   private func answer(_ optionId: String, answers: [String: RuntimeContract.JSONValue]? = nil) {
-    guard ready, !busy, phase == .open, let target else { return }
+    guard ready, phase == .open, let target else { return }
     precondition(options.contains { $0.optionId == optionId }, "Unknown permission option")
-    busy = true
-    error = ""
-    render()
-    let requestRevision = revision
     let params = RuntimeContract.RespondPermissionParams(
       sessionId: sessionId, entryId: target.entryId, itemId: target.itemId,
       requestId: target.requestId, optionId: optionId, answers: answers
     )
-    sendTask = Task { [weak self, service] in
+    let unsent = onUnsent, drafts = questions?.drafts
+    // The answer closes the sheet; the request keeps running without it.
+    close(answer: target.requestId)
+    Task { @MainActor [service] in
       do {
-        let result = try await service.respond(params)
-        guard let self, !Task.isCancelled, phase == .open, self.revision == requestRevision else { return }
-        busy = false
-        switch result {
-        case .accepted: close(answer: target.requestId)
-        case .stale: error = String(localized: "permission.error.stale", bundle: .lody)
-        case .conflict: error = String(localized: "permission.error.answered", bundle: .lody)
+        let key: String
+        switch try await service.respond(params) {
+        case .accepted: return
+        case .stale: key = "permission.error.stale"
+        case .conflict: key = "permission.error.answered"
         }
-        render()
+        LodyToastOverlay.shared.show(message: String(localized: String.LocalizationValue(key), bundle: .lody), kind: .warning)
       } catch {
-        guard let self, !Task.isCancelled, phase == .open, self.revision == requestRevision else { return }
-        busy = false
         DiagnosticsStore.shared.record("permission", "respond_failed", fields: ["code": String((error as NSError).code)])
-        self.error = String(localized: String.LocalizationValue(error.localizedDescription.contains("invalid_option") ? "permission.error.invalidOption" : "permission.error.send"), bundle: .lody)
-        render()
+        let key = error.localizedDescription.contains("invalid_option") ? "permission.error.invalidOption" : "permission.error.send"
+        LodyToastOverlay.shared.show(
+          message: String(localized: String.LocalizationValue(key), bundle: .lody), kind: .error,
+          actionTitle: String(localized: "common.retry", bundle: .lody)
+        ) { unsent?(target, drafts) }
       }
     }
   }
@@ -235,7 +230,6 @@ class PermissionController: UIViewController {
     phase = .closing
     stopObserving()
     detailTask?.cancel()
-    sendTask?.cancel()
     outcome = (answer, false)
     dismissSheet()
   }
@@ -255,7 +249,7 @@ class PermissionController: UIViewController {
   private func render() {
     guard isViewLoaded else { return }
     list.isHidden = questions != nil
-    questions?.update(busy: busy || !ready, error: error)
+    questions?.update(busy: !ready, error: error)
     let title = String(localized: String.LocalizationValue(questions == nil ? "permission.title" : "question.title"), bundle: .lody)
     parent?.navigationItem.title = title
     guard questions == nil else { return }
@@ -276,7 +270,7 @@ class PermissionController: UIViewController {
       var row = LodyListRow()
       row.id = option.optionId
       row.title = option.name
-      row.action = ready && !busy
+      row.action = ready
       row.destructive = option.kind?.hasPrefix("reject") == true
       return row
     }
@@ -284,7 +278,7 @@ class PermissionController: UIViewController {
       var retry = LodyListRow()
       retry.id = "permission-retry"
       retry.title = String(localized: "common.retry", bundle: .lody)
-      retry.action = ready && !busy
+      retry.action = ready
       section.rows.append(retry)
     }
     list.setSections([section], animated: false)

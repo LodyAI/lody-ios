@@ -9,7 +9,8 @@ Lody CLI daemon, scripted ACP agent, HTTPS listeners and Riverrun store. Reserve
 Use a Mac with Xcode, AXe, mkcert, the iOS dependencies, and a linked Rust
 Simulator build. The companion Lody checkout needs its installed dependencies,
 Node 24, the connected dev-custody CLI and `lody-scripted-acp` in
-`apps/cli-rs/target/debug`. Use a version of `mobile-selfhost-server.mts` with
+`apps/cli-rs/target/debug` (or overridden via `LODY_RUST_CLI_BIN`,
+`LODY_SCRIPTED_ACP_BIN`, or `CARGO_TARGET_DIR`). Use a version of `mobile-selfhost-server.mts` with
 `--split-origins`, `--no-seed-e2ee` and the canary audit endpoint.
 
 From the iOS repository, set `LODY_ROOT` to that checkout's absolute path.
@@ -30,11 +31,16 @@ LODY_E2E_ACCESS_LOG="$RUN/http.jsonl" node --no-use-env-proxy \
   --cert-dir "$RUN/certs" --ready-file "$RUN/ready.json"
 ```
 
+To exercise separate Worker and Streams services, add `--split-streams` to
+the server command alongside `--split-origins`. The driver reads the fourth
+HTTPS origin from `ready.json`. This requires a companion checkout with
+`--split-streams` and `LODY_MOBILE_STREAMS_URL` support.
+
 In another terminal at the iOS root, use the same `RUN` and `LODY_ROOT`.
-The driver leases a Simulator, trusts the test CA, builds for the three
+The driver leases a Simulator, trusts the test CA, builds for the
 configured origins and resets the test app. Use only a disposable test device.
 Use Node 24 for the companion daemon. For a prebuilt signed product add
-`--no-rebuild --app /absolute/path/to/Lody.app`. The three origins must match.
+`--no-rebuild --app /absolute/path/to/Lody.app`. All origins must match.
 
 ```sh
 LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
@@ -59,9 +65,12 @@ and screenshots under `.artifacts/e2e-selfhost/<run-id>/` or `--output`.
 | `plaintext`           | Email sign-in, exact user and Echo bubbles in one turn, matching server session, cold restart under a new PID, Stop on a held turn, cancelled ACP result and successful follow-up.                                                                                         |
 | `permission-recovery` | The plaintext checks plus Reject and Allow once. Each choice needs the corresponding runtime result, ACP outcome and visible reply. Then force the scripted agent to exit, require a new failure row and verify a fresh Echo from another ACP process in the same session. |
 | `e2ee-chat`           | Create an encrypted workspace, save recovery material, verify unlock, check a matching machine claim and approve it explicitly. Require paired daemon unlock, remote Echo and the original turn after relaunch.                                                            |
+| `e2ee-resume`         | After encrypted chat and cold restart, finish a held turn while iOS is suspended. Require its reply in the same process, a single follow-up Echo and the connected machine on Home.                                                                                        |
+| `e2ee-roost`          | Run encrypted chat with the Roost experiment on both launches. Require one ACP reply turn across restart, nonempty `lody-ec` session and Roost history streams for that session and no `lody` stream for the workspace.                                                    |
 | `e2ee-today`          | Encrypted chat plus a new note, advancing encrypted day stream and exact row identity and text after another cold restart. Reject `WriterNotBound`.                                                                                                                        |
 | `e2ee-files`          | Encrypted chat plus authenticated upload and download, ciphertext digest and size, decrypted preview bytes, then a new project file visible via encrypted `file/list-dir` with a matched Streams request and response.                                                     |
-| `e2ee-all`            | Run chat, Today and files in one fresh encrypted workspace.                                                                                                                                                                                                                |
+| `e2ee-all`            | Run chat, background resume, Today and files in one fresh encrypted workspace.                                                                                                                                                                                             |
+| `e2ee-electron-vault` | Restore a desktop-format recovery vault on iOS, verify the exact encrypted Today note from the desktop fixture, and check the wire and storage for plaintext.                                                                                                              |
 
 Every live scenario requires Rust and UI sign-in. Each app process must report
 `linked=1 forbidWebView=1 webViews=0` and reach Ready for the active workspace.
@@ -70,11 +79,43 @@ explicit zero server violations and scan local server storage and captured
 traffic for plaintext. The local observer records HTTPS metadata and
 encrypted file bytes. It neither serves requests nor stores bearer tokens.
 
-`--split-origins` additionally requires three distinct loopback HTTPS ports,
-successful control RPC, Site and Worker traffic, zero Site E2EE RPCs, zero
-Site 410 and 403 responses and correct RPC and Streams routing. A missing
+`--split-origins` requires distinct loopback HTTPS ports for Convex, Site
+and Worker. The driver checks control RPC, Site and Streams activity and
+rejects Site E2EE RPCs and Site 410 or 403 responses. With `--split-streams`,
+`/ds/` traffic must reach the separate gateway. Machine pairing and encrypted
+file transfers must still reach the Worker. A missing
 access log, absent traffic or missing canary evidence fails verification.
 The observer is required for split mode and all encrypted scenarios.
+
+### Recheck an encrypted attachment
+
+Start a fresh isolated server as above with this revision of `observe.cjs`.
+Older logs lack the upload's `x-session-id`. From the iOS root run
+
+```sh
+LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
+  --engine rust --scenario e2ee-files --split-origins \
+  --ready-file "$RUN/ready.json" --access-log "$RUN/http.jsonl" \
+  --lody-root "$LODY_ROOT" --output "$RUN/ios"
+```
+
+Check the `files` step in `$RUN/ios/report.json`. The card ID may end in a
+local UUID. Quick Look must create a new file with the original name and
+identical bytes. The step reports the ciphertext SHA-256, byte count and
+directory RPC request ID. Compare the digest with `shasum -a 256` on
+`$RUN/http.jsonl.<sha256>`.
+
+The dedicated server requires authenticated Worker HTTPS POST and GET
+responses of 200 under `/api/workspaces/<workspace>/session-encrypted-files/`.
+The POST to `upload` must carry the target session ID. A subsequent GET of
+`<session>/<sha256>` must return the same ciphertext digest and length
+(plaintext bytes plus 16 for this single chunk).
+
+A separate self-hosted Relay can return POST 201 and GET 200. Its route and
+status log alone cannot establish this check. On an isolated Relay, compare
+the same session, authenticated requests, body hashes, sizes and captured
+upload independently, using that server's status contract. Repeat Quick Look
+after a cold launch to check restored history. Keep tokens out of logs.
 
 ## Targeted diagnostics
 

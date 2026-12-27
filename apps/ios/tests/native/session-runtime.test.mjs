@@ -248,13 +248,120 @@ test('a Loro send with a lost append response can be forgotten locally without R
       /session_not_ready/,
     );
     current = false;
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', result.id, 'forget'),
+      { state: 'pending' },
+      'Local forget must be idempotent when the session is no longer current',
+    );
     await assert.rejects(
-      fixture.runtime.actOnPendingInput('s1', result.id, 'forget'),
+      fixture.runtime.actOnPendingInput('s1', result.id, 'retry'),
       /workspace_changed/,
     );
   } finally {
     fixture.close();
   }
+});
+
+test('actOnPendingInput forget succeeds idempotently for missing, unready, and non-current sessions while retry still rejects', async (t) => {
+  const runtime = await loadRuntime();
+  const snapshot = new LoroDoc().export({ mode: 'snapshot' });
+  globalThis.__sessionClient = class {
+    async bootstrap() {
+      return {
+        ok: true,
+        result: {
+          snapshotOffset: '1',
+          nextOffset: '1',
+          upToDate: true,
+          snapshot: { body: snapshot },
+          updates: [],
+        },
+      };
+    }
+    readOnce({ signal }) {
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    }
+  };
+  t.after(() => {
+    runtime.stopSessions();
+    delete globalThis.__sessionClient;
+  });
+
+  // 1. Missing session: forget is idempotent, retry rejects with workspace_changed.
+  assert.deepEqual(
+    await runtime.actOnPendingInput(
+      'missing-session',
+      '00000000-0000-4000-8000-000000000099',
+      'forget',
+    ),
+    { state: 'pending' },
+  );
+  await assert.rejects(
+    runtime.actOnPendingInput(
+      'missing-session',
+      '00000000-0000-4000-8000-000000000099',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1' }),
+    ),
+    /workspace_changed/,
+  );
+
+  // 2. Tracked session without a ready backend: forget is idempotent, retry rejects with session_not_ready.
+  let current = true;
+  let target;
+  const resolveTarget = () => target;
+  resolveTarget.isCurrent = () => current;
+  await runtime.openSession(
+    's1',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    () => {},
+    async () => {},
+    true,
+    resolveTarget,
+  );
+  assert.deepEqual(
+    await runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000098',
+      'forget',
+    ),
+    { state: 'pending' },
+  );
+  await assert.rejects(
+    runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000098',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1' }),
+    ),
+    /session_not_ready/,
+  );
+
+  // 3. Non-current session: forget is idempotent without throwing, retry rejects with workspace_changed.
+  target = { backend: 'loro' };
+  current = false;
+  assert.deepEqual(
+    await runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000097',
+      'forget',
+    ),
+    { state: 'pending' },
+  );
+  await assert.rejects(
+    runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000097',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1' }),
+    ),
+    /workspace_changed/,
+  );
 });
 
 for (const failure of ['lost_append_response', 'metadata_handoff_failed']) {
@@ -876,6 +983,122 @@ test('Loro recovery coalesces the same input and local removal fences a late ser
   } finally {
     release();
     fixture.close();
+  }
+});
+
+test('cold Outbox checks one exact input without subscriptions, Roost paging or replay', async () => {
+  const f = await openTestSession({});
+  const prev = globalThis.fetch;
+  const server = createMockRoostStreamsServer();
+  globalThis.fetch = server.fetch;
+  try {
+    f.runtime.stopSessions();
+    const flock = new Flock('cold');
+    const state = {
+      workspace: 'w1',
+      userId: 'u1',
+      metaReplica: { flock },
+      unhealthy: new Set(),
+    };
+    const handlers = new Map();
+    const marks = [];
+    let grants = 0;
+    f.runtime.registerSessions({
+      state,
+      channel: { handle: (k, v) => handlers.set(k, v) },
+      getGrant: async () => {
+        grants++;
+        return { token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' };
+      },
+      markDispatch: async (...args) => marks.push(args),
+    });
+    const check = (inputId) =>
+      handlers.get('retryPendingInput')({
+        sessionId: 's1',
+        inputId,
+        background: true,
+      });
+    flock.set(['m', 'session-s1'], {
+      machineId: 'm1',
+      historyBackend: 'roost',
+      isArchived: true,
+    });
+    await assert.rejects(check('missing'), /session_not_ready/);
+    assert.equal(grants, 0);
+    flock.set(['m', 'session-s1', 'isArchived'], false);
+    assert.deepEqual(await check('missing'), { state: 'pending' });
+    f.server.getMovableList('mq').push({ userTurnId: 'queued', userId: 'u1' });
+    assert.deepEqual(await check('queued'), { state: 'queued' });
+    assert.deepEqual(marks, [['s1', 'queued', true]]);
+    assert.deepEqual(server.requestedUrls, []);
+    flock.set(['m', 'session-s1', 'historyBackend'], 'loro');
+    assert.deepEqual(await check('missing'), { state: 'not_saved' });
+    f.runtime.appendUserTurn(
+      f.server,
+      'done',
+      'Synthetic',
+      'u1',
+      {},
+      '2026-01-01',
+    );
+    f.server.getList('history').get(0).set('status', 'handled');
+    assert.deepEqual(await check('done'), { state: 'settled' });
+    assert.deepEqual(f.runtime.retainedSessionIds(), []);
+    assert.deepEqual(f.runtime.reservedSessionIds(), []);
+    assert.equal(f.appends.length, 0);
+  } finally {
+    globalThis.fetch = prev;
+    server.closeSse();
+    await f.close();
+  }
+});
+
+test('forgetting an exact input during cold readback cancels later dispatch', async () => {
+  const started = Promise.withResolvers();
+  const unblock = Promise.withResolvers();
+  let checking = false;
+  const fixture = await openTestSession({
+    beforeBootstrap: async () => {
+      if (!checking) return;
+      started.resolve();
+      await unblock.promise;
+    },
+  });
+  try {
+    const { runtime, server } = fixture;
+    runtime.stopSessions();
+    server.getMovableList('mq').push({ userTurnId: 'q1', userId: 'u1' });
+    checking = true;
+    const marks = [];
+    const reading = runtime.actOnPendingInput(
+      's1',
+      'q1',
+      'retry',
+      () => ({ userId: 'u1', machineId: 'm1', historyBackend: 'loro' }),
+      {
+        background: {
+          workspace: 'w1',
+          getGrant: async () => ({
+            token: 'synthetic',
+            gatewayBaseUrl: 'https://x.invalid',
+          }),
+          markDispatch: async (...args) => marks.push(args),
+          encrypted: false,
+          workspaceReadOnly: false,
+        },
+      },
+    );
+    await started.promise;
+    const rejected = assert.rejects(reading);
+    await runtime.actOnPendingInput('s1', 'q1', 'forget');
+    unblock.resolve();
+    await rejected;
+    assert.deepEqual(marks, []);
+    assert.deepEqual(runtime.retainedSessionIds(), []);
+    assert.deepEqual(runtime.reservedSessionIds(), []);
+  } finally {
+    unblock.resolve();
+    await fixture.close();
   }
 });
 
@@ -4084,6 +4307,72 @@ test('Roost sendTurn persists humanInputReceipts, writes directly to :sh:, marks
   }
 });
 
+function coldRoostProbe(fixture, marked) {
+  return (id, latestUserMsgId, readOnly = false) =>
+    fixture.runtime.actOnPendingInput(
+      's1',
+      id,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        historyBackend: 'roost',
+        latestUserMsgId,
+      }),
+      {
+        readOnly,
+        background: {
+          workspace: 'w1',
+          encrypted: false,
+          workspaceReadOnly: false,
+          getGrant: async () => ({
+            token: 'synthetic',
+            gatewayBaseUrl: 'https://x.invalid',
+          }),
+          markDispatch: async (session, turn, queued) =>
+            marked.push([session, turn, Boolean(queued)]),
+        },
+      },
+    );
+}
+
+test('Roost resumes an interrupted local upload on cold recovery before marking dispatch', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+  });
+  try {
+    roostServer.setPostStatus(503);
+    const sent = await fixture.runtime.sendTurn({
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      text: 'Interrupt upload',
+    });
+    assert.ok(['unknown', 'uploaded'].includes(sent.state), sent.state);
+    fixture.runtime.stopSessions();
+    await fixture.runtime.suspendAllMobileRoostReplicas();
+    assert.equal(roostServer.postedBatches.length, 0);
+    roostServer.setPostStatus(null);
+    const marked = [];
+    const probe = coldRoostProbe(fixture, marked);
+    assert.deepEqual(await probe(sent.id, undefined, true), {
+      state: 'pending',
+    });
+    assert.equal(roostServer.postedBatches.length, 0);
+    assert.deepEqual(await probe(sent.id), { state: 'accepted' });
+    assert.deepEqual(await probe(sent.id, sent.id), { state: 'accepted' });
+    assert.equal(roostServer.postedBatches.length, 1);
+    assert.deepEqual(marked, [['s1', sent.id, false]]);
+    assert.deepEqual(fixture.runtime.retainedSessionIds(), []);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with newer-pointer guard, and reports not_saved/settled', async () => {
   const roostServer = createMockRoostStreamsServer();
   const producer = await createRoostFrameProducer('w1', 's1', 12);
@@ -4129,6 +4418,29 @@ test('Roost RetryPendingInput reconciles pending upload, repairs dispatch with n
       { state: 'not_saved' },
     );
 
+    fixture.runtime.stopSessions();
+    await fixture.runtime.suspendAllMobileRoostReplicas();
+    // Background recovery must make progress with a confirmed pair, but
+    // cannot replace a pointer missing from the local index or fetch pages.
+    const probe = coldRoostProbe(fixture, marked);
+    const requests = roostServer.requestedUrls.length;
+    assert.deepEqual(await probe('newer-turn', 'unobserved'), {
+      state: 'pending',
+    });
+    assert.deepEqual(await probe('older-turn', 'newer-turn'), {
+      state: 'accepted',
+    });
+    assert.deepEqual(marked, []);
+    assert.deepEqual(await probe('newer-turn', 'older-turn'), {
+      state: 'accepted',
+    });
+    assert.deepEqual(marked.splice(0), [['s1', 'newer-turn', false]]);
+    assert.equal(roostServer.requestedUrls.length, requests);
+
+    assert.deepEqual(fixture.runtime.retainedSessionIds(), []);
+    const reopened = fixture.nextEmit();
+    await fixture.reopen();
+    await reopened;
     // Older turn must not overwrite a newer dispatch pointer.
     assert.deepEqual(
       await fixture.runtime.actOnPendingInput(
@@ -6001,6 +6313,8 @@ test('Roost streaming update does not double-read the window or re-read unchange
     const fifthDelta = spied.nextEmit((s) =>
       s.entries.at(-1)?.items?.[0]?.text?.includes(' delta-6'),
     );
+    // Produce the frames first: writing one can take longer than the delay between deltas.
+    const chunks = [];
     for (let k = 2; k <= 6; k += 1) {
       await producer.runWithIdb(async () => {
         await producer.history.append(streamingTurnId, nextSeq, [
@@ -6012,8 +6326,11 @@ test('Roost streaming update does not double-read the window or re-read unchange
         ]);
         nextSeq += 1n;
       });
-      roostServer.appendItems(await producer.pullChunk());
-      if (k < 6) await new Promise((resolve) => setTimeout(resolve, 10));
+      chunks.push(await producer.pullChunk());
+    }
+    for (const chunk of chunks) {
+      roostServer.appendItems(chunk);
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await fifthDelta;
 
@@ -6787,5 +7104,326 @@ test('Roost readOnly inspection preserves pendingRoostDispatches so resumeSessio
   } finally {
     await fixture.close();
     await producer.close();
+  }
+});
+
+test('oversized Loro session stops with overflow marker without retrying or falling back to HTTP', async (t) => {
+  const runtime = await loadRuntime();
+  const {
+    SessionLimitError,
+    isSessionLimitError,
+    isWorkspaceRepoStorageError,
+  } =
+    await import('../../../../packages/cloud-runtime/src/runtime/workspace-repo-errors.ts');
+  const { mobileSnapshotCodec, MAX_MOBILE_SNAPSHOT_BYTES } =
+    await import('../../../../packages/cloud-runtime/src/runtime/workspace-repo.ts');
+
+  const limitErr = new SessionLimitError('session_limit');
+  assert.equal(isSessionLimitError(limitErr), true);
+  assert.equal(isWorkspaceRepoStorageError(limitErr), false);
+
+  await assert.rejects(
+    () =>
+      mobileSnapshotCodec.decompress(
+        new Uint8Array(MAX_MOBILE_SNAPSHOT_BYTES + 1),
+      ),
+    (err) => isSessionLimitError(err) && !isWorkspaceRepoStorageError(err),
+  );
+
+  let httpBootstrapCalls = 0;
+  let joinCalls = 0;
+  globalThis.__sessionClient = class {
+    async bootstrap() {
+      httpBootstrapCalls += 1;
+      return {
+        ok: true,
+        result: {
+          snapshotOffset: '1',
+          nextOffset: '1',
+          upToDate: true,
+          snapshot: { body: new LoroDoc().export({ mode: 'snapshot' }) },
+          updates: [],
+        },
+      };
+    }
+    readOnce({ signal }) {
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    }
+  };
+  runtime.setSessionWorkspaceRepo(async () => ({
+    workspaceId: 'w1',
+    destroyed: () => false,
+    async joinSessionDoc(sessionId) {
+      if (sessionId === 's-huge') {
+        joinCalls += 1;
+        throw new SessionLimitError('session_limit');
+      }
+      const doc = new LoroDoc();
+      return {
+        doc,
+        subscription: {
+          onStatusChange: () => () => {},
+          waitFor: async () => ({ status: 'complete' }),
+          unsubscribe: () => {},
+        },
+      };
+    },
+    unloadSessionDoc: async () => {},
+  }));
+  t.after(() => {
+    runtime.setSessionWorkspaceRepo(undefined);
+    runtime.stopSessions();
+    delete globalThis.__sessionClient;
+  });
+
+  const hugeEvents = [];
+  const hugeOverflow = Promise.withResolvers();
+  await runtime.openSession(
+    's-huge',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      hugeEvents.push(ev);
+      if (ev.session && JSON.parse(ev.session).overflow === true) {
+        hugeOverflow.resolve();
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  await hugeOverflow.promise;
+
+  assert.equal(joinCalls, 1, 'session_limit must not retry joinSessionDoc');
+  assert.equal(
+    httpBootstrapCalls,
+    0,
+    'session_limit must not fall back to standalone HTTP bootstrap',
+  );
+  assert.deepEqual(JSON.parse(hugeEvents.at(-1).session), {
+    v: 1,
+    overflow: true,
+  });
+  assert.equal(hugeEvents.at(-1).synced, false);
+
+  // Other sessions in the same runtime continue opening normally.
+  const goodLive = Promise.withResolvers();
+  await runtime.openSession(
+    's-good',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      if (ev.session && JSON.parse(ev.session).status === 'live') {
+        goodLive.resolve(JSON.parse(ev.session));
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  const goodSnapshot = await goodLive.promise;
+  assert.equal(goodSnapshot.status, 'live');
+});
+
+test('repeated non-retryable bootstrap internal_error stops retrying that session while keeping transient glitches recoverable', async (t) => {
+  const runtime = await loadRuntime();
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) =>
+    realSetTimeout(fn, typeof ms === 'number' && ms >= 500 ? 1 : ms, ...args),
+  );
+  const attemptsBySession = new Map();
+  globalThis.__sessionClient = class {
+    constructor() {}
+    bootstrap() {
+      throw new Error('unexpected_http_bootstrap');
+    }
+  };
+  runtime.setSessionWorkspaceRepo(async () => ({
+    workspaceId: 'w1',
+    destroyed: () => false,
+    async joinSessionDoc(sessionId) {
+      const attempt = (attemptsBySession.get(sessionId) ?? 0) + 1;
+      attemptsBySession.set(sessionId, attempt);
+      const doc = new LoroDoc();
+      return {
+        doc,
+        subscription: {
+          onStatusChange: () => () => {},
+          waitFor: async () => {
+            if (sessionId === 's-broken') {
+              return {
+                status: 'error',
+                error: Object.assign(
+                  new Error('Streams sync failed: internal_error'),
+                  {
+                    streamsCode: 'internal_error',
+                    retryable: false,
+                  },
+                ),
+              };
+            }
+            if (sessionId === 's-payload') {
+              return {
+                status: 'error',
+                error: Object.assign(
+                  new Error('Streams sync failed: payload_too_large'),
+                  {
+                    streamsCode: 'payload_too_large',
+                    retryable: false,
+                  },
+                ),
+              };
+            }
+            if (sessionId === 's-transient' && attempt === 1) {
+              return {
+                status: 'error',
+                error: Object.assign(
+                  new Error('Streams sync failed: internal_error'),
+                  {
+                    streamsCode: 'internal_error',
+                    retryable: false,
+                  },
+                ),
+              };
+            }
+            return { status: 'complete' };
+          },
+          unsubscribe: () => {},
+        },
+      };
+    },
+    unloadSessionDoc: async () => {},
+  }));
+  t.after(() => {
+    runtime.setSessionWorkspaceRepo(undefined);
+    runtime.stopSessions();
+    delete globalThis.__sessionClient;
+  });
+
+  const brokenOverflow = Promise.withResolvers();
+  const brokenEvents = [];
+  await runtime.openSession(
+    's-broken',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      brokenEvents.push(ev);
+      if (ev.session && JSON.parse(ev.session).overflow === true) {
+        brokenOverflow.resolve();
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  await brokenOverflow.promise;
+  assert.equal(attemptsBySession.get('s-broken'), 2);
+  assert.deepEqual(JSON.parse(brokenEvents.at(-1).session), {
+    v: 1,
+    overflow: true,
+  });
+  assert.equal(brokenEvents.at(-1).synced, false);
+
+  const payloadOverflow = Promise.withResolvers();
+  await runtime.openSession(
+    's-payload',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      if (ev.session && JSON.parse(ev.session).overflow === true) {
+        payloadOverflow.resolve();
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  await payloadOverflow.promise;
+  assert.equal(attemptsBySession.get('s-payload'), 1);
+
+  const transientLive = Promise.withResolvers();
+  await runtime.openSession(
+    's-transient',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    (ev) => {
+      if (ev.session && JSON.parse(ev.session).status === 'live') {
+        transientLive.resolve(JSON.parse(ev.session));
+      }
+    },
+    async () => {},
+    true,
+    () => ({ backend: 'loro' }),
+  );
+  assert.equal((await transientLive.promise).status, 'live');
+  assert.equal(attemptsBySession.get('s-transient'), 2);
+});
+
+test('an oversized transcript keeps its accepted window and receives tool-only edits and new replies', async () => {
+  const large = '长🙂'.repeat(225000);
+  const fixture = await openTestSession({
+    resolveTarget: () => ({ backend: 'loro' }),
+    seedServer(doc) {
+      const rows = doc.getList('history');
+      for (let i = 0; i < 6; i++) {
+        rows.push({
+          id: 'u' + i,
+          role: 'user',
+          items: [{ type: 'text', text: 'hello' }],
+        });
+        const reply = rows.pushContainer(new LoroMap());
+        reply.set('role', 'assistant');
+        reply.set('id', 'r' + i);
+        reply.set('userTurnId', 'u' + i);
+        const items = reply.setContainer('items', new LoroList());
+        const body = items.pushContainer(new LoroMap());
+        body.set('type', 'text');
+        body.set('text', large);
+        const tool = items.pushContainer(new LoroMap());
+        tool.set('type', 'tool_call');
+        tool.set('toolCallId', 'tool-' + i);
+        const block = tool
+          .setContainer('content', new LoroList())
+          .pushContainer(new LoroMap());
+        block.set('type', 'terminal_output');
+        block.set('output', 'before');
+      }
+      doc.commit();
+    },
+  });
+  try {
+    const first = fixture.events.at(-1);
+    assert.equal(first.status, 'live');
+    assert.equal(first.billableTurnCount, 6);
+    assert.equal(first.entries[0].id, 'u3');
+    assert.equal(first.entries.at(-1).items[0].text, large);
+    assert.equal(first.historyHasMore, false);
+    const rows = fixture.server.getList('history');
+    const items = rows.get(11).get('items');
+    items.get(1).get('content').get(0).set('output', 'after');
+    fixture.server.commit();
+    const next = await fixture.pushUpdate();
+    assert.equal(next.entries[0].id, 'u3');
+    assert.ok(
+      next.entries.at(-1).items[1].rev > first.entries.at(-1).items[1].rev,
+    );
+    const detail = await fixture.runtime.itemDetail({
+      sessionId: 's1',
+      entryId: 'r5',
+      itemId: 'tool-5',
+    });
+    assert.equal(detail.blocks[0].output, 'after');
+    items.get(0).set('text', 'done');
+    fixture.server.commit();
+    const final = await fixture.pushUpdate();
+    assert.equal(final.entries[0].id, 'u3');
+    assert.equal(final.entries.at(-1).items[0].text, 'done');
+    assert.equal(final.billableTurnCount, 6);
+  } finally {
+    await fixture.close();
   }
 });

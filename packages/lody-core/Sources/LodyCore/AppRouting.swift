@@ -8,7 +8,7 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
   case e2eeInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?)
   case e2eePairing(code: String)
 
-  /// Redacted textual description that never includes `#s=` secrets, offer payloads, or pairing codes.
+  /// Never include invitation tokens, secrets, offer payloads, or pairing codes.
   public var description: String {
     switch self {
     case .session(let workspace, let session):
@@ -19,10 +19,8 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
       return "AppLink.share"
     case .page(let id, _):
       return "AppLink.page(\(id))"
-    case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret):
-      let hasOffer = offerJson != nil
-      let hasSecret = secret != nil
-      return "AppLink.e2eeInvite(workspace: \(workspace ?? "nil"), inviteId: \(inviteId), hasOffer: \(hasOffer), hasSecret: \(hasSecret))"
+    case .e2eeInvite(_, _, let offerJson, let secret):
+      return "AppLink.e2eeInvite(hasOffer: \(offerJson != nil), hasSecret: \(secret != nil))"
     case .e2eePairing:
       return "AppLink.e2eePairing(code: <redacted>)"
     }
@@ -36,10 +34,13 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     return String(raw[..<hashIndex])
   }
 
-  /// Returns a log-safe URL string with fragments stripped and pairing codes redacted.
+  /// Invitation credentials also occur in query items and the web join path.
   public static func redactURL(_ raw: String) -> String {
     let stripped = stripFragment(raw)
-    if stripped.lowercased().hasPrefix("lody://pair") {
+    let lower = stripped.lowercased()
+    if lower.hasPrefix("lody://invite/") { return "lody://invite/<redacted>" }
+    if lower.hasPrefix("https://lody.ai/join/") { return "https://lody.ai/join/<redacted>" }
+    if lower.hasPrefix("lody://pair") {
       return "lody://pair/<redacted>"
     }
     return stripped
@@ -137,7 +138,7 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     return (base, fragment)
   }
 
-  private static func parseFragmentParams(_ fragment: String?) -> [String: String] {
+  private static func parseFragmentParams(_ fragment: String?, uniqueKeys: Set<String> = []) -> [String: String]? {
     guard let fragment, !fragment.isEmpty else { return [:] }
     var result: [String: String] = [:]
     for pair in fragment.split(separator: "&", omittingEmptySubsequences: true) {
@@ -146,6 +147,7 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
         let key = String(rawPair[..<eq])
         let rawValue = String(rawPair[rawPair.index(after: eq)...])
         guard !key.isEmpty, let decoded = rawValue.removingPercentEncoding else { continue }
+        if uniqueKeys.contains(key), let previous = result[key], previous != decoded { return nil }
         result[key] = decoded
       }
     }
@@ -157,30 +159,26 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     return value
   }
 
-  private static func extractOfferFields(_ offerJson: String?) -> (inviteId: String?, workspaceId: String?) {
-    guard let offerJson, !offerJson.isEmpty else { return (nil, nil) }
-    var data = offerJson.data(using: .utf8)
-    var object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-    if object == nil {
-      // Also accept base64url-encoded JSON member offers.
-      var padded = offerJson
-        .replacingOccurrences(of: "-", with: "+")
-        .replacingOccurrences(of: "_", with: "/")
-      let rem = padded.count % 4
-      if rem != 0 { padded += String(repeating: "=", count: 4 - rem) }
-      if let decoded = Data(base64Encoded: padded) {
-        data = decoded
-        object = try? JSONSerialization.jsonObject(with: decoded) as? [String: Any]
-      }
+  /// The join form accepts a link or a bare identifier. Never retry a rejected
+  /// link as a token, which would forward the entire URL including its secret.
+  public static func parseInviteInput(_ raw: String) -> AppLink? {
+    if safeIdentifier(raw) {
+      return .e2eeInvite(workspace: nil, inviteId: raw, offerJson: nil, secret: nil)
     }
-    guard let object else { return (nil, nil) }
-    let rawInviteId = (object["invitationId"] as? String)
-      ?? (object["inviteId"] as? String)
-      ?? (object["requestId"] as? String)
-    let rawWorkspace = object["workspaceId"] as? String
-    let inviteId = rawInviteId.flatMap { safeIdentifier($0) ? $0 : nil }
-    let workspaceId = rawWorkspace.flatMap { safeIdentifier($0) ? $0 : nil }
-    return (inviteId, workspaceId)
+    guard let link = parse(raw), case .e2eeInvite = link else { return nil }
+    return link
+  }
+
+  private static func decodeOffer(_ raw: String) -> [String: Any]? {
+    if let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] {
+      return object
+    }
+    // Also accept base64url-encoded JSON member offers.
+    var padded = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    let rem = padded.count % 4
+    if rem != 0 { padded += String(repeating: "=", count: 4 - rem) }
+    guard let decoded = Data(base64Encoded: padded) else { return nil }
+    return try? JSONSerialization.jsonObject(with: decoded) as? [String: Any]
   }
 
   /// Parses `lody://invite/open?memberOffer=...#s=...` (with optional `workspace` and `inviteId`/`token`).
@@ -191,26 +189,55 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
           components.user == nil,
           components.password == nil,
           components.port == nil else { return nil }
-    let query = components.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
-    let fragmentParams = parseFragmentParams(rawFragment)
-    let rawOffer = query["memberOffer"] ?? fragmentParams["e2ee"]
-    let offerJson = rawOffer.flatMap { $0.isEmpty ? nil : $0 }
-    let secret = nonEmptySecret(fragmentParams["s"])
-    let extracted = extractOfferFields(offerJson)
-    let queryWorkspace = query["workspace"].flatMap { safeIdentifier($0) ? $0 : nil }
-    let workspace = queryWorkspace ?? extracted.workspaceId
-    let queryInviteId = (query["inviteId"] ?? query["token"] ?? query["id"]).flatMap { safeIdentifier($0) ? $0 : nil }
-    let inviteId: String
-    if let queryInviteId {
-      inviteId = queryInviteId
-    } else if let extractedInviteId = extracted.inviteId {
-      inviteId = extractedInviteId
-    } else if offerJson != nil {
-      inviteId = "offer"
-    } else {
-      return nil
+    return parseInvite(components, rawFragment: rawFragment)
+  }
+
+  private static func parseInvite(
+    _ components: URLComponents, rawFragment: String?, pathToken: String? = nil
+  ) -> AppLink? {
+    guard let fragment = parseFragmentParams(rawFragment, uniqueKeys: ["e2ee", "s"]) else { return nil }
+    var offerJson = fragment["e2ee"]
+    var tokens = Set<String>()
+    var workspaces = Set<String>()
+    if let pathToken { tokens.insert(pathToken) }
+    for item in components.queryItems ?? [] {
+      let value = item.value ?? ""
+      switch item.name {
+      case "inviteId", "token", "id": tokens.insert(value)
+      case "workspace": workspaces.insert(value)
+      case "memberOffer" where pathToken == nil:
+        guard offerJson == nil || offerJson == value else { return nil }
+        offerJson = value
+      default: break
+      }
     }
-    return .e2eeInvite(workspace: workspace, inviteId: inviteId, offerJson: offerJson, secret: secret)
+
+    if let offerJson {
+      guard let offer = decodeOffer(offerJson) else { return nil }
+      if let workspace = offer["workspaceId"] {
+        guard let workspace = workspace as? String else { return nil }
+        workspaces.insert(workspace)
+      }
+      // Legacy web links can carry an invitation record ID distinct from the
+      // path token. A v2 offer's token must agree with every explicit token.
+      if let token = offer["token"] {
+        guard let token = token as? String else { return nil }
+        if offer["version"] as? Int == 2 {
+          guard token.utf8.count == 64, token.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
+        }
+        tokens.insert(token)
+      }
+      if pathToken == nil || offer["token"] != nil {
+        for key in ["invitationId", "inviteId", "requestId"] where offer[key] != nil {
+          guard let id = offer[key] as? String else { return nil }
+          tokens.insert(id)
+        }
+      }
+    }
+    guard tokens.count == 1, let token = tokens.first, safeIdentifier(token),
+          workspaces.count <= 1, workspaces.allSatisfy(safeIdentifier) else { return nil }
+    return .e2eeInvite(workspace: workspaces.first, inviteId: token,
+                       offerJson: offerJson, secret: nonEmptySecret(fragment["s"]))
   }
 
   /// Parses `lody://pair/<code>` (plus optional `?code=...` or `#code=...` / `#s=...` with fragment stripped).
@@ -226,7 +253,7 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
       rawCode = String(segments[1]).removingPercentEncoding
     } else if segments.count == 1 {
       let query = components.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
-      let fragmentParams = parseFragmentParams(rawFragment)
+      let fragmentParams = parseFragmentParams(rawFragment) ?? [:]
       rawCode = query["code"] ?? fragmentParams["code"] ?? fragmentParams["s"]
     } else {
       return nil
@@ -270,20 +297,7 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     guard host == "lody.ai" else { return nil }
 
     if segments.count == 2, segments[0].lowercased() == "join" {
-      let token = String(segments[1])
-      guard safeIdentifier(token) else { return nil }
-      let fragmentParams = parseFragmentParams(rawFragment)
-      let offerJson = fragmentParams["e2ee"].flatMap { $0.isEmpty ? nil : $0 }
-      let secret = nonEmptySecret(fragmentParams["s"])
-      let queryWorkspace = components.queryItems?.first(where: { $0.name == "workspace" })?.value
-        .flatMap { safeIdentifier($0) ? $0 : nil }
-      let extracted = extractOfferFields(offerJson)
-      return .e2eeInvite(
-        workspace: queryWorkspace ?? extracted.workspaceId,
-        inviteId: token,
-        offerJson: offerJson,
-        secret: secret
-      )
+      return parseInvite(components, rawFragment: rawFragment, pathToken: String(segments[1]))
     }
 
     guard segments.count == 3, segments[1] == "sessions" else { return nil }

@@ -5,7 +5,8 @@ import Foundation
 import UIKit
 #endif
 
-/// Only structured metadata enters diagnostics; never pass payloads, tokens or error descriptions.
+/// Only structured metadata and sanitized bounded error details enter diagnostics;
+/// never pass payloads, tokens, URLs, emails, or raw identifiers.
 final class DiagnosticsStore: @unchecked Sendable {
   /// Keeps the process running while a record may hold the App Group lock; `nil` means no execution time is
   /// available. RunningBoard terminates a process suspended while holding a shared-container lock (0xdead10cc).
@@ -306,6 +307,63 @@ final class DiagnosticsStore: @unchecked Sendable {
     return value
   }
 
+  static func errorName(_ value: String) -> String? {
+    let bytes = Array(value.utf8)
+    guard (1...64).contains(bytes.count),
+          (65...90).contains(bytes[0]) || (97...122).contains(bytes[0]),
+          bytes.allSatisfy({
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0)
+              || $0 == 95 || $0 == 46 || $0 == 36 || $0 == 45
+          }) else { return nil }
+    return value
+  }
+
+  static func errorDetail(_ value: String) -> String? {
+    let bytes = Array(value.utf8)
+    guard (1...200).contains(bytes.count),
+          bytes.allSatisfy({ (32...126).contains($0) }) else { return nil }
+    let trimmed = value.trimmingCharacters(in: .whitespaces)
+    guard !trimmed.isEmpty else { return nil }
+    let lower = trimmed.lowercased()
+    for forbidden in ["bearer ", "basic ", "http://", "https://", "wss://", "ws://", "file://", "@"] {
+      if lower.contains(forbidden) { return nil }
+    }
+    if trimmed.contains("eyJ") { return nil }
+    if trimmed.range(
+      of: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+      options: .regularExpression
+    ) != nil { return nil }
+    if trimmed.range(
+      of: "(^|[\\s(\\[',:=])/[A-Za-z0-9._~+-]+/[A-Za-z0-9._~+-]+",
+      options: .regularExpression
+    ) != nil { return nil }
+    if trimmed.range(of: "[A-Za-z]:\\\\", options: .regularExpression) != nil { return nil }
+    if lower.range(
+      of: "\\b(token|auth|authorization|secret|password|passwd|cookie|apikey|api_key|access_token|refresh_token)\\s*[:=]",
+      options: .regularExpression
+    ) != nil { return nil }
+    return trimmed
+  }
+
+  private static let failureKinds: Set<String> = [
+    "timeout", "network", "server", "local_storage", "local_crdt", "local", "unknown",
+  ]
+  private static let errorSources: Set<String> = [
+    "fetch", "http", "auth", "local", "cursor_store", "crdt", "durability_hook",
+    "payload_protection", "deadline", "snapshot_codec", "storage", "websocket", "unknown",
+  ]
+  private static let errorStages: Set<String> = [
+    "bootstrap", "catch_up", "upload", "cursor_load", "cursor_save", "cursor_delete",
+    "durability_hook", "crdt_apply", "crdt_export", "payload_encode", "payload_decode",
+    "initial_sync", "snapshot_decompress", "unknown",
+  ]
+  private static let errorOps: Set<String> = [
+    "create", "delete", "append", "read_once", "live_ws", "live_sse", "live_long_poll",
+    "head", "bucket_metadata", "append_cas", "read_backward", "bootstrap", "read_snapshot",
+    "put_snapshot", "delete_snapshot", "sync", "join", "catchup", "upload", "snapshot",
+    "live", "unknown",
+  ]
+
   private static func metadata(_ fields: [String: String]) -> [String: String] {
     fields.filter { key, value in
       switch key {
@@ -345,7 +403,7 @@ final class DiagnosticsStore: @unchecked Sendable {
         ) != nil
       case "serverCode": return Self.attachmentServerCode(value) == value
       case "hasToken", "enabled", "identified", "authorized", "current", "configured", "registered", "accepted",
-           "hasView", "contractReady", "handshakeDeferred":
+           "hasView", "contractReady", "handshakeDeferred", "retryable":
         return value == "true" || value == "false"
       case "active", "unread", "serverUpdatedAt", "staleDate", "appState", "observed", "activities", "code", "count", "sessions", "link",
            "ageMs", "attempts", "generation":
@@ -356,7 +414,14 @@ final class DiagnosticsStore: @unchecked Sendable {
       case "readStage": return ["bootstrap", "catchup", "poll"].contains(value)
       case "syncStatus", "runtimePhase":
         return ["starting", "syncing", "live", "offline", "background", "failed", "stopped"].contains(value)
-      case "syncCode", "runtimeReason", "diagnosticStage", "fileErrorCode": return Self.syncCode(value) == value
+      case "syncCode", "runtimeReason", "diagnosticStage", "fileErrorCode", "originalCode":
+        return Self.syncCode(value) == value
+      case "failureKind": return Self.failureKinds.contains(value)
+      case "errorSource": return Self.errorSources.contains(value)
+      case "errorStage": return Self.errorStages.contains(value)
+      case "errorOp": return Self.errorOps.contains(value)
+      case "errorName": return Self.errorName(value) == value
+      case "errorDetail": return Self.errorDetail(value) == value
       case "streamKind": return ["meta", "workspace", "machine", "session", "repo", "roost", "other"].contains(value)
       case "permission": return ["notDetermined", "denied", "authorized", "provisional", "ephemeral"].contains(value)
       case "reason":

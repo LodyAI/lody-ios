@@ -1,5 +1,6 @@
 """Read-only checks against the local mobile-selfhost-server and its real Riverrun database."""
 import base64
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -30,20 +31,24 @@ def poll(read, timeout, message):
 
 def origins(config, split):
     ports = {}
-    for key in ('convexUrl', 'convexSiteUrl', 'cfWorkerUrl'):
+    keys = ['convexUrl', 'convexSiteUrl', 'cfWorkerUrl']
+    if config.get('streamsUrl'):
+        keys.append('streamsUrl')
+    for key in keys:
         url = urlsplit(config[key])
         require(url.hostname == '127.0.0.1' and url.port and config[key] == f'https://127.0.0.1:{url.port}',
                 f'Expected a local self-host HTTPS listener for {key}')
         ports[key] = url.port
     if split:
-        require(len(set(ports.values())) == 3, '--split-origins requires three distinct HTTPS listeners')
+        require(len(set(ports.values())) == len(keys), '--split-origins requires distinct HTTPS listeners')
     require(config['stateUrl'] == config['convexUrl'] + '/__state', 'State must come from the control listener')
     return ports
 
 
 def verify_routes(events, ports, encrypted):
     control, site, worker = (ports[k] for k in ('convexUrl', 'convexSiteUrl', 'cfWorkerUrl'))
-    counts = dict(controlRPC=0, siteRequests=0, workerStreams=0, encryptedRPC=0,
+    gateway = ports.get('streamsUrl', worker)
+    counts = dict(controlRPC=0, siteRequests=0, streamsRequests=0, encryptedRPC=0,
                   siteE2EE=0, site410=0, site403=0)
     for event in events:
         path, port = event['path'], event['port']
@@ -64,10 +69,12 @@ def verify_routes(events, ports, encrypted):
             if code == 200 and event.get('result') == 'success':
                 counts['controlRPC'] += 1
                 counts['encryptedRPC'] += rpc.startswith('e2ee')
-        if path.startswith('/ds/lody'):
-            require(port == worker, 'Streams traffic outside the worker listener')
-            counts['workerStreams'] += code is not None and 200 <= code < 300
-    require(all(counts[k] > 0 for k in ('controlRPC', 'siteRequests', 'workerStreams')), 'Missing listener activity')
+        if path.startswith('/api/e2ee/machine-pairing/') or '/session-encrypted-' in path:
+            require(port == worker, 'Machine pairing or attachment outside the Worker')
+        if path.startswith('/ds/'):
+            require(port == gateway, 'Streams traffic outside the gateway')
+            counts['streamsRequests'] += code is not None and 200 <= code < 300
+    require(all(counts[k] > 0 for k in ('controlRPC', 'siteRequests', 'streamsRequests')), 'Missing listener activity')
     require(not encrypted or counts['encryptedRPC'], 'Missing successful encrypted RPC')
     require(not any(counts[k] for k in ('siteE2EE', 'site410', 'site403')), 'Forbidden Site traffic')
     return counts
@@ -145,11 +152,16 @@ class Evidence:
             files.append(self.log)
         return files
 
-    def scan(self, state, sid):
+    def scan(self, state, sid, *, roost=False):
         require(state['workspaces']['e2ee'] == self.workspace, 'Wrong encrypted workspace')
         require(self.db.stat().st_size > 0, 'Missing Riverrun database')
         require(self.rows("SELECT 1 FROM streams WHERE bucket_id='lody-ec' AND stream_id=? AND next_offset>0",
                           f'{self.workspace}:s:{sid}'), 'Missing encrypted session stream')
+        if roost:
+            require(self.rows("SELECT 1 FROM streams WHERE bucket_id='lody-ec' AND stream_id=? AND next_offset>0",
+                              f'{self.workspace}:sh:{sid}'), 'Missing encrypted Roost history')
+            require(not self.rows("SELECT 1 FROM streams WHERE bucket_id='lody' AND instr(stream_id, ?) = 1",
+                                  f'{self.workspace}:'), 'Encrypted workspace wrote plaintext streams')
         return check_canaries(state, self._scan_files(), self.needles)
 
     def scan_vault(self, state, workspace_id, day):
@@ -160,7 +172,7 @@ class Evidence:
         return check_canaries(state, self._scan_files(), self.needles)
 
     def rows(self, query, *params):
-        with sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True) as db:
+        with closing(sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True)) as db:
             return list(db.execute(query, params))
 
     def today_offset(self, day):
@@ -187,23 +199,46 @@ class Evidence:
                 if ':res:' in stream and frame['id'] in requests:
                     return frame['id']
 
-    def attachment(self, sid, digest, size):
-        events = [e for e in self.events() if e['port'] == self.ports['cfWorkerUrl']
-                  and e['path'].startswith(f'/api/workspaces/{self.workspace}/session-encrypted-files/')
-                  and e.get('matchedIssuedToken') is True and e.get('code') == 200
-                  and e.get('sha256') == digest and e.get('cipherBytes') == size + 16]
-        require(any(e['method'] == 'POST' and e['path'].endswith('/upload') for e in events)
-                and any(e['method'] == 'GET' and e['path'].endswith(f'/{sid}/{digest}') for e in events),
-                'No matching authenticated encrypted upload and download')
-        payload = Path(str(self.log) + '.' + digest)
-        require(hashlib.sha256(payload.read_bytes()).hexdigest() == digest, 'Captured ciphertext digest mismatch')
-        require(all(n.encode() not in payload.read_bytes() for n in self.needles), 'Attachment leaked plaintext')
-        return dict(sha256=digest, cipherBytes=size + 16)
+    def attachment(self, sid, size, *, after):
+        base = f'/api/workspaces/{self.workspace}/session-encrypted-files/'
+        uploaded = None
+        downloaded = False
+        for event in self.events()[after:]:
+            if (event.get('port') != self.ports['cfWorkerUrl'] or event.get('tls') is not True
+                    or event.get('matchedIssuedToken') is not True or event.get('code') != 200
+                    or event.get('cipherBytes') != size + 16):
+                continue
+            digest = event.get('sha256')
+            if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+                continue
+            if (event['method'] == 'POST' and event['path'] == base + 'upload'
+                    and event.get('sessionId') == sid):
+                require(uploaded is None or uploaded == digest, 'Ambiguous ciphertext uploads for this session')
+                uploaded = digest
+            elif (event['method'] == 'GET' and digest == uploaded
+                    and event['path'] == base + f'{sid}/{digest}'):
+                downloaded = True
+        require(uploaded, 'Missing authenticated ciphertext upload for this session')
+        require(downloaded, 'No matching authenticated encrypted download after upload')
+        payload = Path(str(self.log) + '.' + uploaded).read_bytes()
+        require(len(payload) == size + 16 and hashlib.sha256(payload).hexdigest() == uploaded,
+                'Captured ciphertext size or digest mismatch')
+        require(all(n.encode() not in payload for n in self.needles), 'Attachment leaked plaintext')
+        return dict(sha256=uploaded, cipherBytes=len(payload))
 
     def acp_event(self, marker, event, **fields):
+        return next(self._acp_events(marker, event, **fields), None)
+
+    def verify_single_prompt(self, marker, *, mode='reply'):
+        # The independent title generator also receives the first turn's marker.
+        modes = [row.get('mode') for row in self._acp_events(marker, 'prompt-start') if row.get('mode') != 'title']
+        require(modes == [mode], f'Expected one scripted ACP {mode}, found {len(modes)} non-title prompts')
+        return len(modes)
+
+    def _acp_events(self, marker, event, **fields):
         if self.acp.is_file():
             for line in self.acp.read_bytes().splitlines():
                 row = json.loads(line)
                 if row.get('event') == event and row.get('marker') == marker and all(
                         row.get(k) == v for k, v in fields.items()):
-                    return row
+                    yield row

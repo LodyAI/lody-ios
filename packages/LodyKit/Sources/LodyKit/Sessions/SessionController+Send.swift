@@ -283,6 +283,10 @@ extension SessionController {
 
   private func presentPendingActions(_ selectedId: String?) {
     guard let record = sender?.record, record.sendId == selectedId, record.typedPhase?.isUncertain == true else { return }
+    if record.creation != nil {
+      confirmForgetPendingInput(selectedId)
+      return
+    }
     let workspace = source.state.workspaceId, user = source.state.userId, inputId = record.sendId
     let alert = UIAlertController(title: String(localized: "send.recover.title", bundle: .lody),
       message: String(localized: "send.recover.message", bundle: .lody), preferredStyle: .alert)
@@ -315,15 +319,25 @@ extension SessionController {
 
   private func forgetPendingInput(_ inputId: String, workspace: String, user: String) {
     Task { @MainActor [weak self] in
-      guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-      do {
-        try await self.environment.forgetInput(workspace, user, self.sessionId, inputId)
-        guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-        try await self.sender?.discardPending(inputId)
-      } catch {
-        guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-        LodyToastOverlay.shared.show(message: String(localized: "send.forget.failed", bundle: .lody), kind: .error)
+      await self?.performForgetPendingInput(inputId, workspace: workspace, user: user)
+    }
+  }
+
+  func performForgetPendingInput(_ inputId: String, workspace: String, user: String) async {
+    guard source.state.workspaceId == workspace, source.state.userId == user else { return }
+    let isUncreated = sender?.record.map { $0.sendId == inputId && $0.creation != nil } == true
+    do {
+      if !isUncreated {
+        try await environment.forgetInput(workspace, user, sessionId, inputId)
+        guard source.state.workspaceId == workspace, source.state.userId == user else { return }
       }
+      try await sender?.discardPending(inputId)
+      if isUncreated {
+        render()
+      }
+    } catch {
+      guard source.state.workspaceId == workspace, source.state.userId == user else { return }
+      LodyToastOverlay.shared.show(message: String(localized: "send.forget.failed", bundle: .lody), kind: .error)
     }
   }
 
@@ -345,7 +359,7 @@ extension SessionController {
 
   func renderComposer() {
     guard isViewLoaded, let session = activeSession else { return }
-    if !isDraftTab, sender?.record?.creation == nil {
+    if !isDraftTab, sender?.record?.creation == nil, !session.pending || sender?.record != nil {
       if let feed, !feed.watching { feed.start() }
       if mentions == nil { renderMentions(source.state, session) }
     }
@@ -440,10 +454,6 @@ extension SessionController {
     let workspaceWideOptions = isDraftTab || project?.id.hasPrefix(CreateSessionSelection.groupPrefix) == true
     let optionsProject = workspaceWideOptions ? nil : project?.id
     composerModel.load(workspaceId: state.workspaceId, projectId: optionsProject, session: session, isDraftTab: isDraftTab)
-    let billable = feed.sendReady ? feed.billableTurnCount : nil
-    composerModel.watchTier(workspaceId: state.workspaceId, userId: state.userId, watch: (billable ?? 0) >= 25)
-    let locked = SessionQuota.locked(count: billable, tier: composerModel.tier)
-    announceQuota(live: live, locked: locked)
     let switching = composerModel.stagedAgent != nil && !composerModel.isQueueEditing
     chat.composer.showSwitchWarning(switching)
     let steerable = composerModel.steerable
@@ -470,10 +480,10 @@ extension SessionController {
       )
       && !state.userId.isEmpty && !state.workspaceId.isEmpty
       && (session.agentConfigId ?? composerModel.matchedAgentConfigId) != nil
-    let editable = !session.archived && !deleting && !locked
+    let editable = !session.archived && !deleting
     var composer: [String: Any] = [
       "editable": editable,
-      "canSend": (draft ? draftReady : sender?.canSend == true && !composerModel.awaitingAgent) && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
+      "canSend": (draft ? draftReady : sender?.canSend == true && !composerModel.awaitingAgent) && !deleting && !planDecision.pending && !errorRetry.pending,
       "canMutateQueue": editable && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
@@ -482,10 +492,8 @@ extension SessionController {
       "steerID": control.steerID,
       "queuedMessageBehavior": behavior,
       "notice": feed.overflow ? String(localized: "chat.notice.syncStopped", bundle: .lody) : "",
-      "quotaNotice": locked ? "" : quotaNotice(feed.billableTurnCount, live: live),
-      "quotaLocked": locked,
       "connection": draft ? "" : connection(feed),
-      "placeholder": placeholder(session, locked: locked),
+      "placeholder": placeholder(session),
     ]
     if editable, control.canStop, !queueEditState.busy {
       composer["interruptTurnID"] = feed.transcript.unfinishedTurnId
@@ -500,7 +508,7 @@ extension SessionController {
     apply("composer", Self.json(composer), chat.setComposerState)
     chat.setLiveStatusLabel(draft ? nil : SessionLiveStatusLabel.text(for: feed.liveStatus), hasLivePrompt: !draft && context.promptBusy)
     apply("options", composerModel.optionsJSON, chat.setComposerOptions)
-    chat.composer.mcpState = composerModel.mcpState(disabled: session.archived || deleting || locked || sender?.sending == true)
+    chat.composer.mcpState = composerModel.mcpState(disabled: session.archived || deleting || sender?.sending == true)
     if let sheet = runConfigSheet {
       let rows = composerModel.runConfig
       if rows.isEmpty || session.archived || deleting {
@@ -517,7 +525,7 @@ extension SessionController {
     apply("pending", sender?.pendingSendJSON ?? "", chat.setPendingSendJSON)
     renderDecisions(feed)
     renderEditable(feed, enabled: live && state.connected && !state.loading && !session.archived && sender?.sending != true
-      && !control.controlling && !feed.overflow && !deleting && !locked)
+      && !control.controlling && !feed.overflow && !deleting)
   }
 
   private func sessionUsage(_ session: SessionItem, feed: SessionFeedState) -> [String: Any]? {
@@ -589,9 +597,8 @@ extension SessionController {
     return ""
   }
 
-  private func placeholder(_ session: SessionItem, locked: Bool) -> String {
+  private func placeholder(_ session: SessionItem) -> String {
     if session.archived { return String(localized: "chat.composer.archived", bundle: .lody) }
-    if locked { return "" }
     // Web: "Work with <assistant>" — the Agent Role when one is, else the conversation's agent.
     guard let name = composerModel.activeRole?.role.name ?? composerModel.agentName, !name.isEmpty else {
       return String(localized: "chat.composer.placeholder", bundle: .lody)
@@ -638,23 +645,5 @@ extension SessionController {
     sheet.view.accessibilityIdentifier = "session-run-config"
     runConfigSheet = sheet
     present(sheet, animated: UIView.areAnimationsEnabled)
-  }
-
-  private func quotaNotice(_ count: Int?, live: Bool) -> String {
-    guard live, let remaining = SessionQuota.remaining(count: count, tier: composerModel.tier) else { return "" }
-    if remaining == 0 { return String(localized: "chat.composer.freeTurnLimit", bundle: .lody) }
-    return String.localizedStringWithFormat(String(localized: "chat.composer.freeTurnsRemaining", bundle: .lody), remaining)
-  }
-
-  private func announceQuota(live: Bool, locked: Bool) {
-    guard live, composerModel.tier != nil, quotaEntry == "pending" else { return }
-    quotaEntry = locked ? "closed" : "open"
-    guard locked else { return }
-    let alert = UIAlertController(
-      title: String(localized: "chat.composer.freeTurnLimitTitle", bundle: .lody),
-      message: String(localized: "chat.composer.freeTurnLimitBody", bundle: .lody), preferredStyle: .alert
-    )
-    alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
-    present(alert, animated: true)
   }
 }

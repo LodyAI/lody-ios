@@ -381,8 +381,9 @@ packages/lexical-swift/              # Native editor
    pnpm ios
    ```
 
-   `pnpm ios` builds bundled protocol assets and the native data channel library,
-   then generates `apps/ios/Lody.xcodeproj` with XcodeGen. Xcode resolves
+   `pnpm ios` runs the native prebuild. It downloads and verifies the pinned Rust SDK
+   on the first build, builds the bundled protocol assets and native data channel
+   library, then generates `apps/ios/Lody.xcodeproj` with XcodeGen. Xcode resolves
    Swift packages directly. Select a simulator and Run. `pnpm start` opens the
    existing project. App, extensions and offline verification hosts come from
    `project.yml`; rerun `pnpm prebuild` after changing those sources.
@@ -431,18 +432,24 @@ The runner captures screenshots for visual states and video for temporal behavio
 
 ### Encrypted Roost on the Rust runtime
 
-[Verify iOS](.github/workflows/verify-ios.yml) can link the pinned SDK in both Simulator jobs with
-`with_rust_sdk`. In a linked build, enable Developer Mode, the Rust runtime and Roost in Settings.
+[Verify iOS](.github/workflows/verify-ios.yml) links the pinned SDK by default in both Simulator jobs.
+Uncheck `with_rust_sdk` for a WebView-only run. In a linked build, enable Developer Mode, the Rust runtime and Roost in Settings.
 Open an admitted encrypted workspace and start a new conversation on a machine advertising
 `sessionHistory >= 5` and `e2eeRoostStreams >= 1`. Existing conversations keep their history backend.
 A machine without both capabilities uses encrypted Loro for new conversations.
 
 ### Releases
 
-In a standalone iOS checkout, [TestFlight](.github/workflows/release.yml) links the Rust release pinned in
-[`rust-uniffi.lock.json`](packages/LodyKit/rust-uniffi.lock.json). To pin another release, copy `tag`, `sourceSha`, `cliRsTreeHash` and `uniffiVersion` from its reviewed
+Local `pnpm prebuild`, `pnpm verify:build` and [TestFlight](.github/workflows/release.yml)
+use the release pinned in [`rust-uniffi.lock.json`](packages/LodyKit/rust-uniffi.lock.json).
+A clean checkout needs about 1 GB of downloads for the SDK. The public release
+requires no GitHub login. Subsequent builds reuse the verified installation offline.
+A changed pin or missing SDK file triggers a fresh download. An invalid download
+stops the build and leaves the previous installation intact.
+
+To pin another release, copy `tag`, `sourceSha`, `cliRsTreeHash` and `uniffiVersion` from its reviewed
 `manifest.json`, and copy `artifacts.ios.sha256` and `artifacts.ios.bytes` into
-`iosArchiveSha256` and `iosArchiveBytes`. Run the fetch before generating the project.
+`iosArchiveSha256` and `iosArchiveBytes`. To force a fresh download, run the fetch explicitly.
 
 ```sh
 apps/ios/scripts/fetch-rust-xcframework.sh --lockfile packages/LodyKit/rust-uniffi.lock.json
@@ -457,8 +464,11 @@ The engine remains opt-in under Developer Mode.
 
 For local arm64 Simulator development, run
 `apps/ios/scripts/build-rust-xcframework.sh --lody-repo /path/to/Lody --sim-only --profile dev-sim`.
-The packager uses the same static library layout as the release. Remove the two Rust paths in
-`packages/LodyKit/Vendor` to return to a WebView-only build.
+Prebuild keeps an explicitly installed local archive until the pin changes.
+Run the fetch command above to switch back immediately. For a WebView-only
+build set `LODY_REQUIRE_RUST_UNIFFI=0` and remove the `LodyMobileUniffi`
+and `lody_mobile_uniffiFFI.xcframework` directories under `packages/LodyKit/Vendor`.
+The flag skips automatic downloads and leaves existing SDK files untouched.
 
 ---
 

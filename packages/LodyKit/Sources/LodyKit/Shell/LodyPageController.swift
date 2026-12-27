@@ -16,6 +16,35 @@ extension LodyPageOwnedHeader {
   var hostedNavigation: UINavigationController { get }
 }
 
+/// Resolves the innermost leaf controller and stack depth through nested navigation hosts and
+/// navigation controllers, shared by `HomeCompactNavigation` and `PageHeaderPopGestureDelegate`.
+@MainActor
+struct NestedNavigationTop {
+  let leaf: UIViewController?
+  let depth: Int
+  let hasNestedHost: Bool
+  var page: LodyPageController? { leaf as? LodyPageController }
+
+  static func resolve(from root: UIViewController?) -> NestedNavigationTop {
+    var current = root
+    var depth = 1
+    var hasNestedHost = false
+    while let candidate = current {
+      if let host = candidate as? LodyNestedNavigationHost {
+        hasNestedHost = true
+        depth = max(depth, host.hostedNavigation.viewControllers.count)
+        current = host.hostedNavigation.topViewController
+      } else if let nav = candidate as? UINavigationController {
+        depth = max(depth, nav.viewControllers.count)
+        current = nav.topViewController
+      } else {
+        return NestedNavigationTop(leaf: candidate, depth: depth, hasNestedHost: hasNestedHost)
+      }
+    }
+    return NestedNavigationTop(leaf: nil, depth: depth, hasNestedHost: hasNestedHost)
+  }
+}
+
 /// Content that can intercept the sheet's shared close button (e.g. to confirm discarding unsaved state).
 @MainActor protocol LodyPageCloseInterceptor: AnyObject {
   /// Returns `true` when the sheet may dismiss immediately, or `false` when the content handles the attempt itself.
@@ -221,26 +250,9 @@ final class PageHeaderPopGestureDelegate: NSObject, UIGestureRecognizerDelegate 
   private weak var original: UIGestureRecognizerDelegate?
   private nonisolated(unsafe) static var association: UInt8 = 0
 
-  private static func unwrapTopPage(_ top: UIViewController?) -> (page: LodyPageController?, innerDepth: Int) {
-    var current = top
-    var innerDepth = 1
-    while let candidate = current {
-      if let host = candidate as? LodyNestedNavigationHost {
-        innerDepth = max(innerDepth, host.hostedNavigation.viewControllers.count)
-        current = host.hostedNavigation.topViewController
-      } else if let nav = candidate as? UINavigationController {
-        innerDepth = max(innerDepth, nav.viewControllers.count)
-        current = nav.topViewController
-      } else {
-        return (candidate as? LodyPageController, innerDepth)
-      }
-    }
-    return (nil, innerDepth)
-  }
-
   static func install(on navigation: UINavigationController) {
-    let unwrapped = unwrapTopPage(navigation.topViewController)
-    let pageOwned = unwrapped.page?.ownsHeader == true && unwrapped.innerDepth <= 1 && navigation.viewControllers.count > 1
+    let top = NestedNavigationTop.resolve(from: navigation.topViewController)
+    let pageOwned = top.page?.ownsHeader == true && top.depth <= 1 && navigation.viewControllers.count > 1
     var gestures = [navigation.interactivePopGestureRecognizer]
     if #available(iOS 26.0, *) { gestures.append(navigation.interactiveContentPopGestureRecognizer) }
     for gesture in gestures.compactMap({ $0 }) {
@@ -262,8 +274,8 @@ final class PageHeaderPopGestureDelegate: NSObject, UIGestureRecognizerDelegate 
 
   func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     guard let navigation else { return false }
-    let unwrapped = Self.unwrapTopPage(navigation.topViewController)
-    guard let page = unwrapped.page, page.ownsHeader, unwrapped.innerDepth <= 1 else {
+    let top = NestedNavigationTop.resolve(from: navigation.topViewController)
+    guard let page = top.page, page.ownsHeader, top.depth <= 1 else {
       return original?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
     }
     guard page.allowsPageSwipeBack, navigation.viewControllers.count > 1, navigation.transitionCoordinator == nil,

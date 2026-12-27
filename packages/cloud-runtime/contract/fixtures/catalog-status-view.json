@@ -136,7 +136,9 @@
               "woken": false,
               "idle": false,
               "canManage": true,
-              "canPrefer": true
+              "canPrefer": true,
+              "followsParent": false,
+              "placeholderParentId": null
             }
           ],
           "hiddenCount": 0
@@ -155,7 +157,9 @@
               "woken": false,
               "idle": false,
               "canManage": false,
-              "canPrefer": true
+              "canPrefer": true,
+              "followsParent": false,
+              "placeholderParentId": null
             }
           ],
           "hiddenCount": 1
@@ -176,7 +180,9 @@
               "woken": false,
               "idle": false,
               "canManage": true,
-              "canPrefer": true
+              "canPrefer": true,
+              "followsParent": true,
+              "placeholderParentId": null
             }
           ],
           "activityAt": 1763710000000,
@@ -185,7 +191,9 @@
           "woken": true,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         },
         {
           "id": "session-6",
@@ -197,7 +205,9 @@
           "woken": false,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         }
       ],
       "later": [
@@ -211,7 +221,9 @@
           "woken": false,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         }
       ],
       "settled": [
@@ -225,7 +237,9 @@
           "woken": false,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         }
       ],
       "canManageSections": true,
@@ -247,7 +261,9 @@
               "woken": false,
               "idle": false,
               "canManage": true,
-              "canPrefer": true
+              "canPrefer": true,
+              "followsParent": false,
+              "placeholderParentId": null
             }
           ],
           "hiddenCount": 0
@@ -266,7 +282,9 @@
               "woken": false,
               "idle": false,
               "canManage": false,
-              "canPrefer": true
+              "canPrefer": true,
+              "followsParent": false,
+              "placeholderParentId": null
             }
           ],
           "hiddenCount": 1
@@ -287,7 +305,9 @@
               "woken": false,
               "idle": false,
               "canManage": true,
-              "canPrefer": true
+              "canPrefer": true,
+              "followsParent": true,
+              "placeholderParentId": null
             }
           ],
           "activityAt": 1763710000000,
@@ -296,7 +316,9 @@
           "woken": true,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         },
         {
           "id": "session-6",
@@ -308,7 +330,9 @@
           "woken": false,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         },
         {
           "id": "session-8",
@@ -320,7 +344,9 @@
           "woken": false,
           "idle": false,
           "canManage": false,
-          "canPrefer": false
+          "canPrefer": false,
+          "followsParent": false,
+          "placeholderParentId": null
         }
       ],
       "later": [
@@ -334,7 +360,9 @@
           "woken": false,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         }
       ],
       "settled": [
@@ -348,7 +376,9 @@
           "woken": false,
           "idle": false,
           "canManage": true,
-          "canPrefer": true
+          "canPrefer": true,
+          "followsParent": false,
+          "placeholderParentId": null
         }
       ],
       "canManageSections": true,

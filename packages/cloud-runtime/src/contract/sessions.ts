@@ -310,6 +310,8 @@ export const RetryPendingInputParams = z
   .object({
     sessionId,
     inputId: z.string().min(1).max(256),
+    /** Automatic Outbox check. Do not subscribe or page through history. */
+    background: z.boolean().optional(),
     /** True for post-handoff inspection: read-only, non-blocking, never mutates dispatch pointers or re-fires dispatch-turn RPC. */
     readOnly: z.boolean().optional(),
   })

@@ -39,10 +39,8 @@ def panel_chrome(ui):
         'view': find(lambda i: i.get('AXLabel') == catalog.text('inbox.settings.section.view'), 'Missing view menu'),
         'search': find(lambda i: i.get('AXUniqueId') == 'magnifyingglass' or i.get('subrole') == 'AXSearchField', 'Missing search button'),
         'chats': find(lambda i: i.get('AXUniqueId') == 'home-tab-chats', 'Missing Chats'),
-        'today': find(lambda i: i.get('AXUniqueId') == 'home-tab-today', 'Missing Today'),
-        'pullRequests': find(lambda i: i.get('AXUniqueId') == 'home-tab-pullRequests', 'Missing Pull Requests'),
-        'schedules': find(lambda i: i.get('AXUniqueId') == 'home-tab-schedules', 'Missing Schedules'),
         'settings': find(lambda i: i.get('AXUniqueId') == 'home-tab-settings', 'Missing settings'),
+        'more': find(lambda i: i.get('AXUniqueId') == 'home-tab-more', 'Missing More menu'),
         'create': find(lambda i: i.get('AXUniqueId') == 'home-create', 'Missing new session'),
     }
     bottom = panel['y'] + panel['height']
@@ -55,28 +53,34 @@ def panel_chrome(ui):
     assert workspace['x'] + workspace['width'] <= search['x'] < view['x'], ('Capsule, search, then the view menu', workspace, search, view)
     assert view['x'] + view['width'] <= panel['x'] + panel['width'] + .5, (view, panel)
     assert workspace['height'] <= 52, ('The capsule is one line: logo and name', workspace)
-    chats, today, pull_requests, schedules = (
-        chrome['chats']['frame'],
-        chrome['today']['frame'],
-        chrome['pullRequests']['frame'],
-        chrome['schedules']['frame'],
-    )
-    for item in (chats, today, pull_requests, schedules, settings, create):
-        assert item['y'] > bottom - 110, ('Destinations, Settings and New Session sit at the bottom', item, panel)
+    chats, more = chrome['chats']['frame'], chrome['more']['frame']
+    for item in (chats, settings, more, create):
+        assert item['y'] > bottom - 110, ('Destinations, Settings, More and New Session sit at the bottom', item, panel)
         assert item['y'] + item['height'] <= bottom - 16 + 0.5, (
             'Bottom bar keeps at least 16 pt clearance from the column bottom',
             item,
             panel,
         )
         assert item['width'] >= 36 and item['height'] >= 36
-    assert chats['x'] < panel['x'] + 40 and chats['x'] < today['x'] < pull_requests['x'] < schedules['x'] < settings['x'] < create['x'], \
-        ('Chats, Today, Pull Requests, Schedules and Settings lead the bottom bar as on the iPhone tab bar', chats, today, pull_requests, schedules, settings, create)
+    assert chats['x'] < panel['x'] + 40 and chats['x'] < settings['x'] < more['x'] < create['x'], \
+        ('Pinned Chats, Settings and More lead the bottom bar ahead of New Session', chats, settings, more, create)
     assert create['x'] > panel['x'] + panel['width'] - 100, ('New Session trails the bottom bar', create, panel)
     assert create['x'] + create['width'] <= panel['x'] + panel['width'], ('New Session stays inside the column', create, panel)
     assert not any(i.get('AXLabel') == catalog.system('hideSidebar') and view['x'] - 10 < i['frame']['x'] < panel['x'] + panel['width']
                    and i['frame']['y'] < panel['y'] + 90 for i in ui.state()), 'The column header carries no system toggle beside the view menu'
     assert workspace['width'] >= 44 and workspace['height'] >= 44
     return chrome
+
+
+def open_destination(ui, destination, post_delay='.8'):
+    """Selects a Home destination directly if pinned, otherwise opens the More menu and taps it."""
+    tab_id = f'home-tab-{destination}'
+    if any(i.get('AXUniqueId') == tab_id for i in ui.state()):
+        ui.axe('tap', '--id', tab_id, '--tap-style', 'physical', '--post-delay', post_delay)
+        return
+    ui.axe('tap', '--id', 'home-tab-more', '--tap-style', 'physical', '--post-delay', '.5')
+    ui.element(f'home-menu-item-{destination}')
+    ui.axe('tap', '--id', f'home-menu-item-{destination}', '--tap-style', 'physical', '--post-delay', post_delay)
 
 
 def open_search(ui):

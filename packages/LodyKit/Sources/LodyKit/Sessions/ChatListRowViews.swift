@@ -1034,7 +1034,8 @@ final class ChatListSessionCell: ChatListBaseCell {
     let stackH = titleH + (hasSecond ? LodySpacing.xxs + secondH : 0)
     let minH = nested ? LodySize.controlMd : LodySize.listRow
     let openerH = max(minH, ceil(stackH + vPad * 2))
-    let familyH: CGFloat = (expanded == false) ? LodySize.controlMd : 0
+    // A child's row and the family's end margin, so the line and the first child share one place.
+    let familyH: CGFloat = (expanded == false) ? LodySize.controlMd + LodySpacing.sm : 0
     let bottomMargin: CGFloat = (nested && row.lastChild) ? LodySpacing.sm : 0
     return RowMetrics(
       nested: nested,
@@ -1081,8 +1082,9 @@ final class ChatListSessionCell: ChatListBaseCell {
     let leadingX = nested ? Self.childIndent : LodyLayout.listEdgeX
     let trailingEdge = width - LodyLayout.listEdgeX
     let familyH = metrics.familyHeight
-    let bottomMargin = metrics.bottomMargin
-    let openerHeight = max(0, totalBounds.height - familyH - bottomMargin)
+    // Never from the bounds: they still carry the old height while a fold animates, and the title
+    // would jump by half the difference and slide back.
+    let openerHeight = metrics.openerHeight
 
     let activeSnippet = (snippetLabel?.isHidden == false) ? snippetLabel : nil
     let hasBranch = branchLabel?.isHidden == false
@@ -1183,18 +1185,18 @@ final class ChatListSessionCell: ChatListBaseCell {
        let countLabel = familyCountLabel,
        let attention = familyAttentionView {
       button.frame = CGRect(x: 0, y: openerHeight, width: width, height: familyH)
-      let chevY = LodySpacing.xs + (ChatListStyleCache.footnoteLineHeight - Self.chevronSize) / 2
-      chevron.frame = CGRect(x: LodyLayout.listEdgeX, y: floor(chevY), width: Self.chevronSize, height: Self.chevronSize)
+      let lineMidY = LodySize.controlMd / 2
+      chevron.frame = CGRect(x: LodyLayout.listEdgeX, y: lineMidY - Self.chevronSize / 2, width: Self.chevronSize, height: Self.chevronSize)
       var familyRight = trailingEdge
       if !attention.isHidden {
         let s = LodyIconSize.md
-        attention.frame = CGRect(x: familyRight - s, y: floor(LodySpacing.xs + (ChatListStyleCache.footnoteLineHeight - s) / 2), width: s, height: s)
+        attention.frame = CGRect(x: familyRight - s, y: floor(lineMidY - s / 2), width: s, height: s)
         familyRight = attention.frame.minX - LodySpacing.sm
       }
       let countX = chevron.frame.maxX + LodySpacing.xs
       countLabel.frame = CGRect(
         x: countX,
-        y: LodySpacing.xs,
+        y: floor(lineMidY - ChatListStyleCache.footnoteLineHeight / 2),
         width: max(0, familyRight - countX),
         height: ChatListStyleCache.footnoteLineHeight
       )
@@ -1220,6 +1222,10 @@ final class ChatListSessionCell: ChatListBaseCell {
             path.move(to: CGPoint(x: Self.railX, y: turn + Self.chevronSize / 2 + LodySpacing.xs))
             path.addLine(to: CGPoint(x: Self.railX, y: totalBounds.height))
           }
+        } else if !row.lastChild {
+          // Only the last child turns; the others pass one unbroken trunk.
+          path.move(to: CGPoint(x: Self.railX, y: 0))
+          path.addLine(to: CGPoint(x: Self.railX, y: totalBounds.height))
         } else {
           let fork = max(0, turn - LodySpacing.md)
           path.move(to: CGPoint(x: Self.railX, y: 0))
@@ -1229,10 +1235,6 @@ final class ChatListSessionCell: ChatListBaseCell {
             controlPoint1: CGPoint(x: Self.railX, y: turn - LodyRadius.sm),
             controlPoint2: CGPoint(x: Self.railX + LodySpacing.xs, y: turn)
           )
-          if !row.lastChild {
-            path.move(to: CGPoint(x: Self.railX, y: fork))
-            path.addLine(to: CGPoint(x: Self.railX, y: totalBounds.height))
-          }
         }
         rail.frame = totalBounds
         rail.strokeColor = LodyUIColor.borderDefault.resolvedColor(with: traitCollection).cgColor

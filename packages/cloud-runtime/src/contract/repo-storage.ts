@@ -20,12 +20,14 @@ export const RepoStorageWriteItem = z
       type: z.literal('doc-snapshot'),
       docId: z.string().min(1),
       data: z.string(),
+      transferId: z.string().optional(),
       expectedDigest: z.string().optional(),
     }),
     z.object({
       type: z.literal('doc-update'),
       docId: z.string().min(1),
       data: z.string(),
+      transferId: z.string().optional(),
     }),
     z.object({
       type: z.literal('flock-doc-snapshot'),
@@ -50,16 +52,38 @@ export const RepoStorageWriteItem = z
   .meta({ id: 'RepoStorageWriteItem' });
 export type RepoStorageWriteItem = z.input<typeof RepoStorageWriteItem>;
 
+export const RepoDocPage = z
+  .object({
+    snapshotDigest: z.string().optional(),
+    firstId: z.number().int().nonnegative(),
+    lastId: z.number().int().nonnegative(),
+    rowId: z.number().int().nonnegative(),
+    offset: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'RepoDocPage' });
+
 export const RepoStorageParams = z
   .discriminatedUnion('operation', [
     z.object({
       operation: z.literal('loadDoc'),
+      page: RepoDocPage.optional(),
       workspaceId: z.string().min(1),
       accountId: z.string(),
       docId: z.string().min(1),
     }),
     z.object({
+      operation: z.literal('stageDocChunk'),
+      workspaceId: z.string().min(1),
+      accountId: z.string(),
+      docId: z.string().min(1),
+      transferId: z.string().min(1),
+      offset: z.number().int().nonnegative(),
+      totalBytes: z.number().int().positive(),
+      data: z.string(),
+    }),
+    z.object({
       operation: z.literal('saveDocSnapshot'),
+      transferId: z.string().optional(),
       workspaceId: z.string().min(1),
       accountId: z.string(),
       docId: z.string().min(1),
@@ -176,6 +200,7 @@ export const RepoStorageResult = z
     snapshot: z.string().optional(),
     snapshotDigest: z.string().optional(),
     updates: z.array(RepoStorageUpdateRow).optional(),
+    nextPage: RepoDocPage.optional(),
     checkpoint: RepoStorageCheckpoint.optional(),
     applied: z.boolean().optional(),
     digests: z.record(z.string(), z.string()).optional(),

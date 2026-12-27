@@ -1288,6 +1288,10 @@ export function createE2eeOnboardingController(
       }
 
       if (!seeds || !epoch0) {
+        // A retry at the free limit must never turn into a new request.
+        if (params.resumeOnly) {
+          throw new ContractError('free_workspace_limit_reached', false);
+        }
         const freshSeeds = generateDistinctDeviceSeeds();
         const freshEpoch0 = randomBytes(32);
         const membershipIdBytes = randomBytes(16);

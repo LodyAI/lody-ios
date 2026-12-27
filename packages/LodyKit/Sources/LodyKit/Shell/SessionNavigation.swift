@@ -80,6 +80,7 @@ enum SessionNavigation {
     params.projectId = request.projectId; params.context = request.context
     params.initialText = request.initialText
     params.initialAttachmentsJSON = request.initialAttachmentsJSON
+    params.pullRequestRepoKey = request.pullRequestRepoKey
     params.initialSelection = request.initialSelection
     params.relay = true
     let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular

@@ -1,9 +1,11 @@
 """Unit tests for the selfhost_e2e driver (config resolution, launch guardrails, AX predicates)."""
 
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -94,6 +96,11 @@ class SelfhostE2EConfigTests(unittest.TestCase):
             overrides = ['--convex-url', site, '--convex-site-url', worker, '--cf-worker-url', public]
             cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags + overrides))
             self.assertEqual((cfg['convexUrl'], cfg['convexSiteUrl'], cfg['cfWorkerUrl']), (site, worker, public))
+            self.assertEqual(cfg['streamsUrl'], '')
+            ready.write_text(json.dumps({'convexUrl': public, 'siteUrl': site, 'workerUrl': worker,
+                                         'streamsUrl': 'https://localhost:18446/'}))
+            cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
+            self.assertEqual((cfg['cfWorkerUrl'], cfg['streamsUrl']), (worker, 'https://localhost:18446'))
             ready.write_text(json.dumps({'convexUrl': public, 'workerUrl': 'http://localhost:18445'}))
             with self.assertRaisesRegex(ValueError, 'CF_WORKER_URL'):
                 e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
@@ -202,6 +209,26 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         self.assertTrue(e2e.dismiss_system_alert_if_present(ui, items))
         self.assertEqual(ui.tapped[0][0], {'x': 205, 'y': 473, 'width': 140, 'height': 48})
 
+    def test_recovery_save_waits_for_files_and_uses_its_navigation_row(self):
+        e2e = load_e2e()
+        app = {'type': 'Application', 'frame': {'width': 402}}
+        cancel = {'type': 'Group', 'AXLabel': 'Cancel', 'frame': {'x': 264, 'y': 92, 'width': 36, 'height': 36}}
+        pending = {'AXUniqueId': 'workspace-create-done-button', 'enabled': False}
+        ready = e2e.stable_recovery_action()
+        moving = dict(cancel, frame=dict(cancel['frame'], y=146))
+        for frame in ([app, pending, cancel], [app, moving], [app, cancel], [app], [app, cancel]):
+            self.assertIsNone(ready(frame))
+        self.assertEqual(ready([app, cancel]), (360, 110))
+        # Disappearing for a frame after the tap is not a successful export.
+        after_tap = e2e.stable_recovery_action()
+        self.assertIsNone(after_tap([app]))
+        self.assertIsNone(after_tap([app, cancel]))
+        self.assertIsNone(after_tap([app, pending, cancel]))
+        self.assertEqual(after_tap([app, dict(pending, enabled=True)]), 'done')
+        save = {'AXLabel': '存储', 'frame': {'x': 310, 'y': 74, 'width': 60, 'height': 44}, 'enabled': False}
+        self.assertIsNone(e2e.recovery_save_target([app, cancel, save]))
+        self.assertEqual(e2e.recovery_save_target([app, cancel, dict(save, enabled=True)]), (340, 96))
+
     def test_backend_requires_two_exact_messages_in_one_unambiguous_session(self):
         e2e = load_e2e()
         user = {'id': 'one', 'title': 'nonce', 'latestUserText': 'nonce'}
@@ -283,9 +310,184 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         self.assertIsNone(e2e._first_session_row(springboard_items))
         loading_home_items = [
             {'AXUniqueId': 'LodyKit.LodyPage', 'type': 'Group', 'frame': {'x': 0, 'y': 0, 'width': 402, 'height': 874}},
+            {'AXUniqueId': 'home-bottom-pill', 'type': 'Group', 'frame': {'x': 16, 'y': 790, 'width': 240, 'height': 54}},
+            {'AXUniqueId': 'home-navigation-menu', 'type': 'Group', 'frame': {'x': 16, 'y': 500, 'width': 268, 'height': 300}},
+            {'AXUniqueId': 'home-menu-customize', 'type': 'Button', 'frame': {'x': 230, 'y': 510, 'width': 44, 'height': 44}},
+            {'AXUniqueId': 'home-menu-item-today', 'type': 'Button', 'frame': {'x': 16, 'y': 640, 'width': 268, 'height': 48}},
             {'AXUniqueId': 'sess-123', 'type': 'Button', 'frame': {'x': 16, 'y': 140, 'width': 370, 'height': 64}},
         ]
         self.assertEqual(e2e._first_session_row(loading_home_items)['AXUniqueId'], 'sess-123')
+
+    def _make_fake_ui(self, states):
+        class FakeUI:
+            def __init__(self, snapshots):
+                self.snapshots = list(snapshots)
+                self.index = 0
+                self.taps = []
+                self.frames = []
+                self.waited_ids = []
+
+            def state(self):
+                return self.snapshots[min(self.index, len(self.snapshots) - 1)]
+
+            def wait(self, predicate, message, timeout=30):
+                while self.index < len(self.snapshots):
+                    result = predicate(self.snapshots[self.index])
+                    self.index += 1
+                    if result:
+                        return result
+                raise AssertionError(message)
+
+            def element(self, identifier, timeout=30):
+                self.waited_ids.append(identifier)
+                return self.wait(
+                    lambda items: next((i for i in items if i.get('AXUniqueId') == identifier), None),
+                    f'Missing {identifier}',
+                    timeout=timeout,
+                )
+
+            def tap_id(self, identifier, **kwargs):
+                self.taps.append((identifier, kwargs))
+
+            def tap_frame(self, frame, **kwargs):
+                self.frames.append((frame, kwargs))
+
+        return FakeUI(states)
+
+    def test_open_home_tab_taps_pinned_tab_directly(self):
+        e2e = load_e2e()
+        ui = self._make_fake_ui([[{'AXUniqueId': 'home-tab-today'}, {'AXUniqueId': 'home-tab-more'}]])
+        e2e.open_home_tab(ui, 'today', post_delay='.4', timeout=5.0)
+        self.assertEqual(ui.taps, [('home-tab-today', {'post_delay': '.4'})])
+        self.assertEqual(ui.waited_ids, [])
+
+    def test_open_home_tab_opens_more_menu_when_collapsed(self):
+        e2e = load_e2e()
+        ui = self._make_fake_ui([
+            [{'AXUniqueId': 'home-tab-chats'}, {'AXUniqueId': 'home-tab-more'}],
+            [{'AXUniqueId': 'home-menu-item-today'}],
+        ])
+        e2e.open_home_tab(ui, 'today', post_delay='.7', timeout=5.0)
+        self.assertEqual(
+            ui.taps,
+            [
+                ('home-tab-more', {'post_delay': '.5'}),
+                ('home-menu-item-today', {'post_delay': '.7'}),
+            ],
+        )
+        self.assertEqual(ui.waited_ids, ['home-menu-item-today'])
+
+    def test_open_home_tab_taps_menu_item_directly_when_menu_already_open(self):
+        e2e = load_e2e()
+        ui = self._make_fake_ui([[{'AXUniqueId': 'home-menu-item-today'}]])
+        e2e.open_home_tab(ui, 'today', post_delay='.6', timeout=5.0)
+        self.assertEqual(ui.taps, [('home-menu-item-today', {'post_delay': '.6'})])
+        self.assertEqual(ui.waited_ids, [])
+
+    def test_open_home_tab_clears_system_alert_before_opening_more_menu(self):
+        e2e = load_e2e()
+        alert_frame = {'x': 200, 'y': 470, 'width': 120, 'height': 44}
+        ui = self._make_fake_ui([
+            [
+                {'AXUniqueId': 'SBSwitcherWindow:Main', 'type': 'Group'},
+                {'type': 'Button', 'AXLabel': 'Allow', 'frame': alert_frame},
+            ],
+            [{'AXUniqueId': 'home-tab-chats'}, {'AXUniqueId': 'home-tab-more'}],
+            [{'AXUniqueId': 'home-menu-item-today'}],
+        ])
+        e2e.open_home_tab(ui, 'today', post_delay='.6', timeout=5.0)
+        self.assertEqual(ui.frames[0][0], alert_frame)
+        self.assertEqual(
+            ui.taps,
+            [
+                ('home-tab-more', {'post_delay': '.5'}),
+                ('home-menu-item-today', {'post_delay': '.6'}),
+            ],
+        )
+
+    def test_resolve_rust_binaries_respects_overrides_and_cargo_target_dir(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            lody_root = base / 'lody'
+            cli_dir = lody_root / 'apps/cli-rs'
+            default_debug = cli_dir / 'target/debug'
+            default_debug.mkdir(parents=True)
+
+            # Default fallback.
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={}, cwd=base),
+                (default_debug / 'lody', default_debug / 'lody-scripted-acp'),
+            )
+
+            # Absolute CARGO_TARGET_DIR.
+            abs_target = base / 'custom-target'
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(abs_target)}, cwd=base),
+                (abs_target / 'debug/lody', abs_target / 'debug/lody-scripted-acp'),
+            )
+
+            # Relative CARGO_TARGET_DIR prefers existing cwd-relative debug dir, else root, else cli_dir.
+            rel_target = Path('rel-target')
+            (cli_dir / rel_target / 'debug').mkdir(parents=True)
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(rel_target)}, cwd=base),
+                (cli_dir / rel_target / 'debug/lody', cli_dir / rel_target / 'debug/lody-scripted-acp'),
+            )
+            (lody_root / rel_target / 'debug').mkdir(parents=True)
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(rel_target)}, cwd=base),
+                (lody_root / rel_target / 'debug/lody', lody_root / rel_target / 'debug/lody-scripted-acp'),
+            )
+            (base / rel_target / 'debug').mkdir(parents=True)
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'CARGO_TARGET_DIR': str(rel_target)}, cwd=base),
+                (base / rel_target / 'debug/lody', base / rel_target / 'debug/lody-scripted-acp'),
+            )
+
+            # Explicit binary overrides take precedence over CARGO_TARGET_DIR.
+            explicit_cli = base / 'bin/custom-lody'
+            explicit_acp = base / 'bin/custom-acp'
+            self.assertEqual(
+                e2e.resolve_rust_binaries(
+                    lody_root,
+                    env={
+                        'CARGO_TARGET_DIR': str(abs_target),
+                        'LODY_RUST_CLI_BIN': str(explicit_cli),
+                        'LODY_SCRIPTED_ACP_BIN': str(explicit_acp),
+                    },
+                    cwd=base,
+                ),
+                (explicit_cli, explicit_acp),
+            )
+
+            # LODY_RUST_CLI_BIN alone picks up sibling lody-scripted-acp when present, else default.
+            sibling_dir = base / 'sibling'
+            sibling_dir.mkdir()
+            sibling_cli = sibling_dir / 'lody'
+            sibling_acp = sibling_dir / 'lody-scripted-acp'
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'LODY_RUST_CLI_BIN': str(sibling_cli)}, cwd=base),
+                (sibling_cli, default_debug / 'lody-scripted-acp'),
+            )
+            sibling_acp.write_text('')
+            self.assertEqual(
+                e2e.resolve_rust_binaries(lody_root, env={'LODY_RUST_CLI_BIN': str(sibling_cli)}, cwd=base),
+                (sibling_cli, sibling_acp),
+            )
+
+            # CARGO_TARGET_DIR takes precedence over sibling when LODY_SCRIPTED_ACP_BIN is unset.
+            self.assertEqual(
+                e2e.resolve_rust_binaries(
+                    lody_root,
+                    env={
+                        'CARGO_TARGET_DIR': str(abs_target),
+                        'LODY_RUST_CLI_BIN': str(sibling_cli),
+                    },
+                    cwd=base,
+                ),
+                (sibling_cli, abs_target / 'debug/lody-scripted-acp'),
+            )
 
 
 class EvidenceTests(unittest.TestCase):
@@ -317,6 +519,19 @@ class EvidenceTests(unittest.TestCase):
                        dict(path='/api/query'), dict(rpc='e2eeWorkspaces:create'), dict(path='/ds/lody/w')):
             with self.assertRaises(AssertionError):
                 verify(self.traffic + [{**self.traffic[1], **change}])
+
+    def test_streams_and_worker_cannot_substitute_for_each_other(self):
+        ports = dict(self.ports, streamsUrl=1003)
+        traffic = self.traffic[:2] + [
+            dict(self.traffic[2], port=1003),
+            dict(tls=True, port=1002, path='/api/e2ee/machine-pairing/claim', code=200),
+            dict(tls=True, port=1002, path='/api/workspaces/w/session-encrypted-files/upload', code=200),
+        ]
+        self.assertEqual(self.driver.verify_routes(traffic, ports, True)['streamsRequests'], 1)
+        for event in traffic[2:]:
+            wrong_port = 1002 if event['port'] == 1003 else 1003
+            with self.assertRaises(AssertionError):
+                self.driver.verify_routes(traffic + [dict(event, port=wrong_port)], ports, True)
 
     def test_missing_or_ambiguous_violation_counts_and_leaks_fail_closed(self):
         from evidence import check_canaries
@@ -352,34 +567,69 @@ class EvidenceTests(unittest.TestCase):
                 audit.routes(True)
             with log.open('a') as stream:
                 print(json.dumps(dict(tls=True, port=1000, path='/__state', code=200)), file=stream)
-            self.assertEqual(audit.routes(True)['workerStreams'], 1)
+            self.assertEqual(audit.routes(True)['streamsRequests'], 1)
             log.rename(root / 'previous')
             log.write_bytes((root / 'previous').read_bytes())
             with self.assertRaises(AssertionError):
                 audit.routes(True)
 
+    def test_attachment_card_keeps_local_uuid_after_upload(self):
+        name = 'Live-abcd1234.txt'
+        entry = '30F8CF9C-D74A-4549-98E6-8BD17202610B:attachment:'
+        card = dict(AXUniqueId=entry + '667F8970-0149-4EE1-9833-293EF0C03447',
+                    AXLabel='Preview attachment ' + name, AXValue=None, type='Button')
+        find = self.driver.attachment_card
+        unrelated = [dict(card, AXUniqueId='session-input'), dict(card, AXLabel=card['AXLabel'] + '.bak')]
+        self.assertIs(find([*unrelated, card], name), card)
+        remote = dict(card, AXUniqueId=entry + 'a' * 64)
+        self.assertIs(find([remote], name), remote)
+        self.assertIsNone(find([card, remote], name))
+        self.assertIsNone(find(unrelated, name))
+        self.assertIsNone(find([dict(card, AXValue='Uploading 50%')], name))
+
     def test_attachment_requires_matching_authenticated_download_and_real_ciphertext(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / 'http'
-            payload = bytes(range(32))
+            size = 59
+            payload = bytes(range(size + 16))
             digest = hashlib.sha256(payload).hexdigest()
             captured = Path(str(log) + '.' + digest)
             captured.write_bytes(payload)
             audit = Mock(log=log, ports=self.ports, workspace='w', needles=['secret'])
             base = '/api/workspaces/w/session-encrypted-files/'
-            upload = dict(method='POST', port=1002, path=base + 'upload', code=200, matchedIssuedToken=True,
+            common = dict(tls=True, port=1002, code=200, matchedIssuedToken=True,
                           sha256=digest, cipherBytes=len(payload))
-            download = dict(upload, method='GET', path=base + 'sid/' + digest)
-            def verify(events):
+            upload = dict(common, method='POST', path=base + 'upload', sessionId='sid')
+            download = dict(common, method='GET', path=base + 'sid/' + digest)
+            def verify(events, after=0):
                 audit.events.return_value = events
-                return self.driver.Evidence.attachment(audit, 'sid', digest, 16)
-            self.assertEqual(verify([upload, download])['sha256'], digest)
-            for rows in ([download], [upload], [upload, dict(download, matchedIssuedToken=False)],
-                         [upload, dict(download, port=1001)], [upload, dict(download, sha256='unrelated')]):
-                with self.assertRaises(AssertionError):
-                    verify(rows)
-            captured.write_bytes(b'wrong')
+                return self.driver.Evidence.attachment(audit, 'sid', size, after=after)
+            self.assertEqual(verify([upload, download, download, download]),
+                             dict(sha256=digest, cipherBytes=75))
+            other = 'a' * 64
             with self.assertRaises(AssertionError):
+                verify([upload, download, download], after=2)
+            for rows in ([download], [upload], [download, upload],
+                         [dict(upload, sessionId='other'), download],
+                         [dict(upload, path=base + 'other/upload'), download],
+                         [upload, dict(download, path=base + 'other/' + digest)],
+                         [upload, dict(download, path=base + 'sid/' + other)],
+                         [upload, dict(upload, sha256=other), download],
+                         [dict(route='encrypted-attachment', method='POST', status=201),
+                          dict(route='encrypted-attachment', method='GET', status=200)]):
+                with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                    verify(rows)
+            for change in (dict(matchedIssuedToken=False), dict(port=1001), dict(tls=False), dict(code=201),
+                           dict(cipherBytes=74), dict(sha256=other), dict(sha256='invalid')):
+                for rows in ([dict(upload, **change), download], [upload, dict(download, **change)]):
+                    with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                        verify(rows)
+            captured.write_bytes(bytes(len(payload)))
+            with self.assertRaises(AssertionError):
+                verify([upload, download])
+            captured.write_bytes(payload)
+            audit.needles = ['ABC']
+            with self.assertRaisesRegex(AssertionError, 'leaked plaintext'):
                 verify([upload, download])
 
     def test_rpc_response_cannot_precede_its_request_or_use_another_id(self):
@@ -422,6 +672,51 @@ class EvidenceTests(unittest.TestCase):
             ):
                 with self.assertRaises(SystemExit):
                     self.driver.main(bad)
+
+    def test_roost_checks_single_prompt_across_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            audit = object.__new__(self.driver.Evidence)
+            audit.acp = Path(folder) / 'acp.jsonl'
+            def event(marker, name, mode='reply'):
+                return json.dumps(dict(event=name, marker=marker, mode=mode)) + '\n'
+            unrelated = event('other', 'prompt-start') + event('turn', 'prompt-end') + event('turn', 'prompt-start', 'title')
+            audit.acp.write_text(unrelated)
+            with self.assertRaisesRegex(AssertionError, 'found 0'):
+                audit.verify_single_prompt('turn')
+            start = event('turn', 'prompt-start')
+            audit.acp.write_text(start + unrelated)
+            self.assertEqual(audit.verify_single_prompt('turn'), 1)
+            audit.acp.write_text(start + unrelated + start)
+            with self.assertRaisesRegex(AssertionError, 'found 2'):
+                audit.verify_single_prompt('turn')
+            held = event('turn', 'prompt-start', 'hold')
+            audit.acp.write_text(held + unrelated)
+            self.assertEqual(audit.verify_single_prompt('turn', mode='hold'), 1)
+            audit.acp.write_text(held + unrelated + start)
+            with self.assertRaisesRegex(AssertionError, 'found 2'):
+                audit.verify_single_prompt('turn', mode='hold')
+
+    def test_roost_requires_matching_encrypted_history_and_no_plaintext_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            audit = object.__new__(self.driver.Evidence)
+            audit.root = Path(folder)
+            audit.db = audit.root / 'riverrun.sqlite'
+            audit.workspace, audit.needles, audit.log = 'ws', ['ROOST_CANARY'], None
+            state = dict(workspaces=dict(e2ee='ws'), canaryViolationCount=0, canaryViolations=[])
+            with closing(sqlite3.connect(audit.db)) as db:
+                db.execute('CREATE TABLE streams (bucket_id TEXT, stream_id TEXT, next_offset INT)')
+                db.executemany("INSERT INTO streams VALUES ('lody-ec', ?, ?)",
+                               [('ws:s:sid', 1), ('ws:sh:other', 2), ('ws:sh:sid', 0)])
+                db.commit()
+                with self.assertRaisesRegex(AssertionError, 'Missing encrypted Roost history'):
+                    audit.scan(state, 'sid', roost=True)
+                db.execute("UPDATE streams SET next_offset=10 WHERE stream_id='ws:sh:sid'")
+                db.commit()
+                self.assertEqual(audit.scan(state, 'sid', roost=True)['violations'], 0)
+                db.execute("INSERT INTO streams VALUES ('lody', 'ws:sh:sid', 1)")
+                db.commit()
+                with self.assertRaisesRegex(AssertionError, 'plaintext streams'):
+                    audit.scan(state, 'sid', roost=True)
 
     def test_scan_vault_checks_today_stream_and_wire_canaries(self):
         with tempfile.TemporaryDirectory() as folder:

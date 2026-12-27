@@ -153,10 +153,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private var sessionHistoryStart: Int?
   private var sessionHistoryAnchorId: String?
   private(set) var sessionSnapshot: (generation: Int, json: String)?
-  private var retainedSessions: [String] = []
+  private(set) var retainedSessions: [String] = []
   private var sessionWatchers = SessionSubscriptions()
   var reservedSessions: [String] = []
+  private var reserveScope = UUID()
   var externalReserveCounts: [String: Int] = [:]
+  private var sessionLiveInGeneration: Set<String> = []
+  private var sessionTerminationCounts: [String: Int] = [:]
+  private(set) var quarantinedSessions: Set<String> = []
+  private static let maxTerminationsBeforeQuarantine = 2
+  private static let overflowSessionPayload = #"{"v":1,"overflow":true}"#
   var previewWatchers: [String: [UUID: @MainActor (String) -> Void]] = [:]
   var previewReserved: Set<String> = []
   private var recentPreviewPayloads: [SessionCacheKey: String] = [:]
@@ -213,7 +219,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var probeBackgroundUpdates = 0
   private let observers = NotificationObservers()
   private let hasCustomBackend: Bool
-  private let rustClientFactory: RustRuntimeBackend.ClientFactory
+  private let rustClientFactory: RustRuntimeBackend.ClientFactory?
   private let backendKindResolver: @MainActor () -> DataRuntimeBackendKind
   private let isBackgroundedProvider: @MainActor () -> Bool
   private var pendingEngineSwitchReopen = false
@@ -268,11 +274,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
-    self.rustClientFactory = rustClientFactory ?? { try MobileLodyClientFactory.makeClient(config: $0) }
+    self.rustClientFactory = rustClientFactory
     self.backendKindResolver = backendKindResolver ?? { Self.resolvedDefaultBackendKind() }
     self.isBackgroundedProvider = isBackgroundedProvider ?? { UIApplication.shared.applicationState == .background }
     MobileLodyClientFactory.enforceRustLinkedIfRequired()
     super.init()
+    let inFlightSends: @MainActor () -> Bool = hasInFlightSends ?? { [weak self] in
+      SessionBackgroundTasks.shared.debugCount > 0 || !(self?.attachmentTasks.isEmpty ?? true)
+    }
     if let backend {
       self.activeBackend = backend
     } else {
@@ -284,9 +293,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.lifecycleCoordinator = RuntimeLifecycleCoordinator(
       backgroundTaskManager: backgroundTaskManager ?? UIApplicationBackgroundTaskManager.shared,
       sendDrainTimeoutNanoseconds: sendDrainTimeoutNanoseconds,
-      hasInFlightSends: hasInFlightSends ?? { [weak self] in
-        SessionBackgroundTasks.shared.debugCount > 0 || !(self?.attachmentTasks.isEmpty ?? true)
-      },
+      hasInFlightSends: inFlightSends,
       onBeforeSuspend: { [weak self] in
         guard let self else { return }
         self.backgrounded = true
@@ -350,9 +357,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return RustRuntimeBackend(
         modePins: modePins,
         clientFactory: rustClientFactory,
+        hasInFlightUploads: { [weak self] in !(self?.attachmentTasks.isEmpty ?? true) },
+        isBackgrounded: { [weak self] in self?.backgrounded ?? false },
         onStatePublish: { [weak self] state, reason in
           guard let self else { return }
           if state == "starting" {
+            self.resetCatalogDecoder()
             self.health.started(at: self.now)
             self.contractReady = false
           } else if state == "live" {
@@ -381,7 +391,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func notifySendFinished() {
     lifecycleCoordinator.notifyInFlightSendsChanged()
     // A send can finish during teardown. Resolve the latest preference after that stack unwinds.
-    DispatchQueue.main.async { [weak self] in self?.applyBackendPreference() }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.applyBackendPreference()
+      if let rust = self.activeBackend as? RustRuntimeBackend {
+        rust.applyPendingRouteSwitchIfIdle()
+      }
+    }
   }
 
   func handleMemoryWarning() {
@@ -538,7 +554,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionSnapshot = nil
     retainedSessions = []
     reservedSessions = []
+    reserveScope = UUID()
     externalReserveCounts = [:]
+    sessionLiveInGeneration = []
+    sessionTerminationCounts = [:]
+    quarantinedSessions = []
     previewWatchers = [:]
     previewReserved = []
     recentPreviewPayloads = [:]
@@ -563,7 +583,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
     if let rust = activeBackend as? RustRuntimeBackend {
-      if !rust.isStarted, rust.lastLockTarget == nil {
+      if !rust.isStarted, !rust.isStartingRoute, rust.lastLockTarget == nil {
         rust.start(workspace: wsId, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
       }
       _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
@@ -649,6 +669,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func publish(_ state: String, reason: String, update: CatalogDelta.Update? = nil) {
     if state != phase { recordRuntime("runtime_phase", phase: state, reason: reason) }
     self.phase = state; self.reason = reason
+    // CatalogSession clears its visible list here. Forward the next live sample
+    // even if the same machines are online before and after suspension.
+    if CatalogPresence.resets(on: state) {
+      lastPresenceLiveness = nil
+      lastPresenceEvent = nil
+    }
     emitStatus()
     onCatalogUpdate?(owner, state, update)
     if state == "live", pendingEngineSwitchReopen {
@@ -682,7 +708,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func build(reason: String) {
     guard activeBackend.kind == .webview, workspace != nil else { return }
-    disposeView(); lastStartReason = reason; generation += 1; lifecycleCoordinator.syncScope(owner: owner, generation: generation); health.started(at: now); acknowledgements = 0
+    disposeView(); lastStartReason = reason; generation += 1; sessionLiveInGeneration = []; lifecycleCoordinator.syncScope(owner: owner, generation: generation); health.started(at: now); acknowledgements = 0
     let view = RuntimeDocument.makeWebView(handler: self, delegate: self)
     // A signature drift silently drops the optional policy witness, and with it the navigation guard.
     assert(responds(to: #selector(webView(_:decidePolicyFor:decisionHandler:) as (WKWebView, WKNavigationAction, @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) -> Void)))
@@ -790,6 +816,32 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard activeBackend.kind == .webview, workspace != nil else { return }
     recordRuntime("runtime_recover", phase: phase, reason: reason, extra: ["hasView": String(webView != nil)])
     if backgrounded { disposeView(); publish("background", reason: reason); return }
+    var newlyQuarantinedSessionId: String?
+    if reason == "process_terminated" {
+      // Drop background retained sessions after a WebContent crash so they do not re-trigger OOM on rebuild.
+      retainedSessions.removeAll()
+      if let id = sessionId, !id.isEmpty, !quarantinedSessions.contains(id), !sessionLiveInGeneration.contains(id) {
+        let count = (sessionTerminationCounts[id] ?? 0) + 1
+        sessionTerminationCounts[id] = count
+        if count >= Self.maxTerminationsBeforeQuarantine {
+          quarantinedSessions.insert(id)
+          sessionTerminationCounts.removeValue(forKey: id)
+          reservedSessions.removeAll { $0 == id }
+          newlyQuarantinedSessionId = id
+          DiagnosticsStore.shared.record("session-sync", "session_quarantined", fields: [
+            "session": DiagnosticsStore.correlation(id), "generation": String(generation),
+          ])
+        }
+      }
+    }
+    if let quarantinedId = newlyQuarantinedSessionId {
+      // Isolating the crashing session lets the remaining workspace recover immediately
+      // without being trapped behind restart_limit.
+      health = RuntimeHealth()
+      build(reason: reason)
+      emitStatus(["sessionId": quarantinedId, "session": Self.overflowSessionPayload])
+      return
+    }
     if health.allowRestart(at: now) { build(reason: reason) }
     else { disposeView(); publish("failed", reason: "restart_limit") }
   }
@@ -885,7 +937,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return
     }
     let fits = session.utf8.count <= 12 * 1024 * 1024
-    if fits {
+    let isOverflowPayload = session == Self.overflowSessionPayload
+    if synced == true {
+      sessionLiveInGeneration.insert(id)
+      sessionTerminationCounts.removeValue(forKey: id)
+      quarantinedSessions.remove(id)
+    }
+    if fits && !isOverflowPayload {
       if let key {
         recordPreviewPayload(session, for: key)
       }
@@ -893,22 +951,22 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         for watcher in watchers.values { watcher(session) }
       }
     }
-    if fits, synced == true, let key, allowsSessionCache(key.workspace) {
+    if fits, !isOverflowPayload, synced == true, let key, allowsSessionCache(key.workspace) {
       let isInitialSync = syncedSessions.insert(key).inserted
       enqueueSessionWrite(session, for: key, immediate: isInitialSync || workFinished)
     } else if workFinished, let key {
       flushPendingSessionWrite(for: key)
     }
     guard active, id == sessionId else { return }
-    if fits, synced == true || historyStart != nil { sessionHistoryStart = historyStart }
-    if fits, synced == true || historyAnchorId != nil { sessionHistoryAnchorId = historyAnchorId }
+    if fits, !isOverflowPayload, synced == true || historyStart != nil { sessionHistoryStart = historyStart }
+    if fits, !isOverflowPayload, synced == true || historyAnchorId != nil { sessionHistoryAnchorId = historyAnchorId }
     if !fits, overflowReported != id {
       overflowReported = id
       DiagnosticsStore.shared.record("session-sync", "session_overflow", fields: [
         "session": DiagnosticsStore.correlation(id), "sessionBytes": String(session.utf8.count),
       ])
     }
-    let payload = fits ? session : #"{"v":1,"overflow":true}"#
+    let payload = fits ? session : Self.overflowSessionPayload
     emitStatus(["sessionId": id, "session": payload])
   }
   private func allowsSessionCache(_ workspace: String) -> Bool {
@@ -1013,6 +1071,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func openSession(_ id: String) {
     if sessionId != id { sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; overflowReported = nil }
     sessionId = id
+    if quarantinedSessions.contains(id) {
+      emitStatus(["sessionId": id, "session": Self.overflowSessionPayload])
+      return
+    }
     activeBackend.openSession(.init(sessionId: id, historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
   }
   func loadOlderSession(_ id: String) {
@@ -1033,6 +1095,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func closeSession(_ id: String) {
     ContentStore.shared.clear(session: id)
     MarkdownInlineMediaCache.shared.clear(session: id)
+    retainedSessions.removeAll { $0 == id }
     if let workspace, !userId.isEmpty {
       flushPendingSessionWrite(for: SessionCacheKey(userId: userId, workspace: workspace, id: id))
     }
@@ -1048,15 +1111,24 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     dispatch(RuntimeContract.Calls.CloseSession.self, .init())
   }
   func ensureSession(_ id: String) async throws {
+    guard !quarantinedSessions.contains(id) else {
+      throw RuntimeFailure(code: "session_limit", retryable: false)
+    }
     guard let workspace, !id.isEmpty, modePins.allowsRuntime(workspace), sessionCallsReady else {
       throw RuntimeFailure(code: "not_ready", retryable: true)
     }
+    try Task.checkCancellation()
+    let scope = reserveScope, backend = activeBackend, started = generation
     externalReserveCounts[id, default: 0] += 1
     do {
-      try await activeBackend.ensureSession(id)
+      try await backend.ensureSession(id)
+      try Task.checkCancellation()
+      guard reserveScope == scope, generation == started, activeBackend === backend else {
+        throw RuntimeFailure(code: "runtime_replaced", retryable: true)
+      }
     } catch {
-      let next = (externalReserveCounts[id] ?? 1) - 1
-      if next > 0 { externalReserveCounts[id] = next } else { externalReserveCounts.removeValue(forKey: id) }
+      // A WebView rebuild retains reservations. A scope reset invalidates them all.
+      if reserveScope == scope { releaseReserve(id) }
       throw error
     }
   }
@@ -1079,7 +1151,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     if let cached = recentPreviewPayloads[key] {
       onUpdate(cached)
     }
-    let needsFetch = sessionId != id && !previewReserved.contains(id)
+    let needsFetch = sessionId != id && !previewReserved.contains(id) && !quarantinedSessions.contains(id)
     var fetchTask: Task<Void, Never>?
     if needsFetch, sessionCallsReady {
       previewReserved.insert(id)
@@ -1197,10 +1269,18 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   private func restoreSessions() {
-    let current = sessionId.flatMap { $0.isEmpty ? nil : $0 }
-    dispatch(RuntimeContract.Calls.RestoreSessions.self, .init(
-      ids: retainedSessions, current: current, reserved: reservedSessions,
-      historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
+    let activeId = sessionId.flatMap { $0.isEmpty ? nil : $0 }
+    let current = activeId.flatMap { quarantinedSessions.contains($0) ? nil : $0 }
+    let ids = retainedSessions.filter { !quarantinedSessions.contains($0) }
+    let reserved = reservedSessions.filter { !quarantinedSessions.contains($0) }
+    if !ids.isEmpty || current != nil || !reserved.isEmpty {
+      dispatch(RuntimeContract.Calls.RestoreSessions.self, .init(
+        ids: ids, current: current, reserved: reserved,
+        historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
+    }
+    if let activeId, quarantinedSessions.contains(activeId) {
+      emitStatus(["sessionId": activeId, "session": Self.overflowSessionPayload])
+    }
   }
 
   func resetCatalogDecoder() {
@@ -1270,8 +1350,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         let becameLive = self.phase != "live"
         if becameLive || update != nil {
           self.publish("live", reason: "synced", update: update)
-          if becameLive || update?.creationOptionsRelevant == true {
-            self.emitStatus(["creationOptionsChanged": true])
+          let options: CatalogDelta.OptionsChange = becameLive ? .configuration : (update?.optionsChange ?? .unchanged)
+          if options != .unchanged {
+            // Quota-only revisions still refresh in-app usage. The offline
+            // picker does not display usage and needs no new capability payload.
+            self.emitStatus(["creationOptionsChanged": true,
+                             "shareOptionsChanged": options == .configuration])
           }
         }
       }
@@ -1290,6 +1374,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       catalogFailureEpoch += 1
       if value.reason == .catalogLimit { resetCatalogDecoder() }
       publish("offline", reason: value.reason.rawValue)
+      if let rust = activeBackend as? RustRuntimeBackend {
+        rust.handleSyncError(value.reason)
+      }
     case .agentProvidersChanged(let value):
       NotificationCenter.default.post(name: .lodyProvidersChanged, object: value, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .agentRolesChanged:
@@ -1362,8 +1449,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
     case .sessionSubscriptions(let value):
-      retainedSessions = value.ids
-      reservedSessions = value.reserved
+      retainedSessions = value.ids.filter { !quarantinedSessions.contains($0) }
+      reservedSessions = value.reserved.filter { !quarantinedSessions.contains($0) }
     case .session(let value):
       receiveSession(value.sessionId, session: value.session, synced: value.synced,
         work: value.backgroundWork.map { ($0.id, $0.state.rawValue) }, active: true,

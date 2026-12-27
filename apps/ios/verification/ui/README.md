@@ -42,7 +42,7 @@ per batch, then launches a fresh app for each case. Run English only (`en`,
 scroll) suites. Use `--case` for light and dark recordings.
 
 - The `pages` batch covers edge navigation, pinned headers during regrouping, status drags, creation morphs and project sheet zoom.
-- The `send` batch covers keyboard dismissal, composer resizing and send-scroll landing for normal, guide and queue modes.
+- The `send` batch covers keyboard dismissal, switching computers with a prefilled PR draft (`create-overview`), composer resizing and send-scroll landing for normal, guide and queue modes.
 - Run `ipad-sidebar`, `ipad-create`, `ipad-chrome`, `ipad-today-pin` and `pad-layout` individually to lease an iPad.
 
 `pad-layout` checks rotation and size-class changes with a retained conversation,

@@ -16,10 +16,12 @@ spec.loader.exec_module(policy)
 
 class PackagingPolicy(unittest.TestCase):
     def test_http_cannot_be_packaged_even_in_debug(self):
-        info = {'LodyBackends': {'CONVEX_URL': 'http://localhost:3210', 'CONVEX_SITE_URL': 'https://site.example', 'CF_WORKER_URL': 'https://worker.example'}}
-        for configuration in ['Debug', 'Release', None, 'Distribution']:
-            with self.assertRaises(ValueError):
-                policy.validate(info, configuration)
+        origins = dict(CONVEX_URL='https://localhost:3230', CONVEX_SITE_URL='https://site.example',
+                       CF_WORKER_URL='https://worker.example', LODY_MOBILE_STREAMS_URL='https://streams.example')
+        for key in origins:
+            for configuration in ['Debug', 'Release', None, 'Distribution']:
+                with self.subTest(key=key, configuration=configuration), self.assertRaises(ValueError):
+                    policy.validate({'LodyBackends': {**origins, key: 'http://localhost:3210'}}, configuration)
 
     def test_https_can_be_packaged_in_release(self):
         policy.validate({'LodyBackends': {'CONVEX_URL': 'https://convex.lody.ai', 'CONVEX_SITE_URL': 'https://backend.lody.ai', 'CF_WORKER_URL': 'https://api.lody.ai', 'POSTHOG_HOST': 'https://us.i.posthog.com'}}, 'Release')
@@ -43,7 +45,7 @@ class GeneratedConfiguration(unittest.TestCase):
             (root / 'package.json').write_text('{' + '"version": "1.0.0"' + '}')
             (mobile / '.env.local').write_text('CONVEX_URL=https://file.example\n')
             environment = {key: value for key, value in os.environ.items()
-                           if key not in ['CONVEX_URL', 'CONVEX_SITE_URL', 'CF_WORKER_URL']}
+                           if key not in ['CONVEX_URL', 'CONVEX_SITE_URL', 'CF_WORKER_URL', 'LODY_MOBILE_STREAMS_URL']}
             environment.update(CONFIGURATION='Debug', CONVEX_URL='https://localhost:3230')
             # Only XcodeGen is replaced; the actual Node parser reads the file and environment.
             run = prebuild.subprocess.run

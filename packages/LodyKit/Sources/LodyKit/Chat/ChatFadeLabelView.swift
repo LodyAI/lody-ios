@@ -157,21 +157,14 @@ final class ChatFadeLabelView: TextLabelView {
 
   func finishAnimation() {
     let hadFade = wasAnimating || !fade.active.isEmpty
-    let hadTimer = timer != nil
     if hadFade { fade = CKTextFade() }
     wasAnimating = false
     resetNext = false
-    if hadTimer {
-      timer?.invalidate()
-      timer = nil
-      timerInterval = 0
-    }
     if hadFade {
       setNeedsDisplay()
     }
-    if shineEnabled {
-      pokeTimer()
-    }
+    // A duration tick replaces the text, but the ongoing shine keeps its timer.
+    if timer != nil || shineEnabled { pokeTimer() }
   }
 
   override func makeTextLayout(_ attributedText: NSAttributedString) -> TextLabel.Layout {

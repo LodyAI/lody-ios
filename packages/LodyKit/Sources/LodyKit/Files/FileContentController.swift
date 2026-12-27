@@ -385,8 +385,9 @@ class FileContentController: UIViewController {
       return try await feedback.send(report)
     }
     let sheet = HTMLPreviewIssuesController(path: path, issues: issues, send: send) { [weak self] in
-      let open = self?.feedback?.openSession
-      self?.close { open?() }
+      // The notice can outlive the preview; the conversation still opens.
+      guard let self else { feedback?.openSession(); return }
+      close { feedback?.openSession() }
     }
     LodyShell.shared.presentNative(sheet, title: String(localized: "html.issues.title", bundle: .lody), grabber: true)
   }

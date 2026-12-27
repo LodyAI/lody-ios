@@ -7,8 +7,9 @@ final class MachineRenameController: LodyFormController, UIAdaptivePresentationC
   private let userId: String
   private let workspaceId: String
   private let service: MachinesService
-  private let onSaved: @MainActor (String) -> Void
-  private var busy = false
+  /// Shows a name at once, before the server has it, or puts the old one back.
+  private let onRenamed: @MainActor (String) -> Void
+  private let onSaved: @MainActor () -> Void
 
   private lazy var nameField = LodyFormField(
     id: "machine-rename-input",
@@ -39,12 +40,14 @@ final class MachineRenameController: LodyFormController, UIAdaptivePresentationC
     userId: String,
     workspaceId: String,
     service: MachinesService,
-    onSaved: @escaping @MainActor (String) -> Void
+    onRenamed: @escaping @MainActor (String) -> Void,
+    onSaved: @escaping @MainActor () -> Void
   ) {
     self.machine = machine
     self.userId = userId
     self.workspaceId = workspaceId
     self.service = service
+    self.onRenamed = onRenamed
     self.onSaved = onSaved
     super.init(nibName: nil, bundle: nil)
   }
@@ -78,11 +81,11 @@ final class MachineRenameController: LodyFormController, UIAdaptivePresentationC
   }
 
   func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {
-    !hasUnsavedChanges && !busy
+    !hasUnsavedChanges
   }
 
   func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
-    if !busy { attemptClose() }
+    attemptClose()
   }
 
   private func attemptClose() {
@@ -100,30 +103,23 @@ final class MachineRenameController: LodyFormController, UIAdaptivePresentationC
 
   private func render() {
     guard isViewLoaded else { return }
-    nameField.isEnabled = !busy
-    cancelItem.isEnabled = !busy
-    saveItem.isEnabled = !busy && !nameField.trimmed.isEmpty && hasUnsavedChanges
-    navigationController?.isModalInPresentation = hasUnsavedChanges || busy
+    saveItem.isEnabled = !nameField.trimmed.isEmpty && hasUnsavedChanges
+    navigationController?.isModalInPresentation = hasUnsavedChanges
   }
 
   private func save() {
     let trimmed = nameField.trimmed
-    guard !busy, !trimmed.isEmpty, hasUnsavedChanges else { return }
-    busy = true
-    render()
-    Task { [weak self, service, userId, workspaceId, machine] in
+    guard !trimmed.isEmpty, hasUnsavedChanges else { return }
+    let previous = machine.item.name
+    onRenamed(trimmed)
+    closeAndWrite(failure: MachineSettingsError.message) { [self] in
       do {
-        try await service.rename(userId, workspaceId, machine.id, machine.item.name, trimmed)
-        guard let self else { return }
-        self.busy = false
-        self.onSaved(trimmed)
-        self.closeForm()
+        try await service.rename(userId, workspaceId, machine.id, previous, trimmed)
       } catch {
-        guard let self else { return }
-        self.busy = false
-        LodyToastOverlay.shared.show(message: MachineSettingsError.message(error), kind: .error)
-        self.render()
+        onRenamed(previous)
+        throw error
       }
+      onSaved()
     }
   }
 }

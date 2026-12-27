@@ -283,7 +283,7 @@ final class SendPreviewFixture {
       "status": "idle", "archived": false, "pinned": false, "createdAt": "2026-09-07T00:00:00Z",
       "cliType": "builtin", "agentType": "fixture",
     ]]
-    if failure { reply["reason"] = "free_session_turn_limit_reached" }
+    if failure { reply["reason"] = "workspace_payment_required" }
     resume.resume(returning: SessionController.json(reply))
   }
 
@@ -437,7 +437,7 @@ final class SendPreviewFixture {
 
   private static func result(_ state: String, _ failure: Bool) -> String {
     var value: [String: Any] = ["state": state]
-    if failure { value["reason"] = "free_session_turn_limit_reached" }
+    if failure { value["reason"] = "workspace_payment_required" }
     return SessionController.json(value)
   }
 

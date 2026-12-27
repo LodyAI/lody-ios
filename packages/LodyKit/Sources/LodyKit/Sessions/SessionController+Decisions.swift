@@ -141,13 +141,12 @@ extension SessionController {
       session: session, transcript: feed.transcript, promptBusy: feed.liveStatus != nil,
       live: feed.status == "live", overflow: feed.overflow, steerable: composerModel.steerable
     )
-    let billable = feed.status == "live" ? feed.billableTurnCount : nil
     let ready = feed.status == "live" && state.connected && !state.loading && sender.canSend && !sender.sending
       && !sender.awaitingReply && !control.running && !control.controlling && !feed.overflow && !session.archived
       && !state.userId.isEmpty
     let retry = ready
     let plan = ready && session.agentType == "codex" && session.status == "idle" && !errorRetry.pending
-      && !SessionActions.isDeleting(state.workspaceId, sessionId) && !SessionQuota.locked(count: billable, tier: composerModel.tier)
+      && !SessionActions.isDeleting(state.workspaceId, sessionId)
     return (plan, retry)
   }
 

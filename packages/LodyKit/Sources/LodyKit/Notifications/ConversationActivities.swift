@@ -3,7 +3,7 @@ import Foundation
 @preconcurrency import OneSignalLiveActivities
 
 /// Serialize ActivityKit writes while coalescing catalog changes, avoiding redundant updates
-/// during streaming, and preserving remote-push / AppIntent state across foreground/background handoff.
+/// during streaming, and preserving remote-push state across foreground/background handoff.
 @MainActor
 final class ConversationActivities {
   typealias Attributes = LodyConversationLiveActivityAttributes
@@ -266,8 +266,8 @@ final class ConversationActivities {
       let existing = keepId.flatMap { activitiesById[$0] }
       let nowMs = nowDate.timeIntervalSince1970 * 1000
 
-      // When an existing activity is live, avoid clobbering a fresher remote push or
-      // AppIntent update with offline or pre-resume cached catalog data.
+      // When an existing activity is live, avoid clobbering a fresher remote push
+      // update with offline or pre-resume cached catalog data.
       if let existing, existing.activityState != .stale {
         let catalogStale = ConversationActivityPolicy.isCatalogStaleRelativeToExisting(
           existingUpdatedAtMs: existing.content.state.updatedAt,
@@ -422,9 +422,6 @@ final class ConversationActivities {
           agentLogoKind: item.agentLogoKind,
           agentLogoText: item.agentLogoText,
           title: item.title,
-          permissionRequestId: item.permissionRequestId,
-          permissionCommand: item.permissionCommand,
-          permissionResponseState: item.permissionResponseState?.rawValue,
           updatedAt: item.updatedAt
         )
       },
@@ -443,31 +440,25 @@ final class ConversationActivities {
   ) -> Attributes.ContentState {
     var counts = Attributes.ContentState.StatusCounts(permission: 0, question: 0, running: 0, unread: 0)
     var candidates: [ConversationActivityPolicy.CandidateRow] = []
-    var sessionsById: [String: (SessionItem, LodyConversationActivityStatus)] = [:]
+    let sessions = list.catalog.sessions
+    let index = list.catalog.preparedIndex.value
+    let unique = index?.positions.count == sessions.count
+    var fallback: [String: (Int, LodyConversationActivityStatus)] = [:]
 
     func stamp(_ session: SessionItem) -> Double { session.activityAt.isFinite ? session.activityAt : 0 }
 
-    for session in list.catalog.sessions where !session.archived && session.userId == list.userId {
+    // The catalog decoder maintains these positions on the serial catalog
+    // queue. Pending rows and older snapshots have no index.
+    for i in index?.activityPositions ?? IndexSet(integersIn: sessions.indices) {
+      let session = sessions[i]
+      guard session.userId == list.userId,
+            let status = ConversationActivityPolicy.status(for: session) else { continue }
       let priority: Int
-      let status: LodyConversationActivityStatus
-      switch SessionState(session) {
-      case .attention where session.status == "requestPermission":
-        counts.permission += 1
-        priority = 1
-        status = .permission
-      case .attention:
-        counts.question += 1
-        priority = 0
-        status = .question
-      case .live:
-        counts.running += 1
-        priority = 2
-        status = .running
-      default:
-        guard SessionRows.isUnread(session) else { continue }
-        counts.unread += 1
-        priority = 3
-        status = .unread
+      switch status {
+      case .permission: counts.permission += 1; priority = 1
+      case .question: counts.question += 1; priority = 0
+      case .running: counts.running += 1; priority = 2
+      case .unread: counts.unread += 1; priority = 3
       }
       candidates.append(
         ConversationActivityPolicy.CandidateRow(
@@ -477,7 +468,7 @@ final class ConversationActivities {
           activityAt: stamp(session)
         )
       )
-      sessionsById[session.id] = (session, status)
+      if !unique { fallback[session.id] = (i, status) }
     }
 
     let ordered = ConversationActivityPolicy.stabilizeOrder(
@@ -485,36 +476,19 @@ final class ConversationActivities {
       existingItems: existingItems,
       limit: 4
     )
-    let rawSnapshots: [ConversationActivityPolicy.ItemSnapshot] = ordered.compactMap { row in
-      guard let (session, status) = sessionsById[row.id] else { return nil }
+    let items: [Attributes.ConversationItem] = ordered.compactMap { row in
+      guard let i = fallback[row.id]?.0 ?? index?.positions[row.id],
+            let status = fallback[row.id]?.1 ?? LodyConversationActivityStatus(rawValue: row.status) else { return nil }
+      let session = sessions[i]
       let kind = LodyAgentIcon.liveActivityLogoKind(for: session.agentType)
-      return ConversationActivityPolicy.ItemSnapshot(
+      return Attributes.ConversationItem(
         id: session.id,
-        status: status.rawValue,
+        status: status,
+        statusLabel: status.rawValue,
         agentLogoKind: kind,
         agentLogoText: String(kind.prefix(2)).uppercased(),
         title: String(session.title.prefix(96)),
-        updatedAt: stamp(session)
-      )
-    }
-    let mergedSnapshots = ConversationActivityPolicy.preservingPermissionMetadata(
-      into: rawSnapshots,
-      from: existingItems
-    )
-    let items: [Attributes.ConversationItem] = mergedSnapshots.compactMap { snap in
-      guard let (session, status) = sessionsById[snap.id] else { return nil }
-      let responseState = snap.permissionResponseState.flatMap(LodyPermissionResponseState.init(rawValue:))
-      return Attributes.ConversationItem(
-        id: snap.id,
-        status: status,
-        statusLabel: status.rawValue,
-        permissionRequestId: snap.permissionRequestId,
-        permissionCommand: snap.permissionCommand,
-        permissionResponseState: responseState,
-        agentLogoKind: snap.agentLogoKind,
-        agentLogoText: snap.agentLogoText,
-        title: snap.title,
-        updatedAt: snap.updatedAt,
+        updatedAt: stamp(session),
         updatedAtLabel: LodyRelativeTime.compact(session.activityAt, now: now)
       )
     }

@@ -7,8 +7,14 @@ import Foundation
 enum GenuiCatalog {
   /// UI and layout components (PascalCase).
   static let components: Set<String> = [
-    "Card", "Grid", "Box", "Row", "Column", "Divider", "Spacer", "Text", "Code", "Heading", "Badge", "Icon",
-    "Button", "Input", "Checkbox", "Switch", "Select", "Slider",
+    "Card", "Grid", "Box", "Row", "Column", "Divider", "Spacer",
+    "Text", "Span", "List", "List:Item", "Code", "CodeBlock", "Diff", "Link", "Heading",
+    "Badge", "Progress", "Alert", "Tabs", "Tabs:Panel", "Accordion", "Accordion:Item",
+    "Table", "Table:Row", "Table:Cell",
+    "Stat", "Chart", "BarChart", "Timeline",
+    "Flow", "Flow:Node", "Flow:Arrow", "Flow:Split",
+    "Icon", "Button", "Input", "NumberField", "Textarea",
+    "Checkbox", "Switch", "Select", "SegmentedControl", "RadioGroup", "Radio", "Slider",
   ]
 
   /// Leaf, presentational tags allowed inline in ordinary Markdown.
@@ -21,6 +27,7 @@ enum GenuiCatalog {
   /// Confined vector primitives (lowercase SVG + `svg:text` / `svg:tspan`).
   static let svgRoot = "svg"
   static let svgChildren: Set<String> = [
+    "defs", "linearGradient", "radialGradient", "stop", "clipPath", "marker",
     "g", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "svg:text", "svg:tspan",
   ]
 
@@ -37,11 +44,12 @@ enum GenuiCatalog {
   static let svgPaint: Set<String> = [
     "color", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
     "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-    "opacity", "transform", "vector-effect",
+    "opacity", "transform", "vector-effect", "clip-path", "marker-start", "marker-mid", "marker-end",
+    "cursor", "pointer-events",
   ]
 
   static let svgText: Set<String> = svgPaint.union([
-    "x", "y", "dx", "dy", "rotate", "text-anchor", "font-size", "font-weight", "font-style",
+    "x", "y", "dx", "dy", "rotate", "text-anchor", "dominant-baseline", "font-size", "font-weight", "font-style",
     "font-family", "letter-spacing",
   ])
 
@@ -49,6 +57,18 @@ enum GenuiCatalog {
     "viewBox", "view-box", "preserveAspectRatio", "preserve-aspect-ratio", "width", "height",
     "role", "aria-label", "aria-hidden",
   ])
+
+  static let svgLinearGradient: Set<String> = [
+    "id", "x1", "y1", "x2", "y2", "gradientUnits", "gradientTransform", "spreadMethod",
+  ]
+  static let svgRadialGradient: Set<String> = [
+    "id", "cx", "cy", "r", "fx", "fy", "gradientUnits", "gradientTransform", "spreadMethod",
+  ]
+  static let svgStop: Set<String> = ["offset", "stop-color", "stop-opacity"]
+  static let svgClipPath: Set<String> = ["id", "clipPathUnits"]
+  static let svgMarker: Set<String> = [
+    "id", "viewBox", "refX", "refY", "markerWidth", "markerHeight", "orient", "markerUnits",
+  ]
 
   static let svgRect: Set<String> = svgPaint.union(["x", "y", "width", "height", "rx", "ry"])
   static let svgCircle: Set<String> = svgPaint.union(["cx", "cy", "r"])
@@ -61,6 +81,12 @@ enum GenuiCatalog {
   static func svgAllowedAttributes(for tag: String) -> Set<String> {
     switch tag {
     case "svg": return svgRootAttributes
+    case "defs": return []
+    case "linearGradient": return svgLinearGradient
+    case "radialGradient": return svgRadialGradient
+    case "stop": return svgStop
+    case "clipPath": return svgClipPath
+    case "marker": return svgMarker
     case "g": return svgGroup
     case "rect": return svgRect
     case "circle": return svgCircle

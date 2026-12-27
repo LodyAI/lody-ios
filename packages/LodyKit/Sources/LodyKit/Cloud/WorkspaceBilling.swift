@@ -1,8 +1,10 @@
+import CoreFoundation
 import Foundation
 
 private func jsonInt(_ value: Any?) -> Int? {
-  if value is Bool { return nil }
-  return (value as? NSNumber)?.intValue
+  // JSONSerialization's numeric 0 and 1 also bridge to Bool.
+  guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+  return number as? Int
 }
 
 private func jsonFiniteDouble(_ value: Any?) -> Double? {

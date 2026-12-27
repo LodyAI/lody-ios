@@ -57,6 +57,21 @@ public final class RuntimeChannel {
     if let closed { throw RuntimeFailure(code: closed, retryable: true, detail: C.method) }
     let id = makeID()
     let text = try encode(Outbound(v: RuntimeContract.version, gen: generation, kind: "request", id: id, method: C.method, payload: params))
+    // Only an ensure can be dropped on task cancellation. Writes must still learn their result.
+    guard C.method == RuntimeContract.Calls.EnsureSession.method else {
+      return try await send(call, id: id, text: text, timeout: timeout)
+    }
+    return try await withTaskCancellationHandler {
+      try Task.checkCancellation()
+      return try await send(call, id: id, text: text, timeout: timeout)
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.settle(id, .failure(RuntimeFailure(code: "cancelled", detail: C.method)))
+      }
+    }
+  }
+
+  private func send<C: RuntimeCall>(_ call: C.Type, id: String, text: String, timeout: Double?) async throws -> C.Result {
     return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<C.Result, any Error>) in
       pending[id] = { outcome in
         switch outcome {

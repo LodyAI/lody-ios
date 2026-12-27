@@ -26,6 +26,7 @@ import functools
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -115,6 +116,9 @@ def xcodebuild(arguments):
     ]
     if arguments.destination.startswith('id='):
         command += ['ONLY_ACTIVE_ARCH=YES']
+    elif arguments.destination == GENERIC_DESTINATION and platform.machine() == 'arm64':
+        # The bundled ConvexMobile simulator library only ships arm64.
+        command += ['ARCHS=arm64']
     if compilation_cache_enabled(arguments.configuration):
         command += ['COMPILATION_CACHE_ENABLE_CACHING=YES']
     if arguments.derived_data is not None:
@@ -179,6 +183,10 @@ def sync_rust_xcframework_build_state(cache, root=ROOT):
     swift_binding = root / 'packages/LodyKit/Vendor/LodyMobileUniffi/lody_mobile_uniffi.swift'
     rust_linked = ffi_xcframework.is_dir() and swift_binding.is_file()
     digest = hashlib.sha256(swift_binding.read_bytes()).hexdigest() if rust_linked else 'unlinked'
+    # A Rust-only update can leave the generated Swift API unchanged.
+    receipt = swift_binding.with_name('.rust-sdk.json')
+    if rust_linked and receipt.is_file():
+        digest += ':' + hashlib.sha256(receipt.read_bytes()).hexdigest()
     state = f'{int(rust_linked)}:{digest}\n'
 
     intermediates = Path(cache) / 'Intermediates.noindex'
@@ -205,9 +213,11 @@ def main(argv=None):
         raise SystemExit(f'{PROJECT} is missing; run pnpm prebuild first')
     log_path = (ROOT / arguments.log).resolve()
     command = xcodebuild(arguments)
-    app, cache = resolve_product(command)
-    progress(f'derived data  {cache}')
     with build_lock():
+        subprocess.run([str(ROOT / 'apps/ios/scripts/fetch-rust-xcframework.sh'), '--ensure'],
+                       stdout=sys.stderr, check=True)
+        app, cache = resolve_product(command)
+        progress(f'derived data  {cache}')
         if not arguments.skip_assets:
             generate_assets()
         if sync_rust_xcframework_build_state(cache):

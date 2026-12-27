@@ -1,7 +1,8 @@
 """Lease reusable Simulators for local Lody verification."""
 
 import argparse
-from contextlib import contextmanager
+import base64
+from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -59,15 +61,96 @@ def default_cache_directory():
     return Path.home() / 'Library/Caches/ai.lody.mobile/verify-simulators'
 
 
-def ensure_root_ca_trusted(udid, ca_pem_path, simctl=run_simctl, marker_dir=None):
+def default_devices_directory():
+    return Path.home() / 'Library/Developer/CoreSimulator/Devices'
+
+
+_PEM_CERT_PATTERN = re.compile(
+    rb'-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----'
+)
+_TRUST_STORE_RELPATHS = (
+    Path('data/private/var/protected/trustd/private/TrustStore.sqlite3'),
+    Path('data/Library/Keychains/TrustStore.sqlite3'),
+)
+
+
+def _looks_like_der_sequence(data):
+    """Return True if data is a single ASN.1 DER SEQUENCE covering all bytes."""
+    if len(data) < 2 or data[0] != 0x30:
+        return False
+    length_byte = data[1]
+    if length_byte < 0x80:
+        return 2 + length_byte == len(data)
+    num_len_bytes = length_byte & 0x7F
+    if num_len_bytes == 0 or 2 + num_len_bytes > len(data):
+        return False
+    length = int.from_bytes(data[2 : 2 + num_len_bytes], 'big')
+    return 2 + num_len_bytes + length == len(data)
+
+
+def _certificate_sha256_digests(ca_bytes):
+    """Extract DER SHA-256 digests from PEM or raw DER cert bytes, or None if unrecognized."""
+    matches = _PEM_CERT_PATTERN.findall(ca_bytes)
+    if matches:
+        digests = set()
+        for body in matches:
+            compact = re.sub(rb'\s+', b'', body)
+            try:
+                der = base64.b64decode(compact, validate=True)
+            except ValueError:
+                return None
+            digests.add(hashlib.sha256(der).digest())
+        return digests or None
+    if _looks_like_der_sequence(ca_bytes):
+        return {hashlib.sha256(ca_bytes).digest()}
+    return None
+
+
+def _trust_store_has_certs(device_dir, cert_digests):
+    """Check whether Simulator TrustStore.sqlite3 still contains the expected root cert(s)."""
+    if not cert_digests:
+        return False
+    for relpath in _TRUST_STORE_RELPATHS:
+        db_path = device_dir / relpath
+        if not db_path.is_file():
+            continue
+        try:
+            with closing(sqlite3.connect(f'{db_path.as_uri()}?mode=ro', uri=True)) as conn:
+                columns = {row[1] for row in conn.execute('PRAGMA table_info(tsettings)').fetchall()}
+                if not columns:
+                    continue
+                stored = set()
+                select_cols = [col for col in ('sha256', 'data') if col in columns]
+                if not select_cols:
+                    continue
+                for row in conn.execute(f"SELECT {', '.join(select_cols)} FROM tsettings"):
+                    row_map = dict(zip(select_cols, row))
+                    digest_blob = row_map.get('sha256')
+                    if digest_blob is not None:
+                        stored.add(bytes(digest_blob))
+                    data_blob = row_map.get('data')
+                    if data_blob is not None:
+                        stored.add(hashlib.sha256(bytes(data_blob)).digest())
+                if cert_digests <= stored:
+                    return True
+        except (sqlite3.Error, OSError):
+            continue
+    return False
+
+
+def ensure_root_ca_trusted(udid, ca_pem_path, simctl=run_simctl, marker_dir=None, devices_dir=None):
     """Idempotently install a Root CA into the Simulator keychain and reboot once if newly added."""
     ca_path = Path(ca_pem_path).expanduser().resolve()
     if not ca_path.is_file():
         raise FileNotFoundError(f'CA certificate not found: {ca_path}')
-    sha256 = hashlib.sha256(ca_path.read_bytes()).hexdigest()
+    ca_bytes = ca_path.read_bytes()
+    sha256 = hashlib.sha256(ca_bytes).hexdigest()
+    cert_digests = _certificate_sha256_digests(ca_bytes)
     markers = Path(marker_dir) if marker_dir is not None else default_cache_directory()
     markers.mkdir(parents=True, exist_ok=True)
     marker_file = markers / f'{udid}.trusted-cas.json'
+    device_dir = (Path(devices_dir) if devices_dir is not None else default_devices_directory()) / udid
+    verify_trust_store = devices_dir is not None or device_dir.is_dir()
     trusted = []
     if marker_file.is_file():
         try:
@@ -77,7 +160,9 @@ def ensure_root_ca_trusted(udid, ca_pem_path, simctl=run_simctl, marker_dir=None
         except json.JSONDecodeError:
             trusted = []
     if sha256 in trusted:
-        return {'trusted': True, 'rebooted': False, 'sha256': sha256, 'marker': str(marker_file)}
+        if not verify_trust_store or _trust_store_has_certs(device_dir, cert_digests):
+            return {'trusted': True, 'rebooted': False, 'sha256': sha256, 'marker': str(marker_file)}
+        trusted = []
     try:
         simctl('keychain', udid, 'add-root-cert', str(ca_path))
     except subprocess.CalledProcessError as error:

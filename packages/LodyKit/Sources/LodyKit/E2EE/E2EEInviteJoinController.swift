@@ -150,23 +150,19 @@ final class E2EEInviteJoinViewModel: ObservableObject {
         errorMessage = String(localized: "e2ee.invite.join.emptyLink", bundle: .lody)
         return
       }
-      if let parsed = AppLink.parse(trimmed),
-         case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret) = parsed {
-        params = RuntimeContract.E2eeInviteJoinParams(
-          workspaceId: workspace,
-          inviteToken: inviteId,
-          memberOffer: offerJson,
-          shareSecret: secret,
-          deviceLabel: UIDevice.current.name
-        )
-      } else {
-        params = RuntimeContract.E2eeInviteJoinParams(
-          inviteToken: trimmed,
-          deviceLabel: UIDevice.current.name
-        )
-      }
       // Clear raw pasted input immediately so any `#s=` secret never lingers in UI state.
       inviteLinkInput = ""
+      guard case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret) = AppLink.parseInviteInput(trimmed) else {
+        errorMessage = String(localized: "e2ee.invite.join.failed", bundle: .lody)
+        return
+      }
+      params = RuntimeContract.E2eeInviteJoinParams(
+        workspaceId: workspace,
+        inviteToken: inviteId,
+        memberOffer: offerJson,
+        shareSecret: secret,
+        deviceLabel: UIDevice.current.name
+      )
     }
     phase = .submitting
     do {

@@ -42,10 +42,13 @@ final class CreateWorkspaceModel: ObservableObject {
 
   var onStepChanged: (@MainActor (Step) -> Void)?
   var onSubmittingChanged: (@MainActor (Bool) -> Void)?
+  var onStandardFailed: (@MainActor (String) -> Void)?
 
+  @Published private var pendingSlot: String?
+  private let hasPendingCreation: @MainActor (String) async -> Bool
   private let checkAvailability: @MainActor () async -> WorkspaceCreationAvailability?
   private let createStandardAction: @MainActor (String) async throws -> AuthWorkspace
-  private let createEncryptedAction: @MainActor (String, String?) async throws -> RuntimeContract.E2eeCreateWorkspaceResult
+  private let createEncryptedAction: @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult
   let onExportRecovery: @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void
   let onStandardComplete: @MainActor (AuthWorkspace) -> Void
   let onEncryptedComplete: @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
@@ -56,8 +59,9 @@ final class CreateWorkspaceModel: ObservableObject {
     allowEncrypted: Bool = false,
     initialAvailability: WorkspaceCreationAvailability? = nil,
     checkAvailability: @escaping @MainActor () async -> WorkspaceCreationAvailability? = { nil },
+    hasPendingCreation: @escaping @MainActor (String) async -> Bool = { _ in false },
     createStandardAction: @escaping @MainActor (String) async throws -> AuthWorkspace,
-    createEncryptedAction: @escaping @MainActor (String, String?) async throws -> RuntimeContract.E2eeCreateWorkspaceResult,
+    createEncryptedAction: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult,
     onExportRecovery: @escaping @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void,
     onStandardComplete: @escaping @MainActor (AuthWorkspace) -> Void,
     onEncryptedComplete: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
@@ -67,6 +71,7 @@ final class CreateWorkspaceModel: ObservableObject {
     self.kind = allowEncrypted ? initialKind : .standard
     self.availability = initialAvailability
     self.checkAvailability = checkAvailability
+    self.hasPendingCreation = hasPendingCreation
     self.createStandardAction = createStandardAction
     self.createEncryptedAction = createEncryptedAction
     self.onExportRecovery = onExportRecovery
@@ -74,8 +79,27 @@ final class CreateWorkspaceModel: ObservableObject {
     self.onEncryptedComplete = onEncryptedComplete
   }
 
-  var isStandardBlockedByLimit: Bool {
-    kind == .standard && availability?.canCreateFree == false
+  // Only the WebView can replay an existing sealed request. Billing's pendingWorkspace
+  // is not a request identifier and never authorizes a new creation.
+  var pendingSlotToCheck: String? {
+    guard availability?.canCreateFree == false, kind == .encrypted else { return nil }
+    let name = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty ? nil : E2EEKeychain.pendingCreationSlot(name: name)
+  }
+
+  func checkPendingCreation() async {
+    pendingSlot = nil
+    guard let slot = pendingSlotToCheck, await hasPendingCreation(slot),
+          !Task.isCancelled, slot == pendingSlotToCheck else { return }
+    pendingSlot = slot
+  }
+
+  var canResume: Bool {
+    pendingSlot != nil && pendingSlot == pendingSlotToCheck
+  }
+
+  var isBlockedByLimit: Bool {
+    availability?.canCreateFree == false && !canResume
   }
 
   static func normalizedPassword(_ raw: String) -> String {
@@ -107,10 +131,8 @@ final class CreateWorkspaceModel: ObservableObject {
 
   var canSubmit: Bool {
     let trimmed = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !isSubmitting else { return false }
-    if !allowEncrypted || kind == .standard {
-      return availability?.canCreateFree != false
-    }
+    guard !trimmed.isEmpty, !isSubmitting, !isBlockedByLimit else { return false }
+    if !allowEncrypted || kind == .standard { return true }
     if requiresRecoveryPassword || !normalizedRecoveryPassword.isEmpty || !normalizedConfirmPassword.isEmpty {
       guard normalizedRecoveryPassword.unicodeScalars.count >= E2EERecoveryDraft.passwordLength else { return false }
       return normalizedRecoveryPassword == normalizedConfirmPassword
@@ -147,28 +169,34 @@ final class CreateWorkspaceModel: ObservableObject {
           } else {
             errorMessage = String(localized: "workspace.create.failed", bundle: .lody)
           }
+          if let errorMessage { onStandardFailed?(errorMessage) }
         }
       }
       return
     }
 
-    let normalized = normalizedRecoveryPassword
-    guard normalized.unicodeScalars.count >= E2EERecoveryDraft.passwordLength else { return }
-    let password: String? = normalized
+    let params = RuntimeContract.E2eeCreateWorkspaceParams(
+      name: name, recoveryPassword: normalizedRecoveryPassword, resumeOnly: canResume ? true : nil
+    )
     Task { @MainActor in
       defer { isSubmitting = false }
       do {
-        let result = try await createEncryptedAction(name, password)
+        let result = try await createEncryptedAction(params)
         recoveryPassword = ""
         confirmPassword = ""
         step = .recovery(result)
         onStepChanged?(.recovery(result))
       } catch {
         let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
-        if let code {
-          errorMessage = E2EERecoveryMessage.text(code: code) ?? String(localized: "workspace.create.failed", bundle: .lody)
+        if code == "free_workspace_limit_reached" {
+          pendingSlot = nil
+          errorMessage = isBlockedByLimit ? nil : String(localized: "workspace.create.freeLimitGeneric", bundle: .lody)
         } else {
-          errorMessage = String(localized: "workspace.create.failed", bundle: .lody)
+          // A late availability reply may have arrived before the runtime saved its request.
+          if isBlockedByLimit { await checkPendingCreation() }
+          if !isBlockedByLimit {
+            errorMessage = E2EERecoveryMessage.text(for: error) ?? String(localized: "workspace.create.failed", bundle: .lody)
+          }
         }
       }
     }
@@ -211,6 +239,7 @@ struct CreateWorkspaceView: View {
   }
 
   private var submitTitle: String {
+    if model.canResume { return String(localized: "common.retry", bundle: .lody) }
     if model.allowEncrypted && model.kind == .encrypted {
       return String(localized: "e2ee.create.submitButton", bundle: .lody)
     }
@@ -351,7 +380,7 @@ struct CreateWorkspaceView: View {
           }
         }
 
-        if model.isStandardBlockedByLimit, let availability = model.availability {
+        if model.isBlockedByLimit, let availability = model.availability {
           HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
               .foregroundStyle(Color.orange)
@@ -467,6 +496,7 @@ struct CreateWorkspaceView: View {
       .padding(.bottom, 28)
     }
     .scrollDismissesKeyboard(.interactively)
+    .task(id: model.pendingSlotToCheck) { await model.checkPendingCreation() }
   }
 
   private func recoveryView(_ result: RuntimeContract.E2eeCreateWorkspaceResult) -> some View {
@@ -629,6 +659,14 @@ final class CreateWorkspaceController: UIViewController {
         }
         return await WorkspaceBilling.workspaceCreationAvailability()
       },
+      hasPendingCreation: { [weak self] slot in
+        guard !isPreview, !isHomeFixture, let account = self?.initialAccountId,
+              let runtime = try? DataRuntime.requireCurrent(user: account),
+              runtime.backendKind == .webview else { return false }
+        return await Task.detached {
+          (try? E2EEKeychain.shared.readSlot(accountId: account, workspaceId: nil, slot: slot)) != nil
+        }.value
+      },
       createStandardAction: { name in
         if isPreview {
           return AuthWorkspace(
@@ -652,7 +690,7 @@ final class CreateWorkspaceController: UIViewController {
         }
         return try await AuthSession.shared.createWorkspace(name: name)
       },
-      createEncryptedAction: { name, password in
+      createEncryptedAction: { [weak self] params in
         if isPreview || isHomeFixture {
           let previewWorkspaceId = "ws-e2ee-preview"
           return RuntimeContract.E2eeCreateWorkspaceResult(
@@ -665,15 +703,19 @@ final class CreateWorkspaceController: UIViewController {
           )
         }
         let runtime = try DataRuntime.requireCurrent()
-        return try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeCreateWorkspace.self,
-          RuntimeContract.E2eeCreateWorkspaceParams(name: name, recoveryPassword: password)
-        )
+        if params.resumeOnly == true {
+          guard runtime.backendKind == .webview, runtime.userId == self?.initialAccountId else {
+            throw DataRuntime.notReady
+          }
+        }
+        return try await runtime.performE2EE(RuntimeContract.Calls.E2eeCreateWorkspace.self, params)
       },
       onExportRecovery: { [weak self] json, fileName, completion in
         self?.presentRecoveryExport(json: json, fileName: fileName, completion: completion)
       },
       onStandardComplete: { [weak self] created in
+        // Closed while it was being created: the workspace is listed, but the user has moved on.
+        guard self?.viewIfLoaded?.window != nil else { return }
         if !isPreview && !isHomeFixture {
           if let initial = self?.initialAccountId,
              AuthSession.shared.snapshot.account?.user.id == initial {
@@ -698,6 +740,10 @@ final class CreateWorkspaceController: UIViewController {
     )
     model.onStepChanged = { [weak self] _ in
       self?.syncNavigationChrome()
+    }
+    model.onStandardFailed = { [weak self] message in
+      guard self?.viewIfLoaded?.window == nil else { return }
+      LodyToastOverlay.shared.show(message: message, kind: .error)
     }
     model.onSubmittingChanged = { [weak self] _ in
       self?.syncNavigationChrome()
@@ -756,7 +802,9 @@ final class CreateWorkspaceController: UIViewController {
     } else {
       lockedInRecovery = false
     }
-    let locked = lockedInRecovery || (model?.isSubmitting == true)
+    // Creating an encrypted workspace answers with a recovery file that exists nowhere else.
+    let creatingEncrypted = model?.isSubmitting == true && model?.kind == .encrypted
+    let locked = lockedInRecovery || creatingEncrypted
     isModalInPresentation = locked
     parent?.isModalInPresentation = locked
     navigationController?.isModalInPresentation = locked

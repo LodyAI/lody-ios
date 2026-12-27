@@ -3,7 +3,7 @@ import UIKit
 
 @MainActor
 final class PermissionQuestionView: UIView {
-  private struct Draft {
+  struct Draft {
     var labels: [String] = []
     var text = ""
     var answered: Bool { !text.isEmpty || !labels.isEmpty }
@@ -13,15 +13,16 @@ final class PermissionQuestionView: UIView {
   private let list = LodyGroupedList(frame: .zero)
   private let submit = UIButton(type: .system)
   private let error = UILabel()
-  private var drafts: [Draft]
+  private(set) var drafts: [Draft]
   private var page = 0
   private var busy = false
   var onSubmit: (([String: RuntimeContract.JSONValue]) -> Void)?
   var prompt: ((UIAlertController) -> Void)?
 
-  init(meta: SessionPermission.Questions) {
+  init(meta: SessionPermission.Questions, drafts restored: [Draft]? = nil) {
     self.meta = meta
-    drafts = meta.questions.map { _ in Draft() }
+    let blank = meta.questions.map { _ in Draft() }
+    drafts = restored?.count == blank.count ? restored ?? blank : blank
     super.init(frame: .zero)
     list.accessibilityIdentifier = "question-list"
     list.setSegmentsStyle("steps")

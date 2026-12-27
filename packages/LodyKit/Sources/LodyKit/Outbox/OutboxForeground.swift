@@ -43,18 +43,3 @@ struct OutboxForeground: Equatable, Sendable {
     }
   }
 }
-
-enum SessionQuota {
-  static let limit = 30
-  static let warning = 5
-
-  static func locked(count: Int?, tier: String?) -> Bool {
-    guard tier == "free", let count else { return false }
-    return count >= limit
-  }
-
-  static func remaining(count: Int?, tier: String?) -> Int? {
-    guard tier == "free", let count, count >= limit - warning else { return nil }
-    return max(0, limit - count)
-  }
-}

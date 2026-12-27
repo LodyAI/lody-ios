@@ -6,6 +6,7 @@ import { Flock } from '@loro-dev/flock-wasm/base64';
 import { projectRows } from '../../../../packages/cloud-runtime/src/protocol/catalog.ts';
 import {
   applyStatusViewWrites,
+  StatusViewProjection,
   catalogStatusView,
   pinSectionRows,
   planCommand,
@@ -368,7 +369,7 @@ test('rows nest under their opener, through a Tab; My tasks lists only own conve
           pinned: true,
           pinSectionId: 's1',
         }),
-        // Remains in Focus despite its parent being in a named section.
+        // Listed under its parent in the named section, with no pin of its own.
         session('carried', {
           userId: 'u2',
           openedBySessionId: 'theirs-pinned',
@@ -378,19 +379,22 @@ test('rows nest under their opener, through a Tab; My tasks lists only own conve
       { sections: [{ id: 's1', name: 'One', orderKey: '80' }] },
     ),
   );
-  assert.deepEqual(ids(view.team.focus).sort(), ['carried', 'root', 'theirs']);
+  assert.deepEqual(ids(view.team.focus).sort(), ['root', 'theirs']);
+  const [pinned] = view.team.pinned.find((s) => s.sectionId === 's1').rows;
+  assert.deepEqual(ids(pinned.children), ['carried']);
+  assert.equal(pinned.children[0].followsParent, true);
   const root = view.team.focus.find((row) => row.id === 'root');
   assert.deepEqual(ids(root.children), ['child']);
   // As desktop's isSessionInMyScope: the user's own conversation, alone; its
   // teammate opener is not listed, so it renders top-level.
   assert.deepEqual(ids(view.mine.focus), ['child']);
   assert.deepEqual(view.mine.focus[0].children, []);
-  // Only the explicitly placed row counts toward the hidden section.
+  // The row the pinned one carries counts in that section, where it is listed.
   assert.deepEqual(
     view.mine.pinned.map((s) => [s.sectionId, s.hiddenCount]),
     [
       [null, 0],
-      ['s1', 1],
+      ['s1', 2],
     ],
   );
   assert.deepEqual(
@@ -666,4 +670,116 @@ test('sessionPermissions allows managing local-project sessions on shared plaint
     }),
     { canManage: false, canPrefer: false },
   );
+});
+
+test('catalog layouts agree with both command scopes, including hidden pinned and archived relatives', () => {
+  for (const owner of ['u1', 'u2']) {
+    for (const readOnly of [true, false]) {
+      const input = sources(
+        [
+          session('p', { pinned: true, userId: owner }),
+          session('a', { archived: true, openedBySessionId: 'p' }),
+          session('child', { openedBySessionId: 'a' }),
+          session('tab', { parentSessionId: 'child', status: 'running' }),
+          session('other', { userId: owner, snoozedUntil: NOW + 100 }),
+        ],
+        { readOnly },
+      );
+      const result = catalogStatusView(input);
+      for (const scope of ['mine', 'team']) {
+        const { related, ...layout } = statusViewState(input, scope);
+        assert.ok(related.some((row) => row.id === 'a'));
+        assert.deepEqual(result[scope], buildStatusViewLayout(layout));
+      }
+    }
+  }
+});
+
+test('catalog layout cache respects permissions, changed rows, clocks and pin idle marks', () => {
+  const projector = new StatusViewProjection();
+  const state = sources([
+    session('p', {
+      pinned: true,
+      userId: 'other',
+      projectId: 'm1:github:org/repo',
+    }),
+    session('b', { snoozedUntil: NOW + 100 }),
+  ]);
+  const check = () => {
+    const layout = projector.project(state);
+    assert.deepEqual(layout, catalogStatusView(state));
+    return layout;
+  };
+  const first = check();
+  state.nowMs += 10;
+  state.machineCatalogs = new Map([['m1', { projects: [{ id: 'new' }] }]]);
+  assert.equal(check().team, first.team);
+  state.nowMs = NOW + 100;
+  assert.notEqual(check().team, first.team);
+  state.nowMs = NOW;
+  check();
+  state.readOnly = true;
+  check();
+  state.readOnly = false;
+  state.machineCatalogs = new Map();
+  check();
+  state.userId = 'other';
+  check();
+  state.sectionsLoaded = false;
+  check();
+  state.catalog = {
+    ...state.catalog,
+    sessions: [session('new', { pinned: true, lastMessageAt: NOW })],
+  };
+  check();
+  assert.equal(projector.nextChangeAt, NOW + 7 * 24 * 3600 * 1000);
+  state.nowMs = projector.nextChangeAt;
+  check();
+  state.nowMs = NOW;
+  check();
+});
+
+test('sparse status inputs reuse unchanged layouts and preserve scope, tree, Tab and unread semantics', () => {
+  const cache = new StatusViewProjection();
+  const state = sources([
+    session('root'),
+    session('child', { openedBySessionId: 'root' }),
+    session('other', { userId: 'other' }),
+    session('tab', { parentSessionId: 'root', status: 'running' }),
+    session('arch', { archived: true }),
+  ]);
+  const check = () => {
+    const result = cache.project(state);
+    assert.deepEqual(result, catalogStatusView(state));
+    return result;
+  };
+  const edit = (i, patch) => {
+    const rows = state.catalog.sessions.slice();
+    rows[i] = { ...rows[i], ...patch };
+    state.catalog = { ...state.catalog, sessions: rows };
+    state.nowMs++;
+    return check();
+  };
+  const initial = check();
+  assert.equal(edit(0, { branchName: 'topic' }).team, initial.team);
+  assert.equal(edit(4, { title: 'hidden' }).mine, initial.mine);
+  edit(0, { lastMessageAt: NOW + 10 });
+  edit(0, { unreadMessageAt: null });
+  edit(0, { unreadMessageAt: undefined });
+  edit(1, { parentConversationId: null });
+  edit(3, { status: 'waiting', lastMessageAt: NOW + 20 });
+  edit(0, { status: 'idle', pinned: true });
+  edit(2, { userId: 'u1' });
+  edit(3, { childSessionPlacement: 'side-panel' });
+  edit(0, { archived: true });
+  edit(4, { archived: false });
+  edit(0, { archived: false, machineId: 'm2' });
+  state.catalog = { ...state.catalog, machineOwners: { m2: 'other' } };
+  check();
+  edit(1, { parentConversationId: 'root' });
+  state.catalog = {
+    ...state.catalog,
+    sessions: state.catalog.sessions.slice().reverse(),
+  };
+  check();
 });

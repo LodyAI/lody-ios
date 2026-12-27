@@ -81,3 +81,121 @@ test('session reads report retries, status changes and the in-flight read on res
     delete globalThis.__sessionClient;
   }
 });
+
+test('session traces carry concrete sanitized error provenance and details on bootstrap failure', async (t) => {
+  const runtime = await loadRuntime();
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) =>
+    realSetTimeout(fn, typeof ms === 'number' && ms >= 500 ? 1 : ms, ...args),
+  );
+  globalThis.__sessionClient = class {
+    constructor() {}
+    bootstrap() {
+      throw new Error('unexpected_http_bootstrap');
+    }
+  };
+  const traces = [];
+  runtime.setSessionTraceSink((event) => traces.push(event));
+  let attempts = 0;
+  const fakeRepo = {
+    workspaceId: 'w1',
+    destroyed: () => false,
+    getRoomFailure: () => ({
+      kind: 'transport',
+      code: 'internal_error',
+      error: new Error('internal_error'),
+      at: Date.now(),
+      details: {
+        failureKind: 'local_crdt',
+        errorSource: 'crdt',
+        errorStage: 'crdt_apply',
+        errorOp: 'join',
+        retryable: false,
+        errorName: 'RuntimeError',
+        errorDetail: 'join first sync failed: memory access out of bounds',
+      },
+    }),
+    clearRoomFailure: () => {},
+    unloadSessionDoc: async () => {},
+    joinSessionDoc: async () => ({
+      doc: new LoroDoc(),
+      subscription: {
+        onStatusChange: () => () => {},
+        unsubscribe: () => {},
+        waitFor: async () => {
+          attempts += 1;
+          return {
+            status: 'error',
+            error: Object.assign(
+              new Error('Failed to join doc room: internal_error'),
+              {
+                streamsCode: 'internal_error',
+                retryable: false,
+                failureKind: 'local-crdt',
+                streamsContext: {
+                  source: 'crdt',
+                  stage: 'crdt_apply',
+                  operation: 'join',
+                  retryable: false,
+                },
+              },
+            ),
+          };
+        },
+      },
+    }),
+  };
+  runtime.setSessionWorkspaceRepo(() => fakeRepo);
+  try {
+    await runtime.openSession(
+      's-err',
+      'w1',
+      async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+      () => {},
+      async () => {},
+    );
+    const deadline = Date.now() + 4000;
+    while (
+      !traces.some(
+        (trace) => trace.event === 'status' && trace.status === 'offline',
+      ) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => realSetTimeout(resolve, 10));
+    }
+    assert.equal(attempts, 2);
+    const retries = traces.filter((trace) => trace.event === 'retry');
+    assert.equal(retries.length, 2);
+    for (const retry of retries) {
+      assert.equal(retry.stage, 'bootstrap');
+      assert.equal(retry.code, 'internal_error');
+      assert.equal(retry.failureKind, 'local_crdt');
+      assert.equal(retry.errorSource, 'crdt');
+      assert.equal(retry.errorStage, 'crdt_apply');
+      assert.equal(retry.errorOp, 'join');
+      assert.equal(retry.retryable, false);
+      assert.equal(retry.errorName, 'RuntimeError');
+      assert.equal(
+        retry.errorDetail,
+        'join first sync failed: memory access out of bounds',
+      );
+    }
+    const offline = traces.find(
+      (trace) => trace.event === 'status' && trace.status === 'offline',
+    );
+    assert.ok(offline, 'terminal bootstrap failure emits offline status trace');
+    assert.equal(offline.code, 'internal_error');
+    assert.equal(offline.failureKind, 'local_crdt');
+    assert.equal(offline.errorSource, 'crdt');
+    assert.equal(offline.errorStage, 'crdt_apply');
+    assert.equal(offline.errorName, 'RuntimeError');
+    assert.equal(
+      offline.errorDetail,
+      'join first sync failed: memory access out of bounds',
+    );
+  } finally {
+    runtime.stopSessions();
+    runtime.setSessionWorkspaceRepo(undefined);
+    delete globalThis.__sessionClient;
+  }
+});

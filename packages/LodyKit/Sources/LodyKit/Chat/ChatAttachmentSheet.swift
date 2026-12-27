@@ -622,7 +622,6 @@ final class ChatAttachmentSheet: UIViewController, UICollectionViewDataSource, U
       let picked = PHAsset.fetchAssets(withLocalIdentifiers: libraryIDs, options: nil)
       picked.enumerateObjects { asset, _, _ in library[asset.localIdentifier] = asset }
     }
-    isModalInPresentation = true
     confirm.isEnabled = false
     confirm.configuration?.showsActivityIndicator = true
     let group = DispatchGroup()
@@ -663,13 +662,13 @@ final class ChatAttachmentSheet: UIViewController, UICollectionViewDataSource, U
       }
     }
     group.notify(queue: .main) { [weak self] in
-      guard let self else {
-        for photo in attachments.ordered { try? FileManager.default.removeItem(at: photo.url) }
+      // Closing the sheet while iCloud is still loading cancels the pick.
+      guard let self, self.presentingViewController != nil, !self.isBeingDismissed else {
+        for photo in attachments.ordered where local[photo.id] == nil { try? FileManager.default.removeItem(at: photo.url) }
         return
       }
       guard attachments.ordered.count == self.selection.count else {
         for photo in attachments.ordered where local[photo.id] == nil { try? FileManager.default.removeItem(at: photo.url) }
-        self.isModalInPresentation = false
         self.confirm.isEnabled = true
         self.confirm.configuration?.showsActivityIndicator = false
         let alert = UIAlertController(title: String(localized: "native.chat.composer.attach", bundle: .lody),

@@ -1,4 +1,4 @@
-// Browser-safe session-data exports needed by the upstream Roost 0.4.0 replica.
+// Browser-safe session-data exports needed by the upstream Roost 0.5.0 replica.
 export {
   createRoostDirectoryRow,
   projectRoostSegments,

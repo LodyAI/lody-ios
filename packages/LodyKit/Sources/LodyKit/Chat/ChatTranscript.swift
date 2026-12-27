@@ -408,7 +408,6 @@ struct ChatRow: Equatable {
   var treeChild = false
   var treeLast = false
   var treeDown = false
-  var shines: Bool { running && kind != "duration" }
   /// `only` / `first` / `middle` / `last` for consecutive file rows in one group.
   var group = ""
   /// A "Worked for …" row whose folded work is open in place (its chevron points down).
@@ -1635,7 +1634,7 @@ extension ChatPendingSend {
   }
 
   func rows(entries: [ChatEntry], now: Double = Date().timeIntervalSince1970 * 1000) -> [ChatRow] {
-    let recoverable = ["unknown", "uploaded"].contains(phase ?? "") && guide != true
+    let recoverable = isRecoverable
     let hasQueuedEntry = entries.contains { $0.id == id && $0.isQueued }
     let acknowledged = isOptimisticallyWorking(now: now)
     guard queue != true || failed == true || recoverable else { return [] }

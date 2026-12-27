@@ -358,8 +358,8 @@ final class ProjectDetailController: LodyFormController {
 
   private func performDelete(_ item: ProjectSettingsTarget.LocalProjectTarget) {
     deleting = true
-    render()
-    Task { [weak self, service, workspaceId, userId] in
+    closeForm()
+    Task { @MainActor [service, workspaceId, userId, onDeleted] in
       do {
         let params = RuntimeContract.ProjectSettingsParams.deleteLocalProject(
           RuntimeContract.ProjectSettingsParamsDeleteLocalProject(
@@ -372,15 +372,10 @@ final class ProjectDetailController: LodyFormController {
           )
         )
         _ = try await service.call(params)
-        guard let self else { return }
         LodyToastOverlay.shared.show(message: ProjectVisibilitySections.text("deleteRequested"), kind: .neutral)
-        self.onDeleted()
-        self.closeForm()
+        onDeleted()
       } catch {
-        guard let self else { return }
-        self.deleting = false
         LodyToastOverlay.shared.show(message: ProjectVisibilitySections.text("deleteFailed"), kind: .error)
-        self.render()
       }
     }
   }

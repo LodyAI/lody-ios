@@ -332,14 +332,16 @@ final class LocalStore: @unchecked Sendable {
     cacheWriteCount += 1
   }
 
-  private func put(_ key: String, _ value: String, _ protection: Protection, raw: Data? = nil) throws {
+  private func put(
+    _ key: String, _ value: String, _ protection: Protection, raw: Data? = nil, using statement: OpaquePointer? = nil
+  ) throws {
     let raw = raw ?? Data(value.utf8)
     let compressed = Self.compressCacheBlobIfSmaller(raw)
     switch protection {
     case .sealed(let scope):
       let sealed = try vault.seal(compressed ?? raw, name: key, userId: scope.userId, workspaceId: scope.workspaceId)
-      try writeCacheRow(key: key, text: "", blob: sealed)
-    case .none: try writeCacheRow(key: key, text: value, blob: compressed)
+      try writeCacheRow(key: key, text: "", blob: sealed, using: statement)
+    case .none: try writeCacheRow(key: key, text: value, blob: compressed, using: statement)
     case .refused: return
     }
   }
@@ -355,37 +357,52 @@ final class LocalStore: @unchecked Sendable {
     try transaction {
       let prefix = Self.catalogRowPrefix(key)
       var obsolete = try CatalogIndex(stored: readValue(key, protection))?.ids ?? []
+      // A baseline can replace thousands of rows. Reuse statements only
+      // inside this transaction, with the same per-row sealing and bindings.
+      let upsert = try prepare(Self.cacheUpsert, [])
+      defer { sqlite3_finalize(upsert) }
       var bytes = 0
       let index = try rows.map { row in
         bytes += row.json.utf8.count
         guard bytes <= 64 * 1024 * 1024 else { throw NSError(domain: "Lody.LocalStoreLimit", code: 1) }
         if obsolete.remove(row.id) == nil {
-          try put(prefix + row.id.uuidString, row.json, protection)
+          try put(prefix + row.id.uuidString, row.json, protection, using: upsert)
         }
         return row.id
       }
-      for id in obsolete {
-        try execute("DELETE FROM cache WHERE key = ?", [prefix + id.uuidString])
+      if !obsolete.isEmpty {
+        let delete = try prepare("DELETE FROM cache WHERE key = ?", [])
+        defer { sqlite3_finalize(delete) }
+        for id in obsolete {
+          let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+          guard sqlite3_bind_text(delete, 1, prefix + id.uuidString, -1, transient) == SQLITE_OK,
+                sqlite3_step(delete) == SQLITE_DONE, sqlite3_reset(delete) == SQLITE_OK else { throw failure() }
+        }
       }
-      try put(key, index.encoded(), protection)
+      try put(key, index.encoded(), protection, using: upsert)
     }
     writtenDigests[key] = nil
   }
 
-  private func writeCacheRow(key: String, text: String, blob: Data?) throws {
-    let sql = "INSERT INTO cache VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    var statement: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw failure() }
-    defer { sqlite3_finalize(statement) }
+  private static let cacheUpsert = "INSERT INTO cache VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+
+  private func writeCacheRow(key: String, text: String, blob: Data?, using prepared: OpaquePointer? = nil) throws {
+    let statement = try prepared ?? prepare(Self.cacheUpsert, [])
+    defer {
+      if prepared == nil { sqlite3_finalize(statement) }
+      else { sqlite3_reset(statement) }
+    }
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    sqlite3_bind_text(statement, 1, key, -1, transient)
+    guard sqlite3_bind_text(statement, 1, key, -1, transient) == SQLITE_OK else { throw failure() }
+    let bound: Int32
     if let blob {
-      _ = blob.withUnsafeBytes { buffer in
+      bound = blob.withUnsafeBytes { buffer in
         sqlite3_bind_blob(statement, 2, buffer.baseAddress, Int32(blob.count), transient)
       }
     } else {
-      sqlite3_bind_text(statement, 2, text, -1, transient)
+      bound = sqlite3_bind_text(statement, 2, text, -1, transient)
     }
+    guard bound == SQLITE_OK else { throw failure() }
     guard sqlite3_step(statement) == SQLITE_DONE else { throw failure() }
   }
 

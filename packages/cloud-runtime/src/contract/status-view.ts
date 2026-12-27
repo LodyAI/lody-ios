@@ -31,6 +31,8 @@ export type StatusViewRow = {
   idle: boolean;
   canManage: boolean;
   canPrefer: boolean;
+  followsParent: boolean;
+  placeholderParentId: string | null;
 };
 
 export const StatusViewRow: z.ZodType<StatusViewRow> = z
@@ -54,6 +56,13 @@ export const StatusViewRow: z.ZodType<StatusViewRow> = z
     canManage: z.boolean(),
     /** Pin, unpin, pin placement. */
     canPrefer: z.boolean(),
+    /** Its parent places it: no Later, pin, section or order of its own. */
+    followsParent: z.boolean(),
+    /**
+     * Top-level Settled row whose parent is not settled: that parent. Phones keep
+     * such siblings together and draw no placeholder.
+     */
+    placeholderParentId: z.string().nullable(),
   })
   .meta({ id: 'StatusViewRow' });
 

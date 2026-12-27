@@ -36,6 +36,34 @@ final class SessionMoreMenuTests: XCTestCase {
     )
   }
 
+  func testPermanentDeletionNeedsTheConversationOwnerOrAWorkspaceAdmin() {
+    let rows = [
+      SessionItem(id: "mine", userId: "me"),
+      SessionItem(id: "theirs", userId: "other"),
+      SessionItem(id: "unowned"),
+      SessionItem(id: "my-tab", userId: "me", parentSessionId: "theirs"),
+      SessionItem(id: "their-tab", userId: "other", parentSessionId: "mine"),
+      SessionItem(id: "orphan-tab", userId: "me", parentSessionId: "gone")
+    ]
+    let workspace = UUID().uuidString
+    func allowed() -> Set<String> {
+      let role = WorkspaceMembers.role(userId: "me", workspaceId: workspace)
+      return Set(rows.map(\.id).filter { SessionRows.canPermanentlyDelete(rows, id: $0, userId: "me", role: role) })
+    }
+    func learn(_ role: String) {
+      WorkspaceMembers.learn(["me": .init(id: "me", name: "", image: nil, role: role)], userId: "me", workspaceId: workspace)
+    }
+    let owned: Set = ["mine", "their-tab", "orphan-tab"]
+    XCTAssertEqual(allowed(), owned, "An unknown role is not an admin")
+    learn("member")
+    XCTAssertEqual(allowed(), owned)
+    learn("member,admin")
+    XCTAssertEqual(allowed(), Set(rows.map(\.id)), "A promotion must replace the member role")
+    learn("owner")
+    XCTAssertEqual(allowed(), Set(rows.map(\.id)))
+    XCTAssertFalse(SessionRows.canPermanentlyDelete([SessionItem(id: "unowned")], id: "unowned", userId: "", role: .member))
+  }
+
   func testMoreMenuGroupsStatusActionsInSubmenuDirectlyAboveArchive() {
     let opener = SessionItem(id: "opener", title: "Pinned opener", status: "idle", pinned: true)
     let carried = SessionItem(id: "carried", title: "Carried child", status: "idle", pinned: false)
@@ -48,7 +76,7 @@ final class SessionMoreMenuTests: XCTestCase {
             StatusViewRow(
               id: opener.id,
               tier: .pinned,
-              children: [StatusViewRow(id: carried.id, tier: .pinned, canManage: true, canPrefer: true)],
+              children: [StatusViewRow(id: carried.id, tier: .pinned, canManage: true, canPrefer: true, followsParent: true)],
               canManage: true,
               canPrefer: true
             ),
@@ -80,8 +108,8 @@ final class SessionMoreMenuTests: XCTestCase {
       return XCTFail("Conversation status must be a UIMenu submenu")
     }
     XCTAssertFalse(statusSubmenu.options.contains(.displayInline), "Conversation status must be a secondary submenu, not inline")
-    XCTAssertEqual(statusSubmenu.children.map(\.title), [laterTitle, settleTitle, focusTitle])
-    XCTAssertTrue(statusSubmenu.children[0] is UIMenu, "Later remains a nested submenu inside Conversation status")
+    XCTAssertEqual(statusSubmenu.children.first?.title, settleTitle)
+    XCTAssertFalse(statusSubmenu.children.contains { [laterTitle, focusTitle].contains($0.title) }, "Its parent places it")
   }
 
   func testMoreMenuStatusSubmenuFollowsTierAndHidesWhenUnavailable() {
@@ -107,6 +135,14 @@ final class SessionMoreMenuTests: XCTestCase {
     )
     let settledStatus = settledController.moreMenuElements().first { $0.title == statusTitle } as? UIMenu
     XCTAssertEqual(settledStatus?.children.map(\.title), [laterTitle, focusTitle])
+
+    // A settled conversation its parent places goes back to that parent, never into Later alone.
+    let followed = makeController(
+      session: settledSession,
+      layout: StatusViewLayout(settled: [StatusViewRow(id: settledSession.id, tier: .settled, canManage: true, followsParent: true)])
+    )
+    let followedStatus = followed.moreMenuElements().first { $0.title == statusTitle } as? UIMenu
+    XCTAssertEqual(followedStatus?.children.map(\.title), [focusTitle])
 
     // Archived conversation hides the status submenu.
     let archivedSession = SessionItem(id: "s-archived", title: "Archived", status: "idle", archived: true)

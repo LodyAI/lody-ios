@@ -43,7 +43,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
     markdown.onGenuiPrompt = { [weak self] in self?.onGenuiPrompt?($0) }
     markdown.onGenuiInteraction = { [weak self] in self?.onGenuiInteraction?() }
     markdown.setDisplayActive(displayActive)
-    markdown.setShine(row.shines)
+    markdown.setShine(row.running)
     icon.image = row.symbol.isEmpty ? nil : UIImage(systemName: row.symbol, withConfiguration: ChatCell.iconSymbolConfiguration(for: row))
     icon.tintColor = .secondaryLabel  // No warning orange in a conversation.
     isAccessibilityElement = !markdown.hasGenuiSurface

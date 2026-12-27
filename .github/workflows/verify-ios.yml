@@ -6,7 +6,7 @@ on:
       with_rust_sdk:
         description: 'Link the pinned mobile Rust SDK in simulator builds and tests'
         type: boolean
-        default: false
+        default: true
       run_lodykit_tests:
         description: 'Run LodyCore (with WebKit) and LodyKit Simulator tests'
         type: boolean

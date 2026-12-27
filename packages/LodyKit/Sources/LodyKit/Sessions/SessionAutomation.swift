@@ -380,11 +380,13 @@ struct SessionAutomationService {
 /// Invariants:
 /// - **Generation fencing**: every target change increments `generation`, clears cached state,
 ///   and resets `inFlightMutations = 0; busy = false` so stale polls or mutations from a prior
-///   session can never overwrite state or leak `busy = true`.
+///   session can never overwrite state or leak `busy = true`. A confirmed write still reaches its
+///   own session and still reports a failure, since its sheet has already closed.
 /// - **Visibility lifecycle**: `stop()` clears `visible = false` alongside cancelling timers so
 ///   returning to foreground always triggers a fresh read and resumes polling/countdown ticks.
 /// - **Serialized mutations**: all writes (`cancelWait`, `configure`, `resumeCollaboration`)
-///   execute strictly in FIFO order; failed mutations report an error toast and re-sync from
+///   execute strictly in FIFO order; a `configure` choice shows at once and failure restores the
+///   last confirmed settings; failed mutations report an error toast and re-sync from
 ///   the host without auto-replaying.
 @MainActor
 final class SessionAutomationStore {
@@ -419,10 +421,13 @@ final class SessionAutomationStore {
   private(set) var settingsUnavailable = false
   private(set) var busy = false
   private var settingsLoaded = false
+  /// What the computer last reported, for a choice that fails to go back to.
+  private var confirmedSettings: RuntimeContract.AutomationSettings?
   private var pollTask: Task<Void, Never>?
   private var tickTask: Task<Void, Never>?
   private var mutationQueue: Task<Void, Never>?
   private var inFlightMutations = 0
+  private var settingsEpoch = 0
   private var generation = 0
   private var lastAutoDeliveryKey: DeliveryKey = .none
 
@@ -445,7 +450,6 @@ final class SessionAutomationStore {
   deinit {
     pollTask?.cancel()
     tickTask?.cancel()
-    mutationQueue?.cancel()
   }
 
   var supported: Bool { target != nil }
@@ -468,6 +472,7 @@ final class SessionAutomationStore {
       listError = false
       settingsUnavailable = false
       settingsLoaded = false
+      confirmedSettings = nil
       inFlightMutations = 0
       busy = false
       onChange?()
@@ -507,8 +512,7 @@ final class SessionAutomationStore {
   }
 
   func cancelWait(id: String) async -> Bool {
-    await runSerializedMutation(refreshAfterSuccess: true) { [weak self] target in
-      guard let self else { return false }
+    await runSerializedMutation(refreshAfterSuccess: true) { [self] target in
       let result = try await self.service.call(.init(
         workspaceId: target.workspaceId,
         sessionId: target.sessionId,
@@ -516,15 +520,18 @@ final class SessionAutomationStore {
         command: .cancel(.init(id: id))
       ))
       return result.ok
-    } onFailure: { [weak self] in
-      self?.listError = true
-      self?.showErrorToast("session.automation.continuation.cancelUnknown")
+    } onFailure: { [self] current in
+      if current { listError = true }
+      showErrorToast("session.automation.continuation.cancelUnknown")
     }
   }
 
   func configure(_ patch: RuntimeContract.AutomationSettings) async -> Bool {
-    await runSerializedMutation(refreshAfterSuccess: false) { [weak self] target in
-      guard let self else { return false }
+    guard target != nil else { return false }
+    // The choice shows at once; the reply confirms it and a failure puts the old one back.
+    settings = settings?.applying(patch)
+    settingsEpoch += 1
+    return await runSerializedMutation(refreshAfterSuccess: false) { [self] target in
       let result = try await self.service.call(.init(
         workspaceId: target.workspaceId,
         sessionId: target.sessionId,
@@ -532,15 +539,21 @@ final class SessionAutomationStore {
         command: .configure(.init(settings: patch))
       ))
       guard result.ok else { return false }
-      if let updated = result.settings {
-        self.settings = updated
-        self.settingsLoaded = true
-        self.settingsUnavailable = false
+      if self.target == target, let updated = result.settings {
+        confirmedSettings = updated
+        settingsLoaded = true
+        // A later choice is still queued; its own reply settles what is shown.
+        if inFlightMutations <= 1 {
+          settings = updated
+          settingsUnavailable = false
+        }
       }
       return true
-    } onFailure: { [weak self] in
-      self?.settingsUnavailable = true
-      self?.showErrorToast("session.automation.continuation.settingsUnknown")
+    } onFailure: { [self] current in
+      showErrorToast("session.automation.continuation.settingsUnknown")
+      guard current, inFlightMutations <= 1 else { return }
+      settings = confirmedSettings
+      settingsUnavailable = true
     }
   }
 
@@ -553,19 +566,19 @@ final class SessionAutomationStore {
 
   /// Resumes collaboration on a stopped conversation tree (Web `setTreeCollaborationStopped(sessionId, false)`).
   func resumeCollaboration() async -> Bool {
-    await runSerializedMutation(refreshAfterSuccess: true) { [weak self] target in
-      guard let self else { return false }
+    await runSerializedMutation(refreshAfterSuccess: true) { [self] target in
       try await self.service.resumeCollaboration(target.workspaceId, target.sessionId)
       return true
-    } onFailure: { [weak self] in
-      self?.showErrorToast("session.relations.controlFailed")
+    } onFailure: { [self] _ in
+      showErrorToast("session.relations.controlFailed")
     }
   }
 
   private func runSerializedMutation(
     refreshAfterSuccess: Bool,
     operation: @escaping @MainActor (Target) async throws -> Bool,
-    onFailure: @escaping @MainActor () -> Void
+    /// `current` is false once the user has moved to another session.
+    onFailure: @escaping @MainActor (_ current: Bool) -> Void
   ) async -> Bool {
     guard let target else { return false }
     let currentGen = generation
@@ -575,21 +588,12 @@ final class SessionAutomationStore {
 
     let previous = mutationQueue
     var outcome = false
-    let task = Task { @MainActor [weak self] in
+    let task = Task { @MainActor [self] in
       await previous?.value
-      guard let self, self.generation == currentGen, self.target == target else { return }
-      do {
-        let succeeded = try await operation(target)
-        guard self.generation == currentGen, self.target == target else { return }
-        if succeeded {
-          outcome = true
-        } else {
-          onFailure()
-        }
-      } catch {
-        guard self.generation == currentGen, self.target == target else { return }
-        onFailure()
-      }
+      outcome = (try? await operation(target)) ?? false
+      let current = self.generation == currentGen && self.target == target
+      if !outcome { onFailure(current) }
+      guard current else { return }
       self.inFlightMutations = max(0, self.inFlightMutations - 1)
       if self.inFlightMutations == 0 {
         self.busy = false
@@ -605,6 +609,7 @@ final class SessionAutomationStore {
   }
 
   private func readOnce(target: Target, generation currentGen: Int, fetchSettings: Bool) async {
+    let epoch = settingsEpoch
     let listTask = Task { @MainActor [service] in
       try await service.call(.init(
         workspaceId: target.workspaceId,
@@ -637,7 +642,12 @@ final class SessionAutomationStore {
     } else {
       listError = true
     }
-    if let loadedSettings {
+    // A choice made since this read began is newer than what the read returned.
+    let settingsFresh = epoch == settingsEpoch && inFlightMutations == 0
+    if fetchSettings, !settingsFresh {
+      // Its own reply settles the settings.
+    } else if let loadedSettings {
+      confirmedSettings = loadedSettings
       settings = loadedSettings
       settingsLoaded = true
       settingsUnavailable = false
@@ -647,7 +657,7 @@ final class SessionAutomationStore {
     updateTicker()
     onChange?()
 
-    let settingsFailed = fetchSettings && loadedSettings == nil
+    let settingsFailed = fetchSettings && settingsFresh && loadedSettings == nil
     if loadedWaits == nil || settingsFailed {
       schedulePoll(delaySeconds: 15, target: target, generation: currentGen, includeSettings: settingsFailed || !settingsLoaded)
       return
@@ -697,5 +707,18 @@ final class SessionAutomationStore {
       }
       self?.tickTask = nil
     }
+  }
+}
+
+private extension RuntimeContract.AutomationSettings {
+  func applying(_ patch: Self) -> Self {
+    var next = self
+    if let value = patch.recoverCapacity { next.recoverCapacity = value }
+    if let value = patch.archiveAfterMerge { next.archiveAfterMerge = value }
+    if let value = patch.compactWhenIdleEnabled { next.compactWhenIdleEnabled = value }
+    if let value = patch.compactWhenIdle { next.compactWhenIdle = value }
+    if let value = patch.autoDeliverEnabled { next.autoDeliverEnabled = value }
+    if let value = patch.autoDeliver { next.autoDeliver = value }
+    return next
   }
 }

@@ -59,31 +59,12 @@ final class HomeCreateButtonTests: XCTestCase {
     LodyShell.shared.start(in: window, content: home)
     window.layoutIfNeeded()
 
-    // When fewer than 5 destination tabs exist on iOS 27+, the create action is the prominent UITab;
-    // otherwise (all 5 compact tab slots occupied, or iOS < 27) it stays the floating UIButton so
-    // compact UITabBar never overflows trailing destinations into a system More tab.
     func assertCreateEnabled(_ context: String) {
-      if #available(iOS 18.0, *), let tabController = Self.findTabBarController(in: home) {
-        XCTAssertLessThanOrEqual(
-          tabController.tabs.count,
-          5,
-          "Compact tab bar must never exceed 5 tabs (would trigger More overflow): \(context)"
-        )
+      guard let button = compactCreateButton(in: home) else {
+        XCTFail("Missing compact bottom bar create button: \(context)")
+        return
       }
-      if HomeTabsController.usesProminentCreateTab, #available(iOS 27.0, *) {
-        if let tabController = Self.findTabBarController(in: home) {
-          let createTab = tabController.tab(forIdentifier: "home-new-session")
-          XCTAssertEqual(createTab?.isEnabled, true, "iOS 27 create tab must stay enabled: \(context)")
-        } else {
-          XCTFail("Missing HomeTabsController: \(context)")
-        }
-      } else {
-        guard let button = compactCreateButton(in: home) else {
-          XCTFail("Missing floating create button: \(context)")
-          return
-        }
-        XCTAssertTrue(button.isEnabled, "Floating create button must stay enabled (not gray): \(context)")
-      }
+      XCTAssertTrue(button.isEnabled, "Compact bottom bar create button must stay enabled (not gray): \(context)")
     }
 
     // 1. Cold start / pre-hydration: signed out / workspace nil.
@@ -762,6 +743,69 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertTrue(pinChild.released(by: moved, catalog: stillPinnedCatalog))
   }
 
+  func testFollowingChildMovesWithItsParentAndHasNoPlaceOfItsOwn() throws {
+    let child = StatusViewRow(id: "child", tier: .focus, canManage: true, canPrefer: true, followsParent: true)
+    let parent = StatusViewRow(id: "parent", tier: .focus, children: [child], canManage: true, canPrefer: true)
+    let done = StatusViewRow(
+      id: "done", tier: .settled, canManage: true, canPrefer: true, followsParent: true, placeholderParentId: "parent"
+    )
+    let base = StatusViewLayout(
+      pinned: [.init(sectionId: "work", name: "Work")],
+      focus: [parent, StatusViewRow(id: "other", tier: .focus, canManage: true, canPrefer: true)],
+      settled: [done]
+    )
+    func held(_ command: StatusViewCommand, on layout: StatusViewLayout, opened: [String] = []) throws -> StatusViewLayout {
+      try XCTUnwrap(StatusViewHold(command, base: layout, openedIds: opened)).apply(to: layout)
+    }
+
+    // Moving the parent to a section keeps the child under it: the reported bug.
+    let sectioned = try held(.move(sessionId: "parent", to: .pinned("work"), beforeId: nil), on: base)
+    XCTAssertEqual(sectioned.rows(in: .pinned("work")).map(\.id), ["parent"])
+    XCTAssertEqual(sectioned.rows(in: .pinned("work")).first?.children.map(\.id), ["child"])
+    XCTAssertEqual(sectioned.index["child"]?.tier, .pinned)
+    XCTAssertEqual(sectioned.focus.map(\.id), ["other"])
+
+    let later = try held(.snooze(sessionId: "parent", until: 9_000, includeOpened: false), on: sectioned)
+    XCTAssertEqual(later.later.first?.children.map(\.id), ["child"])
+    XCTAssertEqual(later.index["child"]?.snoozedUntil, 9_000)
+
+    // A settled parent leaves its open child in Focus.
+    let settled = try held(.settle(sessionId: "parent", includeOpened: false), on: sectioned)
+    XCTAssertEqual(settled.focus.map(\.id), ["child", "other"])
+    XCTAssertEqual(settled.index["child"]?.followsParent, false)
+
+    // A restored settled child returns to its parent, wherever that is.
+    let restoring = try XCTUnwrap(StatusViewHold(.moveToFocus(sessionId: "done", includeOpened: false), base: later))
+    let restored = restoring.apply(to: later)
+    XCTAssertEqual(restored.later.first?.children.map(\.id), ["child", "done"])
+    XCTAssertTrue(restoring.released(by: restored))
+    XCTAssertFalse(restoring.released(by: later))
+
+    for area in [StatusViewArea.focus, .pinned(nil)] {
+      XCTAssertNil(StatusViewPlanning.drop(child, into: area, beforeId: nil))
+      XCTAssertNil(StatusViewPlanning.drop(done, into: area, beforeId: nil))
+    }
+    // Undo of a settled child only takes it out of Settled, even where its parent is in Later or pinned.
+    for source in [later, sectioned] {
+      let row = try XCTUnwrap(source.index["child"])
+      let undo = StatusViewPlanning.undo([row], now: 1_000, pins: ["child": (.pinned("work"), nil)])
+      XCTAssertEqual(undo, [.moveToFocus(sessionId: "child", includeOpened: false)])
+    }
+
+    let catalog = SessionCatalog(sessions: [
+      SessionItem(id: "parent"), SessionItem(id: "child", pinned: true, openedBySessionId: "parent"),
+      SessionItem(id: "done", openedBySessionId: "parent"), SessionItem(id: "other"),
+    ])
+    for grouping in [HomeGrouping.time, .project, .status] {
+      let rows = InboxSections.home(catalog, grouping: grouping, layout: base, settledExpanded: true).flatMap(\.rows)
+      let row = try XCTUnwrap(rows.first { $0.id == "child" })
+      XCTAssertEqual(row.actions.map(\.id), [InboxSections.statusActions.settle])
+      XCTAssertTrue(row.leadingActions.isEmpty)
+      let restorable = try XCTUnwrap(rows.first { $0.id == "done" })
+      XCTAssertEqual(restorable.actions.map(\.id), ["archive", InboxSections.statusActions.focus])
+    }
+  }
+
   func testArchiveHoldOptimisticallyUpdatesCatalogAndLayout() {
     let root = SessionItem(id: "root", title: "Root")
     let tab = SessionItem(id: "tab", title: "Tab", parentSessionId: "root")
@@ -813,15 +857,16 @@ final class HomeCreateButtonTests: XCTestCase {
     try WorkspaceModePins.shared.observe(otherWorkspaceId, mode: .plaintext)
 
     let changed = Notification.Name("TestInboxOptimistic-\(suffix)")
+    let scopeKey = "user-1:\(workspaceId)"
     let previousGrouping = HomeGrouping.stored
-    let previousScope = HomeScope.stored
+    let previousScope = HomeScope.stored(for: scopeKey)
     let previousArchive = HomeArchive.shown
     HomeGrouping.store(.status)
-    HomeScope.store(.mine)
+    HomeScope.store(.mine, for: scopeKey)
     HomeArchive.set(false)
     defer {
       HomeGrouping.store(previousGrouping)
-      HomeScope.store(previousScope)
+      HomeScope.store(previousScope, for: scopeKey)
       HomeArchive.set(previousArchive)
     }
 
@@ -956,6 +1001,10 @@ final class HomeCreateButtonTests: XCTestCase {
   func testHomeHoldStorePrunesBeforeApplyAndDetachesSafetyTimeout() async throws {
     let suffix = UUID().uuidString
     let workspaceId = "ws-store-\(suffix)"
+    let scopeKey = "user-1:\(workspaceId)"
+    let previousScope = HomeScope.stored(for: scopeKey)
+    HomeScope.store(.mine, for: scopeKey)
+    defer { HomeScope.store(previousScope, for: scopeKey) }
     let changed = Notification.Name("TestHoldStore-\(suffix)")
     let s1 = SessionItem(id: "s1", title: "Alpha", pinned: false)
     let child = SessionItem(id: "child", title: "Child", pinned: true, openedBySessionId: "s1")
@@ -1065,6 +1114,72 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(unpinWrites, 1)
   }
 
+  func testFoldingAFamilyMovesOnlyTheRowsBelowIt() throws {
+    let window = makeWindow(size: CGSize(width: 393, height: 852))
+    let list = ChatListView(frame: window.bounds)
+    window.addSubview(list)
+    list.pinsGroupLabels = false
+    func row(_ id: String, parent: String = "", children: Int = 0, last: Bool = false) -> LodyListRow {
+      var row = LodyListRow()
+      row.id = id
+      row.title = id
+      row.parentId = parent
+      row.treeParent = children > 0
+      row.childCount = children
+      row.lastChild = last
+      return row
+    }
+    let lone = "fold-lone-\(UUID().uuidString)", many = "fold-many-\(UUID().uuidString)"
+    UIView.performWithoutAnimation {
+      list.setSections([LodyListSection(id: "focus", header: "Focus", headerValue: "4", rows: [
+        row(lone, children: 1), row("lone-1", parent: lone, last: true),
+        row(many, children: 3), row("many-1", parent: many), row("many-2", parent: many), row("many-3", parent: many, last: true),
+        row("below"),
+      ])])
+      window.layoutIfNeeded()
+    }
+    func cell(_ id: String) throws -> UICollectionViewCell {
+      try XCTUnwrap(list.collection.visibleCells.first { ($0 as? ChatListSessionCell)?.titleLabel.text == id }, id)
+    }
+    func slide(_ id: String) throws -> CGFloat? {
+      (try cell(id).layer.animation(forKey: ChatListFoldMotion.key) as? CABasicAnimation)?.fromValue as? CGFloat
+    }
+
+    // A lone child never folds, even where an earlier version stored it as folded.
+    let manyTop = try cell(many).frame.minY
+    list.toggleOpener(lone)
+    XCTAssertEqual(try cell("lone-1").frame.minY, try cell(lone).frame.maxY, accuracy: 0.5)
+    XCTAssertEqual(try cell(many).frame.minY, manyTop, accuracy: 0.5)
+    XCTAssertNil(try slide(many))
+    list.toggleOpener(lone)
+    XCTAssertEqual(try cell(many).frame.minY, manyTop, accuracy: 0.5)
+
+    // Several children: the opener stays, and the rows below move by exactly the hidden rows.
+    let belowTop = try cell("below").frame.minY
+    list.toggleOpener(many)
+    let folded = try belowTop - cell("below").frame.minY
+    XCTAssertEqual(folded, 80, accuracy: 0.5)
+    XCTAssertEqual(try cell(many).frame.minY, manyTop, accuracy: 0.5)
+    XCTAssertNil(try slide(many))
+    XCTAssertEqual(try XCTUnwrap(slide("below")), folded, accuracy: 0.5)
+
+    // Wait for the fold to land, so the next one starts from rest.
+    let landed = expectation(description: "fold landed")
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { landed.fulfill() }
+    list.layer.add({ let wait = CABasicAnimation(keyPath: "opacity"); wait.fromValue = 1; wait.toValue = 1; wait.duration = 0.5; return wait }(), forKey: "wait")
+    CATransaction.commit()
+    wait(for: [landed], timeout: 10)
+
+    list.toggleOpener(many)
+    XCTAssertEqual(try cell("below").frame.minY, belowTop, accuracy: 0.5)
+    XCTAssertNil(try slide(many))
+    XCTAssertNil(try slide("many-1"))
+    for id in ["many-2", "many-3", "below"] {
+      XCTAssertEqual(try XCTUnwrap(slide(id), id), -folded, accuracy: 0.5, id)
+    }
+  }
+
   func testChatListViewPreservesCellInstancesAcrossHeaderUpdatesAndCrossSectionMoves() throws {
     let window = makeWindow(size: CGSize(width: 393, height: 852))
     let list = ChatListView(frame: window.bounds)
@@ -1166,10 +1281,10 @@ final class HomeCreateButtonTests: XCTestCase {
     return nil
   }
 
-  private static func findTabBarController(in controller: UIViewController) -> UITabBarController? {
-    if let tab = controller as? UITabBarController { return tab }
+  private static func findTabsController(in controller: UIViewController) -> HomeTabsController? {
+    if let tabs = controller as? HomeTabsController { return tabs }
     for child in controller.children {
-      if let found = findTabBarController(in: child) { return found }
+      if let found = findTabsController(in: child) { return found }
     }
     return nil
   }

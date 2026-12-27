@@ -871,6 +871,171 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     return try JSONDecoder().decode([ChatEntry].self, from: Data(json.utf8))
   }
 
+  func testCollapsingThoughtGroupWhileStreamingTailIsDeferredHidesBothThoughtsAndTools() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    let longParagraph = String(repeating: "Checking repository state across branches. ", count: 25)
+    let json = """
+    [
+      {"id":"u1","role":"user","status":"handled","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"Fix robots.txt"}]},
+      {"id":"a1","role":"assistant","status":"running","finished":false,"userTurnId":"u1",
+       "startedAt":1700000001000,
+       "items":[
+         {"itemId":"th1","type":"thought","text":"\(longParagraph)"},
+         {"itemId":"tc1","type":"tool_call","kind":"execute","title":"git status -s","status":"completed"},
+         {"itemId":"th2","type":"thought","text":"\(longParagraph)"},
+         {"itemId":"tc2","type":"tool_call","kind":"read","title":"robots.txt","path":"robots.txt","status":"completed"},
+         {"itemId":"th3","type":"thought","text":"\(longParagraph)"}
+       ]}
+    ]
+    """
+    view.transcript.entries = try PreparedChatEntries.decode(json)
+    view.expandedThoughts.insert("a1:process")
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.layoutIfNeeded()
+    view.collection.layoutIfNeeded()
+
+    // Scroll to the top so the streaming thought tail (a1:th3) moves offscreen and defers the entry.
+    view.pauseTracking()
+    view.collection.setContentOffset(CGPoint(x: 0, y: -view.collection.adjustedContentInset.top), animated: false)
+    view.updateDeferredStreams()
+    XCTAssertNotNil(view.deferredRows["a1"], "Expected offscreen streaming thought tail to defer entry a1")
+
+    // Tap the summary disclosure to collapse the group.
+    let summaryIndexPath = try XCTUnwrap(view.dataSource.indexPath(for: "a1:process"))
+    view.collectionView(view.collection, didSelectItemAt: summaryIndexPath)
+    await waitForApplyToSettle(view)
+
+    let collapsedIDs = view.dataSource.snapshot().itemIdentifiers
+    XCTAssertFalse(view.expandedThoughts.contains("a1:process"))
+    XCTAssertEqual(view.rows["a1:process"]?.disclosed, false)
+    XCTAssertNil(view.deferredRows["a1"])
+    XCTAssertFalse(collapsedIDs.contains("a1:th1"), "Collapsed group must hide thought rows")
+    XCTAssertFalse(collapsedIDs.contains("a1:tc1"), "Collapsed group must hide tool rows")
+    XCTAssertFalse(collapsedIDs.contains("a1:th2"), "Collapsed group must hide all thought rows")
+    XCTAssertFalse(collapsedIDs.contains("a1:tc2"), "Collapsed group must hide all tool rows")
+    XCTAssertFalse(collapsedIDs.contains("a1:th3"), "Collapsed group must hide streaming thought tail")
+
+    // Re-expand the group and verify thoughts and tools return in exact interleaved order.
+    let reopenIndexPath = try XCTUnwrap(view.dataSource.indexPath(for: "a1:process"))
+    view.collectionView(view.collection, didSelectItemAt: reopenIndexPath)
+    await waitForApplyToSettle(view)
+
+    let reopenedIDs = view.dataSource.snapshot().itemIdentifiers.filter { $0.hasPrefix("a1:") }
+    XCTAssertEqual(reopenedIDs, ["a1:process", "a1:th1", "a1:tc1", "a1:th2", "a1:tc2", "a1:th3"])
+  }
+
+  func testExpandingThoughtGroupWhileLaterStreamingTextIsDeferredShowsThoughtsAndToolsInOrder() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    let tallAnswer = Array(repeating: "Detailed explanation paragraph for scrolling offscreen.", count: 40).joined(separator: "\\n\\n")
+    let json = """
+    [
+      {"id":"u1","role":"user","status":"handled","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"Explain changes"}]},
+      {"id":"a1","role":"assistant","status":"running","finished":false,"userTurnId":"u1",
+       "startedAt":1700000001000,
+       "items":[
+         {"itemId":"th1","type":"thought","text":"Inspecting configuration files"},
+         {"itemId":"tc1","type":"tool_call","kind":"read","title":"robots.txt","path":"robots.txt","status":"completed"},
+         {"itemId":"t1","type":"text","text":"\(tallAnswer)"}
+       ]}
+    ]
+    """
+    view.transcript.entries = try PreparedChatEntries.decode(json)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.layoutIfNeeded()
+    view.collection.layoutIfNeeded()
+
+    // Scroll to the top so the streaming text tail (a1:t1) is offscreen and defers entry a1.
+    view.pauseTracking()
+    view.collection.setContentOffset(CGPoint(x: 0, y: -view.collection.adjustedContentInset.top), animated: false)
+    view.updateDeferredStreams()
+    XCTAssertNotNil(view.deferredRows["a1"], "Expected offscreen streaming text tail to defer entry a1")
+
+    // Tap the collapsed thought+tool summary while entry a1 is deferred.
+    let summaryIndexPath = try XCTUnwrap(view.dataSource.indexPath(for: "a1:process"))
+    view.collectionView(view.collection, didSelectItemAt: summaryIndexPath)
+    await waitForApplyToSettle(view)
+
+    let ids = view.dataSource.snapshot().itemIdentifiers.filter { $0.hasPrefix("a1:") }
+    XCTAssertEqual(ids, ["a1:process", "a1:th1", "a1:tc1", "a1:t1"])
+  }
+
+  func testTurnFinishingAndFoldingDeferredStreamingThoughtShowsFinalAnswerWithoutStaleThoughts() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    let longParagraph = String(repeating: "Inspecting repository files across worktrees. ", count: 25)
+    let runningJSON = """
+    [
+      {"id":"u1","role":"user","status":"handled","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"Check status"}]},
+      {"id":"a1","role":"assistant","status":"running","finished":false,"userTurnId":"u1",
+       "startedAt":1700000001000,
+       "items":[
+         {"itemId":"th1","type":"thought","text":"\(longParagraph)"},
+         {"itemId":"tc1","type":"tool_call","kind":"execute","title":"git status","status":"completed"},
+         {"itemId":"th2","type":"thought","text":"\(longParagraph)"},
+         {"itemId":"tc2","type":"tool_call","kind":"read","title":"robots.txt","path":"robots.txt","status":"completed"},
+         {"itemId":"th3","type":"thought","text":"\(longParagraph)"}
+       ]}
+    ]
+    """
+    view.transcript.entries = try PreparedChatEntries.decode(runningJSON)
+    view.expandedThoughts.insert("a1:process")
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.layoutIfNeeded()
+    view.collection.layoutIfNeeded()
+
+    view.pauseTracking()
+    view.collection.setContentOffset(CGPoint(x: 0, y: -view.collection.adjustedContentInset.top), animated: false)
+    view.updateDeferredStreams()
+    XCTAssertNotNil(view.deferredRows["a1"], "Expected offscreen streaming thought tail to defer entry a1")
+
+    // Turn finishes with a final answer while a1 is deferred (expandedWork is not pinned).
+    let finishedJSON = """
+    [
+      {"id":"u1","role":"user","status":"handled","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"Check status"}]},
+      {"id":"a1","role":"assistant","status":"completed","finished":true,"userTurnId":"u1",
+       "startedAt":1700000001000,"endedAt":1700000010000,
+       "items":[
+         {"itemId":"th1","type":"thought","text":"\(longParagraph)"},
+         {"itemId":"tc1","type":"tool_call","kind":"execute","title":"git status","status":"completed"},
+         {"itemId":"th2","type":"thought","text":"\(longParagraph)"},
+         {"itemId":"tc2","type":"tool_call","kind":"read","title":"robots.txt","path":"robots.txt","status":"completed"},
+         {"itemId":"th3","type":"thought","text":"\(longParagraph)"},
+         {"itemId":"ans1","type":"text","text":"All clean."}
+       ]}
+    ]
+    """
+    view.transcript.entries = try PreparedChatEntries.decode(finishedJSON)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+
+    let ids = view.dataSource.snapshot().itemIdentifiers
+    XCTAssertNil(view.deferredRows["a1"])
+    XCTAssertTrue(ids.contains("a1:ans1"), "Final answer must appear once folded thoughts disappear; got ids=\(ids) error=\(String(describing: view.displayError))")
+    XCTAssertFalse(ids.contains("a1:th1"), "Folded thought must not linger after completion")
+    XCTAssertFalse(ids.contains("a1:th3"), "Folded streaming thought must not linger after completion")
+  }
+
   private func waitForApplyToSettle(_ view: LodyChatView) async {
     let settled = expectation(description: "apply settled")
     func check() {

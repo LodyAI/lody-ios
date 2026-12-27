@@ -22,6 +22,8 @@ import {
   identityAt,
   itemRev,
   projectSession,
+  retainProjectedWindow,
+  type Envelope,
 } from './project';
 import {
   getHistoryIndex,
@@ -40,6 +42,7 @@ import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
 import { getE2eeRpcSession } from './e2ee-rpc.ts';
 import { ContractError } from './channel.ts';
 import {
+  acquireMobileRoostReplica,
   createUpstreamRoostHistory,
   type MobileRoostGrant,
   type RoostWindow,
@@ -61,8 +64,15 @@ import {
 } from './agent-roles';
 import type { WorkspaceRepoSession } from './workspace-repo.ts';
 import {
+  attachDiagnosticError,
+  extractDiagnosticErrorFields,
+  isNonRetryableRepoInternalError,
+  isSessionLimitError,
   isWorkspaceRepoStorageError,
+  mergeDiagnosticErrorFields,
+  SessionLimitError,
   WorkspaceRepoStorageError,
+  type DiagnosticErrorFields,
 } from './workspace-repo-errors.ts';
 import { record, roleRunConfigApplied } from '../protocol/agent-roles';
 import type {
@@ -329,10 +339,35 @@ function isDeterministicNonExecutionCode(code: string): boolean {
   ].includes(code);
 }
 
-function streamErrorFrom(result: { code: string; retryAfterMs?: number }) {
+const BOOTSTRAP_INTERNAL_ERROR_LIMIT = 2;
+
+class SessionBootstrapTerminalError extends Error {
+  readonly code: string;
+  constructor(code: string, cause?: unknown) {
+    super(code, cause !== undefined ? { cause } : undefined);
+    this.name = 'SessionBootstrapTerminalError';
+    this.code = code;
+  }
+}
+
+function streamErrorFrom(result: {
+  code: string;
+  retryAfterMs?: number;
+  status?: number;
+  message?: string;
+  context?: unknown;
+  diagnostic?: DiagnosticErrorFields;
+}) {
   const error = new Error(result.code) as Error & { retryAfterMs?: number };
   if (typeof result.retryAfterMs === 'number' && result.retryAfterMs > 0) {
     error.retryAfterMs = result.retryAfterMs;
+  }
+  const extracted = extractDiagnosticErrorFields(result, {
+    code: result.code,
+  });
+  const merged = mergeDiagnosticErrorFields(result.diagnostic, extracted);
+  if (Object.keys(merged).length > 0) {
+    attachDiagnosticError(error, merged);
   }
   return error;
 }
@@ -1263,27 +1298,165 @@ function raceWithAbort<T>(
   });
 }
 
+function newSessionState(
+  id: string,
+  workspace: string,
+  getGrant: SessionState['getGrant'],
+  emit: SessionState['emit'],
+  markDispatch: SessionState['markDispatch'],
+): SessionState {
+  const controller = new AbortController();
+  return {
+    id,
+    workspace,
+    doc: new LoroDoc(),
+    client: undefined as unknown as StreamsClient,
+    controller,
+    ready: false,
+    sending: false,
+    uncertainIds: new Set(),
+    status: 'syncing',
+    firstQueuedAt: 0,
+    lastSignal: '',
+    unsent: new Map(),
+    getGrant,
+    markDispatch,
+    emit,
+    readFailures: 0,
+    docHolders: 0,
+  };
+}
+
+// Never publish a one-shot read as a live session or let an open join it.
+const probes = new Map<string, { state: SessionState; inputId: string }>();
+type BackgroundProbe = Pick<
+  SessionState,
+  'workspace' | 'getGrant' | 'markDispatch'
+> & {
+  encrypted: boolean;
+  workspaceReadOnly: boolean;
+};
+function cancelProbe(id: string) {
+  const probe = probes.get(id);
+  probes.delete(id);
+  probe?.state.controller.abort();
+}
+function recoveryCurrent(state: SessionState) {
+  return (
+    (sessions.get(state.id) === state ||
+      probes.get(state.id)?.state === state) &&
+    targetIsCurrent(state)
+  );
+}
+async function probePendingInput(
+  id: string,
+  inputId: string,
+  resolve: () => PendingInputRecoveryTarget,
+  options: BackgroundProbe,
+  readOnly: boolean,
+) {
+  const target = resolve();
+  if (target.missingHistory) return { state: 'terminal' as const };
+  if (!target.historyBackend) throw new Error('session_not_ready');
+  if (probes.has(id)) throw new Error('send_in_progress');
+  const state = newSessionState(
+    id,
+    options.workspace,
+    options.getGrant,
+    () => {},
+    options.markDispatch,
+  );
+  const signal = AbortSignal.any([
+    state.controller.signal,
+    AbortSignal.timeout(RECOVER_SYNC_TIMEOUT_MS),
+  ]);
+  const check = () => {
+    signal.throwIfAborted();
+    const current = resolve();
+    if (
+      current.userId !== target.userId ||
+      current.machineId !== target.machineId ||
+      current.historyBackend !== target.historyBackend
+    )
+      throw new Error('workspace_changed');
+    return current;
+  };
+  probes.set(id, { state, inputId });
+  try {
+    state.client = await raceWithAbort(
+      signal,
+      clientFor(`${options.workspace}:s:${id}`, async () => {
+        check();
+        const grant = await options.getGrant();
+        check();
+        return grant;
+      }),
+    );
+    check();
+    if (target.historyBackend === 'loro')
+      return await recoverLoroInput(state, inputId, check, signal, readOnly);
+    const e2eeSession = getE2eeRpcSession();
+    const { replica, release } = acquireMobileRoostReplica({
+      accountId: target.userId,
+      workspaceId: options.workspace,
+      sessionId: id,
+      getGrant: options.getGrant as MobileRoostGrant,
+      signal,
+      encrypted: options.encrypted,
+      ...(options.encrypted && e2eeSession ? { e2eeSession } : {}),
+      workspaceReadOnly: options.workspaceReadOnly,
+      isCurrent: () => !signal.aborted && probes.get(id)?.state === state,
+    });
+    try {
+      return await recoverRoostInput(
+        state,
+        inputId,
+        check,
+        signal,
+        readOnly,
+        replica,
+      );
+    } finally {
+      release();
+    }
+  } finally {
+    if (probes.get(id)?.state === state) cancelProbe(id);
+    retireDoc(state);
+  }
+}
+
 export async function actOnPendingInput(
   sessionId: string,
   inputId: string,
   action: 'retry' | 'forget',
   recoveryTarget?: () => PendingInputRecoveryTarget,
-  options?: { readOnly?: boolean },
+  options?: { readOnly?: boolean; background?: BackgroundProbe },
 ): Promise<RetryPendingInputResult> {
   const state = sessions.get(sessionId);
+  if (action === 'forget') {
+    if (probes.get(sessionId)?.inputId === inputId) cancelProbe(sessionId);
+    if (state && targetIsCurrent(state)) {
+      if (state.recovery?.inputId === inputId) {
+        state.recovery.controller.abort();
+        state.recovery = undefined;
+      }
+      state.uncertainIds.delete(inputId);
+    }
+    // The caller removes its native Outbox record; this never claims to cancel remote work.
+    return { state: 'pending' as const };
+  }
+  if (!state && options?.background && recoveryTarget)
+    return probePendingInput(
+      sessionId,
+      inputId,
+      recoveryTarget,
+      options.background,
+      !!options.readOnly,
+    );
   if (!state || !targetIsCurrent(state)) throw new Error('workspace_changed');
   const backend = state.target?.backend;
   if (backend !== 'loro' && backend !== 'roost') {
     throw new Error('session_not_ready');
-  }
-  if (action === 'forget') {
-    if (state.recovery?.inputId === inputId) {
-      state.recovery.controller.abort();
-      state.recovery = undefined;
-    }
-    state.uncertainIds.delete(inputId);
-    // The caller removes its native Outbox record; this never claims to cancel remote work.
-    return { state: 'pending' as const };
   }
   if (!recoveryTarget) throw new Error('session_not_ready');
   const readOnly = Boolean(options?.readOnly);
@@ -1311,6 +1484,7 @@ export async function actOnPendingInput(
           recoveryTarget,
           controller.signal,
           readOnly,
+          options?.background ? state.roostReader : undefined,
         )
       : recoverLoroInput(
           state,
@@ -1506,6 +1680,10 @@ async function recoverRoostInput(
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
   readOnly = false,
+  index?: Pick<
+    ReturnType<typeof acquireMobileRoostReplica>['replica'],
+    'lookupUserTurnById' | 'compareIndexedTurnOrder' | 'waitForUploadAck'
+  >,
 ): Promise<RetryPendingInputResult> {
   const target = resolve();
   if (target.missingHistory) {
@@ -1519,8 +1697,7 @@ async function recoverRoostInput(
   ]);
   const check = () => {
     signal.throwIfAborted();
-    if (sessions.get(state.id) !== state || !targetIsCurrent(state))
-      throw new Error('workspace_changed');
+    if (!recoveryCurrent(state)) throw new Error('workspace_changed');
     const current = resolve();
     if (
       current.machineId !== target.machineId ||
@@ -1530,7 +1707,39 @@ async function recoverRoostInput(
     return current;
   };
   check();
-  if (!state.roostReader) throw new Error('session_not_ready');
+  if (!index && !state.roostReader) throw new Error('session_not_ready');
+  const lookupInput = async () => {
+    if (!index) return state.roostReader!.lookupUserTurnById(inputId);
+    const lookup = await index.lookupUserTurnById(inputId, {
+      indexedOnly: true,
+    });
+    // A restart loses the in-memory uploader, but its durable batch remains.
+    // Only resume that batch for an exact local match. Never recreate the turn.
+    if (
+      lookup.status !== 'pending_upload' ||
+      readOnly ||
+      state.pendingRoostDispatches?.has(inputId) ||
+      check().missingHistory
+    )
+      return lookup;
+    const { turn } = lookup;
+    if (
+      turn.role !== 'user' ||
+      turn.id !== inputId ||
+      turn.userId !== target.userId
+    )
+      throw new Error('input_owner_changed');
+    const uploaded = await index.waitForUploadAck(
+      ROOST_DISPATCH_UPLOAD_ACK_TIMEOUT_MS,
+      signal,
+      { resumeWriteBlocked: true },
+    );
+    if (!uploaded || check().missingHistory) return lookup;
+    const updated = await index.lookupUserTurnById(inputId, {
+      indexedOnly: true,
+    });
+    return updated.status === 'confirmed' ? updated : lookup;
+  };
   const repairRoostDispatchPointer = async (): Promise<
     'repaired' | 'pending' | 'terminal'
   > => {
@@ -1543,15 +1752,18 @@ async function recoverRoostInput(
       if (observedLatest) {
         let rawOrder = await raceWithAbort(
           signal,
-          state
-            .roostReader!.compareTurnOrder(observedLatest, inputId)
-            .catch(() => null),
+          (index
+            ? index.compareIndexedTurnOrder(observedLatest, inputId)
+            : state.roostReader!.compareTurnOrder(observedLatest, inputId)
+          ).catch(() => null),
         );
         current = check();
         if (current.missingHistory) return 'terminal';
         if (current.latestUserMsgId === inputId) return 'repaired';
         if (current.latestUserMsgId !== observedLatest) continue;
         if (rawOrder === null) {
+          // A cold read cannot backfill or infer order from an index miss.
+          if (index) return 'pending';
           // :meta can arrive before :sh: syncs another device's newer turn; forward-sync it before deciding.
           const pointerLookup = await raceWithAbort(
             signal,
@@ -1604,13 +1816,20 @@ async function recoverRoostInput(
     return 'pending';
   };
   const classifyLookup = async (
-    lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
+    lookup: Awaited<ReturnType<typeof lookupInput>>,
   ): Promise<RetryPendingInputResult | undefined> => {
     if (lookup.status === 'pending_upload') {
       return { state: 'pending' };
     }
     if (lookup.status !== 'confirmed') return undefined;
     const turn = lookup.turn as Record<string, any>;
+    if (
+      index &&
+      (turn.role !== 'user' ||
+        turn.id !== inputId ||
+        (turn.userId && turn.userId !== target.userId))
+    )
+      throw new Error('input_owner_changed');
     let settled = SETTLED_USER_TURN_STATUSES.has(turn.status);
     if (!settled) {
       const knownHistory = (state.roostWindow?.turns ??
@@ -1675,7 +1894,7 @@ async function recoverRoostInput(
           }
         }
       }
-      if (!settled && asyncAnchors.length > 0 && state.roostReader) {
+      if (!index && !settled && asyncAnchors.length > 0 && state.roostReader) {
         const seenAnchors = new Set<string>();
         for (let i = asyncAnchors.length - 1; i >= 0; i -= 1) {
           const anchor = asyncAnchors[i]!;
@@ -1722,10 +1941,7 @@ async function recoverRoostInput(
     }
     return { state: 'accepted' };
   };
-  const initialLookup = await raceWithAbort(
-    signal,
-    state.roostReader.lookupUserTurnById(inputId),
-  );
+  const initialLookup = await raceWithAbort(signal, lookupInput());
   const currentAfterRead = check();
   if (currentAfterRead.missingHistory) {
     state.pendingRoostDispatches?.delete(inputId);
@@ -1780,10 +1996,7 @@ async function recoverRoostInput(
     releaseDoc();
   }
   // Re-check Roost :sh: after seeing mq empty to close any concurrent daemon mq -> :sh: promotion race.
-  const finalLookup = await raceWithAbort(
-    signal,
-    state.roostReader.lookupUserTurnById(inputId),
-  );
+  const finalLookup = await raceWithAbort(signal, lookupInput());
   const currentAfterFinal = check();
   if (currentAfterFinal.missingHistory) {
     state.pendingRoostDispatches?.delete(inputId);
@@ -1792,6 +2005,8 @@ async function recoverRoostInput(
   }
   const finalOutcome = await classifyLookup(finalLookup);
   if (finalOutcome) return finalOutcome;
+  // An index miss is not proof that the upload failed.
+  if (index) return { state: 'pending' };
   state.pendingRoostDispatches?.delete(inputId);
   state.uncertainIds.delete(inputId);
   return { state: 'not_saved' };
@@ -1817,8 +2032,7 @@ async function recoverLoroInput(
   ]);
   const check = (signal: AbortSignal) => {
     signal.throwIfAborted();
-    if (sessions.get(state.id) !== state || !targetIsCurrent(state))
-      throw new Error('workspace_changed');
+    if (!recoveryCurrent(state)) throw new Error('workspace_changed');
     const current = resolve();
     if (
       current.machineId !== target.machineId ||
@@ -2053,6 +2267,8 @@ function loroWindowStart(state: SessionState, history: LoroList) {
   if (state.historyAnchor !== undefined)
     for (let i = history.length - 1; i >= 0; i--)
       if (entryField(history.get(i), 'id') === state.historyAnchor) return i;
+  // The previous anchor can disappear on a history replacement.
+  state.historyClipped = false;
   const latest = pageStart(history, history.length, HISTORY_PAGE_TURNS);
   const start =
     state.ready &&
@@ -2162,11 +2378,14 @@ async function readAttempt<T>(
   } catch (error) {
     if (!state.controller.signal.aborted) {
       state.readFailures += 1;
+      const code = traceCode(error);
+      const details = extractDiagnosticErrorFields(error, { code });
       trace(state, 'retry', {
         stage,
-        code: traceCode(error),
+        code,
         ageMs: Date.now() - attempt.startedAt,
         attempts: state.readFailures,
+        ...details,
       });
     }
     throw error;
@@ -2317,7 +2536,6 @@ function flush(state: SessionState) {
       state.rpcDeliveredTurns,
       interruptingQueueIds,
     );
-  state.historyClipped = false;
   let snapshot = project();
   // The composer comes from the whole history, so every window shares this catalog usage.
   const quota = readUsage(state.id, snapshot.composer?.modelId);
@@ -2345,18 +2563,26 @@ function flush(state: SessionState) {
       });
     else delete snapshot.billableTurnCount;
   }
-  let session = JSON.stringify(snapshot);
-  // A window of long turns can still exceed the host limit: keep the newest
-  // half of its turns until it fits or one turn remains. Older history then
-  // stays unavailable, because loading it would exceed the limit again.
-  while (loro && envelopeBytes(session) > ENVELOPE_BUDGET_BYTES) {
+  let session = loro ? encodeWindow(snapshot) : JSON.stringify(snapshot);
+  // Never build a giant candidate string just to measure it. Persist the
+  // accepted boundary so the next token cannot reopen the rejected prefix.
+  const oversized = session === undefined;
+  while (session === undefined) {
     const turns = userTurnsFrom(history, start);
-    if (turns <= 1) break;
+    if (turns <= 1) {
+      session = JSON.stringify(snapshot);
+      break;
+    }
     start = pageStart(history, history.length, Math.ceil(turns / 2));
-    state.historyClipped = true;
+    if (state.ready) {
+      const anchor = entryField(history.get(start), 'id');
+      state.historyAnchor = typeof anchor === 'string' ? anchor : undefined;
+      state.historyClipped = true;
+    }
     snapshot = finish(project());
-    session = JSON.stringify(snapshot);
+    session = encodeWindow(snapshot);
   }
+  if (oversized) retainProjectedWindow(state.doc, snapshot.entries);
   const roostAnchorId = state.roostWindow?.turns[0]?.id;
   let resumePosition:
     { historyStart: number } | { historyAnchorId: string } | undefined;
@@ -2380,12 +2606,55 @@ function flush(state: SessionState) {
     session,
   });
 }
-const encoder = new TextEncoder();
-/** A UTF-16 code unit encodes to at most three UTF-8 bytes. */
-const envelopeBytes = (json: string) =>
-  json.length * 3 <= ENVELOPE_BUDGET_BYTES
-    ? json.length
-    : encoder.encode(json).length;
+// Item summaries are immutable. A delivery/status change can replace the
+// surrounding entry without changing a single byte of its item bodies.
+const encodedItems = new WeakMap<object, { json: string; bytes: number }>();
+function utf8Size(value: string) {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 128) bytes++;
+    else if (code < 2048) bytes += 2;
+    else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      (value.charCodeAt(i + 1) & 0xfc00) === 0xdc00
+    ) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+function encodeWindow({ entries, ...header }: Envelope): string | undefined {
+  const prefix = JSON.stringify(header).slice(0, -1) + ',"entries":[';
+  let size = utf8Size(prefix) + 2;
+  const parts = [prefix];
+  for (const { items, ...entry } of entries) {
+    const head =
+      (parts.length > 1 ? ',' : '') +
+      JSON.stringify(entry).slice(0, -1) +
+      ',"items":[';
+    size += utf8Size(head) + 2;
+    parts.push(head);
+    for (const [position, item] of items.entries()) {
+      let encoded = encodedItems.get(item);
+      if (!encoded) {
+        const json = JSON.stringify(item);
+        encoded = { json, bytes: utf8Size(json) };
+        encodedItems.set(item, encoded);
+      }
+      size += encoded.bytes + (position ? 1 : 0);
+      if (size > ENVELOPE_BUDGET_BYTES) return;
+      if (position) parts.push(',');
+      parts.push(encoded.json);
+    }
+    parts.push(']}');
+  }
+  if (size > ENVELOPE_BUDGET_BYTES) return;
+  parts.push(']}');
+  return parts.join('');
+}
 function isWorking(state: SessionState) {
   if (state.doc.getMovableList('mq').length) return true;
   // An idle session can reach the beginning of history. Stay in the cached
@@ -2413,9 +2682,19 @@ function isWorking(state: SessionState) {
   }
   return false;
 }
-function scheduleEmit(state: SessionState, status: string, reason?: string) {
-  if (status !== state.status && sessions.get(state.id) === state)
-    trace(state, 'status', { status, code: traceCode(reason) });
+function scheduleEmit(
+  state: SessionState,
+  status: string,
+  reason?: string,
+  errorDetails?: DiagnosticErrorFields,
+) {
+  if (status !== state.status && sessions.get(state.id) === state) {
+    trace(state, 'status', {
+      status,
+      code: traceCode(reason),
+      ...(errorDetails ?? {}),
+    });
+  }
   state.status = status;
   state.reason = reason;
   if (sessions.get(state.id) !== state) return;
@@ -2505,6 +2784,7 @@ export function closeSession() {
 }
 export function releaseDeletedSessions(ids: string[]) {
   for (const id of ids) {
+    cancelProbe(id);
     reserved.delete(id);
     const state = sessions.get(id);
     if (active === state) active = undefined;
@@ -2538,6 +2818,7 @@ export function releaseReserve(id: string) {
   trimSessions();
 }
 export function stopSessions() {
+  for (const id of probes.keys()) cancelProbe(id);
   for (const state of sessions.values()) {
     settleControls(state, new Error('session_not_ready'));
     clearTimeout(state.pending);
@@ -2555,6 +2836,8 @@ export function stopEncryptedRoostSessionsForWorkspace(
   reason = 'e2ee_workspace_locked',
 ) {
   if (!workspaceId) return;
+  for (const [id, { state }] of probes)
+    if (state.workspace === workspaceId) cancelProbe(id);
   const e2eeSession = getE2eeRpcSession();
   const isWorkspaceE2ee =
     e2eeSession?.isWorkspaceEncrypted(workspaceId) ?? false;
@@ -2733,6 +3016,7 @@ export async function openSession(
 ) {
   if ([...sessions.values()].some((state) => state.workspace !== workspace))
     stopSessions();
+  cancelProbe(id);
   const existing = sessions.get(id);
   if (
     activate &&
@@ -2763,44 +3047,39 @@ export async function openSession(
     return 'watching';
   }
   if (existing) evict(existing);
-  const controller = new AbortController();
-  const state: SessionState = {
-    id,
-    workspace,
-    resolveTarget,
-    scopeIsCurrent: resolveTarget?.isCurrent,
-    doc: new LoroDoc(),
-    resumeHistoryStart,
-    resumeHistoryAnchorId,
-    client: undefined as unknown as StreamsClient,
-    controller,
-    ready: false,
-    sending: false,
-    uncertainIds: new Set(),
-    status: 'syncing',
-    firstQueuedAt: 0,
-    lastSignal: '',
-    unsent: new Map(),
-    getGrant,
-    markDispatch,
-    emit,
-    readFailures: 0,
-    docHolders: 0,
-  };
+  const state = newSessionState(id, workspace, getGrant, emit, markDispatch);
+  const { controller } = state;
+  state.resolveTarget = resolveTarget;
+  state.scopeIsCurrent = resolveTarget?.isCurrent;
+  state.resumeHistoryStart = resumeHistoryStart;
+  state.resumeHistoryAnchorId = resumeHistoryAnchorId;
   if (activate) active = state;
   sessions.set(id, state);
   trimSessions();
-  const event = (status: string, reason?: string) => {
+  const event = (
+    status: string,
+    reason?: string,
+    errorDetails?: DiagnosticErrorFields,
+  ) => {
     // A terminal read failure still needs a reopen even if the other reader
     // keeps receiving data or retrying.
     if (status === 'syncing' && state.status === 'offline') return;
-    scheduleEmit(state, status, reason);
+    scheduleEmit(state, status, reason, errorDetails);
   };
   const retrying = (error: unknown) => {
     state.ready = false;
-    event('syncing', error instanceof Error ? error.message : 'sync_failed');
+    const reason = error instanceof Error ? error.message : 'sync_failed';
+    const details = extractDiagnosticErrorFields(error, {
+      code: traceCode(reason),
+    });
+    event('syncing', reason, details);
   };
   const retryStream = (error: unknown) => {
+    if (
+      isSessionLimitError(error) ||
+      error instanceof SessionBootstrapTerminalError
+    )
+      throw error;
     if (isWorkspaceRepoStorageError(error)) throw error;
     if (isRoostTerminalError(error)) throw error;
     const haltCode = e2eeHaltCodeForWorkspace(workspace);
@@ -2944,6 +3223,7 @@ export async function openSession(
       let repoRoomLost: Promise<never> | undefined;
       let repoRoomLostError: Error | undefined;
       const attachRepoRoom = async (stage: 'bootstrap' | 'poll') => {
+        let bootstrapInternalErrors = 0;
         await retrySessionRead(
           controller.signal,
           () =>
@@ -3005,14 +3285,27 @@ export async function openSession(
                     event('syncing', status);
                     if (status === 'disconnected') {
                       const failure = repoSession?.getRoomFailure?.(docRoomKey);
-                      const err =
-                        failure?.kind === 'storage'
-                          ? new WorkspaceRepoStorageError(
-                              'repo_room_disconnected',
-                              failure.error,
-                              failure.code,
-                            )
-                          : new Error('repo_room_disconnected');
+                      let err: Error;
+                      if (
+                        failure?.code === 'session_limit' ||
+                        isSessionLimitError(failure?.error)
+                      ) {
+                        err = new SessionLimitError(
+                          'session_limit',
+                          failure?.error,
+                        );
+                      } else if (failure?.kind === 'storage') {
+                        err = new WorkspaceRepoStorageError(
+                          'repo_room_disconnected',
+                          failure.error,
+                          failure.code,
+                        );
+                      } else {
+                        err = new Error('repo_room_disconnected');
+                      }
+                      if (failure?.details) {
+                        attachDiagnosticError(err, failure.details);
+                      }
                       repoRoomLostError ??= err;
                       rejectLost?.(err);
                     }
@@ -3029,11 +3322,29 @@ export async function openSession(
                           return;
                         const failure =
                           repoSession?.getRoomFailure?.(docRoomKey);
+                        if (
+                          failure?.code === 'session_limit' ||
+                          isSessionLimitError(failure?.error)
+                        ) {
+                          const limitErr = attachDiagnosticError(
+                            new SessionLimitError(
+                              'session_limit',
+                              failure?.error,
+                            ),
+                            failure?.details,
+                          );
+                          repoRoomLostError ??= limitErr;
+                          rejectLost?.(limitErr);
+                          return;
+                        }
                         if (failure?.kind === 'storage') {
-                          const storageErr = new WorkspaceRepoStorageError(
-                            'repo_room_persistence_error',
-                            failure.error,
-                            failure.code,
+                          const storageErr = attachDiagnosticError(
+                            new WorkspaceRepoStorageError(
+                              'repo_room_persistence_error',
+                              failure.error,
+                              failure.code,
+                            ),
+                            failure.details,
                           );
                           repoRoomLostError ??= storageErr;
                           rejectLost?.(storageErr);
@@ -3041,7 +3352,7 @@ export async function openSession(
                         }
                         state.streamReady = false;
                         state.ready = false;
-                        event('syncing', 'error');
+                        event('syncing', 'error', failure?.details);
                         (
                           state.getGrant as { invalidate?: () => void }
                         ).invalidate?.();
@@ -3049,6 +3360,9 @@ export async function openSession(
                           failure?.error instanceof Error
                             ? failure.error
                             : new Error('repo_room_error');
+                        if (failure?.details) {
+                          attachDiagnosticError(err, failure.details);
+                        }
                         repoRoomLostError ??= err;
                         rejectLost?.(err);
                       }, 2_500);
@@ -3071,21 +3385,68 @@ export async function openSession(
                 }
                 if (waited.status !== 'complete') {
                   const failure = repoSession?.getRoomFailure?.(docRoomKey);
+                  const errorDetails = mergeDiagnosticErrorFields(
+                    failure?.details,
+                    extractDiagnosticErrorFields(waited.error),
+                  );
+                  if (
+                    isSessionLimitError(waited.error) ||
+                    isSessionLimitError(failure?.error) ||
+                    failure?.code === 'session_limit'
+                  ) {
+                    throw attachDiagnosticError(
+                      new SessionLimitError(
+                        'session_limit',
+                        waited.error ?? failure?.error,
+                      ),
+                      errorDetails,
+                    );
+                  }
                   if (failure?.kind === 'storage') {
-                    throw new WorkspaceRepoStorageError(
-                      `repo_sync_${waited.status}`,
-                      failure.error,
-                      failure.code,
+                    throw attachDiagnosticError(
+                      new WorkspaceRepoStorageError(
+                        `repo_sync_${waited.status}`,
+                        failure.error,
+                        failure.code,
+                      ),
+                      errorDetails,
                     );
                   }
                   const rawErr = waited.error as
                     | {
                         streamsCode?: string;
                         code?: string;
+                        retryable?: boolean;
                         retryAfterMs?: number;
                         message?: string;
                       }
                     | undefined;
+                  if (
+                    rawErr?.streamsCode === 'payload_too_large' ||
+                    rawErr?.code === 'payload_too_large'
+                  ) {
+                    throw attachDiagnosticError(
+                      new SessionLimitError('session_limit', waited.error),
+                      errorDetails,
+                    );
+                  }
+                  if (
+                    stage === 'bootstrap' &&
+                    isNonRetryableRepoInternalError(waited.error)
+                  ) {
+                    bootstrapInternalErrors += 1;
+                    if (
+                      bootstrapInternalErrors >= BOOTSTRAP_INTERNAL_ERROR_LIMIT
+                    ) {
+                      throw attachDiagnosticError(
+                        new SessionBootstrapTerminalError(
+                          'internal_error',
+                          waited.error,
+                        ),
+                        errorDetails,
+                      );
+                    }
+                  }
                   throw streamErrorFrom({
                     code:
                       rawErr?.streamsCode ??
@@ -3093,6 +3454,7 @@ export async function openSession(
                       rawErr?.message ??
                       `repo_sync_${waited.status}`,
                     retryAfterMs: rawErr?.retryAfterMs,
+                    diagnostic: errorDetails,
                   });
                 }
                 initialSynced = true;
@@ -3654,7 +4016,35 @@ export async function openSession(
       if (controller.signal.aborted || sessions.get(id) !== state) return;
       state.streamReady = false;
       state.ready = false;
-      event('offline', failed.message);
+      if (
+        isSessionLimitError(failed) ||
+        failed instanceof SessionBootstrapTerminalError
+      ) {
+        const reason =
+          failed instanceof SessionBootstrapTerminalError
+            ? failed.code
+            : 'session_limit';
+        const details = extractDiagnosticErrorFields(failed, { code: reason });
+        state.status = 'offline';
+        state.reason = reason;
+        trace(state, 'status', {
+          status: 'offline',
+          code: reason,
+          ...details,
+        });
+        state.emit({
+          type: active === state ? 'session' : 'sessionCache',
+          sessionId: state.id,
+          synced: false,
+          session: '{"v":1,"overflow":true}',
+        });
+        return;
+      }
+      const failedCode = traceCode(failed);
+      const failedDetails = extractDiagnosticErrorFields(failed, {
+        code: failedCode,
+      });
+      event('offline', failed.message, failedDetails);
     } finally {
       teardownRepoRoom();
       tail?.close();
@@ -3739,20 +4129,7 @@ export function checkTurnQuota(args: {
 }): CheckTurnQuotaResult {
   const state = sessions.get(args.sessionId);
   if (!state || !sessionSendReady(state)) return { state: 'allowed' };
-  let count: number | null;
-  if (state.target?.backend === 'roost') {
-    count = state.roostMetadata
-      ? billableTurnCount({
-          history: state.roostMetadata,
-          mq: state.doc.getMovableList('mq').toJSON(),
-        })
-      : null;
-  } else {
-    count =
-      getHistoryIndex(state.doc).userTurnCount +
-      state.doc.getMovableList('mq').length;
-  }
-  const reason = quotaReason('turn', args.billingEntitlement, count);
+  const reason = quotaReason('turn', args.billingEntitlement, null);
   return reason ? { state: 'not_sent', reason } : { state: 'allowed' };
 }
 

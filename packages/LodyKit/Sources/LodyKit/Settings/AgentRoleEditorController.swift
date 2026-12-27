@@ -11,20 +11,17 @@ import UIKit
 final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
   private enum SaveState: Equatable {
     case idle
-    case saving
     case failed(String)
     case uncertain(String)
 
-    var isBusy: Bool { self == .saving }
     var blocksEditing: Bool {
-      if case .saving = self { return true }
       if case .uncertain = self { return true }
       return false
     }
     var errorMessage: String? {
       switch self {
       case .failed(let message), .uncertain(let message): return message
-      case .idle, .saving: return nil
+      case .idle: return nil
       }
     }
   }
@@ -54,12 +51,6 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
   private var activeRunConfigMachineId: String?
 
   // Header bar items
-  private let savingSpinner: UIActivityIndicatorView = {
-    let view = UIActivityIndicatorView(style: .medium)
-    view.hidesWhenStopped = true
-    return view
-  }()
-  private lazy var savingItem = UIBarButtonItem(customView: savingSpinner)
   private lazy var saveItem = Self.barButton(
     symbol: "checkmark",
     label: String(localized: "common.save", bundle: .lody),
@@ -366,11 +357,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
 
     if !editAccess.isEditable {
       header?.rightBarButtonItems = []
-    } else if saveState.isBusy {
-      savingSpinner.startAnimating()
-      header?.rightBarButtonItems = [savingItem]
     } else {
-      savingSpinner.stopAnimating()
       saveItem.isEnabled = editable && errors.isEmpty
       header?.rightBarButtonItems = [saveItem]
     }
@@ -381,7 +368,6 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     let trimmedPrompt = draft.promptPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
     let singleLine = trimmedPrompt.replacingOccurrences(of: "\n", with: " ")
     promptRow.update(value: singleLine, placeholder: false, badge: nil, chevron: true)
-    promptRow.isEnabled = !saveState.isBusy
 
     if shareToggleRow.toggle.isOn != draft.shareWithWorkspace {
       shareToggleRow.toggle.setOn(draft.shareWithWorkspace, animated: false)
@@ -1068,26 +1054,30 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       )
       preview = draft.provisionalRole(userId: workspace.userId)
     }
-    saveState = .saving
-    renderHeaderAndValidation()
     willChange?(draft.id, preview)
-
-    Task { [weak self] in
-      guard let self else { return }
+    let commit: @MainActor () async throws -> Void = { [self] in
       do {
-        let snapshot = try await self.service(request)
-        guard self.scopeValid else { return }
-        self.saved?(snapshot)
-        LodyShell.shared.close(from: self)
-      } catch is CancellationError {
-        return
+        let snapshot = try await service(request)
+        if scopeValid { saved?(snapshot) }
       } catch {
-        guard self.scopeValid else { return }
-        let result = AgentRoleSections.failure(error)
-        self.saveState = result.uncertain ? .uncertain(result.message) : .failed(result.message)
-        self.renderHeaderAndValidation()
-        self.failed?()
+        if scopeValid {
+          let result = AgentRoleSections.failure(error)
+          saveState = result.uncertain ? .uncertain(result.message) : .failed(result.message)
+          renderHeaderAndValidation()
+          failed?()
+        }
+        throw error
       }
+    }
+    let message: @MainActor (any Error) -> String = { AgentRoleSections.failure($0).message }
+    guard remove else {
+      closeAndWrite(close: { [self] in LodyShell.shared.close(from: self) }, failure: message, write: commit)
+      return
+    }
+    // A deletion is confirmed again rather than edited.
+    LodyShell.shared.close(from: self)
+    Task { @MainActor in
+      do { try await commit() } catch { LodyToastOverlay.shared.show(message: message(error), kind: .error) }
     }
   }
 

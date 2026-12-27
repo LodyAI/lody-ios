@@ -1,5 +1,7 @@
 import Foundation
 import XCTest
+import UIKit
+import LodyCore
 @testable import LodyKit
 
 @MainActor
@@ -17,6 +19,106 @@ final class HomeFilterTests: XCTestCase {
     defaults.removePersistentDomain(forName: suiteName)
     defaults = nil
     super.tearDown()
+  }
+
+  func testInboxRevisionDoesNotHidePendingChangesOrWorkspaceSwitches() {
+    var state = SessionListState(userId: "u", workspaceId: "a", catalogRevision: 1)
+    func input() -> InboxController.RenderInput { .init(state, filter: HomeChatFilter()) }
+    let original = input()
+    state.connected.toggle()
+    state.catalogRevision = 2
+    state.listContentRevision = 1
+    XCTAssertEqual(input(), original)
+    state.listContentRevision = 2
+    let changed = input()
+    XCTAssertNotEqual(changed, original)
+    XCTAssertTrue(changed.canCoalesce(with: original))
+
+    state.pendingSessionIds = ["pending"]
+    state.catalog.sessions = [SessionItem(id: "pending", title: "Local", pending: true)]
+    let pending = input()
+    XCTAssertNil(state.listKey)
+    state.catalog.sessions[0].title = "Edited"
+    XCTAssertNotEqual(input(), pending)
+    XCTAssertFalse(input().canCoalesce(with: changed))
+    state.pendingSessionIds = []
+    state.catalog.sessions = []
+    state.workspaceId = "b"
+    XCTAssertNotEqual(input(), changed)
+    XCTAssertFalse(input().canCoalesce(with: changed))
+  }
+
+  func testHomeFormatsLayoutTimeAndFallsBackForMissingTimestamps() throws {
+    let now = 1_800_000_000_000.0
+    let catalog = SessionCatalog(sessions: [
+      SessionItem(id: "a", lastMessageAt: now - 300_000),
+      SessionItem(id: "b", lastMessageAt: now - 600_000)
+    ])
+    let layout = StatusViewLayout(focus: [
+      StatusViewRow(id: "a", tier: .focus, activityAt: now - 60_000),
+      StatusViewRow(id: "b", tier: .focus)
+    ])
+    let rows = InboxSections.home(catalog, grouping: .status, layout: layout, now: now).flatMap(\.rows)
+    for (id, stamp) in [("a", now - 60_000), ("b", now - 600_000)] {
+      let row = try XCTUnwrap(rows.first { $0.id == id })
+      let expected = LodyRelativeTime.rowLabels(stamp, now: now)
+      XCTAssertEqual(row.value, expected.0)
+      XCTAssertEqual(row.accessibilityValue, expected.1)
+    }
+  }
+
+  func testInboxPausesPaintingUntilActive() {
+    let changed = Notification.Name("HomeRender-\(UUID().uuidString)")
+    @MainActor final class Fixture {
+      var state = SessionListState(userId: "u", workspaceId: "w", catalog: SessionCatalog(
+        sessions: [SessionItem(id: "s", title: "One", userId: "u", lastMessageAt: 100)]
+      ))
+    }
+    let fixture = Fixture()
+    let source = SessionSource(changes: [changed], read: { fixture.state }, write: { _, _, _ in })
+    let controller = InboxController(source: source)
+    controller.loadViewIfNeeded()
+    let center = NotificationCenter.default
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    var paints = 0
+    controller.onRender = { paints += 1 }
+    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+    fixture.state.catalog.sessions[0].title = "Two"
+    center.post(name: changed, object: nil)
+    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    fixture.state.catalog.sessions[0].title = "Three"
+    controller.render()
+    center.post(name: changed, object: nil)
+    XCTAssertEqual(paints, 0)
+    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    XCTAssertEqual(paints, 1)
+  }
+
+  func testIndexUsesCurrentRowsAndInvalidatesOnPendingAndArchive() {
+    var item = SessionItem(id: "one", title: "A", userId: "u", lastMessageAt: 100, machineId: "m")
+    item.pullRequests = [SessionPullRequest(repository: "a/b", number: 12, status: "open")]
+    let tab = SessionItem(id: "tab", title: "T", parentSessionId: "one", machineId: "m")
+    var catalog = SessionCatalog(sessions: [item, tab])
+    let plain = catalog
+    catalog.prepareIndex()
+    XCTAssertEqual(plain, catalog)
+    let projected = catalog.viewed(["one": 101])
+    let input = InboxSections.HomeInput(projected, layout: nil, filter: HomeChatFilter())
+    XCTAssertEqual(input.sessions["one"]?.lastViewedMessageAt, 101)
+    XCTAssertEqual(input.tabs.map(\.id), ["tab"])
+    XCTAssertEqual(projected.preparedIndex.value?.linked, [0])
+    XCTAssertEqual(HomeFilterCounts(projected, archived: false).machines, ["m": 1])
+    XCTAssertTrue(InboxSections.markAllReadPlan(input, owner: nil).isEmpty)
+    item.title = "B"
+    XCTAssertTrue(SessionIndex.sameMembership(item, plain.sessions[0]))
+    item.pullRequests = []
+    XCTAssertFalse(SessionIndex.sameMembership(item, plain.sessions[0]))
+    catalog.sessions[0].archived = true
+    XCTAssertNil(catalog.preparedIndex.value)
+    XCTAssertTrue(HomeFilterCounts(catalog, archived: false).owners.isEmpty)
+    catalog.prepareIndex()
+    catalog.sessions.append(SessionItem(id: "new", title: "N", pending: true))
+    XCTAssertTrue(InboxSections.HomeInput(catalog, layout: nil, filter: HomeChatFilter()).hasPending)
   }
 
   func testMachineCandidatesOrderOnlineFirstAndOmitZeroSessionOffline() {
@@ -261,5 +363,47 @@ final class HomeFilterTests: XCTestCase {
       filter: HomeChatFilter(machineIds: ["m1"], ownerIds: ["u-alice"])
     )
     XCTAssertEqual(archivedFiltered.flatMap(\.rows).map(\.id), ["a1"])
+  }
+
+  func testHomeScopeDefaultsToTeamPerWorkspaceAndShowsTeammateTaskInNewWorkspace() {
+    let wsA = "u-me:ws-a"
+    let wsB = "u-me:ws-b"
+
+    // Default for any unseen workspace is .team.
+    XCTAssertEqual(HomeScope.stored(for: wsA, defaults: defaults), .team)
+    XCTAssertEqual(HomeScope.stored(for: wsB, defaults: defaults), .team)
+
+    // Choosing .mine in workspace A does not leak into newly joined workspace B.
+    HomeScope.store(.mine, for: wsA, defaults: defaults)
+    XCTAssertEqual(HomeScope.stored(for: wsA, defaults: defaults), .mine)
+    XCTAssertEqual(HomeScope.stored(for: wsB, defaults: defaults), .team)
+
+    // In workspace B, a teammate's first task is visible by default (distinct mine vs team layouts).
+    let now = 1_700_000_000_000.0
+    let teammateTask = SessionItem(id: "s-team", title: "Teammate Task", userId: "u-alice", lastMessageAt: now, machineId: "m1")
+    let mineLayout = StatusViewLayout(focus: [], later: [], settled: [])
+    let teamLayout = StatusViewLayout(
+      focus: [StatusViewRow(id: "s-team", tier: .focus, activityAt: now)],
+      later: [],
+      settled: []
+    )
+    let catalog = SessionCatalog(
+      sessions: [teammateTask],
+      machineIds: ["m1"],
+      statusView: StatusViewLayouts(mine: mineLayout, team: teamLayout, nowMs: now)
+    )
+
+    let scopeB = HomeScope.stored(for: wsB, defaults: defaults)
+    let ownerB = scopeB == .mine ? "u-me" : nil
+    let layoutB = catalog.statusView?.layout(team: scopeB == .team, readOnly: false)
+    let sectionsB = InboxSections.home(catalog, grouping: .status, owner: ownerB, layout: layoutB, now: now)
+    XCTAssertEqual(sectionsB.flatMap(\.rows).map(\.id), ["s-team"])
+
+    // Returning to workspace A keeps its explicit .mine choice.
+    let scopeA = HomeScope.stored(for: wsA, defaults: defaults)
+    let ownerA = scopeA == .mine ? "u-me" : nil
+    let layoutA = catalog.statusView?.layout(team: scopeA == .team, readOnly: false)
+    let sectionsA = InboxSections.home(catalog, grouping: .status, owner: ownerA, layout: layoutA, now: now)
+    XCTAssertTrue(sectionsA.flatMap(\.rows).isEmpty)
   }
 }

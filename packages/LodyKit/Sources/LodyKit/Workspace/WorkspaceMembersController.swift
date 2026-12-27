@@ -403,7 +403,6 @@ final class WorkspaceInviteController: LodyFormController {
   private let workspaceId: String
   private let service: WorkspaceMembersService
   private var role = WorkspaceTeamRole.member
-  private var busy = false
   private lazy var email = LodyFormField(id: "invite-email", label: text("email"), text: nil, limit: 320)
   private let rolePicker = UIButton.lodyFormPicker("invite-role")
   private lazy var roleGroup = LodyFormGroup(footer: hint, LodyFormRow(label: text("roleLabel"), content: rolePicker, picker: true))
@@ -464,37 +463,19 @@ final class WorkspaceInviteController: LodyFormController {
       }
     })
     roleGroup.footer = hint
-    inviteItem.isEnabled = !busy && valid
-    cancelItem.isEnabled = !busy
-    email.isEnabled = !busy
-    rolePicker.isEnabled = !busy
+    inviteItem.isEnabled = valid
   }
 
   private func submit() {
-    guard !busy, valid else { return }
-    busy = true
-    render()
-    Task { [weak self, service, workspaceId, address, role] in
-      do {
-        _ = try await service.invite(workspaceId, address, role)
-        LodyToastOverlay.shared.show(message: WorkspaceMembersSections.text("invited"), kind: .success)
-        self?.invited?()
-        self?.closeForm()
-      } catch {
-        self?.busy = false
-        self?.render()
-        self?.failed(error)
-      }
+    guard valid else { return }
+    let address = address, role = role
+    closeAndWrite(failure: { [self] error in
+      text((error as? AuthFailure)?.code == "free_workspace_member_limit_reached" ? "limitMessage" : "inviteFailed")
+    }) { [self] in
+      _ = try await service.invite(workspaceId, address, role)
+      LodyToastOverlay.shared.show(message: text("invited"), kind: .success)
+      invited?()
     }
-  }
-
-  private func failed(_ error: any Error) {
-    guard (error as? AuthFailure)?.code == "free_workspace_member_limit_reached" else {
-      return LodyToastOverlay.shared.show(message: text("inviteFailed"), kind: .error)
-    }
-    let alert = UIAlertController(title: text("limitTitle"), message: text("limitMessage"), preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
-    present(alert, animated: true)
   }
 
   private func text(_ key: String) -> String { WorkspaceMembersSections.text(key) }

@@ -1,5 +1,6 @@
 export * from './packages/shared/src/message-schemas';
 export * from './packages/shared/src/roost-cloud-history';
+export * from './packages/shared/src/roost-download-state';
 export * from './packages/shared/src/roost-stream-format';
 export {
   LORO_STREAMS_BUCKET_ID,

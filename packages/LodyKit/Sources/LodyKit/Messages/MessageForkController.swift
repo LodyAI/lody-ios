@@ -65,6 +65,7 @@ final class MessageForkController: UIViewController {
   private let fallbackHintLabel = UILabel()
 
   private var state: State = .loading
+  private var left = false
   private var loadTask: Task<Void, Never>?
   private var copyTask: Task<Void, Never>?
   var onStateRendered: (() -> Void)?
@@ -100,6 +101,11 @@ final class MessageForkController: UIViewController {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if SettingsPage.leaving(self) { left = true }
+  }
 
   isolated deinit {
     loadTask?.cancel()
@@ -303,11 +309,6 @@ final class MessageForkController: UIViewController {
   }
 
   private func render() {
-    let isForking: Bool
-    if case .forking = state { isForking = true } else { isForking = false }
-    isModalInPresentation = isForking
-    parent?.isModalInPresentation = isForking
-
     switch state {
     case .loading:
       loadingContainer.isHidden = false
@@ -414,9 +415,8 @@ final class MessageForkController: UIViewController {
         let acknowledge: Bool? = acknowledgeDirtySource ? true : nil
         switch try await self.fork(.send, self.target, destination, acknowledge) {
         case .created:
-          self.isModalInPresentation = false
-          self.parent?.isModalInPresentation = false
-          self.openSession(self.target)
+          // Someone who left the sheet is doing something else; the new conversation waits in the list.
+          if !self.left { self.openSession(self.target) }
           return
         case .confirmationRequired:
           if !acknowledgeDirtySource && destination == .newWorktree {
@@ -431,6 +431,9 @@ final class MessageForkController: UIViewController {
         }
       } catch {
         self.state = .fallback(message: String(localized: "message.action.unknown", bundle: .lody))
+      }
+      if self.left, case .fallback(let message, _) = self.state {
+        LodyToastOverlay.shared.show(message: message, kind: .error)
       }
       self.render()
     }

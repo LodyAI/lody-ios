@@ -46,6 +46,14 @@ enum TodayPalette {
 
   /// Completed todo checkbox soft rounded fill (`#1C1C1C` @ 10% light / `#FFFFFF` @ 10% dark).
   static let checkboxDoneFill = dynamic(light: 0x1C1C1C, dark: 0xFFFFFF, lightAlpha: 0.10, darkAlpha: 0.10)
+  /// Keyboard toolbar resting editing icon ink — recedes subtly behind prose and tames dark-mode halation.
+  static let toolbarIcon = dynamic(light: 0x363A40, dark: 0xCDD2DA)
+  /// Keyboard toolbar quieter utility ink for overflow & keyboard-dismiss controls.
+  static let toolbarUtilityIcon = dynamic(light: 0x6E737B, dark: 0x9BA2AE)
+  /// Keyboard toolbar explicit disabled ink (avoids compounding alpha on muted resting tones).
+  static let toolbarDisabledIcon = dynamic(light: 0x1C1C1C, dark: 0xFFFFFF, lightAlpha: 0.26, darkAlpha: 0.26)
+  /// Subtle neutral press plate replacing flat dim-on-tap.
+  static let toolbarPressFill = dynamic(light: 0x1C1C1C, dark: 0xFFFFFF, lightAlpha: 0.07, darkAlpha: 0.11)
   /// Keyboard toolbar contextual `Open` / `Status` chip fill (`#5B8DEF` @ 14% light / `#7CC4E8` @ 16% dark).
   static let toolbarChipFill = dynamic(light: 0x5B8DEF, dark: 0x7CC4E8, lightAlpha: 0.14, darkAlpha: 0.16)
   /// Micro-sheet status cards and secondary button fill (`#1C1C1C` @ 5% light / `#FFFFFF` @ 7% dark).

@@ -8,10 +8,8 @@ final class HTMLPreviewIssuesController: UIViewController {
   private let openSession: @MainActor () -> Void
   private let list = LodyGroupedList(frame: .zero)
   private let footer = UIStackView()
-  private let status = UILabel()
   private let button = UIButton(configuration: .filled())
-  private var sending = false
-  private var attempted = false
+  private var sent = false
 
   init(
     path: String, issues: [[String: String]], send: @escaping @MainActor (String) async throws -> PreviewFeedbackResult,
@@ -49,15 +47,14 @@ final class HTMLPreviewIssuesController: UIViewController {
       section.rows = [row]
       return section
     })
-    status.numberOfLines = 0
-    status.font = .preferredFont(forTextStyle: .body)
-    status.adjustsFontForContentSizeCategory = true
-    status.isHidden = true
+    button.configuration?.title = String(localized: "html.feedback.send", bundle: .lody)
+    button.configuration?.baseBackgroundColor = .systemBlue
+    button.configuration?.baseForegroundColor = .white
+    button.accessibilityIdentifier = "html-feedback-send"
     button.configuration?.cornerStyle = .capsule
     button.addAction(UIAction { [weak self] _ in self?.pressed() }, for: .primaryActionTriggered)
     footer.axis = .vertical
     footer.spacing = 12
-    footer.addArrangedSubview(status)
     footer.addArrangedSubview(button)
     footer.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(footer)
@@ -67,7 +64,6 @@ final class HTMLPreviewIssuesController: UIViewController {
       footer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       button.heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
     ])
-    render()
   }
 
   override func viewDidLayoutSubviews() {
@@ -84,48 +80,26 @@ final class HTMLPreviewIssuesController: UIViewController {
     host.leftBarButtonItems = [close]
   }
 
-  private func render() {
-    let conversation = attempted && !sending
-    button.accessibilityIdentifier = conversation ? "html-feedback-conversation" : "html-feedback-send"
-    var key = sending ? "html.feedback.sending" : "html.feedback.send"
-    if conversation { key = "html.feedback.conversation" }
-    button.configuration?.title = String(localized: String.LocalizationValue(key), bundle: .lody)
-    button.configuration?.baseBackgroundColor = conversation ? .secondarySystemFill : .systemBlue
-    button.configuration?.baseForegroundColor = conversation ? .systemBlue : .white
-    button.isEnabled = !sending
-    view.setNeedsLayout()
-  }
-
-  private func show(_ text: String, error: Bool) {
-    status.text = text
-    status.accessibilityIdentifier = error ? "html-feedback-error" : "html-feedback-status"
-    status.textColor = error ? .systemRed : .label
-    status.isHidden = false
-  }
-
+  /// The sheet closes on the tap; the outcome is a notice that leads to the conversation.
   private func pressed() {
-    if attempted, !sending {
-      openSession()
-      return
-    }
-    guard !sending, !attempted else { return }
-    sending = true
-    attempted = true
-    status.isHidden = true
-    render()
+    guard !sent else { return }
+    sent = true
     let report = HTMLPreviewText.report(path: path, issues: issues)
-    Task { [weak self, send] in
-      let result: Result<PreviewFeedbackResult, Error>
-      do { result = .success(try await send(report)) } catch { result = .failure(error) }
-      guard let self else { return }
-      switch result {
-      case .success(let value):
-        self.show(String(localized: String.LocalizationValue("html.feedback." + value.rawValue), bundle: .lody), error: false)
-      case .failure(let error):
-        self.show(String(localized: String.LocalizationValue(error as? PreviewFeedbackError == .pendingSend ? "html.feedback.pending" : "html.feedback.failed"), bundle: .lody), error: true)
+    close()
+    Task { @MainActor [send, openSession] in
+      let key: String
+      let kind: LodyToastKind
+      do {
+        key = "html.feedback." + (try await send(report)).rawValue
+        kind = .neutral
+      } catch {
+        key = error as? PreviewFeedbackError == .pendingSend ? "html.feedback.pending" : "html.feedback.failed"
+        kind = .error
       }
-      self.sending = false
-      self.render()
+      LodyToastOverlay.shared.show(
+        message: String(localized: String.LocalizationValue(key), bundle: .lody), kind: kind,
+        actionTitle: String(localized: "html.feedback.conversation", bundle: .lody), action: openSession
+      )
     }
   }
 

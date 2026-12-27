@@ -30,9 +30,16 @@ extension SessionController {
     }
   }
 
-  func openPermission(_ target: SessionPermission?, automatically: Bool = false) {
+  func openPermission(_ target: SessionPermission?, automatically: Bool = false, restoring drafts: [PermissionQuestionView.Draft]? = nil) {
     guard permissionPage == nil else { return }
     let page = PermissionController(sessionId: sessionId, service: permissionService)
+    page.restoredDrafts = drafts
+    page.onUnsent = { [weak self] request, drafts in
+      // Only while the request still waits here; another device may have answered it.
+      guard let self, view.window != nil, let current = feed?.state.transcript.permission,
+            current.requestId == request.requestId else { return }
+      openPermission(current, restoring: drafts)
+    }
     permissionPage = page
     permissionOpenedAutomatically = automatically
     permissionScope = (source.state.userId, source.state.workspaceId)
