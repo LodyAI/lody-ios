@@ -14,7 +14,6 @@ import UIKit
 @MainActor
 final class ScheduleEditorController: LodyFormController {
   var changed: (() -> Void)?
-  /// Opens the schedule's last chat (the list owns the session source).
   var openChat: ((ScheduleItem) -> Void)?
 
   private var stateRevision = 0
@@ -25,10 +24,11 @@ final class ScheduleEditorController: LodyFormController {
   private let cache: ScheduleCache
   private let workspaceId: String
   private var item: ScheduleItem?
-  private let zones: RuntimeContract.SchedulesResult?
+  private var zones: RuntimeContract.SchedulesResult?
   private let catalog: SessionCatalog
   private let service: ScheduleService
   private let scheduleId: String
+  private let isNew: Bool
   private var options: CreationOptions?
   private var detail: RuntimeContract.ScheduleDetail?
   private var loaded = false
@@ -80,16 +80,17 @@ final class ScheduleEditorController: LodyFormController {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private lazy var saveItem = Self.barButton(symbol: "checkmark", label: text("save"), prominent: true) { [weak self] in self?.save() }
 
-  init(workspaceId: String, item: ScheduleItem?, zones: RuntimeContract.SchedulesResult?, catalog: SessionCatalog, service: ScheduleService, cache: ScheduleCache = ScheduleCache()) {
+  init(workspaceId: String, scheduleId: String?, catalog: SessionCatalog, service: ScheduleService, cache: ScheduleCache = ScheduleCache()) {
     self.workspaceId = workspaceId
-    self.item = item
-    self.zones = zones
+    self.scheduleId = scheduleId ?? UUID().uuidString.lowercased()
+    isNew = scheduleId == nil
+    if let scheduleId { item = cache.result?.items.first { $0.scheduleId == scheduleId } }
+    zones = cache.result
     self.catalog = catalog
     self.service = service
     self.cache = cache
-    scheduleId = item?.scheduleId ?? UUID().uuidString.lowercased()
     super.init(nibName: nil, bundle: nil)
-    title = item?.title ?? text("new")
+    title = isNew ? text("new") : item?.title ?? text("title")
     if let item {
       machineId = item.machineId
       agentId = item.agentConfigId
@@ -110,7 +111,6 @@ final class ScheduleEditorController: LodyFormController {
   private var chatBound: Bool { item?.destination == .existingSession }
   private var locked: Bool { readOnly || chatBound || busy || !loaded }
   private var supported: Bool { item?.machineSupported ?? true }
-  private var isNew: Bool { item == nil }
   private var zone: TimeZone { ScheduleFormat.machineZone(machineId, result: zones) }
 
   // MARK: Lifecycle
@@ -183,8 +183,23 @@ final class ScheduleEditorController: LodyFormController {
     rebuild()
     // Each read publishes independently, so slow choices cannot hide the schedule.
     if !isNew {
+      let needsList = item == nil
       Task { [weak self, service = service, workspaceId = workspaceId, scheduleId = scheduleId] in
         do {
+          if needsList {
+            let list = try await service.list(workspaceId)
+            guard let self, self.cache.valid, !self.cache.pending.contains(scheduleId),
+                  self.loadRevision == generation, self.stateRevision == revision else { return }
+            guard let item = list.items.first(where: { $0.scheduleId == scheduleId }) else {
+              self.spinner.stopAnimating()
+              self.loadFailure = String(localized: "native.chat.proposal.edit.unavailable", bundle: .lody)
+              self.rebuild()
+              return
+            }
+            self.item = item
+            self.zones = list
+            self.setPageTitle(item.title)
+          }
           let fresh = try await service.detail(workspaceId, scheduleId)
           guard let self, self.cache.valid, !self.cache.pending.contains(scheduleId), self.loadRevision == generation, self.stateRevision == revision else { return }
           self.detailValidated = true
@@ -234,6 +249,7 @@ final class ScheduleEditorController: LodyFormController {
     draftConflict = false
     if let detail {
       item = detail.item
+      setPageTitle(detail.item.title)
       nameField.text = detail.item.title
       destination = detail.item.destination == .ownSession ? .ownSession : .newSession
       machineId = detail.item.machineId
@@ -627,6 +643,12 @@ final class ScheduleEditorController: LodyFormController {
     return ScheduleFormat.text(keys[kind] ?? "repeat.custom")
   }
 
+  private func setPageTitle(_ value: String) {
+    title = value
+    parent?.title = value
+    header?.title = value
+  }
+
   private func renderHeader() {
     guard let header else { return }
     header.rightBarButtonItems = barItems()
@@ -634,7 +656,7 @@ final class ScheduleEditorController: LodyFormController {
 
   private func barItems() -> [UIBarButtonItem] {
     var items: [UIBarButtonItem] = []
-    if !readOnly, !chatBound {
+    if (isNew || item != nil), !readOnly, !chatBound {
       saveItem.isEnabled = loaded && !busy && canSaveDraft && supported && draft() != nil
       items.append(saveItem)
     }
@@ -809,6 +831,7 @@ final class ScheduleEditorController: LodyFormController {
     failure = ""
     closeAndWrite(
       close: { [self] in LodyShell.shared.close(from: self) },
+      canReopen: { [cache] in cache.valid },
       failure: { ScheduleFailure.message($0, write: true) }
     ) { [self] in
       guard cache.valid else { return }

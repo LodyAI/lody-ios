@@ -22,13 +22,7 @@ extension SessionController {
     chat.onProposalDecision = { [weak self] row, accept in self?.decideProposal(row, accept: accept) }
     chat.onProposalInspect = { [weak self] row in self?.inspectProposal(row) }
     chat.onAgentSignIn = { [weak self] in self?.signInAgent() }
-    chat.onProposalOpenSchedule = { [weak self] id in
-      guard let self else { return }
-      // Schedules opens that schedule's editor once its live list names it.
-      let page = SchedulesController()
-      page.opening = id
-      _ = LodyShell.shared.pushNative(page, title: String(localized: "native.chat.proposal.schedules", bundle: .lody), from: self)
-    }
+    chat.onProposalOpenSchedule = { [weak self] id in self?.openProposalSchedule(id) }
     chat.onEditMessage = { [weak self] body in
       guard let self, let entryId = body["entryId"] as? String, !entryId.isEmpty, entryId == chat.editableMessageID else { return }
       let editor = EditMessageController(sessionId: sessionId, entryId: entryId)
@@ -51,6 +45,43 @@ extension SessionController {
         }
       }
     }
+  }
+
+  /// Resolves a schedule's `lastSessionId` for opening from a chat card, including archived chats
+  /// (matching `SchedulesController.openChat`), while excluding side-panel or orphan child targets.
+  static func proposalScheduleChatTarget(_ id: String, in catalog: SessionCatalog) -> String? {
+    guard let session = catalog.session(id), session.childSessionPlacement != "side-panel" else { return nil }
+    if let parent = session.parentSessionId {
+      guard let root = catalog.session(parent), root.parentSessionId == nil,
+            root.childSessionPlacement != "side-panel" else { return nil }
+    }
+    return id
+  }
+
+  func openProposalSchedule(_ id: String, service: ScheduleService = .live) {
+    let state = source.state
+    guard !state.key.isEmpty, !id.isEmpty else { return }
+    if let existing = activeProposalSchedulePage, !existing.closed,
+       !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
+       !existing.isMovingFromParent {
+      return
+    }
+    let cache = ScheduleCache(scopedTo: source, key: state.key)
+    let editor = ScheduleEditorController(
+      workspaceId: state.workspaceId, scheduleId: id, catalog: state.catalog, service: service, cache: cache
+    )
+    editor.openChat = { [weak self, weak editor] item in
+      guard let self, let last = item.lastSessionId,
+            let target = Self.proposalScheduleChatTarget(last, in: self.source.state.catalog) else {
+        LodyToastOverlay.shared.show(message: String(localized: "session.toast.openFailed", bundle: .lody), kind: .error)
+        return
+      }
+      if target == self.sessionId { LodyShell.shared.close(from: editor) }
+      else { LodyShell.shared.openSessionFromExternal(target) }
+    }
+    activeProposalSchedulePage = LodyShell.shared.pushNative(
+      editor, title: String(localized: "native.chat.proposal.schedules", bundle: .lody), from: self
+    )
   }
 
   /// Save / create or dismiss an Agent's proposal (`decideProposal`); never retried on its own.

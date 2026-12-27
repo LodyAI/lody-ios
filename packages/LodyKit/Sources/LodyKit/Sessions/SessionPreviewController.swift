@@ -3,6 +3,10 @@ import UIKit
 
 @MainActor
 final class SessionPreviewController: SessionController {
+  static var scheduleCards: String {
+    SessionPreviewFixture.cardsEnvelope(scenario: "cards-schedules", revision: 1, outcomes: [:])
+  }
+
   private let scenario: String
   private let fixture: SessionPreviewFixture
   private let probe = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -193,10 +197,7 @@ final class SessionPreviewController: SessionController {
         self?.chat.setProposalState(entryId: row.entryID, itemId: row.itemID, nil)
       }
       chat.onProposalOpenSchedule = { [weak self] id in
-        guard let self else { return }
-        let page = SchedulesController(source: source, service: ScheduleFixture.shared.service)
-        page.opening = id
-        LodyShell.shared.presentNative(page, title: String(localized: "native.chat.proposal.schedules", bundle: .lody), detents: [1])
+        self?.openProposalSchedule(id, service: ScheduleFixture.shared.service)
       }
       if scenario == "cards-notices" {
         fixtureSignIn = true
