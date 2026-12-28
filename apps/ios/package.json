@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@lody/cloud-runtime": "workspace:*",
-    "@loro-dev/flock-wasm": "0.5.0",
+    "@loro-dev/flock-wasm": "0.6.1",
     "@loro-dev/streams-client": "0.17.1",
     "@loro-dev/streams-crdt": "0.26.2",
     "@pierre/diffs": "1.4.1",

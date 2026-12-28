@@ -180,6 +180,7 @@ test('buildFlockDelta matches exportJson, distinguishes values vs tombstones, an
 
   assert.deepEqual(dst.get(['k', 'z']), { label: 'first' });
   assert.equal(dst.get(['k', 'falseVal']), false);
+  assert.equal(dst.get(['k', 'nullVal']), null);
   assert.equal(dst.get(['k', 'zeroVal']), 0);
   assert.equal(dst.get(['k', 'a']), 'last');
   assert.equal(dst.get(['k', 'deleted']), undefined);
