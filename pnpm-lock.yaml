@@ -47,8 +47,8 @@ importers:
         specifier: 1.4.1
         version: 1.4.1(@shikijs/themes@4.4.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@rien7/anchored-overlay-kit':
-        specifier: 0.3.0
-        version: 0.3.0
+        specifier: 0.5.0
+        version: 0.5.0
       acorn:
         specifier: 8.15.0
         version: 8.15.0
@@ -627,8 +627,8 @@ packages:
   '@preact/signals-core@1.14.4':
     resolution: {integrity: sha512-HNB6HYeYKhQbJ1aKl+YRjrS4+QWHLKX6qKoUsfS/m0vqzsVaEBiZiaKbG/e+NKk2ch5ALQr/ihWaMHxiCuuWHA==}
 
-  '@rien7/anchored-overlay-kit@0.3.0':
-    resolution: {integrity: sha512-z2ojk4HVqsTisdl4uQS2z8Rg7DnHXucOKWSnYUm5taf5Epbj9id/xy1inWbNnQzECLb+FP3EqywEzlYqMojsWQ==}
+  '@rien7/anchored-overlay-kit@0.5.0':
+    resolution: {integrity: sha512-PJzyJH9c/yxXKViJKPJ3Ebj63U2M2Y7FhjB5BkTeY8RfJCuyNUPkuZXhS777rMPo3iQsyNOaBJ7L6MkQl0m4IQ==}
 
   '@shikijs/core@4.4.3':
     resolution: {integrity: sha512-QCR4q2ZO/ILJEuwiBMel4wdcTDb1JGwfjKTxPDF6x8ixOaluPrVqIn06C99AcRPhmYlBR56d/Fb+GN58GzExpg==}
@@ -1485,7 +1485,7 @@ snapshots:
 
   '@preact/signals-core@1.14.4': {}
 
-  '@rien7/anchored-overlay-kit@0.3.0': {}
+  '@rien7/anchored-overlay-kit@0.5.0': {}
 
   '@shikijs/core@4.4.3':
     dependencies:

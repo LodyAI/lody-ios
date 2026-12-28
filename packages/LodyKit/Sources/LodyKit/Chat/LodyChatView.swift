@@ -459,6 +459,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var quoteJumpToken = 0
   var composer = ChatComposerView(frame: .zero)
   var composerBottom: NSLayoutConstraint!
+  /// Replaces the composer's keyboard-following bottom while it holds its place (see `holdComposer`).
+  var composerHold: (pinned: NSLayoutConstraint, released: NSLayoutConstraint)?
   var composerRetired = false
   let edgeFade = LodyEdgeFade()
   let overlay = ChatOverlay()
@@ -1045,6 +1047,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     simulatorPreview.onAction = { [weak self] in self?.onPreview(["action": $0]) }
     composer.onMentionBrowse = { [weak self] in self?.onMentionBrowse($0) }
     composer.onComposerOptionChange = { [weak self] in self?.onComposerOptionChange($0) }
+    composer.onHoldPosition = { [weak self] in self?.holdComposer($0) }
     empty.numberOfLines = 0
     empty.textAlignment = .center
     empty.font = .dynamic(of: 16)
@@ -1621,6 +1624,35 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     applyOverlay()
   }
 
+  /// Pins the composer where it is while the `+` overlay's search owns the keyboard, so the
+  /// transcript behind the overlay stays put as focus and the keyboard change underneath it.
+  /// Releasing returns it to the keyboard's edge, animated when that has moved meanwhile.
+  func holdComposer(_ hold: Bool) {
+    if hold {
+      guard composerHold == nil, window != nil, composer.superview === self,
+            let following = constraints.first(where: {
+              $0.isActive && ($0.firstItem as? UIView) === composer && $0.firstAttribute == .bottom
+                && ($0.secondItem as? UILayoutGuide) === keyboardLayoutGuide
+            }) else { return }
+      layoutIfNeeded()
+      let pinned = composer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: composer.frame.maxY - bounds.maxY)
+      following.isActive = false
+      pinned.isActive = true
+      composerHold = (pinned, following)
+    } else {
+      guard let held = composerHold else { return }
+      composerHold = nil
+      held.pinned.isActive = false
+      guard composer.superview === self else { return }
+      held.released.isActive = true
+      UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.35, delay: 0,
+                     usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                     options: [.beginFromCurrentState, .allowUserInteraction]) {
+        self.layoutIfNeeded()
+      }
+    }
+  }
+
   func retireComposer(_ retired: Bool) {
     composer.isUserInteractionEnabled = !retired && processEntryID.isEmpty && shareSelection == nil
     if retired { endEditing(true) }
@@ -1693,6 +1725,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     incoming.fullScreenTopInset = old.fullScreenTopInset
     incoming.inlineTopReservedHeight = old.inlineTopReservedHeight
     incoming.onBeginEditing = old.onBeginEditing
+    incoming.onHoldPosition = old.onHoldPosition
     // The conversation's run config, not the creation page's, answers the chip from here on.
     incoming.onRunConfig = old.onRunConfig
     incoming.quotesSupported = old.quotesSupported
