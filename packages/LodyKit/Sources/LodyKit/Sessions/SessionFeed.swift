@@ -177,6 +177,7 @@ final class SessionFeed {
         MainActor.assumeIsolated { [weak self] in
           guard let self, self.token == token, !self.received, let saved, saved.version == 1 else { return }
           self.state.entriesJSON = saved.entriesJSON
+          self.state.queuedMessages = saved.queuedMessages
           self.state.transcript = saved.transcript
           self.state.preview = saved.preview
           self.state.historyHasMore = saved.historyHasMore

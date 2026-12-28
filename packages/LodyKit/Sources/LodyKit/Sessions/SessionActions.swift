@@ -333,9 +333,11 @@ final class SessionActions {
       guard OutboxSession.shared.allowsDeletion(payload) else {
         throw DataRuntime.failure("session_has_pending_send", "session_has_pending_send")
       }
-      _ = try await runtime.workspaceCall(RuntimeContract.Calls.DeleteSession.self) { workspace, _ in
+      let outbox = OutboxSession.shared.outboxStore(user: runtime.userId, workspace: workspaceId)
+      let deleted = try await runtime.workspaceCall(RuntimeContract.Calls.DeleteSession.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, sessionIds: ids)
       }
+      outbox?.discardDeletedSessions(Set(deleted.sessionIds))
     }
   }
 }

@@ -16,13 +16,16 @@ struct SessionSendEnvironment {
     return try await RuntimeJSON.string(runtime.manageMessageQueue(payload))
   }
   var composer: SessionComposerService
-  var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
+  var retryInput: @MainActor (String, String, OutboxRecord) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, record in
+    let sessionId = record.sessionId
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     try await runtime.ensureSession(sessionId)
-    defer { runtime.releaseReserve(sessionId) }
+    defer {
+      if runtime.workspace == workspace, runtime.userId == user { runtime.releaseReserve(sessionId) }
+    }
     guard runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-      RuntimeContract.RetryPendingInputParams(sessionId: sessionId, inputId: inputId)
+      record.recoveryRequest(readOnly: record.tracksSteer && !record.needsHandoffRecovery)
     }
     return result.state
   }
@@ -62,12 +65,24 @@ extension SessionController {
       services: environment.services(), inflight: environment.inflight
     )
     sender.changed = { [weak self] in self?.renderComposer() }
-    sender.clearDraft = { [weak self] in self?.chat.clearDraft(token: $0) }
+    sender.clearDraft = { [weak self] in self?.chat.clearDraft(token: $0, id: $1) }
+    sender.cacheHandoff = { [weak self] in self?.chat.retainUntilRendered($0, queued: $1) }
     sender.restoreDraft = { [weak self] in self?.chat.restoreDraft(token: $0) }
     composerModel.changed = { [weak self] in self?.renderComposer() }
     composerModel.draftAgentChanged = { [weak self] agent in self?.updateDraftTabAgent(agent) }
     control.changed = { [weak self] in self?.renderComposer() }
-    control.onSteerApplied = { [weak self] id in self?.sender?.discardMatching(id) }
+    let scopeKey = state.key
+    control.prepareSteer = { [weak self, weak sender] id, target in
+      guard let self, let sender, self.sender === sender,
+            let item = self.feed?.state.queuedMessages.first(where: { $0.id == id }) else { throw OutboxError.scopeExpired }
+      let move = try await sender.stageQueueHandoff(item, steerTarget: target)
+      guard self.sender === sender, self.feed?.state.transcript.unfinishedTurnId == target,
+            self.source.state.key == scopeKey else {
+        move.finish()
+        throw OutboxError.scopeExpired
+      }
+      return move
+    }
     self.sender = sender
     environment.foreground(sessionId, true)
     if persistsDraft { chat.setDraftKey("draft:\(state.userId):\(state.workspaceId):\(sessionId)") }
@@ -98,7 +113,8 @@ extension SessionController {
         choice: self.composerModel.sendChoice,
         switchAgent: self.composerModel.turnAgent,
         role: self.composerModel.sendRole,
-        mcpServerIds: self.composerModel.sendMcpServerIds
+        mcpServerIds: self.composerModel.sendMcpServerIds,
+        submitted: self.chat.takeSubmittedDraft(body["id"] as? String)
       )
     }
     chat.onRetrySend = { [weak self] body in
@@ -215,13 +231,24 @@ extension SessionController {
   }
 
   private func retryPendingInput(_ id: String) {
+    guard let sender, let original = sender.record(for: id) else { return }
     let workspace = source.state.workspaceId, user = source.state.userId
     Task { @MainActor [weak self] in
-      guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
+      guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user,
+            self.sender === sender, sender.record(for: id) == original else { return }
       do {
-        let result = try await self.environment.retryInput(workspace, user, self.sessionId, id)
-        guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
-        try await self.sender?.applyReconcileResult(result, for: id)
+        let result = try await self.environment.retryInput(workspace, user, original)
+        guard self.source.state.workspaceId == workspace, self.source.state.userId == user,
+              self.sender === sender, sender.record(for: id) == original else { return }
+        try await sender.applyReconcileResult(result, for: id)
+        guard self.sender === sender, self.source.state.workspaceId == workspace,
+              self.source.state.userId == user, let current = sender.record(for: id) else { return }
+        if current.handoffBlocked {
+          LodyToastOverlay.shared.show(message: String(localized: "send.recover.failed", bundle: .lody), kind: .error)
+        } else if original.tracksSteer, current.needsSteerInspection {
+          let status = OutboxForeground.statusKey(current.send, live: sender.inputs.context.live)
+          LodyToastOverlay.shared.show(message: String(localized: String.LocalizationValue(status), bundle: .lody), kind: .neutral)
+        }
       } catch {
         guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
         LodyToastOverlay.shared.show(message: String(localized: "send.recover.failed", bundle: .lody), kind: .error)
@@ -282,25 +309,49 @@ extension SessionController {
   }
 
   private func presentPendingActions(_ selectedId: String?) {
-    guard let record = sender?.record, record.sendId == selectedId, record.typedPhase?.isUncertain == true else { return }
+    guard let selectedId, let record = sender?.record(for: selectedId), record.canResolve else { return }
     if record.creation != nil {
       confirmForgetPendingInput(selectedId)
       return
     }
     let workspace = source.state.workspaceId, user = source.state.userId, inputId = record.sendId
-    let alert = UIAlertController(title: String(localized: "send.recover.title", bundle: .lody),
-      message: String(localized: "send.recover.message", bundle: .lody), preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: String(localized: "send.recover.action", bundle: .lody), style: .default) { [weak self] _ in
+    let canCopy = record.canCopySteer && sender?.canSend == true
+    let action: String
+    let message: String?
+    if record.needsHandoffRecovery {
+      action = String(localized: "send.recover.action", bundle: .lody)
+      message = nil
+    } else if record.tracksSteer {
+      guard record.needsSteerInspection else { return }
+      action = String(localized: "send.steer.check", bundle: .lody)
+      message = canCopy ? String(localized: "send.steer.warning", bundle: .lody) : nil
+    } else {
+      action = String(localized: "send.recover.action", bundle: .lody)
+      message = String(localized: "send.recover.message", bundle: .lody)
+    }
+    let title = record.steerDelivery == .rejected ? String(localized: "native.chat.message.guide.rejected", bundle: .lody)
+      : String(localized: "send.recover.title", bundle: .lody)
+    let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: action, style: .default) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user,
-              self.sender?.record?.sendId == inputId else { return }
+              self.sender?.record(for: inputId) == record else { return }
         self.retryPendingInput(inputId)
       }
     })
+    if canCopy {
+      alert.addAction(UIAlertAction(title: String(localized: "send.steer.resend", bundle: .lody), style: .destructive) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user,
+                !SessionActions.isDeleting(workspace, self.sessionId), !self.planDecision.pending, !self.errorRetry.pending else { return }
+          self.sender?.resendAsNew(record)
+        }
+      })
+    }
     alert.addAction(UIAlertAction(title: String(localized: "send.forget.action", bundle: .lody), style: .destructive) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user,
-              self.sender?.record?.sendId == inputId else { return }
+              self.sender?.record(for: inputId) == record else { return }
         self.forgetPendingInput(inputId, workspace: workspace, user: user)
       }
     })
@@ -325,7 +376,7 @@ extension SessionController {
 
   func performForgetPendingInput(_ inputId: String, workspace: String, user: String) async {
     guard source.state.workspaceId == workspace, source.state.userId == user else { return }
-    let isUncreated = sender?.record.map { $0.sendId == inputId && $0.creation != nil } == true
+    let isUncreated = sender?.record(for: inputId)?.creation != nil
     do {
       if !isUncreated {
         try await environment.forgetInput(workspace, user, sessionId, inputId)
@@ -426,7 +477,7 @@ extension SessionController {
     send["phase"] = .string("waiting")
     let record = OutboxRecord(session: sessionValue, send: send)
     draftTabSubmitted = true
-    let put = store.put(record)
+    let put = store.put(record, submitted: chat.takeSubmittedDraft(record.sendId))
     render()
     Task { @MainActor in
       guard case .failure = await put.result else { return }
@@ -444,7 +495,7 @@ extension SessionController {
       && !StatusViewActions.readOnly(state) && feed.transcript.conversational
       && (state.catalog.machineCapabilities[session.machineId]?["sessionAgentSwitch"] ?? 0) >= 1)
     composerModel.hydrate(
-      pending: sender?.record, ready: sender?.ready == true,
+      pending: sender?.composerRecord, ready: sender?.ready == true,
       snapshot: projection?.choice, role: projection?.role ?? nil, mcpServerIds: projection?.mcpServerIds,
       turnKey: feed.composerTurnKey,
       resolved: feed.composerLoaded

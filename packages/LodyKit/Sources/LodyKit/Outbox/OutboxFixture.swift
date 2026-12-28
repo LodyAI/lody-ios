@@ -77,12 +77,12 @@ final class OutboxFixture {
       },
       ensureSession: { [weak self] id in
         guard let self else { throw CancellationError() }
-        self.reserves.insert(id)
-        self.notify()
         if self.failNext {
           self.failNext = false
           throw CancellationError()
         }
+        self.reserves.insert(id)
+        self.notify()
       },
       sendSessionTurn: { [weak self] _ in
         guard let self else { throw CancellationError() }

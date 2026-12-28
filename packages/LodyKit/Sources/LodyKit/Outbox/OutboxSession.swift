@@ -27,15 +27,23 @@ final class OutboxPublished: @unchecked Sendable {
 extension OutboxPersistence {
   static let local = stored(in: .shared)
 
-  static func stored(in store: LocalStore) -> OutboxPersistence {
+  static func stored(in store: LocalStore, diagnostics: DiagnosticsStore = .shared) -> OutboxPersistence {
     OutboxPersistence(
+      trace: { record, stage in
+        diagnostics.record("outbox", "transition", fields: [
+          "session": DiagnosticsStore.correlation(record.sessionId),
+          "turn": DiagnosticsStore.correlation(record.sendId), "outboxPhase": stage,
+        ])
+      },
       generation: { store.generation },
       // Treating a locked workspace as empty would overwrite its unsent messages.
       read: { await store.readWhenUnlocked($0) },
-      write: { key, value, generation in
+      write: { key, value, generation, submitted in
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
           LocalStore.asyncInteractive {
-            continuation.resume(with: Result { try store.write(key, value, generation: generation) })
+            continuation.resume(with: Result {
+              guard try store.commit(key, value, generation: generation, clearing: submitted) else { throw OutboxError.scopeExpired }
+            })
           }
         }
       })
@@ -104,6 +112,11 @@ final class OutboxSession {
     self.runtime = runtime
   }
 
+  func cacheTarget(runtime: DataRuntime, user: String, workspace: String) -> OutboxStore? {
+    guard self.runtime === runtime else { return nil }
+    return stores.existing(user: user, workspace: workspace)
+  }
+
   func catalogChanged(
     _ snapshot: CatalogSnapshot,
     sessionWatermarks: [String: CatalogSessionWatermarks]
@@ -138,7 +151,7 @@ final class OutboxSession {
 
   func pendingSessions(user: String, workspace: String, excluding serverIds: some Collection<String>) -> [OutboxValue] {
     guard let store = store(user: user, workspace: workspace) else { return [] }
-    return store.snapshot.records.filter { !serverIds.contains($0.sessionId) }.map { .object($0.session) }
+    return store.snapshot.pendingSessions(excluding: serverIds)
   }
 
   func allowsDeletion(_ payload: String) -> Bool {
@@ -146,19 +159,14 @@ final class OutboxSession {
           let workspace = args["workspaceId"] as? String, let ids = args["sessionIds"] as? [String],
           workspace == scope.workspace, let store = store(user: scope.user, workspace: workspace),
           store.snapshot.ready else { return false }
-    return !store.snapshot.records.contains { ids.contains($0.sessionId) }
+    return !store.snapshot.records.contains { (!$0.awaitingTranscript || $0.needsHandoffRecovery) && ids.contains($0.sessionId) }
   }
 
-  func put(user: String, workspace: String, json: String) -> Task<Void, Error> {
+  func put(user: String, workspace: String, json: String, submitted: OutboxDraft? = nil) -> Task<Void, Error> {
     guard Self.allowsSend(workspace) else { return Task { throw WorkspaceContentError.blocked } }
     guard let store = store(user: user, workspace: workspace) else { return Task { throw OutboxError.scopeExpired } }
     guard let record = OutboxRecord.decode(json), !record.sessionId.isEmpty else { return Task { throw OutboxError.invalidRecord } }
-    return store.put(record)
-  }
-
-  func remove(user: String, workspace: String, sessionId: String) -> Task<Void, Error> {
-    guard let store = store(user: user, workspace: workspace) else { return Task { throw OutboxError.scopeExpired } }
-    return store.remove(sessionId)
+    return store.put(record, submitted: submitted)
   }
 
   func debugFixture(_ action: String) -> String {
@@ -210,27 +218,32 @@ final class OutboxSession {
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
         return try await runtime.sendTurn(payload)
       },
-      reconcilePendingInput: { [weak self] sessionId, inputId, readOnly in
+      reconcilePendingInput: { [weak self] request in
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
-        let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-          RuntimeContract.RetryPendingInputParams(
-            sessionId: sessionId,
-            inputId: inputId,
-            readOnly: readOnly ? true : nil
-          )
-        }
+        let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in request }
         return result.state
       },
-      probeBackgroundInput: { [weak self] sessionId, inputId in
+      probeBackgroundInput: { [weak self] request in
         guard let runtime = self?.runtime, runtime.sessionCallsReady,
-              !runtime.quarantinedSessions.contains(sessionId) else { throw OutboxError.scopeExpired }
+              !runtime.quarantinedSessions.contains(request.sessionId) else { throw OutboxError.scopeExpired }
         guard runtime.backendKind == .webview else { return nil }
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
-          .init(sessionId: sessionId, inputId: inputId, background: true)
+          var probe = request
+          probe.background = true
+          return probe
         }
         return result.state
       },
+      canAccess: { [weak self] store in
+        guard let runtime = self?.runtime, let workspace = runtime.workspace else { return false }
+        return store.key == OutboxStores.key(user: runtime.userId, workspace: workspace)
+      },
       releaseReserve: { [weak self] id in self?.runtime?.releaseReserve(id) },
+      releaseIdleReserve: { [weak self] id in
+        guard let runtime = self?.runtime, runtime.externalReserveCounts[id] == nil,
+              runtime.reservedSessions.contains(id) else { return }
+        runtime.releaseReserve(id)
+      },
       alert: { [weak self] title, message in self?.alert(title, message) })
   }
 

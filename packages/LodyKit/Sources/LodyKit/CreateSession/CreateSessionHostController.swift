@@ -71,6 +71,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   /// Set once the Outbox holds the typed turn, so a composer that keeps its text visible while
   /// the page dismisses does not write it back as the next new-chat draft.
   private var draftSubmitted = false
+  private var submittedDraft: (id: String, value: OutboxDraft)?
   var onCreated: (@MainActor ([String: Any]) async throws -> Void)?
   /// Invoked after the Outbox accepts a new submission (e.g. to retire a replaced failed creation).
   var onSubmitted: (@MainActor () -> Void)?
@@ -393,22 +394,21 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       params.initialText?.isEmpty != false, params.initialAttachmentsJSON?.isEmpty != false else { return }
     let key = Self.draftKey(userId: params.userId, workspaceId: params.workspaceId)
     let store = LocalStore.shared
+    let generation = store.generation
     input.composer.onDraftChange = { [weak self] text in
-      guard self?.draftSubmitted != true else { return }
-      LocalStore.queue.async { try? store.write(key, text) }
+      guard let self, !self.draftSubmitted else { return }
+      LocalStore.queue.async { try? store.write(key, text, generation: generation) }
+    }
+    input.composer.onDraftSubmit = { [weak self] id, text in
+      guard let self, !self.draftSubmitted else { return }
+      let draft = OutboxDraft(key: key, text: text)
+      LocalStore.queue.async { try? store.stageDraft(draft, generation: generation) }
+      self.submittedDraft = (id, draft)
     }
     LocalStore.queue.async { [weak self] in
       guard let text = try? store.read(key), !text.isEmpty else { return }
       DispatchQueue.main.async { self?.input.composer.setStoredDraft(text) }
     }
-  }
-
-  private func clearStoredDraft() {
-    guard input.composer.onDraftChange != nil, !draftSubmitted else { return }
-    draftSubmitted = true
-    let key = Self.draftKey(userId: params.userId, workspaceId: params.workspaceId)
-    let store = LocalStore.shared
-    LocalStore.queue.async { try? store.write(key, "") }
   }
 
   private func selectionChanged(_ form: CreateSessionForm) {
@@ -476,9 +476,11 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     let userId = params.userId, workspaceId = params.workspaceId
     let failed = built.record?.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody))
     let task: Task<Void, Error>
-    do { task = try service.submit(user: userId, workspace: workspaceId, json: built.recordJSON) }
+    let submitted = submittedDraft?.id == payload["id"] as? String ? submittedDraft?.value : nil
+    do { task = try service.submit(user: userId, workspace: workspaceId, json: built.recordJSON, submitted: submitted) }
     catch { controller.submissionFailed(); return }
-    clearStoredDraft()
+    draftSubmitted = true
+    submittedDraft = nil
     onSubmitted?()
     Task { [service] in
       guard (try? await task.value) == nil, let failed else { return }

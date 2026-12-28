@@ -33,12 +33,16 @@ export function executionProjection(
     const receipt = receipts.get(entry.id);
     const intent =
       entry.status === 'pending_apply' ||
+      entry.status === 'delivery_unknown' ||
       entry.inputConfig?._lodyDeliveryKind === 'steer';
     const targetId = receipt?.targetId ?? entry.inputConfig?._lodySteerTarget;
     if (receipt || intent) {
       let delivery: SteerReceipt['state'] | undefined =
         receipt?.state ?? 'confirming';
-      if (
+      if (entry.status === 'delivery_unknown') delivery = 'unknown';
+      else if (['canceled', 'failed'].includes(entry.status))
+        delivery = undefined;
+      else if (
         ['processing', 'handled'].includes(entry.status) ||
         assistants.some((e) => e.userTurnId === entry.id)
       )
@@ -48,18 +52,14 @@ export function executionProjection(
         receipt?.state !== 'accepted'
       )
         delivery = 'waiting';
-      else if (entry.status === 'delivery_unknown') delivery = 'unknown';
-      else if (['canceled', 'failed'].includes(entry.status))
-        delivery = undefined;
-      else if (
-        entry.status === 'pending_apply' &&
-        !receipt &&
-        !hasActiveAssistant
-      )
+      // A running assistant is not evidence that this client still has a
+      // request in flight after a restart.
+      else if (entry.status === 'pending_apply' && !receipt)
         delivery = 'unknown';
       if (delivery) result.set(entry.id, { delivery });
       if (
         targetId &&
+        entry.status !== 'delivery_unknown' &&
         delivery &&
         (delivery === 'accepted' ||
           (hasActiveAssistant &&

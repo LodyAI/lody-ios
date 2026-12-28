@@ -11,6 +11,7 @@ import type { Project } from '../models/catalog.ts';
 import { keepRepos, projectRows } from '../protocol/catalog.ts';
 import { mergeAgentQuotas } from '../protocol/agent-usage.ts';
 import {
+  type MarkDispatch,
   hasSyncingForegroundSession,
   isSessionTracked,
   reservedSessionIds,
@@ -844,10 +845,35 @@ setSessionSendObserver((sessionId) => {
   );
 });
 
-async function markDispatch(sessionId: string, turnId: string, queued = false) {
+const markDispatch: MarkDispatch = async (
+  sessionId,
+  turnId,
+  queued = false,
+  repair,
+) => {
   if (!state.metaReplica) throw new Error('metadata_not_ready');
   const { flock, client } = state.metaReplica;
   await stageFlockAppend(flock, client, (staged) => {
+    if (repair) {
+      const room = 'session-' + sessionId;
+      const meta = sessionActionMeta(
+        flock.get(['m', room]),
+        flock.scan({ prefix: ['m', room], includeRaw: false }),
+        flock.get(['e', room]),
+      );
+      if (
+        state.metaReplica?.flock !== flock ||
+        !meta ||
+        meta.machineId !== repair.machineId ||
+        meta.isArchived ||
+        meta.lastMissingHistoryUserMsgId === turnId ||
+        meta.missingHistoryUserMsgIds?.[turnId] ||
+        meta.steerOperationLedger?.['steer:' + turnId] ||
+        meta.steerTurnStatuses?.[turnId] ||
+        !repair.eligible(meta.latestUserMsgId)
+      )
+        throw new Error('steer_recovery_superseded');
+    }
     // A sent message brings a Later or Settled conversation back (`touchOnSend`),
     // in the same append as the dispatch pointer.
     for (const write of touchWrites(sessionId))
@@ -866,10 +892,11 @@ async function markDispatch(sessionId: string, turnId: string, queued = false) {
       );
     } else {
       staged.set(['m', `session-${sessionId}`, 'latestUserMsgId'], turnId);
-      staged.set(
-        ['m', `session-${sessionId}`, 'lastMissingHistoryUserMsgId'],
-        undefined,
-      );
+      if (!repair)
+        staged.set(
+          ['m', `session-${sessionId}`, 'lastMissingHistoryUserMsgId'],
+          undefined,
+        );
     }
   });
   void currentWorkspaceRepo()
@@ -879,7 +906,7 @@ async function markDispatch(sessionId: string, turnId: string, queued = false) {
     projectMetaRooms(flock, [`session-${sessionId}`]);
     publish();
   }
-}
+};
 const watchers = new Map<string, AbortController>();
 const broker = async (operation: string, args: object) => {
   try {

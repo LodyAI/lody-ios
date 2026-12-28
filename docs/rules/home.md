@@ -29,3 +29,5 @@ These rules bind `Sessions/InboxProjectIndex` and every caller that renders, scr
 - Index entrance and exit use restrained movement with full opacity at rest. Disable hit targets when dismissal begins, fence interrupted animation completions, and skip movement under Reduce Motion. Lifecycle cancellation must stop animations and hide immediately.
 
 - Permanent deletion (conversation More, archived rows and Archived batch delete) is only for the conversation owner, a workspace owner or an admin, as Web `canPermanentlyDeleteSession`; a Tab or side chat follows its conversation. An unknown role is never treated as admin, and one refused conversation refuses the whole batch. Anyone who can edit may still archive.
+
+- Block permanent deletion until the account's Outbox is restored and every affected session is clear of unresolved inputs. Inert copies awaiting history do not block deletion. A queue move or dispatch that still needs verification remains unresolved even if its body is cached. Remove them only for the session IDs confirmed in the deletion result, within the original account and workspace. Archiving leaves local turns intact.

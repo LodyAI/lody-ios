@@ -17,7 +17,11 @@ const send = {
 const control = { sessionId: 's1', machineId: 'm1', turnId: 'active-reply' };
 
 test('queue controls preserve identity, attachments and FIFO; stale and uncertain requests never replay', async () => {
-  let reply = { applied: false, disposition: 'unsupported' };
+  let reply = {
+    applied: false,
+    disposition: 'unsupported',
+    recoveryOwned: true,
+  };
   let appendFails = false;
   let rpcFails = false;
   const requests = [];
@@ -81,7 +85,7 @@ test('queue controls preserve identity, attachments and FIFO; stale and uncertai
           messageId: second.id,
         })
       ).state,
-      'not_applied',
+      'waiting',
     );
     const waiting = fixture.runtime
       .projectSession(fixture.server, 'live')
@@ -93,8 +97,8 @@ test('queue controls preserve identity, attachments and FIFO; stale and uncertai
     );
     assert.equal(
       waiting.delivery,
-      'confirming',
-      'Unconfirmed intent cannot be duplicated',
+      'unknown',
+      'Durable intent alone does not establish an in-flight RPC on reopen',
     );
     // The CLI confirms non-delivery by returning this same history turn to pending.
     const requeue = async () => {
@@ -122,7 +126,7 @@ test('queue controls preserve identity, attachments and FIFO; stale and uncertai
     });
     assert.equal(
       lost.state,
-      'not_applied',
+      'unknown',
       'A lost reply after the durable write is not an error: the machine owns the turn',
     );
     assert.equal(lost.reason, 'reply_stream_lost');
@@ -147,7 +151,8 @@ test('queue controls preserve identity, attachments and FIFO; stale and uncertai
     let projection = fixture.runtime.projectSession(fixture.server, 'live');
     assert.equal(
       projection.entries.find((entry) => entry.id === second.id).status,
-      'processing',
+      'pending_apply',
+      'An RPC receipt cannot rewrite shared execution history',
     );
     assert.deepEqual(
       fixture.server.toJSON().mq.map((item) => item.userTurnId),

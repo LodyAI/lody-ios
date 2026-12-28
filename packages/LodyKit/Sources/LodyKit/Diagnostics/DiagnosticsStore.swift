@@ -371,7 +371,11 @@ final class DiagnosticsStore: @unchecked Sendable {
       case "interface": return interfaces.contains(value)
       case "routeEvent": return routeEvents.contains(value)
       case "meanMs", "maxMs": return Int(value).map { (0...600000).contains($0) } ?? false
-      case "activity", "native", "session", "serverErrorFingerprint":
+      case "outboxPhase":
+        return ["waiting", "creating", "sending", "unknown", "uploaded", "queued", "accepted",
+                "failed", "saved", "awaiting_history", "handoff", "removed", "write_failed",
+                "steer_confirming", "steer_accepted", "steer_waiting", "steer_rejected", "steer_unknown"].contains(value)
+      case "activity", "native", "session", "turn", "serverErrorFingerprint":
         return value.count == 16 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
       case "message", "attempt", "oneSignalApp", "requestId": return UUID(uuidString: value) != nil
       case "stage":

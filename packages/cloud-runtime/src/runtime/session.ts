@@ -37,6 +37,14 @@ import {
   type SessionComposerSendBaseline,
 } from '../protocol/session-composer.ts';
 import { applyReasoningEffortOption } from '../protocol/config-options.ts';
+import {
+  canonicalJson,
+  queueRevision,
+  queueSourceFor,
+  findQueueSource,
+  type QueueRecovery,
+  type QueueSource,
+} from './queue-transfer.ts';
 import type { SteerReceipt } from './execution';
 import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
 import { getE2eeRpcSession } from './e2ee-rpc.ts';
@@ -143,13 +151,22 @@ const ROOST_DISPATCH_UPLOAD_ACK_TIMEOUT_MS = 5_000;
 const DISPATCH_RPC_TIMEOUT_MS = 8_000;
 const RECOVER_SYNC_TIMEOUT_MS = 40_000;
 const RECOVER_RPC_TIMEOUT_MS = 10_000;
+export type MarkDispatch = (
+  sessionId: string,
+  turnId: string,
+  queued?: boolean,
+  repair?: { machineId: string; eligible: (latest?: string) => boolean },
+) => Promise<void>;
 export type PendingInputRecoveryTarget = {
   userId: string;
   machineId: string;
   latestUserMsgId?: string;
   missingHistory?: boolean;
+  steerTurnStatuses?: Record<string, unknown>;
+  steerOperationLedger?: Record<string, unknown>;
   historyBackend?: 'loro' | 'roost';
 };
+type RecoveryMode = 'inspect' | 'repair' | 'retry';
 type PendingRoostDispatch = {
   turnId: string;
   waitForUploadAck: (
@@ -204,8 +221,10 @@ type SessionState = {
   docDirty?: boolean;
   recovery?: {
     inputId: string;
-    readOnly: boolean;
+    mode: RecoveryMode;
     controller: AbortController;
+    steerTarget?: string;
+    queueKey?: string;
     promise: Promise<RetryPendingInputResult>;
   };
   steerReceipts?: Map<string, SteerReceipt>;
@@ -251,11 +270,7 @@ type SessionState = {
   /** WorkspaceRepoSession owning `doc` when opened via LoroRepo (never call `doc.free()` directly). */
   repo?: WorkspaceRepoSession;
   getGrant: () => Promise<Grant>;
-  markDispatch: (
-    sessionId: string,
-    turnId: string,
-    queued?: boolean,
-  ) => Promise<void>;
+  markDispatch: MarkDispatch;
   emit: (event: SessionRuntimeEvent) => void;
   controlWaiters?: Array<(error?: Error) => void>;
   read?: { stage: ReadStage; startedAt: number; stalled?: boolean };
@@ -747,16 +762,38 @@ async function drainPendingRoostDispatches(state: SessionState) {
         ) {
           break;
         }
-        if (!state.pendingRoostDispatches?.has(pending.turnId)) continue;
-        const latest = currentRoostTarget(state)?.latestUserMsgId;
-        if (!(await isNewerRoostPointer(state, latest, pending.turnId))) {
+        const ownsDispatch = () =>
+          state.pendingRoostDispatches?.get(pending.turnId) === pending &&
+          sessions.get(state.id) === state &&
+          !state.controller.signal.aborted &&
+          targetIsCurrent(state);
+        if (!ownsDispatch()) continue;
+        const target = currentRoostTarget(state);
+        if (
+          !target ||
+          (pending.dispatchRpc &&
+            pending.dispatchRpc.machineId !== target.machineId)
+        )
+          return;
+        const latest = target.latestUserMsgId;
+        if (
+          latest !== pending.turnId &&
+          !(await isNewerRoostPointer(state, latest, pending.turnId))
+        ) {
+          if (!ownsDispatch()) continue;
           try {
-            await state.markDispatch(state.id, pending.turnId);
+            await state.markDispatch(state.id, pending.turnId, false, {
+              machineId: target.machineId,
+              eligible: (pointer) =>
+                ownsDispatch() &&
+                pointer === latest &&
+                canRepairHandoff(state, target.machineId),
+            });
           } catch {
             scheduleRoostDispatchRetry(state);
             break;
           }
-          if (pending.dispatchRpc) {
+          if (pending.dispatchRpc && ownsDispatch()) {
             const rpc = pending.dispatchRpc;
             void machineRpc(
               state.workspace,
@@ -786,8 +823,10 @@ async function drainPendingRoostDispatches(state: SessionState) {
               .catch(() => {});
           }
         }
-        state.pendingRoostDispatches?.delete(pending.turnId);
-        state.uncertainIds.delete(pending.turnId);
+        if (ownsDispatch()) {
+          state.pendingRoostDispatches?.delete(pending.turnId);
+          state.uncertainIds.delete(pending.turnId);
+        }
       }
     } while (
       state.drainRoostDispatchesAgain &&
@@ -1353,7 +1392,9 @@ async function probePendingInput(
   inputId: string,
   resolve: () => PendingInputRecoveryTarget,
   options: BackgroundProbe,
-  readOnly: boolean,
+  mode: RecoveryMode,
+  steerTarget?: string,
+  source?: QueueSource,
 ) {
   const target = resolve();
   if (target.missingHistory) return { state: 'terminal' as const };
@@ -1394,7 +1435,15 @@ async function probePendingInput(
     );
     check();
     if (target.historyBackend === 'loro')
-      return await recoverLoroInput(state, inputId, check, signal, readOnly);
+      return await recoverLoroInput(
+        state,
+        inputId,
+        check,
+        signal,
+        mode,
+        steerTarget,
+        source,
+      );
     const e2eeSession = getE2eeRpcSession();
     const { replica, release } = acquireMobileRoostReplica({
       accountId: target.userId,
@@ -1413,7 +1462,9 @@ async function probePendingInput(
         inputId,
         check,
         signal,
-        readOnly,
+        mode,
+        steerTarget,
+        source,
         replica,
       );
     } finally {
@@ -1425,12 +1476,21 @@ async function probePendingInput(
   }
 }
 
+// Inspection and metadata repair may outlive the composer action. Yield
+// them to an explicit send, while keeping an ordinary manual retry exclusive.
+function yieldBackgroundRecovery(state: SessionState) {
+  if (state.recovery && state.recovery.mode !== 'retry') {
+    state.recovery.controller.abort();
+    state.recovery = undefined;
+  }
+}
+
 export async function actOnPendingInput(
   sessionId: string,
   inputId: string,
   action: 'retry' | 'forget',
   recoveryTarget?: () => PendingInputRecoveryTarget,
-  options?: { readOnly?: boolean; background?: BackgroundProbe },
+  options?: QueueRecovery & { background?: BackgroundProbe },
 ): Promise<RetryPendingInputResult> {
   const state = sessions.get(sessionId);
   if (action === 'forget') {
@@ -1445,13 +1505,23 @@ export async function actOnPendingInput(
     // The caller removes its native Outbox record; this never claims to cancel remote work.
     return { state: 'pending' as const };
   }
+  const source = queueSourceFor(inputId, options);
+  const queueKey = source && JSON.stringify(source);
+  const mode: RecoveryMode =
+    options?.readOnly || (options?.steerTarget && !source)
+      ? 'inspect'
+      : source || options?.repairDispatch
+        ? 'repair'
+        : 'retry';
   if (!state && options?.background && recoveryTarget)
     return probePendingInput(
       sessionId,
       inputId,
       recoveryTarget,
       options.background,
-      !!options.readOnly,
+      mode,
+      options.steerTarget,
+      source,
     );
   if (!state || !targetIsCurrent(state)) throw new Error('workspace_changed');
   const backend = state.target?.backend;
@@ -1459,21 +1529,22 @@ export async function actOnPendingInput(
     throw new Error('session_not_ready');
   }
   if (!recoveryTarget) throw new Error('session_not_ready');
-  const readOnly = Boolean(options?.readOnly);
   if (state.sending) throw new Error('send_in_progress');
   if (state.recovery) {
     if (
       state.recovery.inputId === inputId &&
-      state.recovery.readOnly === readOnly
+      state.recovery.mode === mode &&
+      state.recovery.queueKey === queueKey &&
+      state.recovery.steerTarget === options?.steerTarget
     ) {
       return state.recovery.promise;
     }
-    if (!readOnly && state.recovery.readOnly) {
-      state.recovery.controller.abort();
-      state.recovery = undefined;
-    } else {
-      throw new Error('send_in_progress');
-    }
+    if (
+      mode === 'retry' ||
+      (mode === 'repair' && state.recovery.mode === 'inspect')
+    )
+      yieldBackgroundRecovery(state);
+    if (state.recovery) throw new Error('send_in_progress');
   }
   const controller = new AbortController();
   const promise =
@@ -1483,7 +1554,9 @@ export async function actOnPendingInput(
           inputId,
           recoveryTarget,
           controller.signal,
-          readOnly,
+          mode,
+          options?.steerTarget,
+          source,
           options?.background ? state.roostReader : undefined,
         )
       : recoverLoroInput(
@@ -1491,9 +1564,18 @@ export async function actOnPendingInput(
           inputId,
           recoveryTarget,
           controller.signal,
-          readOnly,
+          mode,
+          options?.steerTarget,
+          source,
         );
-  const recovery = { inputId, readOnly, controller, promise };
+  const recovery = {
+    inputId,
+    mode,
+    steerTarget: options?.steerTarget,
+    queueKey,
+    controller,
+    promise,
+  };
   state.recovery = recovery;
   try {
     return await promise;
@@ -1674,17 +1756,395 @@ const SETTLED_USER_TURN_STATUSES = new Set([
   'delivery_unknown',
 ]);
 
+/** A pending_apply row proves the intent reached history, not that ACP applied it.
+ * Do not use chronology, a later pointer or an unrelated reply to settle a Steer.
+ * Execution owns the operation ledger and any ordinary fallback activation. */
+function inspectSteer(
+  state: SessionState,
+  entry: Record<string, any> | undefined,
+  inputId: string,
+  meta: PendingInputRecoveryTarget,
+  requestedTarget: string | undefined,
+  controls: LoroDoc = state.doc,
+): RetryPendingInputResult | undefined {
+  const operationId = 'steer:' + inputId;
+  const raw = meta.steerOperationLedger?.[operationId];
+  const status = meta.steerTurnStatuses?.[inputId];
+  const receipt = state.steerReceipts?.get(inputId);
+  const link = controls.getMap('lodySteerLinks').get(inputId);
+  const linked =
+    readField(link, 'mode') === 'interrupt' ||
+    entry?.inputConfig?._lodySteerMode === 'interrupt'
+      ? undefined
+      : (readString(readField(link, 'targetId')) ??
+        entry?.inputConfig?._lodySteerTarget);
+  const target = requestedTarget || linked || receipt?.targetId;
+  if (entry?.status === 'delivery_unknown') return { state: 'steer_unknown' };
+  if (entry && SETTLED_USER_TURN_STATUSES.has(entry.status)) return undefined;
+  if (linked && target !== linked) return { state: 'steer_unknown' };
+  if (entry && entry.status !== 'pending_apply') {
+    if (entry.inputConfig?._lodyDeliveryKind === 'steer') {
+      return {
+        state:
+          entry.status === 'processing' ? 'steer_applied' : 'steer_unknown',
+      };
+    }
+    if ((raw !== undefined || status !== undefined) && !linked && !receipt) {
+      // Execution metadata can arrive before a separate control stream.
+      // Retain exact Steer ownership until the operation can be classified.
+      return { state: 'steer_unknown' };
+    }
+    if ((linked || receipt) && ['pending', 'seen'].includes(entry.status)) {
+      return { state: 'steer_waiting' };
+    }
+    return undefined;
+  }
+  // Execution metadata and history replicate independently. Evidence of a
+  // submitted operation must not become permission to send the same ID again
+  // merely because that history read is empty.
+  if (
+    !entry &&
+    !linked &&
+    !receipt &&
+    raw === undefined &&
+    status === undefined
+  )
+    return undefined;
+  if (raw !== undefined) {
+    const operation = raw as Record<string, unknown>;
+    if (
+      !target ||
+      !operation ||
+      operation.operationId !== operationId ||
+      operation.userTurnId !== inputId ||
+      operation.expectedTurnId !== target
+    ) {
+      return { state: 'steer_unknown' };
+    }
+    if (operation.phase === 'settled' || operation.phase === 'submitted') {
+      if (operation.delivery === 'applied') return { state: 'steer_applied' };
+      if (
+        operation.delivery === 'not_applied' ||
+        (operation.phase === 'settled' &&
+          operation.delivery === 'not_submitted')
+      ) {
+        return {
+          state:
+            operation.cancellationPolicy === 'promote' &&
+            (status === 'pending' || operation.status === 'pending')
+              ? 'steer_waiting'
+              : 'steer_rejected',
+        };
+      }
+      if (operation.phase === 'settled' && operation.delivery === 'unknown')
+        return { state: 'steer_unknown' };
+    }
+  } else {
+    // Older daemons can publish the exact-input status without a ledger.
+    if (receipt && receipt.targetId !== target)
+      return { state: 'steer_unknown' };
+    if (status === 'handled') return { state: 'steer_applied' };
+    if (status === 'pending') return { state: 'steer_waiting' };
+    if (status === 'delivery_unknown') return { state: 'steer_unknown' };
+  }
+  if (receipt && receipt.targetId === target) {
+    switch (receipt.state) {
+      case 'accepted':
+        return { state: 'steer_applied' };
+      case 'waiting':
+        return { state: 'steer_waiting' };
+      case 'rejected':
+        return { state: 'steer_rejected' };
+      case 'confirming':
+        return { state: 'steer_confirming' };
+      case 'unknown':
+        break;
+    }
+  }
+  return { state: 'steer_unknown' };
+}
+
+function canRepairHandoff(state: SessionState, machineId: string) {
+  if (
+    !targetIsCurrent(state) ||
+    !sessionControlsReady(state) ||
+    e2eeHaltCodeForWorkspace(state.workspace)
+  )
+    return false;
+  if (state.target?.backend === 'roost') {
+    const target = currentRoostTarget(state);
+    if (
+      !target ||
+      target.machineId !== machineId ||
+      target.isArchived ||
+      target.protocolSupported === false ||
+      isLocallyReadOnlyRoost(state)
+    )
+      return false;
+    return (
+      target.e2eeRoostSupported !== false ||
+      !(
+        target.encrypted ||
+        getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace)
+      )
+    );
+  }
+  const session = getE2eeRpcSession();
+  return (
+    !session?.isWorkspaceEncrypted(state.workspace) ||
+    session.canWriteWorkspace(state.workspace)
+  );
+}
+
+// The metadata writer may run well after an authoritative read. Revalidate
+// the scope and queue membership inside the serialized Flock write.
+async function recoverQueueMarker(
+  state: SessionState,
+  inputId: string,
+  mode: RecoveryMode,
+  check: () => PendingInputRecoveryTarget,
+) {
+  if (mode === 'inspect') return;
+  const { machineId } = check();
+  if (mode === 'retry') await state.markDispatch(state.id, inputId, true);
+  else {
+    const eligible = () =>
+      !check().missingHistory &&
+      canRepairHandoff(state, machineId) &&
+      queueHasTurnId(state.doc, inputId) &&
+      !historyHasEntryId(state, inputId);
+    if (!eligible()) throw new Error('steer_recovery_superseded');
+    await state.markDispatch(state.id, inputId, true, { machineId, eligible });
+  }
+  check();
+  state.uncertainIds.delete(inputId);
+}
+
+// Roost stores compacted history items rather than a verbatim copy of mq.
+// Recreate the expected persisted shape without writing anything. An edit,
+// replacement, mismatched author or different operation never authorizes dequeue.
+function queueMatchesHistory(
+  item: Record<string, any>,
+  turn: Record<string, any>,
+  guide: boolean,
+) {
+  if (
+    item.isEditing ||
+    !item.acpSessionConfig ||
+    !Array.isArray(turn.items) ||
+    !turn.inputConfig ||
+    turn.role !== 'user'
+  )
+    return false;
+  if (
+    (!item.paused || guide) &&
+    (item.userId !== turn.userId || item.timestamp !== turn.timestamp)
+  )
+    return false;
+  const config = { ...item.acpSessionConfig };
+  delete config._lodyDeliveryKind;
+  delete config.e2eeIntent;
+  if (!guide) {
+    delete config._lodySteerTarget;
+    delete config._lodySteerMode;
+  }
+  const prepared = buildPendingUserHistoryEntry({
+    userId: turn.userId,
+    timestamp: turn.timestamp,
+    inputConfig: config,
+    inputBlocks: config.inputBlocks ?? [
+      { type: 'text', text: guide ? item.task : (config.prompt ?? item.task) },
+    ],
+    status: guide ? 'pending_apply' : 'pending',
+  });
+  if (!prepared) return false;
+  const expected = parseHistoryWrite(HistoryEntryWriteSchema, {
+    ...prepared,
+    id: turn.id,
+  }) as Record<string, any>;
+  const actual = { ...turn.inputConfig };
+  if (guide) delete actual._lodyDeliveryKind;
+  return (
+    canonicalJson(expected.items) === canonicalJson(turn.items) &&
+    canonicalJson(expected.inputConfig) === canonicalJson(actual)
+  );
+}
+
+// A queue transfer can be interrupted before the receipt, between the two
+// Roost writes or after the dequeue. Never use a watermark to decide which.
+// Return undefined only when it is safe to classify an existing history row.
+async function reconcileQueueSource(
+  state: SessionState,
+  source: QueueSource,
+  inputId: string,
+  steerTarget: string | undefined,
+  controls: LoroDoc,
+  entry: Record<string, any> | undefined,
+  readOnly: boolean,
+  check: () => PendingInputRecoveryTarget,
+): Promise<RetryPendingInputResult | undefined> {
+  const guide = Boolean(steerTarget);
+  const pending = { state: 'pending' } as const;
+  const meta = check();
+  const origin = findQueueSource(controls, source, inputId, guide);
+  if (meta.missingHistory || origin === 'changed') return pending;
+  if (
+    (entry &&
+      (entry.id !== inputId ||
+        entry.role !== 'user' ||
+        entry.userId !== meta.userId)) ||
+    (origin && origin.raw.userId !== meta.userId)
+  )
+    throw new Error('input_owner_changed');
+  const linkOf = (doc: LoroDoc) => doc.getMap('lodySteerLinks').get(inputId);
+  const matchesControl = (doc: LoroDoc) => {
+    const link = linkOf(doc);
+    return (
+      readField(doc.getMap('humanInputReceipts').get(inputId), 'userId') ===
+        meta.userId &&
+      (guide
+        ? readField(link, 'mode') === 'native' &&
+          readField(link, 'targetId') === steerTarget
+        : !link)
+    );
+  };
+  const operationId = 'steer:' + inputId;
+  const conflictsWithOperation = () => {
+    const current = check();
+    const operation = current.steerOperationLedger?.[operationId];
+    if (!guide || !entry)
+      return (
+        operation !== undefined ||
+        current.steerTurnStatuses?.[inputId] !== undefined
+      );
+    return (
+      operation !== undefined &&
+      (readField(operation, 'operationId') !== operationId ||
+        readField(operation, 'userTurnId') !== inputId ||
+        readField(operation, 'expectedTurnId') !== steerTarget)
+    );
+  };
+  if (conflictsWithOperation()) return pending;
+  if (!entry) {
+    // A control receipt or target link alone can precede the local Roost
+    // history commit. No history, no permission to submit a Steer on reopen.
+    if (!origin) return pending;
+    const known = state.steerReceipts?.get(inputId);
+    if (
+      known &&
+      (known.state !== 'unknown' || !state.uncertainIds.has(inputId))
+    )
+      return pending;
+    mergeConfirmedRemote(state, controls);
+    const live = findQueueSource(state.doc, source, inputId, guide);
+    if (!live || live === 'changed' || live.revision !== origin.revision)
+      return pending;
+    if (!readOnly) {
+      state.uncertainIds.delete(inputId);
+      state.uncertainIds.delete(source.queueSourceId);
+      state.steerReceipts?.delete(inputId);
+    }
+    return { state: 'queued' };
+  }
+  if (guide) {
+    const link = linkOf(controls);
+    if (
+      link &&
+      (readField(link, 'targetId') !== steerTarget ||
+        readField(link, 'mode') !== 'native')
+    )
+      return pending;
+  } else if (
+    entry.status === 'pending_apply' ||
+    entry.inputConfig?._lodyDeliveryKind === 'steer' ||
+    linkOf(controls) ||
+    !matchesControl(controls)
+  )
+    return pending;
+  mergeConfirmedRemote(state, controls);
+  if (origin) {
+    if (
+      readOnly ||
+      state.target?.backend !== 'roost' ||
+      !matchesControl(controls) ||
+      // An edit without any history is still the user's queue item. Once a
+      // turn exists, only the exact snapshot that produced it may be retired.
+      (source.queueSourceRevision
+        ? source.queueSourceRevision !== origin.revision
+        : origin.raw.task !==
+          queueTaskPreview(
+            origin.raw.acpSessionConfig?.prompt ?? '',
+            origin.raw.acpSessionConfig?.inputBlocks ?? [],
+          )) ||
+      !queueMatchesHistory(origin.raw, entry, guide)
+    )
+      return pending;
+    const result = await appendStagedQueueUpdate(
+      state,
+      (staged) => {
+        const current = check();
+        if (
+          current.missingHistory ||
+          !matchesControl(staged) ||
+          !canRepairHandoff(state, current.machineId) ||
+          conflictsWithOperation()
+        )
+          return { changed: false };
+        const live = findQueueSource(staged, source, inputId, guide);
+        if (!live) return { changed: false, turnId: '__gone__' };
+        if (
+          live === 'changed' ||
+          live.raw.isEditing ||
+          live.revision !== origin.revision
+        )
+          return { changed: false };
+        staged.getMovableList('mq').delete(live.index, 1);
+        return { changed: true, turnId: inputId };
+      },
+      { bumpQueueWatermark: false },
+    );
+    if (result !== 'ok' && result !== 'gone') return pending;
+    if (check().missingHistory || conflictsWithOperation()) return pending;
+  }
+  if (findQueueSource(state.doc, source, inputId, guide)) return pending;
+  if (!readOnly) {
+    state.uncertainIds.delete(inputId);
+    state.uncertainIds.delete(source.queueSourceId);
+  }
+  if (guide) {
+    // Dequeue is transport repair only. Even an exact history hit is
+    // insufficient evidence for re-submitting the original operation.
+    const result = inspectSteer(
+      state,
+      entry,
+      inputId,
+      check(),
+      steerTarget,
+      controls,
+    );
+    if (result) return result;
+    return {
+      state: SETTLED_USER_TURN_STATUSES.has(entry.status)
+        ? 'settled'
+        : 'steer_unknown',
+    };
+  }
+}
+
 async function recoverRoostInput(
   state: SessionState,
   inputId: string,
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
-  readOnly = false,
+  mode: RecoveryMode,
+  steerTarget?: string,
+  source?: QueueSource,
   index?: Pick<
     ReturnType<typeof acquireMobileRoostReplica>['replica'],
     'lookupUserTurnById' | 'compareIndexedTurnOrder' | 'waitForUploadAck'
   >,
 ): Promise<RetryPendingInputResult> {
+  const readOnly = mode === 'inspect';
   const target = resolve();
   if (target.missingHistory) {
     state.uncertainIds.delete(inputId);
@@ -1701,7 +2161,10 @@ async function recoverRoostInput(
     const current = resolve();
     if (
       current.machineId !== target.machineId ||
-      current.userId !== target.userId
+      current.userId !== target.userId ||
+      (current.historyBackend !== undefined &&
+        current.historyBackend !==
+          (state.target?.backend ?? target.historyBackend))
     )
       throw new Error('workspace_changed');
     return current;
@@ -1746,6 +2209,13 @@ async function recoverRoostInput(
     let current = check();
     if (current.missingHistory) return 'terminal';
     if (current.latestUserMsgId === inputId) return 'repaired';
+    // A local upload that is still draining owns its dispatch. The native
+    // Outbox may inspect it concurrently, but must not publish a second pointer.
+    if (state.pendingRoostDispatches?.has(inputId)) {
+      if (!state.drainingRoostDispatches)
+        void drainPendingRoostDispatches(state);
+      return 'pending';
+    }
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const observedLatest = current.latestUserMsgId;
       let order: 'newer' | 'older' | 'unknown' = 'older';
@@ -1790,7 +2260,8 @@ async function recoverRoostInput(
             if (current.latestUserMsgId !== observedLatest) continue;
             if (rawOrder === null) order = 'unknown';
             else order = rawOrder > 0 ? 'newer' : 'older';
-          } else if (pointerLookup === null) {
+          } else if (pointerLookup === null || mode === 'repair') {
+            // A pointer can arrive before another device's history upload.
             order = 'unknown';
           } else {
             const localNewer = await raceWithAbort(
@@ -1809,7 +2280,19 @@ async function recoverRoostInput(
       }
       if (order === 'newer') return 'repaired';
       if (order === 'unknown') return 'pending';
-      await raceWithAbort(signal, state.markDispatch(state.id, inputId));
+      if (mode === 'repair' && !canRepairHandoff(state, target.machineId))
+        return 'pending';
+      const write =
+        mode === 'repair'
+          ? state.markDispatch(state.id, inputId, false, {
+              machineId: target.machineId,
+              eligible: (latest) =>
+                !check().missingHistory &&
+                latest === observedLatest &&
+                canRepairHandoff(state, target.machineId),
+            })
+          : state.markDispatch(state.id, inputId);
+      await raceWithAbort(signal, write);
       check();
       return 'repaired';
     }
@@ -1824,12 +2307,12 @@ async function recoverRoostInput(
     if (lookup.status !== 'confirmed') return undefined;
     const turn = lookup.turn as Record<string, any>;
     if (
-      index &&
-      (turn.role !== 'user' ||
-        turn.id !== inputId ||
-        (turn.userId && turn.userId !== target.userId))
+      (index && (turn.role !== 'user' || turn.id !== inputId)) ||
+      (turn.userId && turn.userId !== target.userId)
     )
       throw new Error('input_owner_changed');
+    const steer = inspectSteer(state, turn, inputId, check(), steerTarget);
+    if (steer) return steer;
     let settled = SETTLED_USER_TURN_STATUSES.has(turn.status);
     if (!settled) {
       const knownHistory = (state.roostWindow?.turns ??
@@ -1941,6 +2424,43 @@ async function recoverRoostInput(
     }
     return { state: 'accepted' };
   };
+  if (source) {
+    const releaseDoc = holdDoc(state);
+    try {
+      const { doc: remote, owned } = await syncRemoteSessionDoc(
+        state,
+        signal,
+        check,
+      );
+      try {
+        check();
+        const lookup = await raceWithAbort(signal, lookupInput());
+        check();
+        if (
+          lookup.status === 'pending_upload' ||
+          (index && lookup.status !== 'confirmed')
+        )
+          return { state: 'pending' };
+        const result = await reconcileQueueSource(
+          state,
+          source,
+          inputId,
+          steerTarget,
+          remote,
+          lookup.status === 'confirmed' ? lookup.turn : undefined,
+          readOnly,
+          check,
+        );
+        if (result) return result;
+        check();
+        return (await classifyLookup(lookup)) ?? { state: 'pending' };
+      } finally {
+        if (owned) remote.free();
+      }
+    } finally {
+      releaseDoc();
+    }
+  }
   const initialLookup = await raceWithAbort(signal, lookupInput());
   const currentAfterRead = check();
   if (currentAfterRead.missingHistory) {
@@ -1977,15 +2497,23 @@ async function recoverRoostInput(
       if (queuedItem) {
         if (queuedItem.userId && queuedItem.userId !== target.userId)
           throw new Error('input_owner_changed');
+        const steer = inspectSteer(
+          state,
+          undefined,
+          inputId,
+          currentAfterSync,
+          steerTarget,
+          remote,
+        );
+        if (steer) return steer;
         mergeConfirmedRemote(state, remote);
         if (!readOnly) {
           await raceWithAbort(
             signal,
-            state.markDispatch(state.id, inputId, true),
+            recoverQueueMarker(state, inputId, mode, check),
           );
           check();
           state.pendingRoostDispatches?.delete(inputId);
-          state.uncertainIds.delete(inputId);
         }
         return { state: 'queued' };
       }
@@ -2007,6 +2535,14 @@ async function recoverRoostInput(
   if (finalOutcome) return finalOutcome;
   // An index miss is not proof that the upload failed.
   if (index) return { state: 'pending' };
+  const steer = inspectSteer(
+    state,
+    undefined,
+    inputId,
+    currentAfterFinal,
+    steerTarget,
+  );
+  if (steer) return steer;
   state.pendingRoostDispatches?.delete(inputId);
   state.uncertainIds.delete(inputId);
   return { state: 'not_saved' };
@@ -2018,8 +2554,11 @@ async function recoverLoroInput(
   inputId: string,
   resolve: () => PendingInputRecoveryTarget,
   cancelled: AbortSignal,
-  readOnly = false,
+  mode: RecoveryMode,
+  steerTarget?: string,
+  source?: QueueSource,
 ): Promise<RetryPendingInputResult> {
+  const readOnly = mode === 'inspect';
   const target = resolve();
   if (target.missingHistory) {
     state.uncertainIds.delete(inputId);
@@ -2036,7 +2575,10 @@ async function recoverLoroInput(
     const current = resolve();
     if (
       current.machineId !== target.machineId ||
-      current.userId !== target.userId
+      current.userId !== target.userId ||
+      (current.historyBackend !== undefined &&
+        current.historyBackend !==
+          (state.target?.backend ?? target.historyBackend))
     )
       throw new Error('workspace_changed');
     return current;
@@ -2066,8 +2608,8 @@ async function recoverLoroInput(
         if (readString(readField(raw, 'role')) !== 'user') continue;
         const rowId = readString(readField(raw, 'id'));
         if (rowId) userIndexById.set(rowId, i);
-        if (entryIndex < 0 && rowId === inputId) entryIndex = i;
-        if (latest && latestIndex < 0 && rowId === latest) latestIndex = i;
+        if (rowId === inputId) entryIndex = i;
+        if (latest && rowId === latest) latestIndex = i;
       }
       let hasAssistantReply = false;
       for (let i = 0; i < remoteHistory.length; i += 1) {
@@ -2108,24 +2650,54 @@ async function recoverLoroInput(
           item.id === inputId ||
           item.cid === inputId,
       );
+      if (source) {
+        const result = await reconcileQueueSource(
+          state,
+          source,
+          inputId,
+          steerTarget,
+          remote,
+          entry,
+          readOnly,
+          () => check(syncSignal),
+        );
+        if (result) return result;
+      }
+      if (!entry) {
+        if (queuedItem?.userId && queuedItem.userId !== target.userId)
+          throw new Error('input_owner_changed');
+        const steer = inspectSteer(
+          state,
+          undefined,
+          inputId,
+          latestMeta,
+          steerTarget,
+          remote,
+        );
+        if (steer) return steer;
+      }
       if (!entry && !queuedItem) {
         // Authoritative upToDate server read proved the original write never landed.
         state.uncertainIds.delete(inputId);
         return { state: 'not_saved' };
       }
       if (!entry && queuedItem) {
-        if (queuedItem.userId && queuedItem.userId !== target.userId)
-          throw new Error('input_owner_changed');
         mergeConfirmedRemote(state, remote);
-        if (!readOnly) {
-          await state.markDispatch(state.id, inputId, true);
-          state.uncertainIds.delete(inputId);
-        }
+        await recoverQueueMarker(state, inputId, mode, () => check(syncSignal));
         return { state: 'queued' };
       }
       if (entry!.userId !== target.userId)
         throw new Error('input_owner_changed');
       mergeConfirmedRemote(state, remote);
+      const steer = inspectSteer(
+        state,
+        entry!,
+        inputId,
+        latestMeta,
+        steerTarget,
+        remote,
+      );
+      if (steer) return steer;
       if (SETTLED_USER_TURN_STATUSES.has(entry!.status) || hasAssistantReply) {
         state.uncertainIds.delete(inputId);
         return { state: 'settled' };
@@ -2135,10 +2707,7 @@ async function recoverLoroInput(
         return { state: 'accepted' };
       }
       if (queuedItem) {
-        if (!readOnly) {
-          await state.markDispatch(state.id, inputId, true);
-          state.uncertainIds.delete(inputId);
-        }
+        await recoverQueueMarker(state, inputId, mode, () => check(syncSignal));
         return { state: 'queued' };
       }
       if (readOnly) {
@@ -2152,16 +2721,39 @@ async function recoverLoroInput(
         throw new Error('input_not_recoverable');
       if (!entry!.inputConfig || typeof entry!.timestamp !== 'string')
         throw new Error('input_not_recoverable');
-      // Repair :meta.latestUserMsgId unless a newer user turn already owns it (web activateUserTurn).
-      let pointerReady = latest === inputId || latestIndex > entryIndex;
+      // A current or newer durable pointer has already handed this input
+      // to execution. Reopening the same bubble must not accelerate it again.
+      if (latest === inputId || latestIndex > entryIndex) {
+        state.uncertainIds.delete(inputId);
+        return { state: 'accepted' };
+      }
+      if (latest && latestIndex < 0) return { state: 'pending' };
+      if (mode === 'repair' && !canRepairHandoff(state, target.machineId))
+        return { state: 'pending' };
+      let pointerReady = false;
       let markError: unknown;
-      if (!pointerReady) {
-        try {
-          await state.markDispatch(state.id, inputId);
-          pointerReady = true;
-        } catch (error) {
-          markError = error;
-        }
+      try {
+        await state.markDispatch(state.id, inputId, false, {
+          machineId: target.machineId,
+          eligible: (pointer) =>
+            !check(syncSignal).missingHistory &&
+            pointer === latest &&
+            (mode !== 'repair' || canRepairHandoff(state, target.machineId)),
+        });
+        pointerReady = true;
+      } catch (error) {
+        if (
+          mode === 'repair' ||
+          (error instanceof Error &&
+            error.message === 'steer_recovery_superseded')
+        )
+          throw error;
+        markError = error;
+      }
+      if (mode === 'repair' || state.rpcDeliveredTurns?.has(inputId)) {
+        check(syncSignal);
+        state.uncertainIds.delete(inputId);
+        return { state: 'accepted' };
       }
       const rpcSignal = AbortSignal.any([
         state.controller.signal,
@@ -2173,6 +2765,11 @@ async function recoverLoroInput(
         state.uncertainIds.delete(inputId);
         return { state: 'terminal' };
       }
+      if (
+        currentBeforeRpc.latestUserMsgId !== latest &&
+        currentBeforeRpc.latestUserMsgId !== inputId
+      )
+        return { state: 'pending' };
       try {
         const reply = await raceWithAbort(
           rpcSignal,
@@ -2952,11 +3549,7 @@ export async function ensureSession(
   workspace: string,
   getGrant: () => Promise<Grant>,
   emit: (event: SessionRuntimeEvent) => void,
-  markDispatch: (
-    sessionId: string,
-    turnId: string,
-    queued?: boolean,
-  ) => Promise<void>,
+  markDispatch: MarkDispatch,
   resolveTarget?: ResolveSessionTarget,
   signal?: AbortSignal,
 ) {
@@ -3004,11 +3597,7 @@ export async function openSession(
   workspace: string,
   getGrant: () => Promise<Grant>,
   emit: (event: SessionRuntimeEvent) => void,
-  markDispatch: (
-    sessionId: string,
-    turnId: string,
-    queued?: boolean,
-  ) => Promise<void>,
+  markDispatch: MarkDispatch,
   activate = true,
   resolveTarget?: ResolveSessionTarget,
   resumeHistoryStart?: number,
@@ -4139,6 +4728,7 @@ export async function sendTurn(
     backgroundTaskId?: string;
     queue?: boolean;
     guide?: boolean;
+    steerTarget?: string;
     sessionId: string;
     machineId: string;
     userId?: string;
@@ -4197,12 +4787,9 @@ export async function sendTurn(
   )
     // The local entry or uncertain id may come from a lost append ACK. Never replay its write.
     return { id: args.id, state: 'unknown', reason: 'turn_already_exists' };
-  if (state.sending || (state.recovery && !state.recovery.readOnly))
+  if (state.sending || state.recovery?.mode === 'retry')
     return { state: 'not_sent', reason: 'session_not_ready' };
-  if (state.recovery?.readOnly) {
-    state.recovery.controller.abort();
-    state.recovery = undefined;
-  }
+  yieldBackgroundRecovery(state);
   const quota = checkTurnQuota(args);
   if (quota.state === 'not_sent') return quota;
   if (typeof args.text !== 'string')
@@ -4297,6 +4884,12 @@ export async function sendTurn(
   const releaseDoc = holdDoc(state);
   try {
     sendSignal.throwIfAborted();
+    // Older callers omit the target. Capture it before the first await so
+    // expansion and provider selection cannot redirect the request.
+    const requestedTarget = args.guide
+      ? (args.steerTarget ??
+        activeAssistantTurn(historyMetadataRows(state))?.id)
+      : undefined;
     const expanded = await raceWithAbort(sendSignal, expand(text));
     sendSignal.throwIfAborted();
     text = typeof expanded === 'string' ? expanded : expanded.text;
@@ -4488,7 +5081,9 @@ export async function sendTurn(
     // target must follow the ordinary dispatch/queue path, never orphan a guide.
     const activeAssistant = activeAssistantTurn(history);
     const guide =
-      args.guide === true && !targetId ? activeAssistant : undefined;
+      requestedTarget && !targetId && activeAssistant?.id === requestedTarget
+        ? activeAssistant
+        : undefined;
     const queued =
       !guide &&
       (args.queue === true ||
@@ -4568,6 +5163,9 @@ export async function sendTurn(
         let accepted: Awaited<
           ReturnType<typeof state.roostReader.acceptUserTurn>
         >;
+        // Local history can commit before the pending upload marker is pinned.
+        // Reconcile unexpected failures by ID even if acceptUserTurn never returns.
+        writeStarted = true;
         try {
           accepted = await state.roostReader.acceptUserTurn(entry);
         } catch (error) {
@@ -4590,7 +5188,6 @@ export async function sendTurn(
           }
           throw error;
         }
-        writeStarted = true;
         scheduleEmit(state, state.status);
         if (guide) {
           state.steerReceipts ??= new Map();
@@ -4962,6 +5559,8 @@ export async function controlTurn(
     machineId: string;
     turnId: string;
     messageId?: string;
+    queueSourceCid?: string;
+    queueSourceRevision?: string;
     interrupt?: boolean;
   },
   options?: {
@@ -5013,6 +5612,7 @@ export async function controlTurn(
       throw new Error('workspace_read_only');
     }
   }
+  yieldBackgroundRecovery(state);
   state.sending = true;
   let trackedSteerId: string | undefined;
   const releaseDoc = holdDoc(state);
@@ -5044,6 +5644,15 @@ export async function controlTurn(
       )
         throw new Error('message_not_queued');
       const item = index >= 0 ? (queue.toJSON() as any[])[index] : undefined;
+      const container = index >= 0 ? queue.get(index) : undefined;
+      if (
+        (args.queueSourceCid &&
+          (!(container instanceof LoroMap) ||
+            container.id !== args.queueSourceCid)) ||
+        (args.queueSourceRevision &&
+          (!item || args.queueSourceRevision !== queueRevision(item)))
+      )
+        throw new Error('message_not_queued');
       const itemTurnId =
         typeof item?.userTurnId === 'string' && item.userTurnId.trim()
           ? item.userTurnId.trim()
@@ -5070,6 +5679,8 @@ export async function controlTurn(
         throw new Error('message_not_first');
       const expectedConfigJson = canonicalJson(config);
       const expectedQueueSnapshot: SteerQueueSnapshot = {
+        cid: container instanceof LoroMap ? container.id : undefined,
+        revision: item ? queueRevision(item) : undefined,
         messageId: args.messageId,
         itemTurnId,
         paused: item?.paused === true,
@@ -5313,6 +5924,17 @@ export async function controlTurn(
           id: nativeSteerId,
           ...(steerIntent ? { e2eeIntent: steerIntent } : {}),
         });
+        const verifyQueue = () => {
+          if (active !== state || !targetIsCurrent(state))
+            throw new Error('workspace_changed');
+          const index = findQueueItemIndex(queue, args.messageId!);
+          if (
+            index < 0 ||
+            !queuedItemMatchesSnapshot(queue.get(index), expectedQueueSnapshot)
+          )
+            throw new Error('message_not_queued');
+        };
+        verifyQueue();
         try {
           await persistRoostControlReceipt(
             state,
@@ -5326,24 +5948,11 @@ export async function controlTurn(
           }
           throw error;
         }
-        if (active !== state || !targetIsCurrent(state))
-          throw new Error('workspace_changed');
-        const preAcceptQueue = state.doc.getMovableList('mq');
-        const preAcceptIndex = findQueueItemIndex(
-          preAcceptQueue,
-          args.messageId!,
-        );
-        if (
-          preAcceptIndex < 0 ||
-          !queuedItemMatchesSnapshot(
-            preAcceptQueue.get(preAcceptIndex),
-            expectedQueueSnapshot,
-          )
-        ) {
-          throw new Error('message_not_queued');
-        }
+        verifyQueue();
         try {
-          await state.roostReader.acceptUserTurn(input);
+          const accepted = await state.roostReader.acceptUserTurn(input);
+          if (!accepted.active || accepted.turnId !== nativeSteerId)
+            throw new Error('steer_unconfirmed');
         } catch (error) {
           if (isRoostReadOnlyError(error)) {
             throw new Error('workspace_read_only');
@@ -5408,7 +6017,9 @@ export async function controlTurn(
         );
         persistSessionDocIfManaged(state);
         scheduleEmit(state, state.status);
-        return await steerTurn(state, args.machineId, {
+        // Both writes have completed. As on Loro, the receipt owns a doc
+        // lease, so release the session write lock in finally before it arrives.
+        return steerTurn(state, args.machineId, {
           sessionId: state.id,
           expectedTurnId: args.turnId,
           userTurnId: nativeSteerId,
@@ -5640,25 +6251,41 @@ async function promoteUndeliveredSteer(
   machineId: string,
   params: Record<string, unknown>,
 ) {
+  const current = () =>
+    sessions.get(state.id) === state &&
+    targetIsCurrent(state) &&
+    !state.controller.signal.aborted;
+  if (!current()) return false;
   const promoted = await stageSessionDocWrite(
     state.doc,
     async ({ staged, before, markAppending, markCommitted }) => {
+      if (!current()) return false;
       const history = staged.getList('history');
-      let changed = false;
+      const copies: LoroMap[] = [];
+      let found = false;
       for (let i = history.length - 1; i >= 0; i--) {
         const entry = history.get(i);
+        if (readField(entry, 'id') !== params.userTurnId) continue;
+        // One applied or terminal copy vetoes legacy dispatch repair.
+        const status = readField(entry, 'status');
         if (
-          entry instanceof LoroMap &&
-          entry.get('id') === params.userTurnId &&
-          entry.get('status') === 'pending_apply'
-        ) {
-          entry.set('status', 'pending');
-          entry.set('read', false);
-          changed = true;
-          break;
-        }
+          readField(entry, 'role') !== 'user' ||
+          readField(entry, 'userId') !== params.userId ||
+          readField(readField(entry, 'inputConfig'), '_lodyDeliveryKind') ===
+            'steer'
+        )
+          return false;
+        found = true;
+        if (status === 'pending' || status === 'seen') continue;
+        if (!(entry instanceof LoroMap) || status !== 'pending_apply')
+          return false;
+        copies.push(entry);
       }
-      if (!changed) return false;
+      if (!copies.length) return found;
+      for (const entry of copies) {
+        entry.set('status', 'pending');
+        entry.set('read', false);
+      }
       staged.commit();
       const update = staged.export({ mode: 'update', from: before });
       markAppending();
@@ -5681,10 +6308,35 @@ async function promoteUndeliveredSteer(
       return true;
     },
   );
-  if (!promoted) return;
+  if (!promoted || !current()) return false;
   persistSessionDocIfManaged(state);
   scheduleEmit(state, state.status);
-  await state.markDispatch(state.id, String(params.userTurnId)).catch(() => {});
+  // A newer producer can publish metadata while the history append or
+  // the serialized metadata write is waiting. Check both at activation.
+  const eligible = (latest?: string) => {
+    if (!current()) return false;
+    const rows = historyMetadataRows(state);
+    const index = rows.findIndex((row) => row.id === params.userTurnId);
+    if (index < 0 || !['pending', 'seen'].includes(rows[index]!.status))
+      return false;
+    if (
+      latest &&
+      latest !== params.userTurnId &&
+      !rows
+        .slice(0, index)
+        .some((row) => row.role === 'user' && row.id === latest)
+    )
+      return false;
+    return !rows
+      .slice(index + 1)
+      .some((row) => row.role === 'user' && row.status !== 'pending_apply');
+  };
+  if (!eligible()) return false;
+  await state.markDispatch(state.id, String(params.userTurnId), false, {
+    machineId,
+    eligible,
+  });
+  if (!eligible()) return true;
   const reply = await machineRpc(
     state.workspace,
     machineId,
@@ -5695,14 +6347,16 @@ async function promoteUndeliveredSteer(
       userId: params.userId,
       timestamp: params.timestamp,
       inputConfig: params.inputConfig,
+      ...(params.e2eeIntent ? { e2eeIntent: params.e2eeIntent } : {}),
     },
     () => sessionGrant(state),
     AbortSignal.any([state.controller.signal, AbortSignal.timeout(15000)]),
   ).catch(() => null);
   const rpcResult = reply?.result as { accepted?: boolean } | undefined;
-  if (rpcResult?.accepted) {
+  if (rpcResult?.accepted && current()) {
     markRpcDelivered(state, String(params.userTurnId));
   }
+  return true;
 }
 
 async function steerTurn(
@@ -5714,9 +6368,15 @@ async function steerTurn(
   try {
     state.steerReceipts ??= new Map();
     const record = (delivery: SteerReceipt['state']) => {
-      state.steerReceipts!.set(String(params.userTurnId), {
-        targetId: String(params.expectedTurnId),
-        state: delivery,
+      if (sessions.get(state.id) !== state || !targetIsCurrent(state)) return;
+      const inputId = String(params.userTurnId),
+        targetId = String(params.expectedTurnId);
+      state.steerReceipts!.set(inputId, { targetId, state: delivery });
+      // Send the receipt independently of history windows and cache debounce.
+      state.emit({
+        type: 'sessionCache',
+        sessionId: state.id,
+        steerReceipt: { inputId, targetId, delivery },
       });
       scheduleEmit(state, state.status);
     };
@@ -5739,86 +6399,74 @@ async function steerTurn(
         message: error instanceof Error ? error.message : 'control_failed',
       },
     }));
-    if (reply.error) {
+    const unknown = (reason = 'delivery-unknown'): ControlTurnResult => {
       record('unknown');
-      return { state: 'not_applied', reason: reply.error.message };
-    }
+      return { state: 'unknown', reason };
+    };
+    if (reply.error) return unknown(reply.error.message);
     const result = reply.result as
-      | { applied?: boolean; disposition?: string; recoveryOwned?: boolean }
+      | {
+          applied?: boolean;
+          disposition?: string;
+          recoveryOwned?: boolean;
+          userTurnId?: string;
+          sessionId?: string;
+        }
       | undefined;
-    if (result?.applied !== true) {
+    if (
+      !result ||
+      (result.sessionId !== undefined && result.sessionId !== state.id) ||
+      (result.userTurnId !== undefined &&
+        result.userTurnId !== params.userTurnId)
+    )
+      return unknown();
+    if (
+      result.applied === true &&
+      result.disposition !== undefined &&
+      result.disposition !== 'applied'
+    )
+      return unknown();
+    if (result.applied !== true) {
+      if (result.applied !== false) return unknown();
+      const reason = result.disposition;
       if (
-        state.target?.backend !== 'roost' &&
-        !result?.recoveryOwned &&
-        result?.disposition === 'promotion-failed'
+        reason === 'promotion-failed' ||
+        (!result.recoveryOwned &&
+          (reason === 'unsupported' || reason === 'no-active-turn'))
       ) {
-        await promoteUndeliveredSteer(state, machineId, params);
-        record('waiting');
-        return { state: 'not_applied', reason: result.disposition };
+        // A legacy host can delegate only proven non-delivery to this caller.
+        // Never repair a daemon-owned activation or a retired session.
+        const activated =
+          state.target?.backend !== 'roost' &&
+          result.recoveryOwned !== true &&
+          (await promoteUndeliveredSteer(state, machineId, params).catch(
+            () => false,
+          ));
+        record(activated ? 'waiting' : 'rejected');
+        return activated
+          ? { state: 'waiting' }
+          : { state: 'not_applied', reason };
       }
-      const requeued =
-        result?.recoveryOwned === true &&
-        ['no-active-turn', 'stale-turn', 'unsupported', 'busy'].includes(
-          result.disposition ?? '',
-        );
-      record(requeued ? 'waiting' : 'unknown');
-      return { state: 'not_applied', reason: result?.disposition ?? 'unknown' };
+      if (
+        !['no-active-turn', 'stale-turn', 'unsupported', 'busy'].includes(
+          reason ?? '',
+        )
+      )
+        return unknown(reason);
+      // Cancellation may preserve a stale turn instead of promoting it.
+      // Only the operation ledger or history can distinguish those outcomes.
+      if (result.recoveryOwned === true && reason === 'stale-turn')
+        return unknown(reason);
+      if (result.recoveryOwned === true) {
+        record('waiting');
+        return { state: 'waiting' };
+      }
+      record('rejected');
+      return { state: 'not_applied', reason };
     }
+    // Only execution projects durable processing/terminal status. A delayed
+    // application ACK must never mutate or resurrect history.
     record('accepted');
-    markRpcDelivered(state, String(params.userTurnId));
-    if (state.target?.backend === 'roost') {
-      return { state: 'applied' };
-    }
-    const committed = await stageSessionDocWrite(
-      state.doc,
-      async ({ staged, before, markAppending, markCommitted }) => {
-        if (!targetIsCurrent(state)) return false;
-        const history = staged.getList('history');
-        let changed = false;
-        for (let i = history.length - 1; i >= 0; i--) {
-          const entry = history.get(i);
-          if (
-            entry instanceof LoroMap &&
-            entry.get('id') === params.userTurnId &&
-            entry.get('status') === 'pending_apply'
-          ) {
-            entry.set('status', 'processing');
-            entry.set('read', true);
-            const input = entry.get('inputConfig');
-            if (input instanceof LoroMap)
-              input.set('_lodyDeliveryKind', 'steer');
-            changed = true;
-            break;
-          }
-        }
-        if (!changed) return false;
-        staged.commit();
-        const bytes = staged.export({ mode: 'update', from: before });
-        markAppending();
-        const appended = await state.client
-          .append({
-            part: {
-              contentType: 'application/octet-stream',
-              body: encodeFrame(bytes),
-            },
-          })
-          .catch(() => ({ ok: false as const }));
-        if (!appended.ok) {
-          // Delivery is already confirmed by RPC. Leave live doc untouched and
-          // let stageSessionDocWrite discard + rotate its staging peer so later
-          // writes never causally depend on an unpersisted op.
-          return false;
-        }
-        // Import as remote update so StreamsCrdt never double-uploads.
-        state.doc.import(bytes);
-        markCommitted();
-        return true;
-      },
-    );
-    if (committed) {
-      persistSessionDocIfManaged(state);
-      scheduleEmit(state, state.status);
-    }
     return { state: 'applied' };
   } finally {
     releaseDoc();
@@ -6830,23 +7478,9 @@ export async function writeNoticeMeta(
   }
 }
 
-function canonicalJson(value: unknown): string {
-  const normalize = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(normalize);
-    if (v && typeof v === 'object') {
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(v as Record<string, unknown>).sort()) {
-        const child = (v as Record<string, unknown>)[key];
-        if (child !== undefined) out[key] = normalize(child);
-      }
-      return out;
-    }
-    return v;
-  };
-  return JSON.stringify(normalize(value));
-}
-
 type SteerQueueSnapshot = {
+  cid?: string;
+  revision?: string;
   messageId: string;
   itemTurnId: string;
   paused: boolean;
@@ -6860,7 +7494,13 @@ function queuedItemMatchesSnapshot(
   rawQueued: unknown,
   expected: SteerQueueSnapshot,
 ): boolean {
-  if (!(rawQueued instanceof LoroMap)) return false;
+  if (
+    !(rawQueued instanceof LoroMap) ||
+    (expected.cid && rawQueued.id !== expected.cid) ||
+    (expected.revision &&
+      queueRevision(rawQueued.toJSON()) !== expected.revision)
+  )
+    return false;
   const latestPaused = rawQueued.get('paused') === true;
   const latestTurnIdRaw = rawQueued.get('userTurnId');
   const latestTurnId =
@@ -7043,6 +7683,8 @@ export type ManageMessageQueueArgs =
       action: 'send';
       sessionId: string;
       machineId: string;
+      queueSourceCid?: string;
+      queueSourceRevision?: string;
       itemId: string;
       userId: string;
       userName?: string;
@@ -7098,6 +7740,7 @@ export async function manageMessageQueue(
     }
   }
 
+  yieldBackgroundRecovery(state);
   if (args.action === 'remove') {
     if (state.sending)
       return { state: 'rejected', reason: 'session_not_ready' };
@@ -7519,6 +8162,16 @@ export async function manageMessageQueue(
     const elem = liveList.get(liveIndex);
     const cid = elem instanceof LoroMap ? elem.id : args.itemId;
     const item = (liveList.toJSON() as any[])[liveIndex] as Record<string, any>;
+    const revision = queueRevision(item);
+    if (
+      (args.queueSourceCid && args.queueSourceCid !== cid) ||
+      (args.queueSourceRevision && args.queueSourceRevision !== revision)
+    )
+      return { state: 'rejected', reason: 'message_not_queued' };
+    const matchesSource = (value: unknown) =>
+      value instanceof LoroMap &&
+      value.id === cid &&
+      queueRevision(value.toJSON()) === revision;
     const rawConfig = item?.acpSessionConfig;
     if (
       !rawConfig ||
@@ -7622,6 +8275,18 @@ export async function manageMessageQueue(
         id: userTurnId,
         ...(promotedIntent ? { e2eeIntent: promotedIntent } : {}),
       });
+      const canPromote = () => {
+        const index = findQueueItemIndex(liveList, args.itemId);
+        return (
+          index >= 0 &&
+          !signal?.aborted &&
+          active === state &&
+          targetIsCurrent(state) &&
+          matchesSource(liveList.get(index))
+        );
+      };
+      if (!canPromote())
+        return { state: 'unknown', reason: 'message_not_queued' };
       try {
         await persistRoostControlReceipt(state, userTurnId, promotedUserId);
       } catch (error) {
@@ -7634,7 +8299,11 @@ export async function manageMessageQueue(
         ReturnType<typeof state.roostReader.acceptUserTurn>
       >;
       try {
+        if (!canPromote())
+          return { state: 'unknown', reason: 'message_not_queued' };
         accepted = await state.roostReader.acceptUserTurn(input);
+        if (!accepted.active || accepted.turnId !== userTurnId)
+          return { state: 'unknown', reason: 'message_not_queued' };
       } catch (error) {
         if (isRoostReadOnlyError(error)) {
           return { state: 'rejected', reason: 'workspace_read_only' };
@@ -7659,12 +8328,18 @@ export async function manageMessageQueue(
           const list = staged.getMovableList('mq');
           const idx = findQueueItemIndex(list, args.itemId);
           if (idx < 0) return { changed: false, turnId: '__gone__' };
+          if (
+            signal?.aborted ||
+            active !== state ||
+            !matchesSource(list.get(idx))
+          )
+            return { changed: false };
           list.delete(idx, 1);
           return { changed: true, turnId: userTurnId };
         },
         { bumpQueueWatermark: false },
       );
-      if (outcome === 'failed')
+      if (outcome !== 'ok')
         return { state: 'unknown', reason: 'upload_failed' };
       let acked = false;
       try {
@@ -7752,6 +8427,12 @@ export async function manageMessageQueue(
         const list = staged.getMovableList('mq');
         const idx = findQueueItemIndex(list, args.itemId);
         if (idx < 0) return { changed: false, turnId: '__gone__' };
+        if (
+          signal?.aborted ||
+          active !== state ||
+          !matchesSource(list.get(idx))
+        )
+          return { changed: false };
         staged
           .getMap('humanInputReceipts')
           .set(userTurnId, { userId: promotedUserId.trim() });
@@ -7771,8 +8452,7 @@ export async function manageMessageQueue(
       { bumpQueueWatermark: false },
     );
     if (outcome === 'gone') return { state: 'gone' };
-    if (outcome === 'failed')
-      return { state: 'unknown', reason: 'upload_failed' };
+    if (outcome !== 'ok') return { state: 'unknown', reason: 'upload_failed' };
     const prepareCancel = new AbortController();
     const prepareSignal = AbortSignal.any([
       state.controller.signal,

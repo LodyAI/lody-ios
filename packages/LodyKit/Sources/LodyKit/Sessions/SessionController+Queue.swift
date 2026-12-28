@@ -238,7 +238,7 @@ extension SessionController {
               self.chat.composer.finishQueueEdit(restore: true)
               ChatSendHandoff.cancel(id: draft.id)
             }
-            self.sender?.discardMatching(draft.id)
+            self.sender?.discardQueued(draft.id)
             let stillInFeed = self.authoritativeQueuedItems().contains { $0.cid == draft.cid || $0.id == draft.id }
             if stillInFeed {
               self.queueEditState.optimisticRemovals[draft.cid] = .init(cid: draft.cid, id: draft.id, confirmed: true)
@@ -264,7 +264,8 @@ extension SessionController {
   }
 
   private func sendQueuedItemNow(_ draft: ChatQueuedDraft) {
-    guard !queueEditState.busy, let session = activeSession else { return }
+    guard !queueEditState.busy, let session = activeSession, let sender else { return }
+    let scopeKey = source.state.key
     queueEditState.busy = true
     renderComposer()
     var body: [String: Any] = [
@@ -276,7 +277,6 @@ extension SessionController {
     ]
     let name = chat.members[source.state.userId]?.name ?? ""
     if !name.isEmpty { body["userName"] = name }
-    let payload = Self.json(body)
     Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
@@ -285,17 +285,26 @@ extension SessionController {
       }
       await self.waitForPendingQueueRemovals()
       do {
-        let raw = try await self.environment.manageQueue(payload)
+        guard self.sender === sender, self.source.state.key == scopeKey,
+              let item = self.currentQueuedItems().first(where: { $0.cid == draft.cid && $0.id == draft.id }) else {
+          throw OutboxError.scopeExpired
+        }
+        let move = try await sender.stageQueueHandoff(item, steerTarget: nil)
+        defer { move.finish() }
+        move.bind(&body)
+        guard self.sender === sender, self.source.state.key == scopeKey else { return }
+        let raw = try await self.environment.manageQueue(Self.json(body))
+        guard self.sender === sender, self.source.state.key == scopeKey else { return }
         let state = Self.queueResultState(raw)
-        if state == "ok" {
-          self.sender?.discardMatching(draft.id)
-        } else if state == "gone" {
-          self.sender?.discardMatching(draft.id)
+        if state == "gone" {
+          // Another device may already have moved it. Keep our snapshot
+          // until the exact input is accounted for or removed locally.
           LodyToastOverlay.shared.show(message: String(localized: "native.chat.queue.editTargetGone", bundle: .lody), kind: .neutral)
-        } else {
+        } else if state != "ok" {
           LodyToastOverlay.shared.show(message: String(localized: "native.chat.composer.controlError", bundle: .lody), kind: .error)
         }
       } catch {
+        guard self.sender === sender, self.source.state.key == scopeKey else { return }
         LodyToastOverlay.shared.show(message: String(localized: "native.chat.composer.controlError", bundle: .lody), kind: .error)
       }
     }
@@ -426,6 +435,7 @@ extension SessionController {
         let raw = try await self.environment.manageQueue(payload)
         let state = Self.queueResultState(raw)
         if state == "ok" {
+          self.sender?.discardQueued(editing.id)
           self.stopQueueEditLeaseRenewal()
           self.queueEditState.editingItem = nil
           self.composerModel.endQueueEdit()

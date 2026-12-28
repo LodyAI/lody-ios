@@ -1634,14 +1634,26 @@ extension ChatPendingSend {
   }
 
   func rows(entries: [ChatEntry], now: Double = Date().timeIntervalSince1970 * 1000) -> [ChatRow] {
+    let messages = ChatLocalMessages(pending: [self], entries: entries)
+    return messages.rows(merging: [], now: now)
+  }
+
+  func localRows(hasBody: Bool, hasReply: Bool, hasDelivery: Bool, now: Double) -> [ChatRow] {
     let recoverable = isRecoverable
-    let hasQueuedEntry = entries.contains { $0.id == id && $0.isQueued }
     let acknowledged = isOptimisticallyWorking(now: now)
-    guard queue != true || failed == true || recoverable else { return [] }
-    guard recoverable || failed == true || !hasQueuedEntry else { return [] }
     var result: [ChatRow] = []
-    if !entries.contains(where: { $0.id == id && !$0.isQueued }) {
+    if !hasBody {
       let media = attachments.compactMap { attachment -> ChatMessageAttachment? in
+        if let queued = attachment.queued {
+          let image = queued.imageId.map {
+            ChatImage(id: $0, fileName: attachment.name, storageSessionId: queued.storageSessionId,
+                      width: queued.width, height: queued.height, encryption: queued.encryption)
+          }
+          return ChatMessageAttachment(
+            id: attachment.id, fileName: attachment.name, image: image, storageSessionId: queued.storageSessionId,
+            sizeBytes: queued.sizeBytes, mimeType: queued.mimeType, encryption: queued.encryption
+          )
+        }
         guard URL(string: attachment.uri)?.isFileURL == true else { return nil }
         let image = attachment.kind == "image"
           ? ChatImage(id: attachment.id, fileName: attachment.name, storageSessionId: nil, width: nil, height: nil)
@@ -1689,7 +1701,7 @@ extension ChatPendingSend {
         result[0].authorTime = ChatAuthors.time(timestampDate.ISO8601Format())
         if phase == "queued" {
           result[0].readState = "queued"
-        } else if acknowledged {
+        } else if acknowledged || steerDelivery == "accepted" {
           result[0].readState = "seen"
         } else if phase == "accepted" {
           result[0].readState = "sent"
@@ -1703,13 +1715,19 @@ extension ChatPendingSend {
         actionable: true, attention: true))
       return result
     }
-    var precedingUserID: String?
-    let hasReply = entries.contains { entry in
-      if entry.role == "user" { precedingUserID = entry.id }
-      return entry.role == "assistant" && (entry.userTurnId ?? precedingUserID) == id
+    if handoffBlocked == true {
+      let label = String(localized: "send.recover.title", bundle: .lody) + " · " + String(localized: "send.recover.action", bundle: .lody)
+      result.append(ChatRow(id: id + ":delivery", entryID: id, kind: "delivery", text: label,
+                            actionable: true, attention: true))
+      return result
     }
-    let hasDelivery = entries.contains {
-      $0.id == id && $0.delivery != nil
+    if guide == true, phase == "uploaded" || phase == "unknown" {
+      // A linked assistant entry cannot erase a terminal delivery_unknown
+      // or the action to check it. A projected receipt already owns its row.
+      guard !hasDelivery, !hasReply || recoverable, steerDelivery != "accepted" else { return result }
+      result.append(ChatRow(id: id + ":delivery", entryID: id, kind: "delivery", text: status,
+                            actionable: recoverable, attention: recoverable))
+      return result
     }
     if !hasReply && !acknowledged && !hasDelivery {
       let delivery = status.isEmpty ? String(localized: "send.status.awaitingConnection", bundle: .lody) : status

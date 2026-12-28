@@ -27,6 +27,9 @@ final class LocalStore: @unchecked Sendable {
   private let generationLock = NSLock()
   private var currentGeneration = 0
   private var writtenDigests: [String: Data] = [:]
+  // The guard lives only as long as the pending write. A new edit may have
+  // exactly the same bytes as the submitted text.
+  private var draftSubmissions: [String: UUID] = [:]
   private var sealedWorkspaces: Set<String> = []
   private(set) var proseIndexMutationCount = 0
   private(set) var cacheWriteCount = 0
@@ -180,6 +183,7 @@ final class LocalStore: @unchecked Sendable {
       }
     }
     writtenDigests[key] = nil
+    draftSubmissions[key] = nil
   }
 
   /// Seals or removes what an earlier version left readable, at launch and once a workspace is known to be encrypted.
@@ -311,25 +315,47 @@ final class LocalStore: @unchecked Sendable {
     return nil
   }
 
+  func stageDraft(_ draft: OutboxDraft, generation: Int) throws {
+    guard try commit(draft.key, draft.text, generation: generation) else { return }
+    draftSubmissions[draft.key] = draft.submission
+  }
+
   func write(_ key: String, _ value: String) throws {
+    _ = try commit(key, value, generation: nil)
+  }
+
+  /// Callers handing off the only local copy need positive proof of a committed row.
+  func commit(_ key: String, _ value: String, generation expected: Int?, clearing submitted: OutboxDraft? = nil) throws -> Bool {
+    guard expected.map({ $0 == generation }) ?? true else { return false }
     let protection = Self.protection(forCacheKey: key)
-    if case .refused = protection { return }
+    if case .refused = protection { return false }
     guard key.utf8.count <= 1024, value.utf8.count <= 12 * 1024 * 1024 else {
       throw NSError(domain: "Lody.LocalStoreLimit", code: 1)
     }
     try open()
     let rawData = Data(value.utf8)
     let digest = Data(SHA256.hash(data: rawData))
-    if writtenDigests[key] == digest {
-      return
+    if let submitted {
+      guard key.hasPrefix("pending-sends:"), submitted.key.hasPrefix("draft:") || submitted.key.hasPrefix("create-draft:v1:"),
+            let scope = Self.cacheScope(key), let draft = Self.cacheScope(submitted.key),
+            scope.userId == draft.userId, scope.workspaceId == draft.workspaceId else { return false }
     }
+    draftSubmissions[key] = nil
+    if writtenDigests[key] == digest, submitted == nil { return true }
     try transaction {
       try put(key, value, protection, raw: rawData)
+      if let submitted, draftSubmissions[submitted.key] == submitted.submission, try read(submitted.key) == submitted.text {
+        // A failed Outbox write rolls this back too. Newly typed text belongs to the next draft.
+        try execute("DELETE FROM cache WHERE key = ?", [submitted.key])
+        writtenDigests[submitted.key] = nil
+      }
       // The prose index is plaintext, so sealed conversations stay out of it.
       if case .none = protection { try indexSession(key, value) }
     }
+    if let submitted, draftSubmissions[submitted.key] == submitted.submission { draftSubmissions[submitted.key] = nil }
     writtenDigests[key] = digest
     cacheWriteCount += 1
+    return true
   }
 
   private func put(
@@ -464,8 +490,7 @@ final class LocalStore: @unchecked Sendable {
   }
 
   func write(_ key: String, _ value: String, generation expected: Int?) throws {
-    guard expected.map({ $0 == generation }) ?? true else { return }
-    try write(key, value)
+    _ = try commit(key, value, generation: expected)
   }
 
   private func transaction(_ body: () throws -> Void) throws {
@@ -595,10 +620,11 @@ final class LocalStore: @unchecked Sendable {
     }
     return ["projectIds": projectIDs, "sessions": hits.map { ["id": $0.key, "snippet": $0.value] }]
   }
-  func writeSession(_ session: String, userId: String, workspace: String, id: String, generation expected: Int? = nil) throws {
+  @discardableResult
+  func writeSession(_ session: String, userId: String, workspace: String, id: String, generation expected: Int? = nil) throws -> Bool {
     let data = try JSONSerialization.data(withJSONObject: [userId, workspace, id], options: [.withoutEscapingSlashes])
-    guard let suffix = String(data: data, encoding: .utf8) else { return }
-    try write("session:" + suffix, session, generation: expected)
+    let suffix = String(decoding: data, as: UTF8.self)
+    return try commit("session:" + suffix, session, generation: expected)
   }
   func startup() throws -> [String: String] {
     let started = ProcessInfo.processInfo.systemUptime
@@ -727,6 +753,10 @@ final class LocalStore: @unchecked Sendable {
       try execute("DELETE FROM today_docs WHERE user_id = ? AND workspace_id = ?", scope)
     }
     writtenDigests.removeAll()
+    draftSubmissions = draftSubmissions.filter { key, _ in
+      guard let scope = Self.cacheScope(key) else { return false }
+      return scope.userId != userId || scope.workspaceId != workspaceId
+    }
   }
 
   func clear() throws {
@@ -738,6 +768,7 @@ final class LocalStore: @unchecked Sendable {
       try execute("DELETE FROM today_docs")
     }
     writtenDigests.removeAll()
+    draftSubmissions.removeAll()
     MarkdownPlainText.clearCache()
   }
 }

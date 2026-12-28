@@ -206,12 +206,15 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     return store
   }
 
-  private func startCatalogRuntime(in dir: URL, client: RuntimeClientProbe,
-                                   clock: @escaping () -> Date = Date.init) throws -> DataRuntime {
+  private func startCatalogRuntime(
+    in dir: URL, client: RuntimeClientProbe, localStore: LocalStore? = nil, outbox: OutboxStore? = nil,
+    clock: @escaping () -> Date = Date.init
+  ) throws -> DataRuntime {
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
     try pins.observe("ws", mode: .plaintext)
     let runtime = DataRuntime(
-      localStore: makeRuntimeStore(in: dir, file: "catalog.sqlite"),
+      localStore: localStore ?? makeRuntimeStore(in: dir, file: "catalog.sqlite"),
+      cacheOutbox: { outbox ?? OutboxSession.shared.cacheTarget(runtime: $0, user: $1, workspace: $2) },
       preferredBackend: .rust, widgetClock: clock, rustClientFactory: { _ in client }, modePins: pins
     )
     runtime.start(workspace: "ws", owner: "owner", userId: "user")
@@ -444,6 +447,85 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(backend.lastErrorCode, "runtime_scope_mismatch")
     XCTAssertEqual(backend.workspace, "ws")
     XCTAssertFalse(E2EESessionStore.shared.isUnlocked("new"))
+  }
+
+  func testRustLegacyRetryCannotDispatchARecoveryCheck() async throws {
+    let client = RuntimeClientProbe()
+    client.runtimeReplies["retryPendingInput"] = #"{"state":"accepted"}"#
+    let runtime = try startCatalogRuntime(in: makeTempDirectory(), client: client)
+    defer { runtime.stop() }
+    try await waitForBridge { runtime.activeBackend.callsReady }
+    typealias Retry = RuntimeContract.Calls.RetryPendingInput
+    let checks: [Retry.Params] = [
+      .init(sessionId: "s", inputId: "a", readOnly: true),
+      .init(sessionId: "s", inputId: "a", steerTarget: "target"),
+      .init(sessionId: "s", inputId: "a", queueSourceId: "a", queueSourceCid: "c"),
+      .init(sessionId: "s", inputId: "a", repairDispatch: true),
+    ]
+    for check in checks {
+      let result = try await runtime.perform(Retry.self, check)
+      XCTAssertEqual(result.state, .pending)
+    }
+    XCTAssertFalse(client.runtimeCalls.contains { $0.method == "retryPendingInput" })
+    let retry = try await runtime.perform(Retry.self, .init(sessionId: "s", inputId: "a"))
+    XCTAssertEqual(retry.state, .accepted)
+  }
+
+  func testRustQueueReceiptsOnlyConfirmTheLiveMove() async throws {
+    let dir = makeTempDirectory()
+    let local = makeRuntimeStore(in: dir, file: "queue.sqlite")
+    let stores = OutboxStores(persistence: .stored(in: local)) { "confirm" }
+    let store = try XCTUnwrap(stores.store(user: "user", workspace: "ws"))
+    _ = await store.existingRecord(sessionId: "s", sendId: "item")
+    let client = RuntimeClientProbe()
+    client.runtimeCallHandler = { method, json in
+      switch method {
+      case "controlTurn":
+        let request = try JSONDecoder().decode(RuntimeContract.ControlTurnParams.self, from: Data(json.utf8))
+        if request.turnId == "target" {
+          // The live transcript can project pending_apply before the command returns.
+          DispatchQueue.main.sync {
+            guard let id = request.messageId,
+                  let record = store.snapshot.record(.init(sessionId: request.sessionId, sendId: id)) else { return }
+            _ = store.put(record.recordingSteer(.confirming, at: 10), replacing: record)
+          }
+        }
+        return #"{"state":"applied"}"#
+      case "manageMessageQueue": return #"{"state":"ok"}"#
+      default: return "{}"
+      }
+    }
+    let runtime = try startCatalogRuntime(in: dir, client: client, localStore: local, outbox: store)
+    defer { runtime.stop() }
+    try await waitForBridge { runtime.activeBackend.callsReady }
+    runtime.sessionId = "s"
+    for guide in [true, false] {
+      let id = guide ? "item" : "ordinary"
+      var staged = OutboxRecord(session: ["id": .string("s")], send: [
+        "id": .string(id), "queueSourceId": .string(id), "queueSourceCid": .string("c"),
+        "guide": .bool(guide), "text": .string("queued"), "attachments": .array([]), "choice": .object([:]),
+      ]).awaitingTranscriptEntry()
+      if guide { staged.send["steerTarget"] = .string("target") }
+      let finish = try store.beginQueueMove(staged.key)
+      defer { finish() }
+      try await store.put(staged).value
+      let send = #"{"action":"send","sessionId":"s","machineId":"m","itemId":"c","queueSourceCid":"c"}"#
+      let steer = #"{"action":"steer","sessionId":"s","machineId":"m","messageId":"item","turnId":"target","queueSourceCid":"c"}"#
+      if guide {
+        _ = try await runtime.controlTurn(steer.replacingOccurrences(of: "target", with: "stale"))
+        XCTAssertEqual(store.snapshot.record(staged.key), staged)
+        _ = try await runtime.controlTurn(steer)
+      } else {
+        _ = try await runtime.manageMessageQueue(send.replacingOccurrences(of: #""c""#, with: #""other""#))
+        XCTAssertEqual(store.snapshot.record(staged.key), staged)
+        _ = try await runtime.manageMessageQueue(send)
+      }
+      let confirmed = try XCTUnwrap(store.snapshot.record(staged.key))
+      XCTAssertFalse(confirmed.needsQueueRecovery)
+      XCTAssertEqual(confirmed.steerDelivery, guide ? .accepted : nil)
+      store.cacheCommitted(sessionId: "s", users: [id], queued: [])
+      XCTAssertNil(store.snapshot.record(staged.key))
+    }
   }
 
   func testRustRoostCreationAndTurnReceiptsKeepTheirIdentity() async throws {

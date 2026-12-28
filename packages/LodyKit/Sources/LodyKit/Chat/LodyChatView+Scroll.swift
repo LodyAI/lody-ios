@@ -105,7 +105,10 @@ extension LodyChatView {
       openAttachment(file)
       return
     }
-    if let pendingSend, ["unknown", "uploaded"].contains(pendingSend.phase ?? ""), id == pendingSend.id + ":delivery" {
+    let pendingSend = pendingSends.first { $0.id == row.entryID }
+    if let pendingSend, pendingSend.isRecoverable || ["unknown", "uploaded"].contains(pendingSend.phase ?? ""),
+       id == pendingSend.id + ":delivery" {
+      if pendingSend.guide == true && !pendingSend.isRecoverable { return }
       onRetrySend([pendingSend.isRecoverable ? "pendingActions" : "forget": true, "id": pendingSend.id])
       return
     }

@@ -369,7 +369,17 @@ export function registerSessions(
   });
   channel.handle(
     'retryPendingInput',
-    async ({ sessionId, inputId, readOnly, background }) => {
+    async ({
+      sessionId,
+      inputId,
+      readOnly,
+      background,
+      repairDispatch,
+      steerTarget,
+      queueSourceId,
+      queueSourceCid,
+      queueSourceRevision,
+    }) => {
       if (!state.workspace || !state.userId)
         throw new Error('workspace_changed');
       const workspace = state.workspace,
@@ -406,6 +416,8 @@ export function registerSessions(
               typeof meta.latestUserMsgId === 'string'
                 ? meta.latestUserMsgId
                 : undefined,
+            steerTurnStatuses: meta.steerTurnStatuses,
+            steerOperationLedger: meta.steerOperationLedger,
             missingHistory:
               meta.lastMissingHistoryUserMsgId === inputId ||
               meta.missingHistoryUserMsgIds?.[inputId] === true,
@@ -428,6 +440,11 @@ export function registerSessions(
                 workspaceReadOnly: state.workspaceReadOnly === true,
               }
             : undefined,
+          repairDispatch,
+          steerTarget,
+          queueSourceId,
+          queueSourceCid,
+          queueSourceRevision,
         },
       );
     },

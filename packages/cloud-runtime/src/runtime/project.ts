@@ -1,3 +1,4 @@
+import { queueRevision } from './queue-transfer.ts';
 import {
   proposalOf,
   type ProposalPresentation,
@@ -1813,6 +1814,7 @@ export function projectSession(
     return {
       ...item,
       $cid: cid,
+      $queueRevision: item ? queueRevision(item) : undefined,
       acpSessionConfig: configFor(item?.userTurnId, item?.acpSessionConfig),
     };
   });
@@ -2111,6 +2113,7 @@ function summarizeQueuedItem(
   return {
     cid,
     id,
+    revision: item.$queueRevision,
     task,
     displayText: presented.text || task,
     editText: split.text,

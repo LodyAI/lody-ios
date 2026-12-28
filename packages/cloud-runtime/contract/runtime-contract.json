@@ -1948,6 +1948,16 @@
         "machineId": { "type": "string", "minLength": 1 },
         "turnId": { "type": "string", "minLength": 1 },
         "messageId": { "type": "string" },
+        "queueSourceCid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "queueSourceRevision": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
         "interrupt": { "type": "boolean" }
       },
       "required": ["action", "sessionId", "machineId", "turnId"]
@@ -1962,6 +1972,19 @@
         {
           "type": "object",
           "properties": { "state": { "type": "string", "const": "applied" } },
+          "required": ["state"]
+        },
+        {
+          "type": "object",
+          "properties": { "state": { "type": "string", "const": "waiting" } },
+          "required": ["state"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "const": "unknown" },
+            "reason": { "type": "string" }
+          },
           "required": ["state"]
         },
         {
@@ -5103,6 +5126,16 @@
           "properties": {
             "action": { "type": "string", "const": "send" },
             "sessionId": { "type": "string", "minLength": 1 },
+            "queueSourceCid": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "queueSourceRevision": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
             "machineId": { "type": "string", "minLength": 1 },
             "itemId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string", "minLength": 1 },
@@ -6931,6 +6964,19 @@
         "sessionId": { "type": "string", "minLength": 1 },
         "inputId": { "type": "string", "minLength": 1, "maxLength": 256 },
         "background": { "type": "boolean" },
+        "queueSourceId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "queueSourceCid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "queueSourceRevision": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "repairDispatch": { "type": "boolean" },
+        "steerTarget": { "type": "string", "minLength": 1, "maxLength": 256 },
         "readOnly": { "type": "boolean" }
       },
       "required": ["sessionId", "inputId"]
@@ -6946,7 +6992,12 @@
             "queued",
             "settled",
             "not_saved",
-            "terminal"
+            "terminal",
+            "steer_confirming",
+            "steer_applied",
+            "steer_waiting",
+            "steer_rejected",
+            "steer_unknown"
           ]
         }
       },
@@ -7201,6 +7252,7 @@
         "backgroundTaskId": { "type": "string", "minLength": 1 },
         "queue": { "type": "boolean" },
         "guide": { "type": "boolean" },
+        "steerTarget": { "type": "string", "minLength": 1, "maxLength": 256 },
         "machineId": { "type": "string" },
         "userId": { "type": "string" },
         "text": { "type": "string" },
@@ -7365,6 +7417,7 @@
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "session": { "type": "string" },
+        "steerReceipt": { "$ref": "SteerReceiptEvent" },
         "synced": { "type": "boolean" },
         "backgroundWork": { "$ref": "SessionBackgroundWork" }
       },
@@ -8253,6 +8306,18 @@
     "StatusViewTier": {
       "type": "string",
       "enum": ["pinned", "focus", "later", "settled"]
+    },
+    "SteerReceiptEvent": {
+      "type": "object",
+      "properties": {
+        "inputId": { "type": "string", "minLength": 1 },
+        "targetId": { "type": "string", "minLength": 1 },
+        "delivery": {
+          "type": "string",
+          "enum": ["confirming", "accepted", "waiting", "unknown", "rejected"]
+        }
+      },
+      "required": ["inputId", "targetId", "delivery"]
     },
     "StreamsPathParams": {
       "type": "object",

@@ -152,6 +152,7 @@ export type QueuedRunConfigSummary = {
 
 export type QueuedMessageSummary = {
   cid: string;
+  revision?: string;
   id: string;
   task: string;
   displayText: string;

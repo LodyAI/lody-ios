@@ -312,6 +312,14 @@ export const RetryPendingInputParams = z
     inputId: z.string().min(1).max(256),
     /** Automatic Outbox check. Do not subscribe or page through history. */
     background: z.boolean().optional(),
+    /** A persisted queue handoff is distinct from an ordinary send or a verdict-only check. */
+    queueSourceId: z.string().min(1).max(256).optional(),
+    queueSourceCid: z.string().min(1).max(256).optional(),
+    queueSourceRevision: z.string().length(64).optional(),
+    /** Finish only the missing ordinary dispatch marker after a confirmed route change. */
+    repairDispatch: z.boolean().optional(),
+    /** Bind a guide inspection to the assistant selected at submission. */
+    steerTarget: z.string().min(1).max(256).optional(),
     /** True for post-handoff inspection: read-only, non-blocking, never mutates dispatch pointers or re-fires dispatch-turn RPC. */
     readOnly: z.boolean().optional(),
   })
@@ -326,6 +334,11 @@ export const RetryPendingInputResult = z
       'settled',
       'not_saved',
       'terminal',
+      'steer_confirming',
+      'steer_applied',
+      'steer_waiting',
+      'steer_rejected',
+      'steer_unknown',
     ]),
   })
   .meta({ id: 'RetryPendingInputResult' });
@@ -347,6 +360,7 @@ export const SendTurnParams = z
     backgroundTaskId: z.string().min(1).optional(),
     queue: z.boolean().optional(),
     guide: z.boolean().optional(),
+    steerTarget: z.string().min(1).max(256).optional(),
     machineId: z.string(),
     userId: z.string().optional(),
     text: z.string(),
@@ -483,6 +497,8 @@ export const ControlTurnParams = z
     machineId: z.string().min(1),
     turnId: z.string().min(1),
     messageId: z.string().optional(),
+    queueSourceCid: z.string().min(1).max(256).optional(),
+    queueSourceRevision: z.string().length(64).optional(),
     interrupt: z.boolean().optional(),
   })
   .meta({ id: 'ControlTurnParams' });
@@ -491,6 +507,8 @@ export const ControlTurnResult = z
   .discriminatedUnion('state', [
     z.object({ state: z.literal('stopped') }),
     z.object({ state: z.literal('applied') }),
+    z.object({ state: z.literal('waiting') }),
+    z.object({ state: z.literal('unknown'), reason: z.string().optional() }),
     z.object({
       state: z.literal('not_applied'),
       reason: z.string().optional(),
@@ -541,6 +559,8 @@ export const ManageMessageQueueParams = z
     z.object({
       action: z.literal('send'),
       sessionId,
+      queueSourceCid: z.string().min(1).max(256).optional(),
+      queueSourceRevision: z.string().length(64).optional(),
       machineId: z.string().min(1),
       itemId: z.string().min(1),
       userId: z.string().min(1),

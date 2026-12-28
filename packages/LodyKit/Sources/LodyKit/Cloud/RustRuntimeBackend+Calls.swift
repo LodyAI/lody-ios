@@ -86,6 +86,13 @@ extension RustRuntimeBackend {
     if !e2ee {
       guard callsReady, let workspace, modePins.allowsRuntime(workspace) else { throw DataRuntime.notReady }
     }
+    // The legacy Rust retry command only reads the IDs. It may dispatch a
+    // turn, so it cannot implement an inspection or a guarded repair.
+    if let input = params as? RuntimeContract.RetryPendingInputParams,
+       input.readOnly == true || input.steerTarget != nil || input.repairDispatch == true ||
+       input.queueSourceId != nil || input.queueSourceCid != nil || input.queueSourceRevision != nil {
+      return try castResult(RuntimeContract.RetryPendingInputResult(state: .pending), as: call)
+    }
     let scope = generation
     let tracksWrite = Self.isMutatingCall(call, params: params)
     if tracksWrite { beginInFlightWriteCall(generation: scope) }
@@ -102,6 +109,9 @@ extension RustRuntimeBackend {
     pulled = true
     // An ambiguous write must go through Outbox reconciliation. A receipt for
     // another session, turn or client generation cannot acknowledge this input.
+    if params is RuntimeContract.ControlTurnParams || params is RuntimeContract.ManageMessageQueueParams {
+      guard scope == generation, activeClient === client else { throw DataRuntime.failure("invalid_reply", C.method) }
+    }
     if let receipt = result as? RuntimeContract.CreateSessionResult {
       let requested = (params as? RuntimeContract.CreateSessionParams)?.sessionId
         ?? (params as? RuntimeContract.CreateTabParams)?.sessionId

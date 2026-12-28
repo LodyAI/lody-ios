@@ -27,7 +27,14 @@ extension SessionController {
       guard let self, let entryId = body["entryId"] as? String, !entryId.isEmpty, entryId == chat.editableMessageID else { return }
       let editor = EditMessageController(sessionId: sessionId, entryId: entryId)
       editor.quotesSupported = { [weak self] in self?.supportsMessageQuotes == true }
-      editor.onFinish = { [weak self] id in self?.chat.editedMessageID = id }
+      editor.onFinish = { [weak self, weak sender] id in
+        guard let self, self.sender === sender else { return }
+        if entryId != id {
+          sender?.discardMatching(entryId)
+          self.chat.discardRetiredSend(entryId)
+        }
+        self.chat.editedMessageID = id
+      }
       LodyShell.shared.presentNative(editor, title: String(localized: "chat.edit.title", bundle: .lody), dismissible: false, style: "fullScreen")
     }
     chat.onErrorRetry = { [weak self] body in

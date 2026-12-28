@@ -135,7 +135,10 @@ Roost CRDT (`acceptUserTurn`), awaiting up to 5 seconds for upload confirmation
 before recording the newer-pointer-guarded dispatch pointer on `:meta` and
 sending best-effort `session/dispatch-turn` RPC acceleration (an unconfirmed
 upload stays `uploaded` and completes dispatch in the background when sync
-recovers, reconciled via `RetryPendingInput` and native Outbox). Permission
+recovers, reconciled via `RetryPendingInput` and native Outbox). Local history
+can commit before the pending upload marker is pinned. An unexpected error
+inside `acceptUserTurn` returns `unknown` so the Outbox checks the original ID
+before offering a retry. Permission
 replies and proposal-notice outcomes write directly to the Roost CRDT and wait
 for upload confirmation. HTTP 403 with `space_read_only` latches `writeBlocked`
 in `historySync` without interrupting reads. Sharing snapshots read the full
@@ -152,6 +155,29 @@ append a replacement turn. Read-only inspections never resume uploads. A miss
 or an unresolved pointer order stays pending for explicit recovery. Opening
 the session, forgetting that input, or leaving the workspace cancels the
 detached check.
+
+A native Steer binds to the assistant visible at submission. Its upload and
+application are separate events. The host persists each `sessionCache.steerReceipt`
+by session, input and target. After reopening, `RetryPendingInput` with
+`steerTarget` reads the exact history entry and execution metadata on both
+backends without reissuing the RPC. Only a matching application verdict can
+confirm a pending intent. Ordinary fallback stays with the daemon when it owns
+recovery. Legacy Loro repair requires explicit non-delivery and an eligible
+unstarted input.
+
+Queue Send and native Steer bind the projected queue revision and Loro
+container ID to the request. On restart the host passes those values and
+the original queue ID to `RetryPendingInput` alongside the destination input.
+Loro commits the move atomically. On Roost a confirmed history upload can
+precede queue removal. Recovery rechecks the source, owner, control receipt,
+target and persisted content before removing only the matching row. An
+unconfirmed upload or conflicting edit leaves the row intact. If only the
+queue survived, the host restores its original ID.
+
+For a requested Steer that actually used ordinary delivery, `repairDispatch`
+can complete a missing dispatch marker after a read-only check identifies
+the route. New sends take precedence over background recovery. Neither
+queue repair nor dispatch repair issues an execution RPC.
 
 The iOS runtime package holds the authoring source in `vendor/upstream-roost`.
 The iOS asset build verifies the generated `src/runtime/upstream-roost.js` against

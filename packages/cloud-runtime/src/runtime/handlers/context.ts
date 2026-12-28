@@ -4,6 +4,7 @@ import type { Catalog, Project } from '../../models/catalog.ts';
 import type { MachinePresence } from '../../models/machines.ts';
 import type { PinSection } from '../../contract/status-view.ts';
 import type { Grant, SessionRuntimeEvent } from '../../contract/methods.ts';
+import type { MarkDispatch } from '../session.ts';
 import type { createChannel } from '../channel.ts';
 import { plainCodeCollab } from '../plain-code-collab';
 import type { E2eeCodeCollabV3Context, FileContext } from '../files';
@@ -84,11 +85,7 @@ export type RuntimeContext = {
   ) => boolean;
   publishSubscriptions: () => void;
   emitSession: (event: SessionRuntimeEvent) => void;
-  markDispatch: (
-    sessionId: string,
-    turnId: string,
-    queued?: boolean,
-  ) => Promise<void>;
+  markDispatch: MarkDispatch;
   /** Status view inputs from the current replicas; undefined before metadata. */
   statusSources: () =>
     import('../status-view.ts').StatusViewSources | undefined;

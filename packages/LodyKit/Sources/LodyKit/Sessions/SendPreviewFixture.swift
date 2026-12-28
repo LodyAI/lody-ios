@@ -49,8 +49,15 @@ final class SendPreviewFixture {
       status = "live"
     }
     entries = Self.initialEntries(options)
-    // Each scene starts independently of the previous scene's unconfirmed send.
-    store?.remove(Self.sessionId)
+    // A new process may still be restoring the previous scene's synthetic turns.
+    if let store, !store.snapshot.ready {
+      Task { @MainActor [weak self] in
+        _ = await store.existingRecord(sessionId: Self.sessionId, sendId: "")
+        self?.clearTurns()
+      }
+    } else {
+      clearTurns()
+    }
   }
 
   func stop() {
@@ -61,7 +68,13 @@ final class SendPreviewFixture {
     receive = nil
   }
 
-  var record: OutboxRecord? { store?.snapshot.records.first { $0.sessionId == Self.sessionId } }
+  var record: OutboxRecord? { store?.snapshot.primary(Self.sessionId) }
+
+  @discardableResult
+  private func clearTurns() -> Task<Void, Error>? {
+    guard let store else { return nil }
+    return store.snapshot.turns(Self.sessionId).map { store.remove($0) }.last
+  }
 
   var session: SessionItem {
     let running = entries.contains { $0["role"] as? String == "assistant" && $0["finished"] as? Bool != true }
@@ -165,11 +178,12 @@ final class SendPreviewFixture {
         },
         tier: { _, _ in nil }
       ),
-      retryInput: { [weak self] _, _, _, inputId in
-        guard let self, self.record?.sendId == inputId else { throw OutboxError.scopeExpired }
+      retryInput: { [weak self] _, _, record in
+        let inputId = record.sendId
+        guard let self, self.store?.snapshot.record(record.key) == record else { throw OutboxError.scopeExpired }
         self.controlRequest = "Recovered original input: \(inputId)"
         self.changed?()
-        return .accepted
+        return record.tracksSteer ? .steerUnknown : .accepted
       },
       forgetInput: { _, _, _, _ in }
     )
@@ -209,6 +223,9 @@ final class SendPreviewFixture {
         if let messageId { steeringMessageIds.insert(messageId) }
         emit()
       } else {
+        if let messageId, let target = args["turnId"] as? String {
+          store?.receiveSteer(.init(inputId: messageId, targetId: target, delivery: .confirming), sessionId: Self.sessionId)
+        }
         mark(messageId) { $0["status"] = "pending_apply"; $0["delivery"] = "confirming" }
       }
     }
@@ -238,6 +255,10 @@ final class SendPreviewFixture {
       }
       // A lost receipt keeps the request so a later acceptance can still settle it, as the runtime does.
       self.control = failure ? (control.action, control.messageId, control.interrupt, nil) : nil
+      if control.action == "steer", let id = control.messageId,
+         let target = store?.snapshot.record(.init(sessionId: Self.sessionId, sendId: id))?.steerTarget {
+        store?.receiveSteer(.init(inputId: id, targetId: target, delivery: failure ? .unknown : .accepted), sessionId: Self.sessionId)
+      }
       if failure, control.action == "steer" { mark(control.messageId) { $0["delivery"] = "unknown" } }
       if !failure { advanceQueue(control.messageId) }
       let outcome = ["stop": "stopped", "steer": "applied"][control.action] ?? ""
@@ -245,7 +266,11 @@ final class SendPreviewFixture {
       return
     }
     if completion == nil, !guideReceipts.isEmpty {
-      let id = guideReceipts.removeFirst()
+      let id = guideReceipts[0]
+      if !failure { guideReceipts.removeFirst() }
+      if let store, let target = store.snapshot.record(.init(sessionId: Self.sessionId, sendId: id))?.steerTarget {
+        store.receiveSteer(.init(inputId: id, targetId: target, delivery: failure ? .unknown : .accepted), sessionId: Self.sessionId)
+      }
       mark(id) {
         $0["status"] = failure ? "pending_apply" : "processing"
         $0["delivery"] = failure ? "unknown" : "accepted"
@@ -314,7 +339,7 @@ final class SendPreviewFixture {
   func togglePending() {
     guard let store else { return }
     if record != nil {
-      store.remove(Self.sessionId)
+      clearTurns()
       return
     }
     store.put(OutboxRecord(session: session.outboxValue, send: [
@@ -338,7 +363,7 @@ final class SendPreviewFixture {
   }
 
   func resetGuide() {
-    let removal = store?.remove(Self.sessionId)
+    let removal = clearTurns()
     Task { @MainActor [weak self] in
       _ = await removal?.result
       guard let self else { return }
@@ -407,6 +432,7 @@ final class SendPreviewFixture {
       let isSteering = steeringMessageIds.contains(id)
       return [
         "cid": id,
+        "revision": String(repeating: "a", count: 64),
         "id": id,
         "task": text,
         "displayText": text,

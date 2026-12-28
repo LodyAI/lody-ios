@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { LoroDoc, LoroMap, LoroList, LoroText } from 'loro-crdt/base64';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import {
@@ -2916,7 +2916,12 @@ test('busy turns use the OSS FIFO queue, durable before watermark; lost ACK is n
 
 test('guide writes a steer history turn instead of the FIFO queue and retains its Role', async () => {
   const requests = [];
+  const receipt = Promise.withResolvers();
   const fixture = await openTestSession({
+    onEvent(event) {
+      if (event.steerReceipt?.delivery === 'accepted')
+        receipt.resolve(event.steerReceipt);
+    },
     onRpc: (request) => {
       requests.push(request);
       const raw = fixture.server.toJSON();
@@ -2971,17 +2976,22 @@ test('guide writes a steer history turn instead of the FIFO queue and retains it
       .finally(() => fixture.runtime.setSessionSendObserver(() => {}));
     assert.equal(result.state, 'uploaded');
     assert.deepEqual(sends, ['s1']);
-    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(await receipt.promise, {
+      inputId: result.id,
+      targetId: 'running',
+      delivery: 'accepted',
+    });
     const raw = fixture.server.toJSON();
     assert.equal((raw.mq ?? []).length, 0);
     const entry = raw.history.find((item) => item.id === result.id);
     assert.equal(entry.role, 'user');
-    assert.equal(entry.status, 'processing');
-    assert.equal(entry.inputConfig?._lodyDeliveryKind, 'steer');
+    // Only execution may project processing. A client ACK is not a history write.
+    assert.equal(entry.status, 'pending_apply');
+    assert.equal(entry.inputConfig?._lodyDeliveryKind, undefined);
     const projected = fixture.runtime
       .projectSession(fixture.server, 'live')
       .entries.find((item) => item.id === result.id);
-    assert.equal(projected.status, 'processing');
+    assert.equal(projected.status, 'pending_apply');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].method, 'session/steer');
     assert.equal(requests[0].params.expectedTurnId, 'running');
@@ -3122,6 +3132,1237 @@ test('restoring ordinary background visits does not reserve them', async () => {
   }
 });
 
+test('a bound Steer never switches to a different assistant during preparation', async () => {
+  const requests = [];
+  const dispatch = Promise.withResolvers();
+  const fixture = await openTestSession({
+    onRpc(request) {
+      requests.push(request);
+      dispatch.resolve();
+      return { result: { applied: true } };
+    },
+  });
+  try {
+    const history = fixture.server.getList('history');
+    const running = {
+      id: 'first',
+      role: 'assistant',
+      finished: false,
+      items: [],
+    };
+    history.push(running);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+    const result = await fixture.runtime.sendTurn(
+      {
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        text: 'for the first turn',
+        cliType: 'builtin',
+        agentType: 'codex',
+        guide: true,
+        steerTarget: 'first',
+      },
+      async (text) => {
+        history.delete(0, 1);
+        history.push({ ...running, finished: true });
+        history.push({ ...running, id: 'second' });
+        fixture.server.commit();
+        await fixture.pushUpdate();
+        return text;
+      },
+    );
+    if (result.awaitingGuide) await dispatch.promise;
+    const raw = fixture.server.toJSON();
+    assert.deepEqual(
+      {
+        route: result.state,
+        targets: requests.map((r) => r.params.expectedTurnId),
+        history: raw.history
+          .filter((e) => e.id === result.id)
+          .map((e) => e.status),
+        queued: (raw.mq ?? []).map((item) => item.userTurnId),
+      },
+      { route: 'queued', targets: [], history: [], queued: [result.id] },
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+for (const [route, repairDispatch] of [
+  ['queued', true],
+  ['accepted', false],
+  ['accepted', true],
+]) {
+  test(
+    (repairDispatch ? 'Background repair: ' : '') +
+      'Loro recovers a downgraded Steer after a lost ' +
+      route +
+      ' append acknowledgement',
+    async (t) => {
+      const id = '00000000-0000-4000-8000-000000000753';
+      const meta = { userId: 'u1', machineId: 'm1', historyBackend: 'loro' };
+      const dispatched = [],
+        rpc = [];
+      let fail = true;
+      const fixture = await openTestSession({
+        target: { backend: 'loro', machineId: 'm1' },
+        seedServer(doc) {
+          if (route === 'queued')
+            doc.getList('history').push({
+              id: 'newer',
+              role: 'assistant',
+              finished: false,
+              items: [],
+            });
+          doc.commit();
+        },
+        afterAppend(url) {
+          if (fail && !url.includes(':rpc:')) {
+            fail = false;
+            throw new Error('lost_ack');
+          }
+        },
+        async markDispatch(_sid, input, queue = false) {
+          dispatched.push([input, queue]);
+          if (!queue) meta.latestUserMsgId = input;
+        },
+        onRpc(req) {
+          rpc.push([req.method, req.params.userTurnId]);
+          return { result: { accepted: true } };
+        },
+      });
+      t.after(() => fixture.close());
+      const sent = await fixture.runtime.sendTurn({
+        sessionId: 's1',
+        id,
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'codex',
+        guide: true,
+        steerTarget: 'ended-turn',
+        text: 'A fallback',
+      });
+      assert.equal(sent.state, 'unknown');
+      fixture.runtime.stopSessions();
+      const next = fixture.nextEmit();
+      await fixture.reopen();
+      await next;
+      const retry = (options) =>
+        fixture.runtime.actOnPendingInput(
+          's1',
+          id,
+          'retry',
+          () => ({ ...meta }),
+          options,
+        );
+      assert.deepEqual(
+        await retry({ steerTarget: 'ended-turn', readOnly: true }),
+        { state: route },
+      );
+      assert.deepEqual([dispatched, rpc], [[], []]);
+      assert.deepEqual(await retry({ repairDispatch }), { state: route });
+      if (route === 'accepted')
+        assert.deepEqual(await retry(), { state: 'accepted' });
+      assert.deepEqual(dispatched, [[id, route === 'queued']]);
+      assert.deepEqual(
+        rpc,
+        repairDispatch ? [] : [['session/dispatch-turn', id]],
+      );
+      const raw = fixture.server.toJSON();
+      assert.equal(
+        [...(raw.mq ?? []), ...(raw.history ?? [])].filter(
+          (e) => e.userTurnId === id || e.id === id,
+        ).length,
+        1,
+      );
+    },
+  );
+}
+
+for (const backend of ['loro', 'roost']) {
+  test(
+    backend +
+      ' lets a new input preempt dispatch repair for a downgraded Steer',
+    async (t) => {
+      const seen = Promise.withResolvers(),
+        proceed = Promise.withResolvers();
+      const id = '00000000-0000-4000-8000-000000000754';
+      const next = '00000000-0000-4000-8000-000000000755';
+      const dispatched = [],
+        rpc = [];
+      const meta = { userId: 'u1', machineId: 'm1', historyBackend: backend };
+      let paused = false;
+      const fixture = await openTestSession({
+        target: { backend, machineId: 'm1', protocolSupported: true },
+        beforeBootstrap: () => {
+          if (paused) {
+            seen.resolve();
+            return proceed.promise;
+          }
+        },
+        markDispatch: async (_sid, input, queued) => {
+          dispatched.push([input, queued]);
+        },
+        onRpc: (req) => {
+          rpc.push(req.method);
+          return { result: { accepted: true } };
+        },
+      });
+      t.after(() => fixture.close());
+      const send = (id) =>
+        fixture.runtime.sendTurn({
+          id,
+          machineId: 'm1',
+          userId: 'u1',
+          sessionId: 's1',
+          queue: true,
+          agentType: 'codex',
+          cliType: 'builtin',
+          text: 'Ordinary queue',
+        });
+      assert.equal((await send(id)).state, 'queued');
+      paused = true;
+      const check = fixture.runtime
+        .actOnPendingInput('s1', id, 'retry', () => ({ ...meta }), {
+          repairDispatch: true,
+        })
+        .catch(() => 'cancelled');
+      await seen.promise;
+      paused = false;
+      let sent;
+      try {
+        sent = await send(next);
+      } finally {
+        proceed.resolve();
+      }
+      const stopped = await check;
+      assert.equal(sent.state, 'queued');
+      assert.equal(stopped, 'cancelled');
+      assert.deepEqual(dispatched, [
+        [id, true],
+        [next, true],
+      ]);
+      assert.deepEqual(rpc, []);
+      assert.deepEqual(
+        fixture.server
+          .getMovableList('mq')
+          .toJSON()
+          .map((row) => row.userTurnId),
+        [id, next],
+      );
+    },
+  );
+}
+
+async function interruptedQueueMove(
+  t,
+  {
+    backend = 'roost',
+    guide = true,
+    failure = 'before_remove',
+    paused = false,
+    beforeBootstrap,
+    beforeDispatch,
+    beforeMove,
+    attachmentBlocks,
+    afterWrite,
+  } = {},
+) {
+  const source = '00000000-0000-4000-8000-000000000751';
+  const inputId = paused ? 'queue-resend:' + source : source;
+  const running = {
+    id: 'bound',
+    role: 'assistant',
+    finished: false,
+    timestamp: '2026-11-01T00:00:01.000Z',
+    items: [{ itemId: 'a', type: 'text', text: 'Working' }],
+  };
+  const producer =
+    backend === 'roost'
+      ? await createRoostFrameProducer('w1', 's1', 43)
+      : undefined;
+  if (producer) t.after(() => producer.close());
+  const roostServer = producer ? createMockRoostStreamsServer() : undefined;
+  if (producer && guide)
+    roostServer.appendItems(await producer.acceptTurn(running));
+  const requests = [],
+    dispatches = [];
+  const meta = { userId: 'u1', machineId: 'm1', historyBackend: backend };
+  let step = -1;
+  const remove = producer && (guide || paused) ? 2 : 1;
+  const target = { backend, machineId: 'm1', protocolSupported: true };
+  const fixture = await openTestSession({
+    target,
+    roostServer,
+    beforeBootstrap,
+    seedServer(doc) {
+      if (!producer && guide) doc.getList('history').push(running);
+      if (paused) {
+        const item = doc.getMovableList('mq').pushContainer(new LoroMap());
+        for (const [key, val] of Object.entries({
+          userTurnId: source,
+          userId: 'u1',
+          timestamp: '2026-11-01T00:00:00.000Z',
+          paused: true,
+          task: 'Resume this',
+        }))
+          item.set(key, val);
+        const config = item.setContainer('acpSessionConfig', new LoroMap());
+        for (const [key, val] of Object.entries({
+          cliType: 'builtin',
+          agentType: 'codex',
+          prompt: 'Resume this',
+          inputBlocks: [{ type: 'text', text: 'Resume this' }],
+        }))
+          config.set(key, val);
+      }
+      doc.commit();
+    },
+    failAppend(url) {
+      if (step < 0 || url.includes(':rpc:')) return false;
+      step++;
+      return step === remove && failure === 'before_remove';
+    },
+    async afterAppend(url) {
+      if (step < 0 || url.includes(':rpc:')) return;
+      if (step === remove && failure === 'lost_remove')
+        throw new Error('lost_queue_ack');
+      if (step === 1 && failure === 'lost_control')
+        throw new Error('lost_receipt_ack');
+      await afterWrite?.(step, fixture);
+    },
+    onRpc(request) {
+      requests.push([request.method, request.params.userTurnId]);
+      return { result: { applied: true, accepted: true } };
+    },
+    async markDispatch(_sid, id, queued, repair) {
+      if (queued) return;
+      await beforeDispatch?.(meta);
+      if (repair && !repair.eligible(meta.latestUserMsgId))
+        throw new Error('steer_recovery_superseded');
+      dispatches.push(id);
+      meta.latestUserMsgId = id;
+    },
+  });
+  t.after(() => fixture.close());
+  const { runtime, server } = fixture;
+  const common = { sessionId: 's1', machineId: 'm1', userId: 'u1' };
+  if (!paused) {
+    const sent = await runtime.sendTurn({
+      ...common,
+      id: source,
+      text: 'Queued only once',
+      attachmentBlocks,
+      queue: true,
+      agentType: 'codex',
+      cliType: 'builtin',
+    });
+    assert.equal(sent.state, 'queued');
+  }
+  const list = server.getMovableList('mq');
+  const queueSourceCid = list.get(0).id;
+  const visible = (s) =>
+    s.queuedMessages?.some((item) => item.cid === queueSourceCid);
+  const page =
+    fixture.events.find(visible) ?? (await fixture.nextEmit(visible));
+  const queueSourceRevision = page.queuedMessages.find(
+    (item) => item.cid === queueSourceCid,
+  ).revision;
+  assert.equal(queueSourceRevision?.length, 64);
+  const recovery = {
+    queueSourceId: source,
+    queueSourceCid,
+    queueSourceRevision,
+    ...(guide ? { steerTarget: running.id } : {}),
+  };
+  const move = () =>
+    guide
+      ? runtime.controlTurn({
+          ...common,
+          action: 'steer',
+          turnId: running.id,
+          messageId: source,
+          queueSourceCid,
+          queueSourceRevision,
+        })
+      : runtime.manageMessageQueue({
+          ...common,
+          action: 'send',
+          itemId: queueSourceCid,
+          queueSourceCid,
+          queueSourceRevision,
+        });
+  const retry = (opts = {}) =>
+    runtime.actOnPendingInput('s1', inputId, 'retry', () => ({ ...meta }), {
+      ...recovery,
+      ...opts,
+    });
+  const reopen = async () => {
+    runtime.stopSessions();
+    const next = fixture.nextEmit();
+    await fixture.reopen();
+    return next;
+  };
+  await beforeMove?.(fixture);
+  step = 0;
+  const result = await move().catch((e) => ({
+    state: 'error',
+    reason: e.message,
+  }));
+  step = -1;
+  if (failure)
+    assert.ok(
+      ['unknown', 'error'].includes(result.state),
+      JSON.stringify(result),
+    );
+  return {
+    fixture,
+    source,
+    inputId,
+    meta,
+    requests,
+    dispatches,
+    list,
+    move,
+    retry,
+    reopen,
+    result,
+    queueSourceCid,
+    target,
+  };
+}
+
+test('Roost queue transfer shares a single dispatch marker with a live retry', async (t) => {
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  let phase = 'initial';
+  const { retry, meta, dispatches, list, inputId, result, fixture } =
+    await interruptedQueueMove(t, {
+      guide: false,
+      failure: null,
+      beforeDispatch: async () => {
+        if (phase === 'initial') {
+          phase = 'retry';
+          throw new Error('metadata_offline');
+        }
+        if (phase === 'retry') {
+          phase = 'held';
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    });
+  assert.equal(result.state, 'ok');
+  await entered.promise;
+  assert.equal(list.length, 0);
+  const accelerated = fixture.nextEmit((page) =>
+    page.entries.some((turn) => turn.id === inputId && turn.delivered === true),
+  );
+  let during;
+  try {
+    during = {
+      result: await retry(),
+      latest: meta.latestUserMsgId,
+      published: [...dispatches],
+    };
+  } finally {
+    release.resolve();
+  }
+  await accelerated;
+  assert.deepEqual(await retry(), { state: 'accepted' });
+  assert.equal(meta.latestUserMsgId, inputId);
+  assert.deepEqual(dispatches, [inputId]);
+  assert.deepEqual(during, {
+    result: { state: 'pending' },
+    latest: undefined,
+    published: [],
+  });
+});
+
+test('Roost queue transfer retains the attachment when both stores contain its body', async (t) => {
+  const image = {
+    type: 'image',
+    imageId: 'queued-image',
+    mimeType: 'image/png',
+    sizeBytes: 12,
+  };
+  const { retry, reopen, list, fixture, inputId, requests } =
+    await interruptedQueueMove(t, { attachmentBlocks: [image] });
+  await reopen();
+  assert.deepEqual(await retry(), { state: 'steer_unknown' });
+  assert.equal(list.length, 0);
+  const turns = (await fixture.runtime.readyHistory('s1')).filter(
+    (turn) => turn.id === inputId,
+  );
+  assert.equal(turns.length, 1);
+  assert.equal(
+    turns[0].items.find((item) => item.type === 'image')?.imageId,
+    image.imageId,
+  );
+  assert.deepEqual(requests, []);
+});
+
+test('Roost queue transfer waits for history upload and current write access before retiring its source', async (t) => {
+  const {
+    fixture,
+    list,
+    target,
+    inputId,
+    requests,
+    dispatches,
+    retry,
+    reopen,
+  } = await interruptedQueueMove(t, {
+    beforeMove: ({ roostServer }) => roostServer.setReadOnlyPosts(true),
+  });
+  const turns = async () =>
+    (await fixture.runtime.readyHistory('s1')).filter(
+      (turn) => turn.id === inputId,
+    );
+  await assert.rejects(retry(), { status: 403 });
+  assert.deepEqual(
+    (await turns()).map((turn) => turn.status),
+    ['pending_apply'],
+  );
+  assert.equal(list.length, 1);
+  assert.deepEqual(fixture.roostServer.postedBatches, []);
+  fixture.roostServer.setReadOnlyPosts(false);
+  await reopen();
+  target.workspaceReadOnly = true;
+  assert.deepEqual(await retry(), { state: 'pending' });
+  assert.equal(list.length, 1);
+  assert.ok(fixture.roostServer.postedBatches.length > 0);
+  target.workspaceReadOnly = false;
+  assert.deepEqual(await retry(), { state: 'steer_unknown' });
+  assert.equal(list.length, 0);
+  assert.deepEqual(
+    (await turns()).map((turn) => turn.status),
+    ['pending_apply'],
+  );
+  assert.deepEqual([requests, dispatches], [[], []]);
+});
+
+for (const guide of [true, false]) {
+  test(
+    'Roost matches the paused source container for an interrupted ' +
+      (guide ? 'Steer' : 'Send'),
+    async (t) => {
+      const { list, retry, inputId, reopen, requests, dispatches, fixture } =
+        await interruptedQueueMove(t, { paused: true, guide });
+      assert.equal(list.length, 1);
+      await reopen();
+      assert.deepEqual(await retry({ queueSourceCid: 'foreign' }), {
+        state: 'pending',
+      });
+      assert.equal(list.length, 1);
+      assert.deepEqual(await retry(), {
+        state: guide ? 'steer_unknown' : 'accepted',
+      });
+      assert.equal(list.length, 0);
+      assert.deepEqual(
+        fixture.runtime
+          .sessionHistory('s1')
+          .filter((row) => row.id === inputId)
+          .map((t) => t.status),
+        [guide ? 'pending_apply' : 'pending'],
+      );
+      assert.deepEqual(requests, []);
+      assert.deepEqual(dispatches, guide ? [] : [inputId]);
+    },
+  );
+}
+
+for (const backend of ['loro', 'roost']) {
+  test(
+    backend +
+      ' queue transfer rejects an edit after native staging and preserves the new body',
+    async (t) => {
+      const { list, move, reopen, retry, requests, dispatches, fixture } =
+        await interruptedQueueMove(t, {
+          backend,
+          failure: backend === 'loro' ? 'before_remove' : 'lost_control',
+        });
+      list.get(0).set('task', 'Changed elsewhere');
+      list
+        .get(0)
+        .get('acpSessionConfig')
+        .set('inputBlocks', [{ type: 'text', text: 'Changed elsewhere' }]);
+      fixture.server.commit();
+      await reopen();
+      await assert.rejects(move(), /message_not_queued/);
+      assert.deepEqual(await retry(), { state: 'queued' });
+      assert.equal(list.get(0).get('task'), 'Changed elsewhere');
+      assert.deepEqual(requests, []);
+      assert.deepEqual(dispatches, []);
+    },
+  );
+}
+test('Roost queue transfer rechecks the source after signing and before persisting history', async (t) => {
+  const { list, source, reopen, requests, dispatches, fixture } =
+    await interruptedQueueMove(t, { failure: 'lost_control' });
+  await reopen();
+  const original = list.get(0);
+  const result = await fixture.runtime.manageMessageQueue(
+    {
+      sessionId: 's1',
+      action: 'send',
+      machineId: 'm1',
+      userId: 'u1',
+      itemId: source,
+    },
+    undefined,
+    undefined,
+    undefined,
+    async () => {
+      original.set('task', 'New task');
+      original
+        .get('acpSessionConfig')
+        .set('inputBlocks', [{ type: 'text', text: 'New task' }]);
+      fixture.server.commit();
+      await fixture.pushUpdate();
+      return 'synthetic';
+    },
+  );
+  assert.equal(result.state, 'unknown');
+  assert.equal(list.get(0).get('task'), 'New task');
+  await reopen();
+  assert.equal(
+    fixture.runtime.sessionHistory('s1').some((turn) => turn.id === source),
+    false,
+  );
+  assert.deepEqual(requests, []);
+  assert.deepEqual(dispatches, []);
+});
+
+test('Roost queue recovery refuses an edit, a changed target, owner or replacement container', async (t) => {
+  const { list, reopen, retry, requests, dispatches, fixture, meta, source } =
+    await interruptedQueueMove(t);
+  await reopen();
+  await assert.rejects(
+    retry({ queueSourceId: 'different' }),
+    /invalid_queue_source/,
+  );
+  assert.deepEqual(await retry({ steerTarget: 'new-assistant' }), {
+    state: 'pending',
+  });
+  meta.userId = 'other';
+  await assert.rejects(retry(), /input_owner_changed/);
+  meta.userId = 'u1';
+  const row = list.get(0);
+  row.set('task', 'Edited task');
+  fixture.server.commit();
+  assert.deepEqual(await retry(), { state: 'pending' });
+  assert.deepEqual(await retry({ queueSourceRevision: undefined }), {
+    state: 'pending',
+  });
+  const config = row.get('acpSessionConfig');
+  config.set('prompt', 'Edited');
+  config.set('inputBlocks', [{ type: 'text', text: 'Edited' }]);
+  fixture.server.commit();
+  assert.deepEqual(await retry({ queueSourceRevision: undefined }), {
+    state: 'pending',
+  });
+  assert.equal(list.get(0).get('task'), 'Edited task');
+  list.delete(0, 1);
+  const replaced = list.pushContainer(new LoroMap());
+  replaced.set('userTurnId', source);
+  replaced.set('userId', 'u1');
+  fixture.server.commit();
+  assert.deepEqual(await retry(), { state: 'pending' });
+  assert.equal(list.get(0).id, replaced.id);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(dispatches, []);
+});
+
+test('Roost refuses to remove a source belonging to another Steer operation or a duplicate queue ID', async (t) => {
+  const { list, reopen, retry, fixture, meta, source, inputId, requests } =
+    await interruptedQueueMove(t);
+  await reopen();
+  const operationId = 'steer:' + inputId;
+  meta.steerOperationLedger = {
+    [operationId]: {
+      operationId,
+      userTurnId: inputId,
+      expectedTurnId: 'different',
+      phase: 'submitted',
+      delivery: 'applied',
+    },
+  };
+  assert.deepEqual(await retry(), { state: 'pending' });
+  assert.equal(list.length, 1);
+  delete meta.steerOperationLedger;
+  const duplicate = list.pushContainer(new LoroMap());
+  duplicate.set('userTurnId', source);
+  duplicate.set('userId', 'u1');
+  fixture.server.commit();
+  assert.deepEqual(await retry(), { state: 'pending' });
+  assert.equal(list.length, 2);
+  assert.deepEqual(requests, []);
+});
+
+for (const backend of ['loro', 'roost']) {
+  test(
+    backend +
+      ' cancels a late queue transfer read before local removal or a new send',
+    async (t) => {
+      let gate;
+      const { fixture, retry, reopen, list, inputId, requests, dispatches } =
+        await interruptedQueueMove(t, {
+          backend,
+          beforeBootstrap: () => gate?.(),
+        });
+      await reopen();
+      for (const forget of [true, false]) {
+        const seen = Promise.withResolvers(),
+          proceed = Promise.withResolvers();
+        gate = () => {
+          seen.resolve();
+          return proceed.promise;
+        };
+        const stopped = assert.rejects(retry());
+        await seen.promise;
+        gate = undefined;
+        try {
+          if (forget)
+            await fixture.runtime.actOnPendingInput('s1', inputId, 'forget');
+          else {
+            const next = await fixture.runtime.sendTurn({
+              sessionId: 's1',
+              userId: 'u1',
+              machineId: 'm1',
+              id: '00000000-0000-4000-8000-000000000752',
+              queue: true,
+              text: 'Next input',
+              cliType: 'builtin',
+              agentType: 'codex',
+            });
+            assert.equal(next.state, 'queued');
+          }
+        } finally {
+          proceed.resolve();
+          await stopped;
+        }
+        assert.equal(list.get(0).get('userTurnId'), inputId);
+        assert.deepEqual([requests, dispatches], [[], []]);
+      }
+      assert.equal(list.length, 2);
+    },
+  );
+
+  test(
+    backend +
+      ' queue transfer never replaces a newer pointer while waiting to commit',
+    async (t) => {
+      const { reopen, retry, list, requests, dispatches, meta } =
+        await interruptedQueueMove(t, {
+          backend,
+          guide: false,
+          failure: backend === 'loro' ? 'lost_remove' : 'before_remove',
+          beforeDispatch(current) {
+            current.latestUserMsgId = 'newer';
+          },
+        });
+      await reopen();
+      await assert.rejects(retry(), /steer_recovery_superseded/);
+      assert.equal(meta.latestUserMsgId, 'newer');
+      assert.equal(list.length, 0);
+      assert.deepEqual([requests, dispatches], [[], []]);
+    },
+  );
+}
+
+test('Roost interrupted cleanup tolerates another lost response and preserves a sibling', async (t) => {
+  const { list, retry, reopen, requests, dispatches, fixture, inputId, meta } =
+    await interruptedQueueMove(t);
+  const sibling = list.pushContainer(new LoroMap());
+  sibling.set('userTurnId', 'unrelated');
+  sibling.set('userId', 'u1');
+  sibling.set('task', 'unrelated');
+  fixture.server.commit();
+  await reopen();
+  const original = globalThis.__sessionClient.prototype.append;
+  const cut = t.mock.method(
+    globalThis.__sessionClient.prototype,
+    'append',
+    async function (...args) {
+      const result = await original.apply(this, args);
+      if (!this.url.includes(':rpc:')) throw new Error('lost_dequeue_ack');
+      return result;
+    },
+  );
+  await assert.rejects(retry(), /lost_dequeue_ack/);
+  cut.mock.restore();
+  meta.steerTurnStatuses = { [inputId]: 'handled' };
+  await reopen();
+  assert.deepEqual(await retry(), { state: 'steer_applied' });
+  assert.deepEqual(
+    list.toJSON().map((item) => item.userTurnId),
+    ['unrelated'],
+  );
+  assert.deepEqual(requests, []);
+  assert.deepEqual(dispatches, []);
+});
+
+for (const marker of ['attemptId', 'turnIdHex']) {
+  test(
+    'Roost queue transfer survives a local storage failure at ' + marker,
+    async (t) => {
+      const original = IDBObjectStore.prototype.put;
+      let interrupted = false;
+      const write = t.mock.method(
+        IDBObjectStore.prototype,
+        'put',
+        function (value, key) {
+          if (
+            !interrupted &&
+            String(key?.[0]).endsWith('lody_roost_local_upload_pending_v1') &&
+            new TextDecoder().decode(value).includes(marker)
+          ) {
+            interrupted = true;
+            throw new DOMException('Storage full', 'QuotaExceededError');
+          }
+          return original.apply(this, arguments);
+        },
+      );
+      const { list, retry, reopen, requests, dispatches, fixture, inputId } =
+        await interruptedQueueMove(t, { failure: 'storage' });
+      write.mock.restore();
+      assert.ok(interrupted);
+      assert.equal(list.length, 1);
+      await reopen();
+      const committed = marker === 'turnIdHex';
+      assert.deepEqual(await retry(), {
+        state: committed ? 'steer_unknown' : 'queued',
+      });
+      assert.equal(list.length, committed ? 0 : 1);
+      assert.equal(
+        fixture.runtime.sessionHistory('s1').filter((row) => row.id === inputId)
+          .length,
+        committed ? 1 : 0,
+      );
+      assert.deepEqual(requests, []);
+      assert.deepEqual(dispatches, []);
+    },
+  );
+}
+
+test('Loro queue transfer unlocks a failed atomic append without closing the session', async (t) => {
+  const { retry, move, list, requests, source } = await interruptedQueueMove(
+    t,
+    { backend: 'loro' },
+  );
+  assert.deepEqual(await retry(), { state: 'queued' });
+  assert.equal(list.length, 1);
+  assert.deepEqual(requests, []);
+  assert.equal((await move()).state, 'applied');
+  assert.equal(list.length, 0);
+  assert.deepEqual(requests, [['session/steer', source]]);
+});
+
+test('Loro queue transfer repairs a lost ordinary dispatch pointer once, never resurrecting a terminal duplicate', async (t) => {
+  const { list, reopen, retry, requests, dispatches, meta, inputId, fixture } =
+    await interruptedQueueMove(t, {
+      backend: 'loro',
+      guide: false,
+      failure: 'lost_remove',
+    });
+  assert.equal(list.length, 0);
+  await reopen();
+  assert.deepEqual(await retry(), { state: 'accepted' });
+  assert.deepEqual(await retry(), { state: 'accepted' });
+  assert.deepEqual(dispatches, [inputId]);
+  const history = fixture.server.getList('history');
+  history.push({ ...history.get(0).toJSON(), status: 'handled' });
+  fixture.server.commit();
+  meta.latestUserMsgId = undefined;
+  assert.deepEqual(await retry(), { state: 'settled' });
+  assert.deepEqual(dispatches, [inputId]);
+  assert.deepEqual(requests, []);
+});
+
+for (const guide of [true, false]) {
+  test(
+    'Roost reopens a queue transfer split after history acceptance for ' +
+      (guide ? 'Steer' : 'Send'),
+    async (t) => {
+      const { list, reopen, inputId, retry, requests, dispatches, fixture } =
+        await interruptedQueueMove(t, { guide });
+      assert.equal(list.length, 1);
+      await reopen();
+      const before = await retry({ readOnly: true });
+      assert.equal(
+        list.length,
+        1,
+        'only explicit transfer recovery may retire the source',
+      );
+      assert.deepEqual(dispatches, []);
+      assert.deepEqual(requests, []);
+      const first = await retry();
+      const second = await retry();
+      const history = fixture.runtime
+        .sessionHistory('s1')
+        .filter((turn) => turn.id === inputId);
+      assert.deepEqual(
+        {
+          remaining: list.length,
+          history: history.map((t) => t.status),
+          states: [first.state, second.state],
+          dispatches,
+          requests,
+        },
+        {
+          remaining: 0,
+          history: [guide ? 'pending_apply' : 'pending'],
+          states: guide
+            ? ['steer_unknown', 'steer_unknown']
+            : ['accepted', 'accepted'],
+          dispatches: guide ? [] : [inputId],
+          requests: [],
+        },
+        JSON.stringify(before),
+      );
+    },
+  );
+}
+for (const backend of ['loro', 'roost']) {
+  test(
+    backend +
+      ' reopens a queue transfer after the removal response is lost without resubmitting',
+    async (t) => {
+      const { list, reopen, inputId, retry, requests, dispatches, fixture } =
+        await interruptedQueueMove(t, { backend, failure: 'lost_remove' });
+      await reopen();
+      assert.equal(list.length, 0);
+      assert.deepEqual(await retry(), { state: 'steer_unknown' });
+      assert.deepEqual(requests, []);
+      assert.deepEqual(dispatches, []);
+      assert.deepEqual(
+        fixture.runtime
+          .sessionHistory('s1')
+          .filter((t) => t.id === inputId)
+          .map((t) => t.status),
+        ['pending_apply'],
+      );
+    },
+  );
+  test(
+    backend +
+      ' unlocks the original queued input when only control metadata landed',
+    async (t) => {
+      const { list, reopen, retry, requests, dispatches, move, source } =
+        await interruptedQueueMove(t, {
+          backend,
+          failure: backend === 'loro' ? 'before_remove' : 'lost_control',
+        });
+      await reopen();
+      assert.deepEqual(await retry(), { state: 'queued' });
+      assert.equal(list.length, 1);
+      assert.deepEqual(dispatches, []);
+      assert.deepEqual(requests, []);
+      assert.equal((await move()).state, 'applied');
+      assert.equal(list.length, 0);
+      assert.deepEqual(requests, [['session/steer', source]]);
+    },
+  );
+}
+
+for (const backend of ['loro', 'roost']) {
+  test(
+    backend + ' allows the next input while a queue Steer RPC is pending',
+    async () => {
+      const first = '00000000-0000-4000-8000-000000000741';
+      const second = '00000000-0000-4000-8000-000000000742';
+      const running = {
+        id: 'active',
+        role: 'assistant',
+        finished: false,
+        timestamp: '2026-11-01T00:00:01.000Z',
+        items: [{ itemId: 'a', type: 'text', text: 'Working' }],
+      };
+      const roostServer = createMockRoostStreamsServer();
+      const producer =
+        backend === 'roost'
+          ? await createRoostFrameProducer('w1', 's1', 39)
+          : undefined;
+      if (producer) roostServer.appendItems(await producer.acceptTurn(running));
+      const started = Promise.withResolvers(),
+        response = Promise.withResolvers(),
+        received = Promise.withResolvers();
+      const verdicts = [];
+      const fixture = await openTestSession({
+        target: { backend, machineId: 'm1', protocolSupported: true },
+        roostServer,
+        seedServer(doc) {
+          if (!producer) {
+            doc.getList('history').push(running);
+            doc.commit();
+          }
+        },
+        onEvent(event) {
+          const receipt = event.steerReceipt;
+          if (!receipt || receipt.delivery === 'confirming') return;
+          verdicts.push([receipt.inputId, receipt.delivery]);
+          if (receipt.inputId === second) received.resolve();
+        },
+        onRpc(request) {
+          if (
+            request.method === 'session/steer' &&
+            request.params.userTurnId === first
+          ) {
+            started.resolve();
+            return response.promise;
+          }
+          return { result: { applied: true } };
+        },
+      });
+      const common = {
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'codex',
+      };
+      let control;
+      try {
+        const queued = await fixture.runtime.sendTurn({
+          ...common,
+          id: first,
+          text: 'in queue',
+          queue: true,
+        });
+        assert.equal(queued.state, 'queued');
+        control = fixture.runtime.controlTurn({
+          action: 'steer',
+          sessionId: 's1',
+          machineId: 'm1',
+          turnId: running.id,
+          messageId: first,
+          interrupt: false,
+        });
+        await Promise.race([
+          started.promise,
+          control.then(() => assert.fail('Steer returned without submission')),
+        ]);
+        assert.equal(fixture.server.getMovableList('mq').length, 0);
+        const next = await fixture.runtime.sendTurn({
+          ...common,
+          id: second,
+          text: 'next direction',
+          guide: true,
+          steerTarget: running.id,
+        });
+        assert.deepEqual(
+          [next.state, next.awaitingGuide],
+          ['uploaded', true],
+          JSON.stringify(next),
+        );
+        await received.promise;
+        assert.deepEqual(verdicts, [[second, 'accepted']]);
+        response.resolve({ error: { message: 'lost_ack' } });
+        assert.equal((await control).state, 'unknown');
+        assert.deepEqual(verdicts, [
+          [second, 'accepted'],
+          [first, 'unknown'],
+        ]);
+      } finally {
+        response.resolve({ error: { message: 'lost_ack' } });
+        await control?.catch(() => {});
+        await fixture.close();
+        await producer?.close();
+      }
+    },
+  );
+
+  test(
+    backend +
+      ' reconciles a lost Steer receipt by exact identity after reopening',
+    async () => {
+      const id = '00000000-0000-4000-8000-000000000731';
+      const running = {
+        id: 'first',
+        role: 'assistant',
+        finished: false,
+        timestamp: '2026-11-01T00:00:00.000Z',
+        items: [{ itemId: 't', type: 'text', text: 'Working' }],
+      };
+      const roostServer = createMockRoostStreamsServer();
+      const producer =
+        backend === 'roost'
+          ? await createRoostFrameProducer('w1', 's1', 38)
+          : undefined;
+      if (producer) roostServer.appendItems(await producer.acceptTurn(running));
+      const requests = [],
+        pointers = [];
+      const failed = Promise.withResolvers();
+      const fixture = await openTestSession({
+        target: { backend, machineId: 'm1', protocolSupported: true },
+        roostServer,
+        markDispatch: async (_session, turn) => {
+          pointers.push(turn);
+        },
+        onEvent(e) {
+          if (
+            e.backgroundWork?.id === 'work' &&
+            e.backgroundWork.state === 'failed'
+          )
+            failed.resolve();
+        },
+        onRpc(request) {
+          requests.push([request.method, request.params.userTurnId]);
+          return { error: { message: 'lost_ack' } };
+        },
+      });
+      try {
+        if (!producer) {
+          fixture.server.getList('history').push(running);
+          fixture.server.commit();
+          await fixture.pushUpdate();
+        }
+        const original = await fixture.runtime.sendTurn({
+          sessionId: 's1',
+          id,
+          machineId: 'm1',
+          userId: 'u1',
+          text: 'a direction',
+          cliType: 'builtin',
+          agentType: 'codex',
+          guide: true,
+          steerTarget: 'first',
+          backgroundTaskId: 'work',
+        });
+        assert.equal(original.awaitingGuide, true);
+        await failed.promise;
+        fixture.runtime.stopSessions();
+        const next = fixture.nextEmit();
+        await fixture.reopen();
+        const reopened = await next;
+        const pending = reopened.entries.find((e) => e.id === id);
+        const target = {
+          userId: 'u1',
+          machineId: 'm1',
+          historyBackend: backend,
+        };
+        const inspect = async (evidence) =>
+          (
+            await fixture.runtime.actOnPendingInput(
+              's1',
+              id,
+              'retry',
+              () => ({ ...target, ...evidence }),
+              { readOnly: true, steerTarget: 'first' },
+            )
+          ).state;
+        const operationId = 'steer:' + id;
+        const applied = {
+          operationId,
+          userTurnId: id,
+          expectedTurnId: 'first',
+          phase: 'settled',
+          delivery: 'applied',
+          status: 'processing',
+          cancellationPolicy: 'promote',
+          updatedAt: 1,
+        };
+        const before = await inspect({});
+        const unrelated = await inspect({
+          steerOperationLedger: {
+            [operationId]: { ...applied, expectedTurnId: 'second' },
+          },
+        });
+        const actual = await inspect({
+          steerOperationLedger: { [operationId]: applied },
+        });
+        const withOperation = (patch) =>
+          inspect({
+            steerOperationLedger: { [operationId]: { ...applied, ...patch } },
+          });
+        assert.equal(
+          await withOperation({ phase: 'submitted', delivery: 'unknown' }),
+          'steer_unknown',
+        );
+        assert.equal(
+          await withOperation({ phase: 'prepared', delivery: 'not_submitted' }),
+          'steer_unknown',
+        );
+        assert.equal(
+          await withOperation({ userTurnId: 'unrelated' }),
+          'steer_unknown',
+        );
+        assert.equal(
+          await withOperation({ status: 'pending', delivery: 'not_applied' }),
+          'steer_waiting',
+        );
+        assert.equal(
+          await withOperation({
+            status: 'pending',
+            delivery: 'not_applied',
+            cancellationPolicy: 'preserve',
+          }),
+          'steer_rejected',
+        );
+        assert.equal(
+          await inspect({ steerTurnStatuses: { [id]: 'processing' } }),
+          'steer_unknown',
+        );
+        assert.equal(
+          await inspect({ steerTurnStatuses: { [id]: 'pending' } }),
+          'steer_waiting',
+        );
+        const missing = '00000000-0000-4000-8000-000000000732';
+        const missingOperation = 'steer:' + missing;
+        const absent = await fixture.runtime.actOnPendingInput(
+          's1',
+          missing,
+          'retry',
+          () => ({
+            ...target,
+            steerOperationLedger: {
+              [missingOperation]: {
+                ...applied,
+                operationId: missingOperation,
+                userTurnId: missing,
+                phase: 'submitted',
+                delivery: 'unknown',
+              },
+            },
+          }),
+          { readOnly: true, steerTarget: 'first' },
+        );
+        assert.equal(
+          absent.state,
+          'steer_unknown',
+          'A missing body cannot undo execution evidence',
+        );
+        assert.deepEqual(
+          {
+            status: pending?.status,
+            delivery: pending?.delivery,
+            before,
+            unrelated,
+            actual,
+          },
+          {
+            status: 'pending_apply',
+            delivery: 'unknown',
+            before: 'steer_unknown',
+            unrelated: 'steer_unknown',
+            actual: 'steer_applied',
+          },
+        );
+        assert.deepEqual(pointers, []);
+        assert.deepEqual(requests, [['session/steer', id]]);
+      } finally {
+        await fixture.close();
+        await producer?.close();
+      }
+    },
+  );
+}
+
 test('guide rechecks the target after preparation and dispatches normally if it ended', async () => {
   const requests = [];
   const fixture = await openTestSession({
@@ -3173,15 +4414,203 @@ test('guide rechecks the target after preparation and dispatches normally if it 
   }
 });
 
+test('a Steer receipt distinguishes daemon ownership, lost verdicts and legacy promotion', async () => {
+  for (const [reply, expected] of [
+    [
+      { applied: false, disposition: 'promotion-failed', recoveryOwned: true },
+      'rejected',
+    ],
+    [
+      { applied: false, disposition: 'stale-turn', recoveryOwned: true },
+      'unknown',
+    ],
+    [
+      { applied: false, disposition: 'unsupported', recoveryOwned: true },
+      'waiting',
+    ],
+    [
+      { applied: false, disposition: 'delivery-unknown', recoveryOwned: true },
+      'unknown',
+    ],
+    [{ applied: true, userTurnId: 'another-input' }, 'unknown'],
+    [{ applied: true, sessionId: 'another-session' }, 'unknown'],
+    [{ applied: true, disposition: 'error' }, 'unknown'],
+    [{ disposition: 'promotion-failed' }, 'unknown'],
+    [{ applied: false, disposition: 'promotion-failed' }, 'waiting'],
+    [{ applied: false, disposition: 'unsupported' }, 'waiting'],
+    [{ applied: false, disposition: 'no-active-turn' }, 'waiting'],
+  ]) {
+    const done = Promise.withResolvers();
+    const receipts = [],
+      requests = [],
+      pointers = [];
+    const fixture = await openTestSession({
+      seedServer(doc) {
+        doc.getList('history').push({
+          id: 'running',
+          role: 'assistant',
+          finished: false,
+          items: [],
+        });
+        doc.commit();
+      },
+      markDispatch: async (_session, id) => {
+        pointers.push(id);
+      },
+      onEvent(event) {
+        if (event.steerReceipt) receipts.push(event.steerReceipt);
+        if (event.backgroundWork?.id === 'steer-done') done.resolve();
+      },
+      onRpc(request) {
+        requests.push([request.method, request.params.userTurnId]);
+        return {
+          result:
+            request.method === 'session/steer' ? reply : { accepted: true },
+        };
+      },
+    });
+    try {
+      const result = await fixture.runtime.sendTurn({
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        text: 'direction',
+        cliType: 'builtin',
+        agentType: 'codex',
+        guide: true,
+        steerTarget: 'running',
+        backgroundTaskId: 'steer-done',
+      });
+      assert.equal(result.awaitingGuide, true);
+      await done.promise;
+      const legacy = expected === 'waiting' && !reply.recoveryOwned;
+      assert.deepEqual(
+        receipts,
+        ['confirming', expected].map((delivery) => ({
+          inputId: result.id,
+          targetId: 'running',
+          delivery,
+        })),
+        JSON.stringify(reply),
+      );
+      assert.deepEqual(pointers, legacy ? [result.id] : []);
+      const methods = legacy
+        ? ['session/steer', 'session/dispatch-turn']
+        : ['session/steer'];
+      assert.deepEqual(
+        requests,
+        methods.map((method) => [method, result.id]),
+      );
+      const copies = fixture.server
+        .toJSON()
+        .history.filter((entry) => entry.id === result.id);
+      assert.deepEqual(
+        copies.map((entry) => entry.status),
+        [legacy ? 'pending' : 'pending_apply'],
+      );
+    } finally {
+      await fixture.close();
+    }
+  }
+});
+
+test('a late legacy rejection cannot reclaim a started, removed or superseded turn', async () => {
+  for (const state of [
+    'seen',
+    'processing',
+    'handled',
+    'removed',
+    'newer',
+    'metadata-first',
+  ]) {
+    const rpc = Promise.withResolvers(),
+      done = Promise.withResolvers();
+    const pointers = [],
+      delivered = [];
+    const fixture = await openTestSession({
+      seedServer(doc) {
+        doc.getList('history').push({
+          id: 'active',
+          role: 'assistant',
+          finished: false,
+          items: [],
+        });
+        doc.commit();
+      },
+      onEvent(event) {
+        if (event.backgroundWork?.id === 'done') done.resolve();
+      },
+      markDispatch: async (_session, id, _queued, repair) => {
+        if (!repair.eligible(state === 'metadata-first' ? 'next' : undefined))
+          throw new Error('steer_recovery_superseded');
+        pointers.push(id);
+      },
+      onRpc(request) {
+        if (request.method === 'session/steer') return rpc.promise;
+        delivered.push(request.params.userTurnId);
+        return { result: { accepted: true } };
+      },
+    });
+    try {
+      const sent = await fixture.runtime.sendTurn({
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        text: 'direction',
+        cliType: 'builtin',
+        agentType: 'codex',
+        guide: true,
+        steerTarget: 'active',
+        backgroundTaskId: 'done',
+      });
+      assert.equal(sent.awaitingGuide, true);
+      const history = fixture.server.getList('history');
+      if (state === 'removed') history.delete(1, 1);
+      else if (state === 'newer')
+        history.push({
+          id: 'next',
+          role: 'user',
+          status: 'pending',
+          userId: 'u1',
+          items: [],
+        });
+      else if (state !== 'metadata-first') history.get(1).set('status', state);
+      if (state !== 'metadata-first') {
+        fixture.server.commit();
+        await fixture.pushUpdate();
+      }
+      rpc.resolve({
+        result: { applied: false, disposition: 'promotion-failed' },
+      });
+      await done.promise;
+      const expected = state === 'seen' ? [sent.id] : [];
+      assert.deepEqual(pointers, expected, state);
+      assert.deepEqual(delivered, expected, state);
+      const turn = fixture.server
+        .toJSON()
+        .history.find((row) => row.id === sent.id);
+      if (state === 'removed') assert.equal(turn, undefined);
+      if (['seen', 'processing', 'handled'].includes(state))
+        assert.equal(turn.status, state);
+    } finally {
+      await fixture.close();
+    }
+  }
+});
+
 test('guide continues offscreen and an uncertain or rejected steer never masquerades as an accepted send or replays', async () => {
   for (const outcome of ['applied', 'no-active-turn', 'lost-ack']) {
-    let requests = 0;
+    const requests = [];
     const fixture = await openTestSession({
-      onRpc: () => {
-        requests++;
+      onRpc: (request) => {
+        requests.push(request.method);
         if (outcome === 'lost-ack') throw new Error('reply_stream_lost');
         return {
-          result: { applied: outcome === 'applied', disposition: outcome },
+          result: {
+            applied: outcome === 'applied',
+            disposition: outcome,
+            recoveryOwned: true,
+          },
         };
       },
     });
@@ -3204,7 +4633,7 @@ test('guide continues offscreen and an uncertain or rejected steer never masquer
       const result = await fixture.runtime.sendTurn(args);
       assert.equal(result.state, 'uploaded');
       await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(requests, 1);
+      assert.deepEqual(requests, ['session/steer']);
       const appends = fixture.appends.length;
       assert.equal(
         (await fixture.runtime.sendTurn({ ...args, id: result.id })).state,
@@ -3254,13 +4683,125 @@ test('chat failures retain raw diagnostics and update when only metadata changes
   );
 });
 
+for (const backend of ['loro', 'roost']) {
+  test(
+    backend +
+      ' keeps ten Steer identities across reversed acknowledgments and duplicate submission',
+    async () => {
+      const running = {
+        id: 'running',
+        role: 'assistant',
+        finished: false,
+        timestamp: '2026-11-01T00:00:00.000Z',
+        items: [{ itemId: 'work', type: 'text', text: 'Working' }],
+      };
+      const roostServer = createMockRoostStreamsServer();
+      const producer =
+        backend === 'roost'
+          ? await createRoostFrameProducer('w1', 's1', 41)
+          : undefined;
+      if (producer) roostServer.appendItems(await producer.acceptTurn(running));
+      const turns = Array.from({ length: 10 }, (_, i) => ({
+        id: '00000000-0000-4000-8000-00000000022' + i,
+        text: 'Direction ' + i,
+        requested: Promise.withResolvers(),
+        receipt: Promise.withResolvers(),
+      }));
+      const requests = [];
+      const fixture = await openTestSession({
+        target: { backend, machineId: 'm1', protocolSupported: true },
+        roostServer,
+        onRpc(request) {
+          if (request.method !== 'session/steer')
+            return { result: { accepted: true } };
+          const turn = turns.find((t) => t.id === request.params.userTurnId);
+          requests.push(turn.id);
+          turn.requested.resolve();
+          return turn.receipt.promise;
+        },
+      });
+      const send = ({ id, text }) =>
+        fixture.runtime.sendTurn({
+          id,
+          text,
+          guide: true,
+          sessionId: 's1',
+          machineId: 'm1',
+          userId: 'u1',
+          cliType: 'builtin',
+          agentType: 'codex',
+        });
+      try {
+        if (!producer) {
+          fixture.server.getList('history').push(running);
+          fixture.server.commit();
+          await fixture.pushUpdate();
+        }
+        for (const turn of turns) {
+          const result = await send(turn);
+          assert.equal(result.state, 'uploaded');
+          assert.equal(result.awaitingGuide, true);
+          assert.equal(result.id, turn.id);
+          await turn.requested.promise;
+        }
+        const acknowledged = new Set();
+        for (const turn of turns.toReversed()) {
+          const applied = fixture.nextEmit((s) =>
+            s.entries.some(
+              (e) => e.id === turn.id && e.delivery === 'accepted',
+            ),
+          );
+          turn.receipt.resolve({ result: { applied: true } });
+          const snapshot = await applied;
+          acknowledged.add(turn.id);
+          const users = snapshot.entries.filter((e) => e.role === 'user');
+          assert.equal(new Set(users.map((e) => e.id)).size, users.length);
+          for (const user of users) {
+            const original = turns.find((t) => t.id === user.id);
+            assert.equal(user.items[0].text, original.text);
+            assert.equal(
+              user.delivery === 'accepted',
+              acknowledged.has(user.id),
+            );
+          }
+          for (const id of acknowledged)
+            assert.ok(users.some((e) => e.id === id));
+        }
+        assert.equal((await send(turns[3])).state, 'unknown');
+        assert.deepEqual(
+          requests,
+          turns.map((t) => t.id),
+        );
+      } finally {
+        for (const turn of turns)
+          turn.receipt.resolve({ result: { applied: true } });
+        await fixture.close();
+        await producer?.close();
+      }
+    },
+  );
+}
+
 test('multiple durable guides await independent receipts without locking the session or replaying', async () => {
   const receipts = new Map();
+  const twoRequests = Promise.withResolvers(),
+    thirdRequest = Promise.withResolvers();
+  const delivered = new Map(),
+    twoVerdicts = Promise.withResolvers(),
+    thirdVerdict = Promise.withResolvers();
   const fixture = await openTestSession({
+    onEvent({ steerReceipt }) {
+      if (!steerReceipt || steerReceipt.delivery === 'confirming') return;
+      delivered.set(steerReceipt.inputId, steerReceipt.delivery);
+      if (delivered.size === 2) twoVerdicts.resolve();
+      if (delivered.size === 3) thirdVerdict.resolve();
+    },
     onRpc: (request) =>
-      new Promise((resolve) =>
-        receipts.set(request.params.userTurnId, resolve),
-      ),
+      new Promise((resolve) => {
+        receipts.set(request.params.userTurnId, resolve);
+        if (receipts.size === 2) twoRequests.resolve();
+        if (receipts.size === 3) thirdRequest.resolve();
+      }),
   });
   try {
     fixture.server
@@ -3279,7 +4820,7 @@ test('multiple durable guides await independent receipts without locking the ses
     };
     const first = await fixture.runtime.sendTurn(args);
     const second = await fixture.runtime.sendTurn(args);
-    await new Promise((resolve) => setImmediate(resolve));
+    await twoRequests.promise;
     assert.equal(first.state, 'uploaded');
     assert.equal(second.state, 'uploaded');
     assert.notEqual(first.id, second.id);
@@ -3292,11 +4833,13 @@ test('multiple durable guides await independent receipts without locking the ses
     );
     receipts.get(second.id)({ result: { applied: true } });
     receipts.get(first.id)({ error: { message: 'lost_ack' } });
-    await new Promise((resolve) => setImmediate(resolve));
+    await twoVerdicts.promise;
+    assert.equal(delivered.get(first.id), 'unknown');
+    assert.equal(delivered.get(second.id), 'accepted');
     const history = fixture.server.toJSON().history;
     assert.equal(
       history.find((entry) => entry.id === second.id).status,
-      'processing',
+      'pending_apply',
     );
     assert.equal(
       history.find((entry) => entry.id === first.id).status,
@@ -3307,11 +4850,11 @@ test('multiple durable guides await independent receipts without locking the ses
       'unknown',
     );
     const third = await fixture.runtime.sendTurn(args);
-    await new Promise((resolve) => setImmediate(resolve));
+    await thirdRequest.promise;
     assert.equal(third.state, 'uploaded');
     assert.equal(receipts.size, 3);
     receipts.get(third.id)({ result: { applied: true } });
-    await new Promise((resolve) => setImmediate(resolve));
+    await thirdVerdict.promise;
   } finally {
     fixture.close();
   }
@@ -4118,7 +5661,8 @@ test('stopSessions during an in-flight guide steer holds LoroDoc until steer set
         .history.find((entry) => entry.id === sent.id);
       assert.equal(
         persisted?.status,
-        mode === 'applied' ? 'processing' : 'pending',
+        'pending_apply',
+        'A retired session cannot write either an application verdict or a legacy activation',
       );
     } finally {
       fixture.close();
@@ -4222,6 +5766,72 @@ test('Roost tail-joins latest page, pages older chunks by cursor, restores to hi
   } finally {
     await fixture.close();
     await producer.close();
+  }
+});
+
+test('Roost reconciles an interrupted pending upload marker against the original turn on reopen', async (t) => {
+  for (const [marker, expected] of [
+    ['attemptId', 'not_saved'],
+    ['turnIdHex', 'accepted'],
+  ]) {
+    const roostServer = createMockRoostStreamsServer();
+    const fixture = await openTestSession({
+      target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+      roostServer,
+    });
+    // The attempt marker precedes local history. Pinning its turn ID follows the commit.
+    const put = IDBObjectStore.prototype.put;
+    let interrupted = false;
+    const write = t.mock.method(
+      IDBObjectStore.prototype,
+      'put',
+      function (value, key) {
+        if (
+          !interrupted &&
+          String(key?.[0]).endsWith('lody_roost_local_upload_pending_v1') &&
+          new TextDecoder().decode(value).includes(marker)
+        ) {
+          interrupted = true;
+          throw new DOMException('Storage full', 'QuotaExceededError');
+        }
+        return put.apply(this, arguments);
+      },
+    );
+    try {
+      const id = '00000000-0000-4000-8000-000000000103';
+      const result = await fixture.runtime.sendTurn({
+        sessionId: 's1',
+        id,
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'claude',
+        text: 'Interrupted send',
+      });
+      assert.equal(interrupted, true);
+      const restored = fixture.nextEmit((session) => session.status === 'live');
+      fixture.runtime.stopSessions();
+      await fixture.reopen();
+      const entries = (await restored).entries.filter(
+        (entry) => entry.id === id,
+      );
+      assert.equal(entries.length, expected === 'accepted' ? 1 : 0);
+      const recovery = await fixture.runtime.actOnPendingInput(
+        's1',
+        id,
+        'retry',
+        () => ({
+          userId: 'u1',
+          machineId: 'm1',
+          historyBackend: 'roost',
+        }),
+      );
+      assert.equal(recovery.state, expected);
+      assert.equal(result.state, 'unknown');
+    } finally {
+      write.mock.restore();
+      await fixture.close();
+    }
   }
 });
 
@@ -5616,10 +7226,12 @@ test('projectSession overlays delivered for RPC-acked turns, accepted steers, an
     appendUser('u-offline', 'pending');
     appendUser('u-steer-accepted', 'pending_apply');
     appendUser('u-steer-unknown', 'delivery_unknown');
+    appendAssistant('late', 'u-steer-unknown');
     doc.commit();
 
     const steerReceipts = new Map([
       ['u-steer-accepted', { targetId: 'a-replied', state: 'accepted' }],
+      ['u-steer-unknown', { targetId: 'a-replied', state: 'accepted' }],
     ]);
     const projected = projectSession(
       doc,
@@ -5649,6 +7261,7 @@ test('projectSession overlays delivered for RPC-acked turns, accepted steers, an
 
     assert.equal(byId.get('u-steer-unknown')?.status, 'delivery_unknown');
     assert.equal(byId.get('u-steer-unknown')?.delivered, undefined);
+    assert.equal(byId.get('u-steer-unknown')?.delivery, 'unknown');
   } finally {
     doc.free();
   }

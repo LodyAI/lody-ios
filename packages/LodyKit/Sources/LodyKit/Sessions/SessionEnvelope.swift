@@ -115,6 +115,7 @@ enum SessionLiveStatusLabel {
 
 struct QueuedMessageItem: Equatable, Sendable {
   var cid: String
+  var revision: String? = nil
   var id: String
   var task: String
   var displayText: String
@@ -154,6 +155,7 @@ struct QueuedMessageItem: Equatable, Sendable {
       let runConfig = (item["runConfig"] as? [String: Any]).map(QueuedMessageRunConfig.init(json:))
       return QueuedMessageItem(
         cid: cid,
+        revision: item["revision"] as? String,
         id: id,
         task: task,
         displayText: displayText,
@@ -290,6 +292,8 @@ struct SessionTranscriptFacts: Equatable, Sendable {
   var settled: Set<String> = []
   var queued: Set<String> = []
   var delivered: Set<String> = []
+  var steerUnknown: Set<String> = []
+  var pendingSteers: [String: OutboxRecord.SteerDelivery] = [:]
   var answered: Set<String> = []
   var unfinishedTurnId: String?
   var conversational = false
@@ -332,6 +336,10 @@ struct SessionTranscriptFacts: Equatable, Sendable {
         preceding = id
         conversational = true
         if let status = entry["status"] as? String {
+          if status == "delivery_unknown" { steerUnknown.insert(id) }
+          if status == "pending_apply" {
+            pendingSteers[id] = (entry["delivery"] as? String).flatMap(OutboxRecord.SteerDelivery.init(rawValue:)) ?? .unknown
+          }
           if status == "queued" {
             queued.insert(id)
           } else if Self.settledUserStatuses.contains(status) {

@@ -101,7 +101,14 @@ extension DataRuntime {
   func controlTurn(_ payload: String) async throws -> RuntimeContract.ControlTurnResult {
     guard activeBackend.callsReady else { throw Self.notReady }
     typealias Call = RuntimeContract.Calls.ControlTurn
-    return try await perform(Call.self, decodeParams(Call.self, request(payload, openSession: true)))
+    let params = try decodeParams(Call.self, request(payload, openSession: true))
+    let confirm = params.action == .steer && params.interrupt != true ? rustQueueConfirmation(
+      sessionId: params.sessionId, cid: params.queueSourceCid, revision: params.queueSourceRevision,
+      sourceId: params.messageId, target: params.turnId
+    ) : nil
+    let result = try await perform(Call.self, params)
+    if case .applied = result { confirm?() }
+    return result
   }
 
   private static func wrapClearableFields(_ args: inout [String: Any]) {
@@ -132,7 +139,15 @@ extension DataRuntime {
       params = .save(save)
     }
     guard activeBackend.callsReady else { throw Self.notReady }
-    return try await perform(Call.self, params)
+    guard case .send(let send) = params, send.itemId == send.queueSourceCid else {
+      return try await perform(Call.self, params)
+    }
+    let confirm = rustQueueConfirmation(
+      sessionId: send.sessionId, cid: send.itemId, revision: send.queueSourceRevision
+    )
+    let result = try await perform(Call.self, params)
+    if result.state == .ok { confirm?() }
+    return result
   }
 
   func readEdit(_ payload: String) async throws -> RuntimeContract.EditSessionResult {

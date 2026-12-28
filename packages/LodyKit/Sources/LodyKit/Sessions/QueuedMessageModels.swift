@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 
 struct QueuedMessageAttachment: Codable, Equatable, Sendable {
   var editId: String
@@ -11,6 +12,7 @@ struct QueuedMessageAttachment: Codable, Equatable, Sendable {
   var width: Double?
   var height: Double?
   var storageSessionId: String?
+  var encryption: RuntimeContract.E2eeAttachmentManifest?
   var path: String?
   var lineNumber: Int?
 

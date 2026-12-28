@@ -1,6 +1,7 @@
 import Foundation
 import LodyCore
 import LodyDesignSystem
+import SQLite3
 import UIKit
 import XCTest
 @testable import LodyKit
@@ -51,6 +52,110 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let object: [String: Any] = ["v": 1, "entries": entries]
     let data = try JSONSerialization.data(withJSONObject: object)
     return String(decoding: data, as: UTF8.self)
+  }
+
+  func testOffscreenReceiptNeedsTheOriginalAccountWorkspaceSessionAndTurn() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let ws = "receipt-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+    let key = OutboxStores.key(user: "owner", workspace: ws)
+    let box = OutboxStore(key: key, generation: store.generation, persistence: .stored(in: store), awaitingConfirmation: "")
+    _ = await box.existingRecord(sessionId: "s1", sendId: "one")
+    let pending = OutboxRecord(session: ["id": .string("s1")], send: [
+      "id": .string("one"), "text": .string("message"), "choice": .object([:]), "attachments": .array([]),
+      "guide": .bool(true), "steerTarget": .string("open"),
+    ]).recordingSteer(.confirming)
+    try await box.put(pending).value
+    let runtime = DataRuntime(localStore: store, cacheOutbox: { _, _, _ in box })
+    runtime.workspace = ws
+    runtime.userId = "other"
+    let json = #"{"sessionId":"s1","steerReceipt":{"inputId":"one","targetId":"open","delivery":"accepted"}}"#
+    let event = try JSONDecoder().decode(RuntimeContract.SessionCacheEvent.self, from: Data(json.utf8))
+    runtime.receiveSessionCache(event)
+    runtime.userId = "owner"
+    runtime.workspace = "other"
+    runtime.receiveSessionCache(event)
+    runtime.workspace = ws
+    runtime.receiveSessionCache(.init(sessionId: "s2", steerReceipt: event.steerReceipt))
+    XCTAssertEqual(box.snapshot.records, [pending])
+    runtime.receiveSessionCache(event)
+    await box.flush()
+    XCTAssertEqual(OutboxRecord.restore(try store.read(key), awaitingConfirmation: ""), [pending.recordingSteer(.accepted)])
+  }
+
+  func testOnlyCommittedMatchingSessionBodyRetiresTheLocalTurn() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let ws = "handoff-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+    let key = OutboxStores.key(user: "user-1", workspace: ws)
+    let outbox = OutboxStore(key: key, generation: store.generation,
+                             persistence: .stored(in: store), awaitingConfirmation: "checking")
+    _ = await outbox.existingRecord(sessionId: "s1", sendId: "guide")
+    let turn = OutboxRecord(session: ["id": .string("s1")], send: [
+      "id": .string("guide"), "text": .string("send me"), "choice": .object([:]), "attachments": .array([]),
+    ]).awaitingTranscriptEntry()
+    try await outbox.put(turn).value
+    let runtime = DataRuntime(localStore: store, cacheOutbox: { _, user, workspace in
+      OutboxStores.key(user: user, workspace: workspace) == key ? outbox : nil
+    })
+    runtime.workspace = ws
+    runtime.userId = "user-1"
+    runtime.generation = 1
+
+    let response = try makeEnvelope(entries: [
+      ["id": "reply", "role": "assistant", "status": "done", "finished": true, "userTurnId": "guide", "items": []],
+    ])
+    let body = try makeEnvelope(entries: [
+      ["id": "guide", "role": "user", "status": "handled", "finished": true,
+       "items": [["type": "text", "itemId": "item", "text": "send me"]]],
+    ])
+    func flush() async {
+      runtime.flushPendingSessionWrites()
+      await withCheckedContinuation { done in
+        LocalStore.queue.async { DispatchQueue.main.async { done.resume() } }
+      }
+    }
+    runtime.receiveSession("s1", session: response, synced: true, work: nil, active: false)
+    await flush()
+    XCTAssertEqual(outbox.snapshot.records, [turn])
+    runtime.receiveSession("s1", session: body, synced: true, work: nil, active: false)
+    runtime.generation += 1
+    let cachedKey = try sessionKey(workspace: ws, id: "s1")
+    let before = await store.readWhenUnlocked(cachedKey)
+    XCTAssertEqual(before, response)
+    XCTAssertEqual(outbox.snapshot.records, [turn], "A debounced envelope cannot replace the only durable copy")
+    await flush()
+    XCTAssertEqual(outbox.snapshot.records, [turn], "A stale generation never takes ownership")
+
+    // Reject the cache transaction, then present exactly the same history again.
+    // A failed write must neither retire the body nor deduplicate the retry.
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(dir.appendingPathComponent("catalog.sqlite").path, &db), SQLITE_OK)
+    defer { sqlite3_close(db) }
+    XCTAssertEqual(sqlite3_exec(db, """
+      CREATE TRIGGER reject_history BEFORE INSERT ON cache WHEN NEW.key LIKE 'session:%'
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+      """, nil, nil, nil), SQLITE_OK)
+    runtime.receiveSession("s1", session: body, synced: true, work: nil, active: false)
+    await flush()
+    await outbox.flush()
+    let unchanged = await store.readWhenUnlocked(cachedKey)
+    let retained = await store.readWhenUnlocked(key)
+    XCTAssertEqual(unchanged, response)
+    XCTAssertEqual(OutboxRecord.restore(retained, awaitingConfirmation: ""), [turn])
+    XCTAssertEqual(outbox.snapshot.records, [turn])
+    XCTAssertEqual(sqlite3_exec(db, "DROP TRIGGER reject_history", nil, nil, nil), SQLITE_OK)
+
+    runtime.receiveSession("s1", session: body, synced: true, work: nil, active: false)
+    await flush()
+    await outbox.flush()
+    let after = await store.readWhenUnlocked(cachedKey)
+    let journal = await store.readWhenUnlocked(key)
+    XCTAssertEqual(after, body)
+    XCTAssertTrue(outbox.snapshot.records.isEmpty)
+    XCTAssertEqual(journal, "[]")
   }
 
   func testPerSessionWriteCoalescingAndImmediateFlushes() async throws {

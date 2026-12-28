@@ -12,7 +12,8 @@ final class SessionSender {
 
   let sessionId: String
   var changed: (() -> Void)?
-  var clearDraft: ((Int) -> Void)?
+  var clearDraft: ((Int, String) -> Void)?
+  var cacheHandoff: ((_ id: String, _ queued: Bool) -> Void)?
   var restoreDraft: ((Int) -> Void)?
   private let store: OutboxStore?
   private let dispatcher: OutboxDispatcher
@@ -56,18 +57,24 @@ final class SessionSender {
     dispatcher.update(store: nil, inputs: .init())
   }
 
-  var record: OutboxRecord? { store?.snapshot.records.first { $0.sessionId == sessionId } }
+  var record: OutboxRecord? { store?.snapshot.primary(sessionId) }
+  func record(for id: String) -> OutboxRecord? { store?.snapshot.record(.init(sessionId: sessionId, sendId: id)) }
   var ready: Bool { store?.snapshot.ready == true }
   private var dispatching: Bool { inflight.contains(sessionId) }
 
   var sending: Bool {
     guard let record else { return false }
-    return record.typedPhase != .failed && !record.releasesComposer
+    return record.holdsComposer
   }
 
   var awaitingReply: Bool {
-    guard let record else { return false }
-    return record.isOptimisticallyWorking(now: now())
+    let timestamp = now()
+    return store?.snapshot.turns(sessionId).contains { $0.isOptimisticallyWorking(now: timestamp) } == true
+  }
+
+  var composerRecord: OutboxRecord? {
+    guard let record, !record.awaitingTranscript else { return nil }
+    return record
   }
 
   var canSend: Bool {
@@ -76,17 +83,25 @@ final class SessionSender {
   }
 
   var pendingSendJSON: String {
-    guard let record else { return "" }
+    guard let turns = store?.snapshot.turns(sessionId), let primary = record else { return "" }
+    let projected = turns.map { project($0, primary: $0.key == primary.key) }
+    return Self.encode(projected.count == 1 ? projected[0] : .array(projected))
+  }
+
+  private func project(_ record: OutboxRecord, primary: Bool) -> OutboxValue {
     let phase = record.typedPhase, live = inputs.context.live
     let projected = (phase == .accepted && record.isRpcAccepted && !record.isOptimisticallyWorking(now: now()))
       ? record.accepting(.unconfirmed)
       : record
     var send = projected.send
-    if phase == .sending { send["uploadProgress"] = .object(progress) }
+    send["primary"] = .bool(primary)
+    if primary && phase == .sending { send["uploadProgress"] = .object(progress) }
     let queued = phase == .queued || (phase != .accepted && phase != .uploaded && phase != .failed)
     send["queue"] = .bool(record.send["queue"] == .bool(true) && queued)
     let status: String
-    if phase == .failed, record.creation != nil,
+    if record.awaitingTranscript {
+      status = String(localized: "home.status.syncing", bundle: .lody)
+    } else if phase == .failed, record.creation != nil,
        let reason = record.send["reason"]?.string, !reason.isEmpty {
       status = String.localizedStringWithFormat(
         String(localized: "send.status.creationFailedEdit", bundle: .lody), reason)
@@ -96,9 +111,9 @@ final class SessionSender {
     send["status"] = .string(status)
     send["reconnect"] = .bool(phase == .waiting && !live)
     send["failed"] = .bool(phase == .failed)
-    send["reconciling"] = .bool(inflight.isReconciling(sessionId))
+    send["reconciling"] = .bool(primary && inflight.isReconciling(sessionId))
     send["creating"] = .bool(record.creation != nil)
-    return Self.encode(.object(send))
+    return .object(send)
   }
 
   func update(_ next: Inputs) {
@@ -107,8 +122,11 @@ final class SessionSender {
     settle()
   }
 
-  func submit(_ event: [String: Any], choice: [String: OutboxValue], switchAgent: CreationAgent? = nil, role: OutboxValue? = nil, mcpServerIds: [String]? = nil) {
-    let current = record
+  func submit(_ event: [String: Any], choice: [String: OutboxValue], switchAgent: CreationAgent? = nil, role: OutboxValue? = nil, mcpServerIds: [String]? = nil, submitted: OutboxDraft? = nil) {
+    // A repeated delivery of the same UI event must not restore the draft
+    // over a newer edit or disturb an already active turn.
+    if let id = event["id"] as? String, record(for: id) != nil { return }
+    let current = composerRecord
     guard let store, ready, !dispatching, !sending, !inputs.context.overflow, inputs.session?.archived != true,
           !inputs.userId.isEmpty, let session = inputs.session?.outboxValue ?? current?.session,
           var send = Self.object(event) else {
@@ -130,25 +148,98 @@ final class SessionSender {
     if let mcpServerIds {
       send["mcpServerIds"] = .array(mcpServerIds.map(OutboxValue.string))
     }
-    send["guide"] = .bool(send["guide"] == .bool(true) && inputs.context.steerable)
+    let requestedGuide = send["guide"] == .bool(true)
+    let ordinaryIntent = send["queue"] == .bool(true) ? "queue" : "direct"
+    send["intent"] = .string(requestedGuide ? "guide" : ordinaryIntent)
+    if requestedGuide { send["steerTarget"] = inputs.context.transcript.unfinishedTurnId.map(OutboxValue.string) }
+    send["guide"] = .bool(requestedGuide && inputs.context.steerable && inputs.context.transcript.unfinishedTurnId != nil)
     send["creation"] = current?.send["creation"]
     send["phase"] = .string("waiting")
     let draft = OutboxRecord(session: session, send: send)
-    let put = store.put(draft)
-    Task { @MainActor in
-      guard case .failure = await put.result else { return }
-      store.put(draft.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+    guard !draft.sendId.isEmpty else { return }
+    let put = store.put(draft, replacing: current?.creation == nil ? nil : current, submitted: submitted)
+    Task { @MainActor [weak self] in
+      guard case .failure = await put.result, let self, store.snapshot.record(draft.key) == nil else { return }
+      // Admission failed before publication. A disk error after publication
+      // instead leaves the exact bubble in the store for an explicit retry.
+      self.restoreToken += 1
+      self.restoreDraft?(self.restoreToken)
+    }
+  }
+
+  struct QueueMove {
+    let cid: String
+    let revision: String?
+    let finish: @MainActor () -> Void
+
+    func bind(_ body: inout [String: Any]) {
+      body["queueSourceCid"] = cid
+      body["queueSourceRevision"] = revision
+    }
+  }
+
+  /// The queue and the live history can be published independently. Persist a
+  /// presentation-only copy before requesting the move. It must never dispatch.
+  func stageQueueHandoff(_ item: QueuedMessageItem, steerTarget: String?) async throws -> QueueMove {
+    guard let store, ready, let session = inputs.session, session.id == sessionId,
+          !item.id.isEmpty, !inputs.userId.isEmpty else { throw OutboxError.scopeExpired }
+    let source = steerTarget == nil && item.id == item.cid ? "queued-\(item.cid)" : item.id
+    let id = item.paused ? "queue-resend:\(source)" : source
+    let previous = record(for: id) ?? record(for: item.id)
+    if let previous {
+      guard previous.typedPhase == .queued, previous.sendId == item.id else { throw OutboxError.invalidRecord }
+    }
+    let encoder = JSONEncoder(), decoder = JSONDecoder()
+    let attachments = try item.attachments.map { attachment -> OutboxValue in
+      let stored = try decoder.decode(OutboxValue.self, from: encoder.encode(attachment))
+      return .object([
+        "id": .string(attachment.imageId ?? attachment.fileId ?? attachment.editId),
+        "name": .string(attachment.displayName), "kind": .string(attachment.type),
+        "queued": stored, "uri": .string(""),
+      ])
+    }
+    let text = item.quotes.isEmpty ? item.task : item.editText
+    var send: [String: OutboxValue] = [
+      "id": .string(id), "queueSourceId": .string(item.id), "queueSourceCid": .string(item.cid),
+      "text": .string(text), "displayText": .string(item.quotes.isEmpty ? item.displayText : text),
+      "quotes": try decoder.decode(OutboxValue.self, from: encoder.encode(item.quotes)),
+      "attachments": .array(attachments), "choice": previous?.send["choice"] ?? .object([:]),
+      "guide": .bool(steerTarget != nil), "intent": .string(steerTarget == nil ? "queue_send" : "queue_guide"),
+      "startedAt": previous?.send["startedAt"] ?? .number(now()),
+    ]
+    send["steerTarget"] = steerTarget.map(OutboxValue.string)
+    send["queueSourceRevision"] = item.revision.map(OutboxValue.string)
+    let handoff = OutboxRecord(session: session.outboxValue, send: send).awaitingTranscriptEntry()
+    let finish = try store.beginQueueMove(handoff.key)
+    do {
+      try await store.put(handoff, replacing: previous).value
+      guard store.admitted, store.snapshot.record(handoff.key) == handoff else { throw OutboxError.scopeExpired }
+      return QueueMove(cid: item.cid, revision: item.revision, finish: finish)
+    } catch {
+      if store.snapshot.record(handoff.key) == handoff {
+        if let previous { store.put(previous, replacing: handoff) } else { store.remove(handoff) }
+      }
+      finish()
+      throw error
+    }
+  }
+
+  func discardQueued(_ id: String) {
+    guard let store else { return }
+    for turn in store.snapshot.turns(sessionId)
+      where (turn.typedPhase == .queued && turn.sendId == id) || turn.send["queueSourceId"] == .string(id) {
+      store.remove(turn)
     }
   }
 
   private func mutateUncertain(_ inputId: String, mutation: (OutboxRecord) -> OutboxReconcileMutation) async throws {
-    guard let store, let record, record.sendId == inputId else { return }
-    guard record.typedPhase?.isUncertain == true, !dispatching else { throw OutboxError.scopeExpired }
+    guard let store, let record = record(for: inputId) else { return }
+    guard record.canResolve, !dispatching else { throw OutboxError.scopeExpired }
     switch mutation(record) {
     case .remove:
-      try await store.remove(sessionId).value
+      try await store.remove(record).value
     case .update(let next):
-      try await store.put(next).value
+      try await store.put(next, replacing: record).value
     case .unchanged:
       break
     }
@@ -159,26 +250,49 @@ final class SessionSender {
   }
 
   func discardMatching(_ inputId: String) {
-    guard let store, let record, record.sendId == inputId, !dispatching else { return }
-    store.remove(sessionId)
+    guard let store, let record = record(for: inputId), !record.holdsComposer else { return }
+    store.remove(record)
   }
 
   func applyReconcileResult(_ result: RuntimeContract.RetryPendingInputResultState, for inputId: String) async throws {
     try await mutateUncertain(inputId) { $0.applyingReconcileResult(result) }
   }
 
+  /// Explicitly sending another message must leave both the uncertain
+  /// operation and whatever is currently in the composer alone.
+  func resendAsNew(_ original: OutboxRecord) {
+    guard let store, store.admitted, canSend, original.canCopySteer,
+          record(for: original.sendId) == original,
+          let session = inputs.session, session.id == sessionId else { return }
+    let queue = inputs.context.promptBusy || inputs.context.transcript.unfinishedTurnId != nil
+    var send: [String: OutboxValue] = [
+      "id": .string(UUID().uuidString.lowercased()), "phase": .string("waiting"),
+      "startedAt": .number(now()), "intent": .string(queue ? "queue" : "direct"),
+      "queue": .bool(queue), "guide": .bool(false),
+      "preserveDraft": .bool(true),
+    ]
+    for key in ["text", "displayText", "copyText", "references", "quotes", "attachments", "choice",
+                "agentRoleId", "mcpServerIds", "switchAgentConfigId", "cliType", "agentType"] {
+      send[key] = original.send[key]
+    }
+    store.put(OutboxRecord(session: session.outboxValue, send: send))
+  }
+
   func retry(_ id: String) {
-    guard let store, let record, record.sendId == id, record.typedPhase == .failed, canSend else { return }
+    guard let store, let record = record(for: id), record.typedPhase == .failed, canSend else { return }
     if cleared == id { cleared = "" }
-    store.put(record.resettingToWaiting())
+    store.put(record.resettingToWaiting(), replacing: record)
   }
 
   func discardFailedCreation(_ id: String) {
     guard let store, let record, record.sendId == id, record.typedPhase == .failed, record.creation != nil, !dispatching else { return }
-    store.remove(sessionId)
+    store.remove(record)
   }
 
   private func storeChanged() {
+    if let handoff = store?.cacheHandoff, handoff.key.sessionId == sessionId {
+      cacheHandoff?(handoff.key.sendId, handoff.queued)
+    }
     dispatcher.schedule()
     settle()
   }
@@ -208,7 +322,7 @@ final class SessionSender {
     guard record.send["preserveDraft"]?.truthy != true, cleared != record.sendId else { return }
     cleared = record.sendId
     clearToken += 1
-    clearDraft?(clearToken)
+    clearDraft?(clearToken, record.sendId)
   }
 
   private func received(_ event: SessionUploadProgress) {
@@ -229,7 +343,7 @@ final class SessionSender {
 
   static func encode(_ value: OutboxValue) -> String {
     let encoder = JSONEncoder()
-    encoder.outputFormatting = .withoutEscapingSlashes
+    encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
     return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
   }
 }
