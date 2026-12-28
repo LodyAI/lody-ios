@@ -6,10 +6,10 @@ settings:
 
 overrides:
   happy-dom: 21.0.4
-  '@loro-dev/streams-crdt>@loro-dev/flock-wasm': ^0.5.0
+  '@loro-dev/streams-crdt>@loro-dev/flock-wasm': ^0.6.1
   '@loro-dev/streams-crdt>@loro-dev/streams-client': 0.17.1
   '@loro-dev/roost>@loro-dev/streams-client': 0.17.1
-  loro-repo>@loro-dev/flock-wasm: ^0.5.0
+  loro-repo>@loro-dev/flock-wasm: ^0.6.1
   loro-repo>@loro-dev/streams-crdt: 0.26.2
 
 patchedDependencies:
@@ -35,14 +35,14 @@ importers:
         specifier: workspace:*
         version: link:../../packages/cloud-runtime
       '@loro-dev/flock-wasm':
-        specifier: 0.5.0
-        version: 0.5.0
+        specifier: 0.6.1
+        version: 0.6.1
       '@loro-dev/streams-client':
         specifier: 0.17.1
         version: 0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)
       '@loro-dev/streams-crdt':
         specifier: 0.26.2
-        version: 0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.2)
+        version: 0.26.2(@loro-dev/flock-wasm@0.6.1)(effect@4.0.2)(loro-crdt@1.21.2)
       '@pierre/diffs':
         specifier: 1.4.1
         version: 1.4.1(@shikijs/themes@4.4.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -69,7 +69,7 @@ importers:
         version: 1.21.2
       loro-repo:
         specifier: 0.29.2
-        version: 0.29.2(@loro-dev/flock-wasm@0.5.0)(@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.2))(effect@4.0.2)(loro-crdt@1.21.2)
+        version: 0.29.2(@loro-dev/flock-wasm@0.6.1)(@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.6.1)(effect@4.0.2)(loro-crdt@1.21.2))(effect@4.0.2)(loro-crdt@1.21.2)
       punycode:
         specifier: 2.3.1
         version: 2.3.1
@@ -96,8 +96,8 @@ importers:
         specifier: 10.0.2
         version: 10.0.2
       '@loro-dev/flock-wasm':
-        specifier: 0.5.0
-        version: 0.5.0
+        specifier: 0.6.1
+        version: 0.6.1
       '@loro-dev/roost':
         specifier: 0.5.0
         version: 0.5.0(effect@4.0.2)
@@ -106,7 +106,7 @@ importers:
         version: 0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)
       '@loro-dev/streams-crdt':
         specifier: 0.26.2
-        version: 0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.2)
+        version: 0.26.2(@loro-dev/flock-wasm@0.6.1)(effect@4.0.2)(loro-crdt@1.21.2)
       '@noble/ciphers':
         specifier: 2.1.1
         version: 2.1.1
@@ -139,7 +139,7 @@ importers:
         version: 2.3.2(loro-crdt@1.21.2)
       loro-repo:
         specifier: 0.29.2
-        version: 0.29.2(@loro-dev/flock-wasm@0.5.0)(@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.2))(effect@4.0.2)(loro-crdt@1.21.2)
+        version: 0.29.2(@loro-dev/flock-wasm@0.6.1)(@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.6.1)(effect@4.0.2)(loro-crdt@1.21.2))(effect@4.0.2)(loro-crdt@1.21.2)
       uuid:
         specifier: 11.1.1
         version: 11.1.1
@@ -490,8 +490,8 @@ packages:
       typescript:
         optional: true
 
-  '@loro-dev/flock-wasm@0.5.0':
-    resolution: {integrity: sha512-gfjAXSd/OewCCH1wVnOhmFdXD40p0ZPGHfGW/tIxBvqO+qcvtdH37QTYWi4PQdKXMHHH7jfGXX4Oitguf+0pkg==}
+  '@loro-dev/flock-wasm@0.6.1':
+    resolution: {integrity: sha512-XXLstnPo2phrwI5FDW1IY0rv+nkYNcJX1b9Y3Tc5n8Pk1UwRnCPvdyCIYyQnOXapFQJQMySsayZ6Szta0Iy6DA==}
     engines: {node: '>=18'}
 
   '@loro-dev/roost@0.5.0':
@@ -509,7 +509,7 @@ packages:
   '@loro-dev/streams-crdt@0.26.2':
     resolution: {integrity: sha512-7tCYdenr8GXABLVr7tUk8yCjiCp6VL2FlZYBkphAOtlq0d6luhSH+0LXdxqJnaU2z9nJKX9aAyJZkSoPcb7WhA==}
     peerDependencies:
-      '@loro-dev/flock-wasm': ^0.5.0
+      '@loro-dev/flock-wasm': ^0.6.1
       effect: 4.0.2
       loro-crdt: ^1.17.0
     peerDependenciesMeta:
@@ -874,7 +874,7 @@ packages:
     resolution: {integrity: sha512-OpuXXSKfPjNn+XF9VltyUxLdVkfAZZqzSe3UUhlFRe6cppWsEYSUWqxaLlAQN3T0rjHACOQsi/9lojvjBumXsQ==}
     engines: {node: '>=18'}
     peerDependencies:
-      '@loro-dev/flock-wasm': ^0.5.0
+      '@loro-dev/flock-wasm': ^0.6.1
       '@loro-dev/streams-crdt': 0.26.2
       '@types/better-sqlite3': ^7.6.0
       better-sqlite3: '>=11'
@@ -1326,7 +1326,7 @@ snapshots:
     optionalDependencies:
       typescript: 6.0.3
 
-  '@loro-dev/flock-wasm@0.5.0': {}
+  '@loro-dev/flock-wasm@0.6.1': {}
 
   '@loro-dev/roost@0.5.0(effect@4.0.2)':
     dependencies:
@@ -1340,12 +1340,12 @@ snapshots:
     optionalDependencies:
       effect: 4.0.2
 
-  '@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.2)':
+  '@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.6.1)(effect@4.0.2)(loro-crdt@1.21.2)':
     dependencies:
       '@loro-dev/streams-client': 0.17.1(patch_hash=703fb52672526e85f1789a7070cacb66d5986f9f76c54398d7a596145df5e93f)(effect@4.0.2)
       effect: 4.0.2
     optionalDependencies:
-      '@loro-dev/flock-wasm': 0.5.0
+      '@loro-dev/flock-wasm': 0.6.1
       loro-crdt: 1.21.2
 
   '@noble/ciphers@2.1.1': {}
@@ -1739,15 +1739,15 @@ snapshots:
 
   loro-protocol@0.3.0: {}
 
-  loro-repo@0.29.2(@loro-dev/flock-wasm@0.5.0)(@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.2))(effect@4.0.2)(loro-crdt@1.21.2):
+  loro-repo@0.29.2(@loro-dev/flock-wasm@0.6.1)(@loro-dev/streams-crdt@0.26.2(@loro-dev/flock-wasm@0.6.1)(effect@4.0.2)(loro-crdt@1.21.2))(effect@4.0.2)(loro-crdt@1.21.2):
     dependencies:
-      '@loro-dev/flock-wasm': 0.5.0
+      '@loro-dev/flock-wasm': 0.6.1
       loro-adaptors: 0.6.1(loro-crdt@1.21.2)
       loro-crdt: 1.21.2
       loro-protocol: 0.3.0
       loro-websocket: 0.6.2(loro-crdt@1.21.2)
     optionalDependencies:
-      '@loro-dev/streams-crdt': 0.26.2(@loro-dev/flock-wasm@0.5.0)(effect@4.0.2)(loro-crdt@1.21.2)
+      '@loro-dev/streams-crdt': 0.26.2(@loro-dev/flock-wasm@0.6.1)(effect@4.0.2)(loro-crdt@1.21.2)
       effect: 4.0.2
     transitivePeerDependencies:
       - '@loro-dev/flock'

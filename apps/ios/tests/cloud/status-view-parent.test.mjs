@@ -275,9 +275,10 @@ test('set parent writes the field row (null detaches) and needs manage on both c
   assert.equal(await applyParentConversation(src, meta, 'b', 'x'), 1);
   assert.equal(flock.get(['m', 'session-b', 'parentConversationId']), 'x');
   assert.equal(await applyParentConversation(src, meta, 'b', null), 1);
-  // Detach appends an explicit null, as desktop's upsertDocMeta does. Flock's JSON
-  // codec reads a null value back as a tombstone (flock-wasm 0.5.0), so the
-  // replica shows the field cleared until that codec keeps null.
+  // Detach appends an explicit null, as desktop's upsertDocMeta does.
+  // Flock's JSON codec (flock-wasm 0.6.1+) preserves explicit null values
+  // across importJson rather than misreading them as tombstones.
+  assert.equal(flock.get(['m', 'session-b', 'parentConversationId']), null);
   const update = JSON.parse(new TextDecoder().decode(appended[1].subarray(4)));
   const [entry] = Object.values(update.entries);
   assert.ok('d' in entry && entry.d === null);

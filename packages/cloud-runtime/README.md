@@ -14,7 +14,7 @@ Mobile attachment drafts and the durable send scheduler remain mobile-owned.
 HTML document with the existing CSP and inline WASM and copies dependency license
 text alongside it. Platform builders supply their own output directory.
 
-The runtime pins Flock 0.5.0, Loro Repo 0.29.2, Streams Client 0.17.1,
+The runtime pins Flock 0.6.1, Loro Repo 0.29.2, Streams Client 0.17.1,
 Streams CRDT 0.26.2 and Loro 1.21.2.
 When IndexedDB is available, `src/runtime/workspace-repo.ts` opens one workspace-scoped
 `LoroRepo` backed by `IndexedDBStorageAdaptor`, `ResilientRemoteCursorStore`,
@@ -357,9 +357,9 @@ the logical parent (`null` detaches) after desktop's validation
 (`validateSetParentConversation`, ported in `src/runtime/session-parent.ts`):
 no archived conversation or parent, no Tab, no self or cycle, and management of
 both conversations. `parentConversationCandidates` lists the open root
-conversations that pass. Flock's JSON codec (flock-wasm 0.5.0) reads an
-explicit `null` back as a tombstone, so a detach reads back as the field
-cleared, falling back to `openedBySessionId`, until that codec keeps null.
+conversations that pass. Flock's JSON codec (flock-wasm 0.6.1+) preserves an
+explicit `null` value rather than reading it back as a tombstone, so a detach
+reads back as `null` instead of falling back to `openedBySessionId`.
 
 `statusViewCommand({ workspaceId, command, scope? })` plans against the current
 replicas (`scope` names the list a `move` happened in, default `team`) and
