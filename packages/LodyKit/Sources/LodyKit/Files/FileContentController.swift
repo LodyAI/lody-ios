@@ -115,7 +115,7 @@ class FileContentController: UIViewController {
           switch read {
           case .failed(let code):
             if code == "too_large", let runtime = DataRuntime.current {
-              let download = await FilePreview.downloadToFile(
+              let download = await FilePreview.downloadChunkedToFile(
                 sessionId: sessionId, path: path, runtime: runtime, directory: shareDirectory
               )
               try Task.checkCancellation()

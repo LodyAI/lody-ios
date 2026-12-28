@@ -397,21 +397,18 @@ private final class InlineMediaImageView: UIView {
           return .retryable(.failed(code: "not_ready", message: message, retryable: true))
         }
         do {
-          let json = try await FilePreview.read(sessionId: sessionId, path: path, runtime: runtime)
-          guard let raw = json.data(using: .utf8),
-                let object = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
-            let msg = FileReadErrorMapper.message(forCode: "invalid_json")
-            return .terminal(.failed(code: "invalid_json", message: msg, retryable: false))
-          }
-          if object["status"] as? String != "ok" {
-            let code = object["code"] as? String ?? "read_failed"
+          let read = try await FilePreview.readContent(sessionId: sessionId, path: path, runtime: runtime)
+          let handle: String
+          switch read {
+          case .failed(let code):
             let classified = FileReadErrorMapper.classify(code: code)
             let msg = FileReadErrorMapper.message(for: classified)
             let failure = LoadResult.failed(code: classified.code, message: msg, retryable: classified.isRetryable)
             return classified.isRetryable ? .retryable(failure) : .terminal(failure)
+          case .ok(let resolved):
+            handle = resolved
           }
-          guard let handle = object["handle"] as? String,
-                let stored = ContentStore.shared.get(handle) else {
+          guard let stored = ContentStore.shared.get(handle) else {
             let msg = String(localized: "native.file.error.stale", bundle: .lody)
             return .retryable(.failed(code: "content_expired", message: msg, retryable: true))
           }

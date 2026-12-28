@@ -39,12 +39,12 @@ struct FileDiffService {
       )
     },
     preview: { sessionId, path, controller in
-      let json = try await FilePreview.read(sessionId: sessionId, path: path, runtime: try runtime(sessionId))
-      let file = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] ?? [:]
-      guard file["status"] as? String == "ok", let handle = file["handle"] as? String else {
-        throw FilePreviewFailure(message: file["message"] as? String ?? String(localized: "diff.toast.previewFailed", bundle: .lody))
+      let runtime = try runtime(sessionId)
+      if FilePreview.isVideo(path) {
+        await FileVideoPreviewController.present(sessionId: sessionId, path: path, runtime: runtime, from: controller)
+      } else {
+        await FileQuickLookController.present(sessionId: sessionId, path: path, runtime: runtime, from: controller)
       }
-      try ContentPreview.present(handle: handle, from: controller)
     },
     readStyle: {
       await withCheckedContinuation { continuation in
@@ -84,6 +84,7 @@ private enum DiffRetryPolicy {
     "not_tracked",
     "permission_denied",
     "forbidden",
+    "session_archived",
     "stale",
     "not_found",
     "too_large",

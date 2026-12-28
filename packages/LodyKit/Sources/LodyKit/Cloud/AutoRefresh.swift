@@ -90,6 +90,7 @@ enum AutoRefreshClassifier {
     "unauthorized",
     "authorization_required",
     "forbidden",
+    "session_archived",
     "not_found",
     "file_not_found",
     "session_not_found",
