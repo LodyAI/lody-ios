@@ -271,8 +271,9 @@ final class FileReadErrorMapperTests: XCTestCase {
     let mdURL = dir.appending(path: "report.md")
     try Data(largeMarkdown.utf8).write(to: mdURL)
     let loadedText = FileContentController.loadDownloadedFile(url: mdURL, path: "docs/report.md", sessionId: "s-chunk-1")
-    if case .ready(let handle, let text) = loadedText {
+    if case .ready(let handle, let text, let content) = loadedText {
       XCTAssertEqual(text, largeMarkdown)
+      XCTAssertEqual(content.kind, "markdown")
       let stored = try XCTUnwrap(ContentStore.shared.get(handle))
       XCTAssertEqual(stored.kind, "markdown")
     } else {
@@ -458,5 +459,66 @@ final class FileReadErrorMapperTests: XCTestCase {
     XCTAssertEqual(HTMLPreviewText.readError(makeError("command_failed: session_archived")), "session_archived")
     XCTAssertEqual(HTMLPreviewText.issue(["code": "forbidden"]), String(localized: "native.file.error.permissionDenied", bundle: .lody))
     XCTAssertEqual(HTMLPreviewText.issue(["code": "session_archived"]), String(localized: "files.error.archived", bundle: .lody))
+  }
+
+  @MainActor
+  func testStalePaginationClassificationAndReloadRecovery() {
+    for reason in ["stale", "handle_expired", "context_mismatch", "invalid_cursor", "cursor_expired"] {
+      XCTAssertTrue(FileReadErrorMapper.isStalePaginationReason(reason), reason)
+      XCTAssertTrue(FileReadErrorMapper.isStalePaginationError(makeError("command_failed: \(reason)")), reason)
+    }
+    XCTAssertFalse(FileReadErrorMapper.isStalePaginationReason("permission_denied"))
+    XCTAssertFalse(FileReadErrorMapper.isStalePaginationReason("machine_offline"))
+
+    let filesStale = FilesController.classifyLoadMoreError(makeError("command_failed: handle_expired"))
+    XCTAssertEqual(filesStale.key, "native.file.error.stale")
+    XCTAssertFalse(filesStale.clearEntries)
+    XCTAssertTrue(filesStale.staleCursor)
+
+    let wsStaleReason = WorkspaceChangesController.classifyLoadMoreUnavailable(reason: "context_mismatch")
+    XCTAssertEqual(wsStaleReason.key, "native.file.error.stale")
+    XCTAssertFalse(wsStaleReason.clearResults)
+    XCTAssertTrue(wsStaleReason.staleCursor)
+
+    let wsStaleErr = WorkspaceChangesController.classifyLoadMoreError(makeError("command_failed: stale"))
+    XCTAssertEqual(wsStaleErr.key, "native.file.error.stale")
+    XCTAssertFalse(wsStaleErr.clearResults)
+    XCTAssertTrue(wsStaleErr.staleCursor)
+
+    let ok = RuntimeContract.WorkspaceChangesOk(
+      base: "HEAD",
+      files: [.init(path: "a.swift", add: 1, del: 0, kind: .modified)],
+      nextCursor: nil,
+      coverage: .partial
+    )
+    let section = WorkspaceChangesController.section(ok, loadingMore: false, stalePagination: true, errorFooter: "Stale")
+    XCTAssertEqual(section.rows.last?.id, "action:reload")
+    XCTAssertEqual(section.rows.last?.title, String(localized: "session.preview.reload", bundle: .lody))
+    XCTAssertTrue(section.footer.contains("Stale"))
+  }
+
+  @MainActor
+  func testContentStoreEvictionRehydratesActiveFileContentHandle() async throws {
+    let store = ContentStore(limit: 64)
+    let body = "# Hello\n\nRetained after eviction"
+    let stored = StoredContent(data: Data(body.utf8), kind: "markdown", path: "README.md", session: "s-evict", mimeType: "text/markdown")
+    let initialHandle = ContentStore.shared.put(stored)
+    let service = FileContentService(
+      read: { _, _ in .ok(handle: initialHandle) },
+      quickLook: { _, _, _ in false }
+    )
+    let controller = FileContentController(sessionId: "s-evict", path: "README.md", service: service)
+    controller.loadViewIfNeeded()
+    // Let the initial async reload settle on MainActor.
+    for _ in 0..<20 {
+      if controller.ensureStoredHandle(in: store) != nil { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    // Evict from ContentStore by inserting a larger entry; controller must still re-hydrate.
+    store.clearAll()
+    let rehydrated = try XCTUnwrap(controller.ensureStoredHandle(in: store))
+    let restored = try XCTUnwrap(store.get(rehydrated))
+    XCTAssertEqual(restored.data, Data(body.utf8))
+    XCTAssertEqual(restored.path, "README.md")
   }
 }

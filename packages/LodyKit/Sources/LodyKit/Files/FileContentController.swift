@@ -16,7 +16,7 @@ class FileContentController: UIViewController {
   private static let maxTextPreviewBytes: Int64 = 5 * 1024 * 1024
 
   enum LoadedFile {
-    case ready(handle: String, text: String)
+    case ready(handle: String, text: String, content: StoredContent)
     case binary(url: URL, byteCount: Int64)
     case failed(stage: FileReadFailureStage, code: String, message: String, rawCode: String?)
   }
@@ -30,8 +30,9 @@ class FileContentController: UIViewController {
        !data.contains(0),
        let contents = String(data: data, encoding: .utf8) {
       let kind = ContentStore.classify(path: path, binary: false, mimeType: nil)
-      let handle = ContentStore.shared.put(StoredContent(data: data, kind: kind, path: path, session: sessionId, mimeType: nil))
-      return .ready(handle: handle, text: contents)
+      let stored = StoredContent(data: data, kind: kind, path: path, session: sessionId, mimeType: nil)
+      let handle = ContentStore.shared.put(stored)
+      return .ready(handle: handle, text: contents, content: stored)
     }
     return .binary(url: url, byteCount: size)
   }
@@ -40,6 +41,7 @@ class FileContentController: UIViewController {
   private let shareDirectory = ContentPreview.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
   private var body: UIView?
   private var handle: String?
+  private var loadedContent: StoredContent?
   private var text: String?
   private var binaryURL: URL?
   private var binaryBytes: Int64 = 0
@@ -48,6 +50,7 @@ class FileContentController: UIViewController {
   private var source: Bool
   private var opening = false
   private var probeWrite: Task<Void, Never>?
+  private var resourceTasks: [String: Task<Void, Never>] = [:]
 
   init(sessionId: String, path: String, line: Int? = nil, preview: Bool = false, feedback: PreviewFeedback? = nil, service: FileContentService = .live) {
     self.sessionId = sessionId
@@ -67,6 +70,8 @@ class FileContentController: UIViewController {
 
   isolated deinit {
     probeWrite?.cancel()
+    for task in resourceTasks.values { task.cancel() }
+    resourceTasks.removeAll()
     try? FileManager.default.removeItem(at: shareDirectory)
   }
 
@@ -103,7 +108,32 @@ class FileContentController: UIViewController {
     renderHeader()
   }
 
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true {
+      cancelResourceTasks()
+    }
+  }
+
+  private func cancelResourceTasks() {
+    for task in resourceTasks.values { task.cancel() }
+    resourceTasks.removeAll()
+  }
+
+  /// Re-hydrates `ContentStore` from the page's retained `StoredContent` if the 32 MiB shared
+  /// cache evicted the handle while the file remained visible (for Share or source/preview toggle).
+  func ensureStoredHandle(in store: ContentStore = .shared) -> String? {
+    if let handle, store.get(handle) != nil {
+      return handle
+    }
+    guard let loadedContent else { return nil }
+    let refreshed = store.put(loadedContent)
+    self.handle = refreshed
+    return refreshed
+  }
+
   private func reload() {
+    cancelResourceTasks()
     let sessionId = sessionId
     let path = path
     let service = service
@@ -146,7 +176,7 @@ class FileContentController: UIViewController {
               return .retryable(failure)
             }
             if stored.kind != "binary", let contents = String(data: stored.data, encoding: .utf8) {
-              return .complete(.ready(handle: handle, text: contents))
+              return .complete(.ready(handle: handle, text: contents, content: stored))
             }
             // Binary or non-UTF-8 file: prepare on disk so the user can natively share or save it.
             do {
@@ -179,7 +209,9 @@ class FileContentController: UIViewController {
       },
       onLoading: { [weak self] in
         guard let self else { return }
+        self.cancelResourceTasks()
         self.handle = nil
+        self.loadedContent = nil
         self.text = nil
         self.binaryURL = nil
         self.binaryBytes = 0
@@ -190,13 +222,15 @@ class FileContentController: UIViewController {
       onComplete: { [weak self] result, _ in
         guard let self, case .success(let loaded) = result else { return }
         switch loaded {
-        case .ready(let handle, let text):
+        case .ready(let handle, let text, let content):
           self.handle = handle
+          self.loadedContent = content
           self.text = text
           self.binaryURL = nil
           self.binaryBytes = 0
         case .binary(let url, let byteCount):
           self.handle = nil
+          self.loadedContent = nil
           self.text = nil
           self.binaryURL = url
           self.binaryBytes = byteCount
@@ -243,8 +277,8 @@ class FileContentController: UIViewController {
       configuration.buttonAction = { [weak self] in self?.presentShareSheet(for: binaryURL, sourceItem: nil) }
       notice.configuration = configuration
       notice.isHidden = false
-    } else if let handle, let text {
-      let next = makeBody(handle: handle, text: text)
+    } else if let text, let resolvedHandle = ensureStoredHandle() {
+      let next = makeBody(handle: resolvedHandle, text: text)
       next.frame = content.bounds
       next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       content.addSubview(next)
@@ -267,6 +301,9 @@ class FileContentController: UIViewController {
       preview.resourceRequested = { [weak self, weak preview] id, path in
         guard let self, let preview else { return }
         self.serve(id: id, path: path, to: preview, handle: handle)
+      }
+      preview.resourceCancelled = { [weak self] id in
+        self?.resourceTasks.removeValue(forKey: id)?.cancel()
       }
       preview.setHandle(handle, documentPath: path)
       return preview
@@ -298,17 +335,28 @@ class FileContentController: UIViewController {
   }
 
   private func serve(id: String, path: String, to preview: LodyHTMLPreviewView, handle: String) {
-    Task { [weak self, weak preview, sessionId, service] in
+    let remaining = preview.remainingResourceBytes
+    guard remaining > 0 else {
+      preview.respond([["id": id, "code": "resource_limit"]])
+      return
+    }
+    let budget = min(FilePreview.maxInlineBytes, remaining)
+    resourceTasks[id]?.cancel()
+    resourceTasks[id] = Task { [weak self, weak preview, sessionId, service] in
+      defer { self?.resourceTasks.removeValue(forKey: id) }
       var reply = ["id": id]
       do {
-        switch try await service.read(sessionId, path) {
+        switch try await service.loadResource(sessionId: sessionId, path: path, maxBytes: budget) {
         case .ok(let resource): reply["handle"] = resource
-        case .failed(let code): reply["code"] = code
+        case .failed(let code):
+          reply["code"] = (code == "too_large" && budget < FilePreview.maxInlineBytes) ? "resource_limit" : code
         }
+      } catch is CancellationError {
+        return
       } catch {
         reply["code"] = HTMLPreviewText.readError(error)
       }
-      guard let self, self.handle == handle, !self.source, let preview else { return }
+      guard !Task.isCancelled, let self, self.handle == handle, !self.source, let preview else { return }
       preview.respond([reply])
     }
   }
@@ -364,9 +412,9 @@ class FileContentController: UIViewController {
       presentShareSheet(for: binaryURL, sourceItem: barButtonItem)
       return
     }
-    guard let handle else { return }
+    guard let resolvedHandle = ensureStoredHandle() else { return }
     try? FileManager.default.removeItem(at: shareDirectory)
-    guard let url = try? ContentPreview.prepare(handle: handle, directory: shareDirectory) else { return }
+    guard let url = try? ContentPreview.prepare(handle: resolvedHandle, directory: shareDirectory) else { return }
     presentShareSheet(for: url, sourceItem: barButtonItem)
   }
 
@@ -382,6 +430,7 @@ class FileContentController: UIViewController {
   }
 
   private func toggle() {
+    cancelResourceTasks()
     let reload = html && source
     source.toggle()
     if reload { self.reload() } else { render() }

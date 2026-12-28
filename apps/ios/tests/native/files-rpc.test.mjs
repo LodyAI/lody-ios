@@ -2791,3 +2791,214 @@ test('a v3 continuation can only advance once, and clearing scope discards an in
     runtime.registerE2eeRpcHandler(undefined);
   }
 });
+
+test('E2EE context_mismatch refresh persists across subsequent readFileChunk calls without escalating caps', async () => {
+  runtime.clearDiffCursors();
+  const hostA = 'a'.repeat(32);
+  const hostB = 'b'.repeat(32);
+  const fullData = Buffer.concat([
+    Buffer.alloc(65_536, 0x41),
+    Buffer.alloc(1024, 0x42),
+  ]);
+  const files = {
+    ...ctx(),
+    workspaceId: 'w-e2ee-restart',
+    workspaceMode: 'e2ee',
+    userId: 'u1',
+    e2eeV3Context: {
+      hostInstance: hostA,
+      capabilityGeneration: 1,
+      capabilities: {
+        codeCollabV3E2eeBrowse: 1,
+        codeCollabV3E2eeFiles: 1,
+      },
+    },
+  };
+  const seenHosts = [];
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee-restart',
+    supportsMethod: () => true,
+    reset: () => {},
+    send: async ({ method, params }) => {
+      seenHosts.push(`${method}:${params.hostInstance}`);
+      if (method === 'code-collab/v3-query') {
+        if (params.hostInstance === hostA) {
+          return {
+            result: {
+              status: 'error',
+              code: 'context_mismatch',
+              hostInstance: hostB,
+              capabilityGeneration: 2,
+              capabilities: {
+                codeCollabV3E2eeBrowse: 1,
+                codeCollabV3E2eeFiles: 1,
+                // Attempted escalation beyond Meta must be ignored.
+                codeCollabV3E2eeDiff: 1,
+              },
+            },
+          };
+        }
+        return {
+          result: {
+            status: 'ok',
+            file: {
+              handle: 'fh-restarted',
+              version: 'v1',
+              rawBytes: fullData.length,
+              kind: 'text',
+              blockBytes: 65_536,
+            },
+          },
+        };
+      }
+      if (method === 'code-collab/v3-read') {
+        assert.equal(params.hostInstance, hostB);
+        const slice = fullData.subarray(
+          params.offset,
+          params.offset + params.length,
+        );
+        return {
+          result: {
+            status: 'ok',
+            blocks: [
+              {
+                version: 'v1',
+                offset: params.offset,
+                rawLength: slice.length,
+                totalBytes: fullData.length,
+                encoding: 'raw',
+                encodedLength: slice.length,
+                blockDigest: sha256Digest(slice),
+                data: slice.toString('base64'),
+              },
+            ],
+            nextOffset: null,
+          },
+        };
+      }
+      throw new Error(`unexpected method ${method}`);
+    },
+  });
+  try {
+    const chunk0 = await runtime.readFileChunk(files, {
+      sessionId: 's1',
+      path: 'big.txt',
+      offset: 0,
+    });
+    assert.equal(chunk0.status, 'ok');
+    assert.equal(Buffer.from(chunk0.data, 'base64').length, 65_536);
+
+    // Meta still has stale hostA, but chunk 2 must reuse refreshed hostB instead of returning stale.
+    const chunk1 = await runtime.readFileChunk(files, {
+      sessionId: 's1',
+      path: 'big.txt',
+      offset: 65_536,
+      revision: chunk0.revision,
+    });
+    assert.equal(chunk1.status, 'ok');
+    assert.equal(Buffer.from(chunk1.data, 'base64').length, 1024);
+    assert.deepEqual(seenHosts, [
+      `code-collab/v3-query:${hostA}`,
+      `code-collab/v3-query:${hostB}`,
+      `code-collab/v3-read:${hostB}`,
+      `code-collab/v3-read:${hostB}`,
+    ]);
+  } finally {
+    runtime.clearDiffCursors();
+    runtime.registerE2eeRpcHandler(undefined);
+  }
+});
+
+test('listDirV3 marks symlink-filtered directories as limited and readFileV3 preserves raw binary on late invalid UTF-8', async () => {
+  runtime.clearDiffCursors();
+  const hostA = 'd'.repeat(32);
+  // First 9 KiB valid ASCII, followed by invalid UTF-8 bytes 0xFF 0xFE.
+  const tricky = Buffer.concat([
+    Buffer.alloc(9000, 0x61),
+    Buffer.from([0xff, 0xfe, 0x80]),
+  ]);
+  const files = {
+    ...ctx(),
+    workspaceId: 'w-e2ee-strict',
+    workspaceMode: 'e2ee',
+    userId: 'u1',
+    e2eeV3Context: {
+      hostInstance: hostA,
+      capabilityGeneration: 1,
+      capabilities: {
+        codeCollabV3E2eeBrowse: 1,
+        codeCollabV3E2eeFiles: 1,
+      },
+    },
+  };
+  runtime.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (ws) => ws === 'w-e2ee-strict',
+    supportsMethod: () => true,
+    reset: () => {},
+    send: async ({ method, params }) => {
+      if (method === 'code-collab/v3-query' && params.kind === 'dir') {
+        return {
+          result: {
+            status: 'ok',
+            entries: [
+              { kind: 'file', name: 'regular.txt' },
+              { kind: 'symlink', name: 'linked-dir' },
+            ],
+            nextCursor: null,
+            coverage: 'complete',
+          },
+        };
+      }
+      if (method === 'code-collab/v3-query' && params.kind === 'file') {
+        return {
+          result: {
+            status: 'ok',
+            file: {
+              handle: 'fh-tricky',
+              version: 'v1',
+              rawBytes: tricky.length,
+              // Simulate Host 8 KiB prefix probe misclassifying late-binary file as text.
+              kind: 'text',
+              blockBytes: 65_536,
+            },
+            inlineBlocks: [
+              {
+                version: 'v1',
+                offset: 0,
+                rawLength: tricky.length,
+                totalBytes: tricky.length,
+                encoding: 'raw',
+                encodedLength: tricky.length,
+                blockDigest: sha256Digest(tricky),
+                data: tricky.toString('base64'),
+              },
+            ],
+            nextOffset: null,
+          },
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  });
+  try {
+    const dir = await runtime.listDirectory(files, {
+      sessionId: 's1',
+      relativePath: '',
+      userId: 'u1',
+    });
+    assert.deepEqual(dir.entries, [{ name: 'regular.txt', type: 'file' }]);
+    assert.equal(dir.coverage, 'limited');
+    assert.equal(dir.truncated, true);
+
+    const file = await runtime.readFile(files, {
+      sessionId: 's1',
+      path: 'tricky.dat',
+    });
+    assert.equal(file.status, 'ok');
+    assert.equal(file.kind, 'binary');
+    assert.deepEqual(Buffer.from(file.base64, 'base64'), tricky);
+  } finally {
+    runtime.clearDiffCursors();
+    runtime.registerE2eeRpcHandler(undefined);
+  }
+});

@@ -17,6 +17,7 @@ struct FilesService {
 class FilesController: UIViewController {
   private static let defaultPageLimit = 64
   private static let loadMoreRowId = "action:loadMore"
+  private static let reloadRowId = "action:reload"
 
   private let params: RuntimeContract.ListDirParams
   private let service: FilesService
@@ -29,6 +30,7 @@ class FilesController: UIViewController {
   private var truncated = false
   private var loadedOnce = false
   private var loadingMore = false
+  private var stalePagination = false
   private var generation = 0
   private var seenCursors = Set<String>()
   private var error = ""
@@ -53,6 +55,7 @@ class FilesController: UIViewController {
     generation += 1
     let gen = generation
     loadingMore = false
+    stalePagination = false
     seenCursors.removeAll()
     var request = params
     request.cursor = nil
@@ -128,7 +131,7 @@ class FilesController: UIViewController {
         guard gen == self.generation else { return }
         self.loadingMore = false
         self.seenCursors.remove(cursor)
-        let failure = Self.classifyError(error)
+        let failure = Self.classifyLoadMoreError(error)
         if failure.clearEntries {
           self.entries = []
           self.seenNames.removeAll()
@@ -136,6 +139,10 @@ class FilesController: UIViewController {
           self.coverage = nil
           self.truncated = false
           self.loadedOnce = false
+          self.stalePagination = false
+        } else if failure.staleCursor {
+          self.nextCursor = nil
+          self.stalePagination = true
         }
         self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         self.render()
@@ -148,6 +155,16 @@ class FilesController: UIViewController {
       return (access.localizationKey, true)
     }
     return ("files.error.directory", false)
+  }
+
+  static func classifyLoadMoreError(_ error: Error) -> (key: String, clearEntries: Bool, staleCursor: Bool) {
+    if let access = FileReadErrorMapper.remoteAccessError(for: error) {
+      return (access.localizationKey, true, false)
+    }
+    if FileReadErrorMapper.isStalePaginationError(error) {
+      return ("native.file.error.stale", false, true)
+    }
+    return ("files.error.directory", false, false)
   }
 
   private func appendEntries(_ incoming: [RuntimeContract.DirectoryListingEntriesItem]) {
@@ -191,6 +208,12 @@ class FilesController: UIViewController {
         : String(localized: "files.loadMore", bundle: .lody)
       more.action = !loadingMore
       rows.append(more)
+    } else if stalePagination {
+      var refresh = LodyListRow()
+      refresh.id = Self.reloadRowId
+      refresh.title = String(localized: "session.preview.reload", bundle: .lody)
+      refresh.action = true
+      rows.append(refresh)
     }
     section.rows = rows
     let placeholder: String
@@ -208,6 +231,10 @@ class FilesController: UIViewController {
   private func press(_ id: String) {
     if id == Self.loadMoreRowId {
       loadMore()
+      return
+    }
+    if id == Self.reloadRowId {
+      reload()
       return
     }
     guard let entry = entries.first(where: { "entry:" + $0.name == id }) else { return }

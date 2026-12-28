@@ -13,6 +13,8 @@ private final class HTMLPreviewHandler: NSObject, WKURLSchemeHandler, WKScriptMe
 }
 
 final class LodyHTMLPreviewView: LodyAppearanceView, WKNavigationDelegate, WKUIDelegate {
+  static let maxTotalResourceBytes = 16 * 1024 * 1024
+
   var onResourceRequest: ([String: Any]) -> Void = { _ in }
   var onIssues: ([String: Any]) -> Void = { _ in }
   var onLoad: ([String: Any]) -> Void = { _ in }
@@ -21,6 +23,8 @@ final class LodyHTMLPreviewView: LodyAppearanceView, WKNavigationDelegate, WKUID
   var failed: ((String) -> Void)?
   var issuesChanged: (([[String: String]]) -> Void)?
   var resourceRequested: ((_ id: String, _ path: String) -> Void)?
+  var resourceCancelled: ((_ id: String) -> Void)?
+  var remainingResourceBytes: Int { max(0, Self.maxTotalResourceBytes - resourceBytes) }
   private var webView: WKWebView?
   private var content: StoredContent?
   private var documentURL: URL?
@@ -111,7 +115,11 @@ final class LodyHTMLPreviewView: LodyAppearanceView, WKNavigationDelegate, WKUID
   }
 
   fileprivate func stop(_ task: WKURLSchemeTask) {
-    requests = requests.filter { ($0.value as AnyObject) !== (task as AnyObject) }
+    let cancelledIds = requests.compactMap { ($0.value as AnyObject) === (task as AnyObject) ? $0.key : nil }
+    for id in cancelledIds {
+      requests.removeValue(forKey: id)
+      resourceCancelled?(id)
+    }
   }
 
   func setResponses(_ json: String) {
@@ -127,7 +135,7 @@ final class LodyHTMLPreviewView: LodyAppearanceView, WKNavigationDelegate, WKUID
         fail(task, code: reply["code"] ?? "resource_failed"); continue
       }
       resourceBytes += resource.data.count
-      guard resourceBytes <= 16 * 1024 * 1024 else { fail(task, code: "resource_limit"); continue }
+      guard resourceBytes <= Self.maxTotalResourceBytes else { fail(task, code: "resource_limit"); continue }
       let mime = resource.mimeType ?? UTType(filenameExtension: (resource.path as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
       // Stylesheets name images and fonts by `file://` URL as often as documents do.
       let data = mime == "text/css" ? HTMLPreviewResource.rewriteFileURLs(resource.data, host: documentURL?.host ?? "") : resource.data
@@ -308,7 +316,11 @@ final class LodyHTMLPreviewView: LodyAppearanceView, WKNavigationDelegate, WKUID
 
   private func stopLoading() {
     webView?.stopLoading()
+    let pendingIds = Array(requests.keys)
     requests.removeAll()
+    for id in pendingIds {
+      resourceCancelled?(id)
+    }
     if let owner = scrollOwner, owner.contentScrollView(for: .top) === webView?.scrollView {
       owner.setContentScrollView(nil, for: .top)
       owner.setContentScrollView(nil, for: .bottom)
