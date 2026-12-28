@@ -696,6 +696,108 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'found 2'):
                 audit.verify_single_prompt('turn', mode='hold')
 
+    def test_steer_evidence_rejects_reordering_replay_and_other_workers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            audit = object.__new__(self.driver.Evidence)
+            audit.acp = Path(folder) / 'acp'
+            start = dict(event='prompt-start', marker='held', mode='hold', pid=5, session_id='worker')
+            first = dict(start, event='session-steer', marker='one', mode='steer', outcome='injected')
+            second = dict(first, marker='two')
+            def verify(*events):
+                audit.acp.write_text(''.join(json.dumps(row) + '\n' for row in [start, *events]))
+                return audit.verify_steers('held', ['one', 'two'])
+            self.assertEqual(verify(first, second), 2)
+            for events in ((second, first), (first,), (first, second, first),
+                           (first, dict(second, session_id='replacement')), (first, dict(second, pid=6)),
+                           (first, dict(second, outcome='failed')), (first, second, dict(start, marker='two', mode='reply'))):
+                with self.assertRaises(AssertionError):
+                    verify(*events)
+
+    def test_steer_rpc_requires_same_target_and_an_applied_receipt_after_the_cut(self):
+        with tempfile.TemporaryDirectory() as folder:
+            audit = object.__new__(self.driver.Evidence)
+            audit.db = Path(folder) / 'streams'
+            audit.plaintext = 'ws'
+            request = dict(id='a', method='session/steer',
+                           params=dict(sessionId='s', userTurnId='u', expectedTurnId='t'))
+            reply = dict(id='a', method='session/steer', result=dict(sessionId='s', userTurnId='u', applied=True))
+            with closing(sqlite3.connect(audit.db)) as db:
+                db.executescript("""
+                    CREATE TABLE streams(id INTEGER PRIMARY KEY, bucket_id TEXT, stream_id TEXT, next_offset INT);
+                    CREATE TABLE entries(id INTEGER PRIMARY KEY, stream_id_fk INT, body TEXT);
+                    INSERT INTO streams VALUES (1,'lody','ws:rpc:req:m',1), (2,'lody','ws:rpc:res:m:x',1),
+                        (3,'lody','ws:s:s',1), (4,'lody','ws:sh:s',0);
+                """)
+                self.assertEqual(audit.verify_history_store('s', 'loro'), 'loro')
+                with self.assertRaises(AssertionError):
+                    audit.verify_history_store('s', 'roost')
+                db.execute('UPDATE streams SET next_offset=1 WHERE id=4')
+                def append(stream, frame):
+                    db.execute('INSERT INTO entries(stream_id_fk,body) VALUES (?,?)', (stream, json.dumps([frame])))
+                    db.commit()
+                append(1, request)
+                self.assertTrue(audit.steer_rpc(0, 's', 't', ['u'], before_reply=True))
+                self.assertFalse(audit.steer_rpc(0, 's', 't', ['u']))
+                append(2, dict(reply, id='unrelated'))
+                self.assertFalse(audit.steer_rpc(0, 's', 't', ['u']))
+                append(2, reply)
+                self.assertEqual(audit.verify_history_store('s', 'roost'), 'roost')
+                self.assertTrue(audit.steer_rpc(0, 's', 't', ['u']))
+                with self.assertRaises(AssertionError):
+                    audit.steer_rpc(0, 's', 't', ['u'], before_reply=True)
+                with self.assertRaises(AssertionError):
+                    audit.steer_rpc(0, 's', 'successor', ['u'])
+                append(1, dict(request, id='repeated'))
+                with self.assertRaises(AssertionError):
+                    audit.steer_rpc(0, 's', 't', ['u'])
+
+    def test_recovery_requires_one_user_body_and_durable_history_handoff(self):
+        text = '[MARK:probe]'
+        nodes = [dict(AXUniqueId=uid, AXLabel=text) for uid in ['assistant-1', 'session-input', '2:queued']]
+        self.assertIsNone(self.driver.user_input(nodes, text))
+        nodes.append(dict(AXUniqueId='turn:user', AXLabel=text))
+        self.assertEqual(self.driver.user_input(nodes, text), 'turn')
+        with self.assertRaises(AssertionError):
+            self.driver.user_input([*nodes, dict(AXUniqueId='2:user-text', AXLabel=text)], text)
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            url = 'https://127.0.0.1:18443'
+            built = dict(CONVEX_URL=url, CONVEX_SITE_URL=url, CF_WORKER_URL=url, STORAGE_SUFFIX='-' + 'a'*24)
+            config = dict(convexUrl=url, convexSiteUrl=url, cfWorkerUrl=url, userId='u')
+            cache = self.driver.RecoveryCache(data, built, config, 'ws', 's')
+            cache.path.parent.mkdir(parents=True)
+            row = dict(role='user', id='turn', items=[dict(text=text)], status='handled')
+            outbox = [dict(session=dict(id='s'), send=dict(id='turn', text=text, phase='failed'))]
+            with closing(sqlite3.connect(cache.path)) as db:
+                db.execute('CREATE TABLE cache(key TEXT PRIMARY KEY, value TEXT)')
+                def write(key, value):
+                    db.execute('INSERT OR REPLACE INTO cache VALUES (?,?)', (key, json.dumps(value)))
+                    db.commit()
+                write('session:["u","ws","s"]', dict(entries=[row]))
+                write('pending-sends:u:ws', outbox)
+                self.assertEqual(cache.local(text, 'turn'), 'failed')
+                queued = dict(controlReady=True, queuedMessages=[dict(id='turn', task=text, canSteer=True)])
+                write(cache.session, queued)
+                self.assertFalse(cache.steerable(text, 'turn'))
+                write(cache.outbox, [])
+                self.assertFalse(cache.steerable(text, 'other'))
+                self.assertTrue(cache.steerable(text, 'turn'))
+                live = dict(status='live', queuedMessages=queued['queuedMessages'])
+                write(cache.session, live)
+                self.assertTrue(cache.steerable(text, 'turn'))
+                write(cache.session, dict(live, controlReady=False))
+                self.assertFalse(cache.steerable(text, 'turn'))
+                write(cache.session, dict(entries=[row]))
+                write(cache.outbox, outbox)
+                self.assertFalse(cache.settled({'turn': text}))
+                write('pending-sends:u:ws', [])
+                self.assertTrue(cache.settled({'turn': text}))
+                write(cache.session, dict(entries=[dict(row, status='pending_apply')]))
+                self.assertFalse(cache.settled({'turn': text}))
+                write(cache.session, dict(entries=[row, dict(row, id='another')]))
+                with self.assertRaises(AssertionError):
+                    cache.settled({'turn': text})
+
     def test_roost_requires_matching_encrypted_history_and_no_plaintext_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
             audit = object.__new__(self.driver.Evidence)

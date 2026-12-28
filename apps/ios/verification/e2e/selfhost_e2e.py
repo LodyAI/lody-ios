@@ -2,7 +2,7 @@
 """Real-Simulator E2E driver against a local HTTPS self-host backend (zero --ui-verify)."""
 
 import argparse
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import http.client
@@ -34,6 +34,7 @@ sys.path.insert(0, str(UI_DIR))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import Evidence, origins, poll, require, verify_routes
+from recovery import RecoveryCache, crash_app, partitionable_link, paused_agent, user_input
 import catalog  # noqa: E402
 import build as build_tool  # noqa: E402
 from driver import UI  # noqa: E402
@@ -81,6 +82,8 @@ def build_parser():
     parser.add_argument('--engine', choices=['webview', 'rust'], default='webview', help='Data runtime engine (default webview)')
     parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history', PLAINTEXT_FILES_SCENARIO, *LIVE, ELECTRON_VAULT_SCENARIO], default='login-smoke', help='E2E scenario to execute')
     parser.add_argument('--session-access-mode', choices=SESSION_ACCESS_MODES, default='matrix', help='machines:listSessionAccess mode for plaintext-files (default matrix)')
+    parser.add_argument('--message-recovery', choices=('loro', 'roost'),
+                        help='Test WebView sends across two Simulators, restart and a network partition')
     parser.add_argument('--split-origins', action='store_true', help='Require separate control, Site and Worker evidence')
     parser.add_argument('--access-log', type=Path, help='JSONL from observe.cjs in the local self-host process')
     parser.add_argument('--lody-root', type=Path, help='Lody checkout with the connected dev-custody CLI and scripted ACP')
@@ -204,6 +207,7 @@ def resolve_run_config(args):
         'email': email,
         'password': password,
         'userId': test_account.get('userId'),
+        'iosPeerPort': ready_data.get('iosPeerPort'),
         'e2eeWorkspaceId': ready_data.get('e2eeWorkspaceId'),
     }
 
@@ -303,7 +307,7 @@ def ensure_built_app(args, config, udid):
     }
 
 
-def launch_real_app(udid, engine, *, session_status=False, require_termination=False, roost=False):
+def launch_real_app(udid, engine, *, session_status=False, require_termination=False, roost=False, behavior=None):
     """Launch Lody.app without --ui-verify and with real runtime/gate env variables."""
     if require_termination:
         sim_tool.run_simctl('terminate', udid, BUNDLE_ID)
@@ -333,6 +337,8 @@ def launch_real_app(udid, engine, *, session_status=False, require_termination=F
         '-AppleLocale',
         'en_US',
     ]
+    if behavior:
+        args.extend(['-queuedMessageBehavior', behavior])
     if roost:
         args.extend(['-developerModeEnabled', 'YES', '-roostHistoryExperimentEnabled', 'YES'])
     result = subprocess.run(args, env=launch_env, capture_output=True, text=True, timeout=30)
@@ -709,6 +715,7 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
     nonce = f'[MARK:{marker}]'
     timeout = args.reply_timeout
     rust = engine == 'rust'
+    recovery = getattr(args, 'message_recovery', None)
     if rust or args.scenario == PLAINTEXT_FILES_SCENARIO:
         wait_for_home_machine(ui, max(105, timeout) if encrypted else timeout)
     entered_via = args.session_id
@@ -726,6 +733,8 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
     created = entered_via in ('home-new-session', 'home-create')
     field = 'create-session-input' if created else 'session-input'
     ui.element(field, timeout=timeout)
+    if recovery:
+        require(created, 'Recovery must use a fresh chat')
     if created and (rust or args.scenario == PLAINTEXT_FILES_SCENARIO):
         ui.capture('05-create')
         select_sample_project(ui)
@@ -748,14 +757,29 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
             return rows[0] if len(rows) == 1 and is_home_visible(items) else None
         sid = ui.wait(only_session, 'Expected one session in the fresh encrypted workspace', timeout=timeout)
         snapshot = fetch_backend_state(config['stateUrl'], config['caPath'])
+    elif recovery == 'roost':
+        # The fixture's messageCount and preview inspect Loro only. Verify the
+        # new session by its Roost stream and by reopening the same exact AX turn.
+        poll(lambda: audit.acp_event(marker, 'prompt-end', stop_reason='end_turn'), timeout, 'Missing Roost Echo')
+        def new_session():
+            snap = fetch_backend_state(config['stateUrl'], config['caPath'])
+            ids = {row['id'] for row in snap['body']['sessions']} - audit.existing_sessions
+            require(len(ids) <= 1, 'Ambiguous new Roost session')
+            return (next(iter(ids)), snap) if ids else None
+        sid, snapshot = poll(new_session, timeout, 'Missing new Roost session')
     else:
         sid, snapshot = wait_for_backend(config, nonce, None if created else entered_via, timeout)
+    if recovery:
+        audit.verify_history_store(sid, recovery)
+        audit.verify_single_prompt(marker)
     evidence = {}
     if rust:
         evidence['live'] = verify_rust_chat(ui, launch, start, timeout, created=created, sent_after=sent_after)
 
     restart_start = local_log_timestamp()
-    restart = launch_real_app(udid, engine, require_termination=True, roost=args.scenario == 'e2ee-roost')
+    restart = launch_real_app(udid, engine, require_termination=True,
+                              roost=args.scenario == 'e2ee-roost' or recovery == 'roost',
+                              behavior='queue' if recovery else None)
     ui.invalidate_axe()
     if rust:
         if restart['stdout'] == launch['stdout']:
@@ -772,7 +796,7 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
         evidence['restarted'] = verify_rust_chat(ui, restart, restart_start, timeout)
     if args.scenario == 'e2ee-roost':
         evidence['acpPrompts'] = audit.verify_single_prompt(marker)
-    return {'nonce': nonce, 'sessionId': sid, 'enteredVia': entered_via, 'bubbles': bubbles,
+    return {'nonce': nonce, 'marker': marker, 'sessionId': sid, 'enteredVia': entered_via, 'bubbles': bubbles,
             'runtime': evidence, 'backendState': snapshot, 'restart': restart, 'restartStart': restart_start}
 
 
@@ -1536,6 +1560,256 @@ def encrypted_resume(ui, audit, args, launch, start):
                 replyPrompts=audit.verify_single_prompt(marker))
 
 
+def recovery_cache(ui, config, audit, sid):
+    data = sim_tool.get_app_container(ui.udid)
+    app = sim_tool.get_app_container(ui.udid, container_type='app')
+    built = plistlib.loads((app / 'Info.plist').read_bytes())['LodyBackends']
+    return RecoveryCache(data, built, config, audit.plaintext, sid)
+
+
+def new_message():
+    marker = uuid.uuid4().hex[:12]
+    return marker, f'[MARK:{marker}]'
+
+
+class MessageRecovery:
+    """Observe the actual UI, local SQLite and remote execution independently."""
+
+    def __init__(self, primary, peer, config, peer_config, link, audit, args, sid):
+        self.primary, self.peer, self.link = primary, peer, link
+        self.audit, self.sid = audit, sid
+        self.timeout, self.roost = args.reply_timeout, args.message_recovery == 'roost'
+        self.direct = recovery_cache(primary, config, audit, sid)
+        self.local = recovery_cache(peer, peer_config, audit, sid)
+
+    def bubble(self, view, text, step, expected=None, *, status=None):
+        def visible(rows):
+            key = user_input(rows, text)
+            if key and status:
+                suffix, labels = status
+                label = (find_element(rows, key + suffix) or {}).get('AXLabel')
+                if label not in labels:
+                    return None
+            return key
+        key = view.wait(visible, 'Missing bubble or status at ' + step, timeout=self.timeout)
+        require(not expected or key == expected, 'Changed input identity at ' + step)
+        view.capture(step, reuse_state=True)
+        return key
+
+    def open_peer(self):
+        self.peer.element(self.sid, timeout=self.timeout)
+        self.peer.tap_id(self.sid)
+
+    def reopen(self, text, key, step, **kwargs):
+        self.peer.tap_id('BackButton')
+        self.open_peer()
+        self.bubble(self.peer, text, step, key, **kwargs)
+
+    def cold(self, launch, text, key, step, behavior):
+        peer = self.peer
+        require(not self.link.online and self.local.local(text, key), 'No durable offline send before termination')
+        crash_app(launch, sim_tool.get_app_container(peer.udid, container_type='app'))
+        require(self.local.local(text, key), 'Abrupt termination lost the pending send')
+        peer.invalidate_axe()
+        fresh = launch_real_app(peer.udid, 'webview', roost=self.roost, behavior=behavior)
+        require(fresh['stdout'] != launch['stdout'], 'Expected a fresh app process')
+        self.open_peer()
+        status = (':delivery', [catalog.text('native.chat.message.guide.unknown')]) if behavior == 'guide' else None
+        self.bubble(peer, text, step, key, status=status)
+        return fresh
+
+    def settle(self, inputs):
+        poll(lambda: self.direct.settled(inputs) and self.local.settled(inputs),
+             self.timeout, 'Both clients must persist each handled input once and release its Outbox row')
+
+    def offline_send(self, launch):
+        peer, audit, link = self.peer, self.audit, self.link
+        marker, text = new_message()
+        peer.fill_and_submit([('session-input', text)])
+        peer.wait(lambda rows: (find_element(rows, 'session-send') or {}).get('enabled'), 'Send is disabled')
+        rejected = link.rejected
+        require(link.disconnect(), 'No active peer connection to interrupt')
+        peer.tap_id('session-send', recover=False)
+        key = self.bubble(peer, text, 'offline-local')
+        poll(lambda: self.local.local(text, key) and link.rejected > rejected,
+             self.timeout, 'Expected local persistence and a refused connection')
+        self.reopen(text, key, 'offline-reopened')
+        fresh = self.cold(launch, text, key, 'offline-restarted', 'queue')
+        # The execution host and the other client must still be able to make progress.
+        control, control_text = new_message()
+        send_text(self.primary, control_text)
+        echo = self.primary.wait(lambda rows: history_bubbles(rows, control_text),
+                                 'Control client failed during partition', timeout=self.timeout)
+        require(not user_input(peer.state(), control_text) and not user_input(self.primary.state(), text)
+                and not audit.acp_event(marker, 'prompt-start'), 'Peer traffic bypassed the partition')
+        self.bubble(peer, text, 'offline-control', key)
+        link.reconnect()
+
+        # A known unsent input can resume. A killed in-flight send may instead
+        # require explicit retry after reconciliation proves it was not saved.
+        def result(rows):
+            if history_bubbles(rows, text):
+                return 'resumed'
+            if self.local.local(text, key) == 'failed' and find_element(rows, key + ':pending'):
+                return 'retry'
+        route = peer.wait(result, 'No recovery or retry action after reconnection', timeout=self.timeout)
+        if route == 'retry':
+            failed = (':pending', [catalog.text('native.chat.message.retry')])
+            self.bubble(peer, text, 'failed', key, status=failed)
+            self.reopen(text, key, 'failed-reopened', status=failed)
+            require(self.local.local(text, key) == 'failed' and not audit.acp_event(marker, 'prompt-start'),
+                    'Unsafe retry of a submitted message')
+            peer.tap_id(key + ':pending', recover=False)
+        self.bubble(peer, text, 'reconnected', key)
+        pair = peer.wait(lambda rows: history_bubbles(rows, text), 'Missing recovered reply', timeout=self.timeout)
+        require(pair['user'].rsplit(':', 1)[0] == key, 'Retry replaced the input ID')
+        self.primary.wait(lambda rows: history_bubbles(rows, text) == pair,
+                          'Different recovered turn on control client', timeout=self.timeout)
+        self.settle({key: text, echo['user'].rsplit(':', 1)[0]: control_text})
+        return fresh, dict(route=route, peerPrompts=audit.verify_single_prompt(marker),
+                           controlPrompts=audit.verify_single_prompt(control)), (marker, control)
+
+    @contextmanager
+    def hold(self):
+        marker, text = new_message()
+        with tempfile.TemporaryDirectory(dir='/tmp', prefix='ios-hold-') as folder:
+            barrier = Path(folder)
+            prompt = f'{text} [SCRIPTED:HOLD:{barrier}]'
+            try:
+                send_text(self.primary, prompt)
+                poll(lambda: (barrier / 'entered').exists(), self.timeout, 'Scripted ACP did not enter hold')
+                key = self.primary.wait(lambda rows: user_input(rows, prompt), 'Missing held input')
+                yield marker, prompt, 'assistant-' + key
+            finally:
+                (barrier / 'release').touch()
+                if (barrier / 'entered').exists():
+                    poll(lambda: self.audit.acp_event(marker, 'prompt-end', stop_reason='end_turn'),
+                         self.timeout, 'Scripted ACP did not finish the held turn')
+
+    def queue_action(self, view, text):
+        send_text(view, text)
+        def queued(rows):
+            actions = [row['AXUniqueId'] for row in rows if (row.get('AXUniqueId') or '').endswith(':queue-more')]
+            require(len(actions) <= 1, 'Unexpected additional queued input')
+            if actions:
+                key = actions[0].removesuffix(':queue-more')
+                row = find_element(rows, key + ':queued')
+                if row and row['AXLabel'].endswith(': ' + text):
+                    return actions[0]
+        action = view.wait(queued, 'Missing queued input', timeout=self.timeout)
+        key = action.removesuffix(':queue-more')
+        # The menu is constructed from a specific queue revision. A local
+        # draft can render before it is eligible to steer on the session.
+        cache = self.local if view is self.peer else self.direct
+        poll(lambda: cache.steerable(text, key), self.timeout, 'No steerable queued input')
+        view.capture('queued')
+        view.tap_id(action)
+        try:
+            view.wait_for_text(catalog.text('native.chat.composer.steer'))
+        except AssertionError:
+            view.capture('queue-menu-failed', reuse_state=True)
+            raise
+        return key
+
+    def lost_receipt(self, launch):
+        peer, audit, link = self.peer, self.audit, self.link
+        marker, text = new_message()
+        with self.hold() as (held, prompt, target):
+            self.bubble(peer, prompt, 'held-first', target.removeprefix('assistant-'))
+            key = self.queue_action(peer, text)
+            start = audit.last_entry()
+            with paused_agent(audit, held):
+                peer.axe('tap', '--label', catalog.text('native.chat.composer.steer'), recover=False)
+                poll(lambda: audit.steer_rpc(start, self.sid, target, [key], before_reply=True),
+                     8, 'Missing pending queue-to-Steer RPC')
+                require(link.disconnect(), 'No connection to cut before Agent receipt')
+            poll(lambda: audit.steer_rpc(start, self.sid, target, [key]), self.timeout, 'Missing applied receipt')
+            audit.verify_steers(held, [marker])
+            unconfirmed = [catalog.text('native.chat.message.guide.' + state) for state in ('confirming', 'unknown')]
+            self.bubble(peer, text, 'lost-receipt', key, status=(':delivery', unconfirmed))
+            self.cold(launch, text, key, 'lost-receipt-restarted', 'guide')
+            self.bubble(self.primary, text, 'accepted-remotely', key)
+        poll(lambda: self.direct.settled({key: text}), self.timeout, 'Host did not settle accepted Steer')
+        return start, held, target, marker, key, text
+
+    def streak(self, lost):
+        peer, audit = self.peer, self.audit
+        start, previous, previous_target, previous_marker, previous_key, previous_text = lost
+        with self.hold() as (held, prompt, target):
+            self.link.reconnect()
+            self.settle({previous_key: previous_text})
+            self.bubble(peer, prompt, 'next-turn', target.removeprefix('assistant-'))
+            require(audit.steer_rpc(start, self.sid, previous_target, [previous_key]), 'Missing first receipt')
+            audit.verify_steers(previous, [previous_marker])
+            marker, text = new_message()
+            key = self.queue_action(self.primary, text)
+            offset = audit.last_entry()
+            self.primary.axe('tap', '--label', catalog.text('native.chat.composer.steer'), recover=False)
+            self.bubble(self.primary, text, 'converted', key)
+            self.bubble(peer, text, 'synced-conversion', key)
+            markers, inputs = [marker], {key: text}
+            # Wait for native rendering only, never the RPC response, between sends.
+            for index in range(10):
+                marker, text = new_message()
+                send_text(peer, text)
+                key = self.bubble(peer, text, f'steer-{index + 1:02d}')
+                require(key not in inputs, 'Successive Steers reused an ID')
+                markers.append(marker)
+                inputs[key] = text
+            self.reopen(text, key, 'burst-reopened')
+            self.bubble(self.primary, text, 'synced-last', key)
+            poll(lambda: audit.steer_rpc(offset, self.sid, target, inputs), self.timeout, 'Missing burst receipts')
+            audit.verify_steers(held, markers)
+        self.settle(inputs)
+        for view in (self.primary, peer):
+            self.bubble(view, text, 'settled', key)
+            require(not find_element(view.state(), key + ':delivery'), 'Terminal Steer still needs confirmation')
+        audit.verify_steers(previous, [previous_marker])
+        require(audit.steer_rpc(start, self.sid, previous_target, [previous_key]), 'Lost receipt replayed')
+        require(audit.steer_rpc(offset, self.sid, target, inputs), 'Burst evidence disappeared')
+        return dict(steers=audit.verify_steers(held, markers), releasedInputs=len(inputs), lostReceiptSteers=1)
+
+
+def perform_message_recovery(primary, config, args, audit, initial):
+    with partitionable_link(config) as link, sim_tool.SimulatorPool().lease(
+        'Recovery peer', keep_booted=not args.shutdown_on_exit,
+    ) as udid:
+        require(udid != primary.udid, 'Expected distinct leased Simulators')
+        peer = UI(udid, primary.output / 'peer')
+        peer_config = link.app_config(config)
+        sim_tool.ensure_root_ca_trusted(udid, config['caPath'])
+        ensure_english_keyboard_baseline(peer, udid)
+        app = ensure_built_app(args, peer_config, udid)['app']
+        sim_tool.terminate_app(udid, BUNDLE_ID)
+        peer.simctl('install', udid, app)
+        run = MessageRecovery(primary, peer, config, peer_config, link, audit, args, initial['sessionId'])
+        try:
+            launch = launch_real_app(udid, 'webview', roost=run.roost, behavior='queue')
+            if _wait_clearing_system_alerts(peer, lambda rows: 'home' if is_home_visible(rows) else
+                                           'login' if find_element(rows, 'onboarding-sheet') else None,
+                                           'Peer did not launch', timeout=args.login_timeout) == 'home':
+                _sign_out_via_settings(peer)
+            login = perform_login(peer, peer_config, timeout=args.login_timeout)
+            require(login['signedInViaUI'], 'Expected a separate sign-in on the recovery peer')
+            run.open_peer()
+            peer.wait(lambda rows: history_bubbles(rows, initial['nonce']) == initial['bubbles'],
+                      'Original turn missing on peer', timeout=run.timeout)
+            audit.verify_webview_links()
+            launch, offline, ordinary = run.offline_send(launch)
+            lost = run.lost_receipt(launch)
+            result = run.streak(lost)
+            for marker in ordinary:
+                audit.verify_single_prompt(marker)
+            audit.verify_single_prompt(initial['marker'])
+            return dict(backend=audit.verify_history_store(run.sid, args.message_recovery),
+                        offline=offline, **result)
+        except Exception:
+            peer.screenshot('recovery-failed')
+            raise
+        finally:
+            sim_tool.terminate_app(udid, BUNDLE_ID)
+
+
 def agent_failure(items, previous):
     # Production notice IDs contain the history item index. Match the visible
     # title and the exit reason on the same new notice, independent of its ID.
@@ -1810,6 +2084,13 @@ def main(argv=None):
     encrypted = args.scenario in ENCRYPTED
     vault_restore = args.scenario == ELECTRON_VAULT_SCENARIO
     plaintext_files = args.scenario == PLAINTEXT_FILES_SCENARIO
+    recovery = args.message_recovery
+    if recovery:
+        if args.scenario != 'chat-roundtrip' or args.engine != 'webview' or args.session_id:
+            parser.error('--message-recovery requires a new --engine webview --scenario chat-roundtrip')
+        if not args.ready_file or not args.access_log or args.no_rebuild or args.app or args.udid:
+            parser.error('--message-recovery needs --ready-file, --access-log and two automatically leased builds')
+        args.reset_app = True
     if (live or vault_restore or args.split_origins) and args.engine != 'rust':
         parser.error('live scenarios, e2ee-electron-vault, and --split-origins require --engine rust')
     if (args.split_origins or encrypted) and not args.access_log:
@@ -1891,10 +2172,13 @@ def main(argv=None):
 
         audit = None
         seed = None
-        if live or vault_restore or args.split_origins:
+        if live or vault_restore or args.split_origins or recovery:
             origins(config, args.split_origins)
             initial = fetch_backend_state(config['stateUrl'], config['caPath'])['body']
             audit = Evidence(config, args, initial)
+            if recovery:
+                require(config['userId'] and audit.plaintext, 'Expected isolated test user and plaintext workspace')
+                report['messageRecovery'] = recovery
             if encrypted:
                 if vault_restore:
                     require(config['userId'] and initial['workspaces']['e2ee'] is None,
@@ -1924,6 +2208,8 @@ def main(argv=None):
 
             run_step('install_app', lambda: (ui.simctl('install', udid, str(app_path)), {'installed': str(app_path)})[1])
 
+            if recovery:
+                resources.callback(sim_tool.terminate_app, udid, BUNDLE_ID)
             backend_tag = hashlib.sha256(config['backend'].encode('utf-8')).hexdigest()[:12]
             clean_snapshot_dir = SNAPSHOT_CACHE_ROOT / udid / BUNDLE_ID / f'clean-{backend_tag}'
 
@@ -1933,7 +2219,11 @@ def main(argv=None):
                 run_step('snapshot_clean_container', lambda: sim_tool.snapshot_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
 
             launch_start_log = local_log_timestamp()
-            launch = run_step('launch_app', lambda: launch_real_app(udid, args.engine, session_status=history, roost=args.scenario == 'e2ee-roost'))
+            def launch_primary():
+                return launch_real_app(udid, args.engine, session_status=history,
+                                       roost=args.scenario == 'e2ee-roost' or recovery == 'roost',
+                                       behavior='queue' if recovery else None)
+            launch = run_step('launch_app', launch_primary)
 
             if args.reset_app:
                 # If Simulator Keychain kept an old token across --reset-app, sign out once and re-restore clean container.
@@ -1947,7 +2237,7 @@ def main(argv=None):
                     run_step('sign_out_stale_keychain', lambda: (_sign_out_via_settings(ui), {'signedOut': True})[1])
                     run_step('restore_clean_after_signout', lambda: sim_tool.restore_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
                     launch_start_log = local_log_timestamp()
-                    launch = run_step('relaunch_clean_app', lambda: launch_real_app(udid, args.engine, session_status=history, roost=args.scenario == 'e2ee-roost'))
+                    launch = run_step('relaunch_clean_app', launch_primary)
                     ui.invalidate_axe()
 
             login_detail = run_step('login_smoke', lambda: perform_login(ui, config, timeout=args.login_timeout))
@@ -1981,6 +2271,10 @@ def main(argv=None):
                         'plaintext_files',
                         lambda: plaintext_files_roundtrip(ui, udid, args.engine, args, sid, forwarder),
                     )
+                elif recovery:
+                    require(login_detail['signedInViaUI'], 'Expected a fresh primary login')
+                    report['recovery'] = run_step('message_recovery', lambda: perform_message_recovery(
+                        ui, config, args, audit, roundtrip_detail))
                 elif live:
                     restart, since = roundtrip_detail['restart'], roundtrip_detail['restartStart']
                     sid = roundtrip_detail['sessionId']
@@ -2016,7 +2310,7 @@ def main(argv=None):
       except Exception as error:
         if report['error'] is None:
             report['error'] = {'step': 'setup', 'type': type(error).__name__, 'message': str(error)}
-        if report['error']['step'] in ('chat_roundtrip', 'controls', 'files', 'plaintext_files', 'today', 'create_unlock_pair', 'encrypted_resume'):
+        if report['error']['step'] in ('chat_roundtrip', 'controls', 'files', 'plaintext_files', 'today', 'create_unlock_pair', 'encrypted_resume', 'message_recovery'):
             try:
                 ui.screenshot('scenario-failed')
             except Exception as capture_error:

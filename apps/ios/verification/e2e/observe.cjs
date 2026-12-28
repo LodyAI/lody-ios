@@ -22,6 +22,11 @@ if (process.argv[1]?.endsWith('mobile-selfhost-server.mts')) {
         path,
         method: req.method,
       };
+      const local = /^127\.0\.0\.1:(\d+)$/.exec(req.headers.host || '');
+      if (local) row.clientPort = Number(local[1]);
+      if (req.method === 'OPTIONS' && path.startsWith('/ds/')) {
+        row.iosWebView = req.headers.origin === 'https://lody.ai';
+      }
       if (event === 'upgrade') record({ ...row, upgrade: true });
       else {
         const attachment = path.includes('/session-encrypted-');
@@ -65,6 +70,10 @@ if (process.argv[1]?.endsWith('mobile-selfhost-server.mts')) {
               row.decodeError = true;
             }
           }
+          if (row.iosWebView)
+            row.originAllowed =
+              res.getHeader('access-control-allow-origin') ===
+              req.headers.origin;
           record({ ...row, code: res.statusCode });
         });
       }

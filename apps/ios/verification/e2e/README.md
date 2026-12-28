@@ -136,3 +136,37 @@ LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
   --engine webview --scenario plaintext-files --session-access-mode matrix \
   --lody-root "$LODY_ROOT"
 ```
+
+### WebView message recovery
+
+Use a fresh single-origin test server and two disposable, automatically leased
+iPhone Simulators. This diagnostic runs the default WKWebView data runtime
+against the connected Rust execution daemon. It does not exercise the linked
+Rust mobile engine or an encrypted workspace.
+
+Use the server command above with `--ios-webview --ios-peer-port 18445`
+in place of `--split-origins`. Pick an unused loopback port for the peer relay.
+For custom binary paths, the server reads `LODY_PARITY_RUST_BIN` for the
+connected CLI and `LODY_SCRIPTED_ACP_BIN` for the scripted Agent.
+The fixture accepts the app's WebView origin only on the HTTPS Streams routes.
+The relay forwards TLS bytes and can cut every connection for the peer, including
+the advertised Streams endpoint. The control client stays on the original port.
+
+```sh
+LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
+  --engine webview --scenario chat-roundtrip --message-recovery loro \
+  --ready-file "$RUN/ready.json" --access-log "$RUN/http.jsonl" \
+  --reply-timeout 95 --login-timeout 75
+```
+
+Repeat with `--message-recovery roost` on another fresh fixture. Each run builds
+the app for both origins, signs in twice, and verifies the selected history
+stream. It checks an offline send across navigation and forced process loss,
+including reopening before a manual retry if reconciliation reports failure.
+It then pauses the scripted Agent until the queued Steer RPC is recorded, cuts
+the sender's link before the Agent can reply, restarts that app offline and
+reconnects during the next turn. A second queue transfer and ten direct Steers
+must retain their IDs, arrive at the intended Agent in order and settle in both
+local caches without pending Outbox rows. The driver compares native user
+bubbles, read-only SQLite rows, RPC request and response IDs, and ACP events.
+Keep captures and reports local. They contain the synthetic test conversation.
