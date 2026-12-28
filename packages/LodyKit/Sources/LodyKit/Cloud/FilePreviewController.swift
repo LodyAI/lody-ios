@@ -1,6 +1,7 @@
 import LodyCore
 import QuickLook
 import UIKit
+import UniformTypeIdentifiers
 
 enum FilePreviewDownloadResult {
   case ready(URL)
@@ -9,6 +10,7 @@ enum FilePreviewDownloadResult {
 
 @MainActor
 enum FilePreview {
+  static let maxInlineBytes = 5 * 1024 * 1024
   private static let maxDownloadBytes = 100 * 1024 * 1024
   nonisolated private static let rasterImageExtensions: Set<String> = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif", "ico",
@@ -35,7 +37,9 @@ enum FilePreview {
     return name
   }
 
-  static func read(sessionId: String, path: String, runtime: DataRuntime) async throws -> String {
+  /// Single-shot `file/preview` / `code-collab/v3-query` read. Kept private so callers always
+  /// go through `readContent` or `downloadToFile` and transparently handle `too_large` chunks.
+  private static func readSingleShot(sessionId: String, path: String, runtime: DataRuntime) async throws -> String {
     let payload = String(
       data: try JSONSerialization.data(withJSONObject: ["sessionId": sessionId, "path": path]),
       encoding: .utf8
@@ -53,6 +57,95 @@ enum FilePreview {
     return try await runtime.readFile(payload)
   }
 
+  /// Reads a file into `ContentStore`, trying single-shot `readFile` first and transparently
+  /// falling back to chunked `readFileChunk` up to `maxBytes` when the machine reports `too_large`
+  /// (for example any file > 64 KiB over Code Collab v3).
+  static func readContent(
+    sessionId: String,
+    path: String,
+    maxBytes: Int = maxInlineBytes,
+    runtime: DataRuntime
+  ) async throws -> FileRead {
+    try await readContent(
+      sessionId: sessionId,
+      path: path,
+      maxBytes: maxBytes,
+      readSingle: { sessionId, path in
+        FileContentService.parse(try await readSingleShot(sessionId: sessionId, path: path, runtime: runtime))
+      },
+      readChunk: { sessionId, path, offset, revision in
+        try await runtime.readFileChunk(sessionId: sessionId, path: path, offset: offset, revision: revision)
+      },
+      store: .shared
+    )
+  }
+
+  static func readContent(
+    sessionId: String,
+    path: String,
+    maxBytes: Int = maxInlineBytes,
+    readSingle: @MainActor (_ sessionId: String, _ path: String) async throws -> FileRead,
+    readChunk: @MainActor (_ sessionId: String, _ path: String, _ offset: Int, _ revision: String?) async throws -> RuntimeContract.FileChunk,
+    store: ContentStore = .shared
+  ) async throws -> FileRead {
+    let single = try await readSingle(sessionId, path)
+    guard case .failed(let code) = single, code == "too_large" else {
+      return single
+    }
+
+    var offset = 0
+    var expectedRevision: String?
+    var expectedSize: Int?
+    var assembled = Data()
+
+    while true {
+      try Task.checkCancellation()
+      let response = try await readChunk(sessionId, path, offset, expectedRevision)
+      switch response {
+      case .error(let err):
+        // Older daemons without `fileDownload` or unpaid plans keep the original size limit copy.
+        let effectiveCode = err.code == "unsupported_protocol" ? "too_large" : err.code
+        return .failed(code: effectiveCode)
+      case .ok(let chunk):
+        guard chunk.sizeBytes >= 0, chunk.sizeBytes <= maxBytes else {
+          return .failed(code: "too_large")
+        }
+        if let rev = expectedRevision, rev != chunk.revision {
+          return .failed(code: "file_changed")
+        }
+        if let size = expectedSize, size != chunk.sizeBytes {
+          return .failed(code: "file_changed")
+        }
+        guard chunk.offset == offset, let bytes = Data(base64Encoded: chunk.data) else {
+          return .failed(code: "decode_error")
+        }
+        if expectedSize == nil {
+          assembled.reserveCapacity(chunk.sizeBytes)
+        }
+        expectedRevision = chunk.revision
+        expectedSize = chunk.sizeBytes
+        guard offset + bytes.count <= chunk.sizeBytes else {
+          return .failed(code: "file_changed")
+        }
+        if !bytes.isEmpty {
+          assembled.append(bytes)
+          offset += bytes.count
+        }
+        if offset >= chunk.sizeBytes {
+          let binary = assembled.contains(0) || String(data: assembled, encoding: .utf8) == nil
+          let ext = (path as NSString).pathExtension
+          let mimeType = ext.isEmpty ? nil : UTType(filenameExtension: ext)?.preferredMIMEType
+          let kind = ContentStore.classify(path: path, binary: binary, mimeType: mimeType)
+          let handle = store.put(StoredContent(data: assembled, kind: kind, path: path, session: sessionId, mimeType: mimeType))
+          return .ok(handle: handle)
+        }
+        if bytes.isEmpty {
+          return .failed(code: "file_changed")
+        }
+      }
+    }
+  }
+
   /// Downloads a session computer file to `directory/<basename>`.
   /// Tries single-RPC `file/preview` first (works on Free and Paid workspaces up to 5 MiB binary /
   /// 10 MiB text); falls back to chunked `file/download-chunk` (up to 100 MiB on Paid workspaces)
@@ -64,7 +157,7 @@ enum FilePreview {
     directory: URL
   ) async -> FilePreviewDownloadResult {
     do {
-      let json = try await read(sessionId: sessionId, path: path, runtime: runtime)
+      let json = try await readSingleShot(sessionId: sessionId, path: path, runtime: runtime)
       guard let data = json.data(using: .utf8),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         return .failed(
@@ -125,7 +218,7 @@ enum FilePreview {
     }
   }
 
-  private static func downloadChunkedToFile(
+  static func downloadChunkedToFile(
     sessionId: String,
     path: String,
     runtime: DataRuntime,
@@ -211,7 +304,7 @@ enum FilePreview {
           retryable: classified.isRetryable
         )
       case .ok(let chunk):
-        guard chunk.sizeBytes <= maxDownloadBytes else {
+        guard chunk.sizeBytes >= 0, chunk.sizeBytes <= maxDownloadBytes else {
           let classified = FileReadErrorMapper.classify(code: "too_large")
           return .failed(
             stage: .quickLookResponse,

@@ -4,6 +4,8 @@ enum HTMLPreviewText {
   private static let issueKeys = [
     "file_not_found": "native.file.error.notFound",
     "permission_denied": "native.file.error.permissionDenied",
+    "forbidden": "native.file.error.permissionDenied",
+    "session_archived": "files.error.archived",
     "path_not_allowed": "native.file.error.pathNotAllowed",
     "too_large": "native.file.error.tooLarge",
     "decode_error": "native.file.error.decode",
@@ -25,7 +27,7 @@ enum HTMLPreviewText {
 
   static func readError(_ cause: Error) -> String {
     let message = String(describing: cause)
-    for code in ["file_not_found", "permission_denied", "path_not_allowed", "too_large", "decode_error"] where message.contains(code) {
+    for code in ["file_not_found", "permission_denied", "forbidden", "session_archived", "path_not_allowed", "too_large", "decode_error"] where message.contains(code) {
       return code
     }
     if message.range(of: "offline|disconnected|not_connected|machine_unavailable", options: [.regularExpression, .caseInsensitive]) != nil {

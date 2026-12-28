@@ -13,7 +13,7 @@ struct FileContentService {
   static let live = FileContentService(
     read: { sessionId, path in
       let runtime = try DataRuntime.requireCurrent()
-      return parse(try await FilePreview.read(sessionId: sessionId, path: path, runtime: runtime))
+      return try await FilePreview.readContent(sessionId: sessionId, path: path, runtime: runtime)
     },
     quickLook: { sessionId, path, controller in
       guard let runtime = DataRuntime.current else { return false }

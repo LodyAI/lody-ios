@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 import XCTest
 @testable import LodyKit
 
@@ -12,6 +13,8 @@ final class FileReadErrorMapperTests: XCTestCase {
       "too_large": "native.file.error.tooLarge",
       "file_not_found": "native.file.error.notFound",
       "permission_denied": "native.file.error.permissionDenied",
+      "forbidden": "native.file.error.permissionDenied",
+      "session_archived": "files.error.archived",
       "path_not_allowed": "native.file.error.pathNotAllowed",
       "decode_error": "native.file.error.decode",
       "machine_offline": "native.file.error.offline",
@@ -285,5 +288,175 @@ final class FileReadErrorMapperTests: XCTestCase {
     } else {
       XCTFail("Expected binary file with NUL bytes to remain .binary, got \(loadedBinary)")
     }
+  }
+
+  @MainActor
+  func testUnifiedReadContentChunksLargeTextAndBinaryFilesOver64KiB() async throws {
+    let store = ContentStore(limit: 16 * 1024 * 1024)
+
+    // 1. Small single-shot file returns immediately without requesting chunks.
+    var chunkCalls = 0
+    let smallHandle = store.put(StoredContent(data: Data("hi".utf8), kind: "text", path: "a.txt", session: "s1", mimeType: "text/plain"))
+    let small = try await FilePreview.readContent(
+      sessionId: "s1",
+      path: "a.txt",
+      readSingle: { _, _ in .ok(handle: smallHandle) },
+      readChunk: { _, _, _, _ in
+        chunkCalls += 1
+        XCTFail("Unexpected chunk call for single-shot success")
+        return .error(.init(path: "a.txt", code: "read_failed"))
+      },
+      store: store
+    )
+    XCTAssertEqual(small, .ok(handle: smallHandle))
+    XCTAssertEqual(chunkCalls, 0)
+
+    // 2. Non-too_large error passes straight through without chunking.
+    let denied = try await FilePreview.readContent(
+      sessionId: "s1",
+      path: "secret.txt",
+      readSingle: { _, _ in .failed(code: "permission_denied") },
+      readChunk: { _, _, _, _ in
+        chunkCalls += 1
+        return .error(.init(path: "secret.txt", code: "read_failed"))
+      },
+      store: store
+    )
+    XCTAssertEqual(denied, .failed(code: "permission_denied"))
+    XCTAssertEqual(chunkCalls, 0)
+
+    // 3. Large UTF-8 JS/Markdown/HTML asset (> 64 KiB) falls back to readFileChunk and lands in ContentStore.
+    let largeScript = "export const payload = " + String(repeating: "\"chunked-line\";\n", count: 6000)
+    let scriptData = Data(largeScript.utf8)
+    XCTAssertGreaterThan(scriptData.count, 65_536)
+    var seenOffsets: [Int] = []
+    var seenRevisions: [String?] = []
+    let chunkSize = 65_536
+    let assembledScript = try await FilePreview.readContent(
+      sessionId: "s1",
+      path: "assets/app.js",
+      readSingle: { _, _ in .failed(code: "too_large") },
+      readChunk: { _, path, offset, revision in
+        seenOffsets.append(offset)
+        seenRevisions.append(revision)
+        let end = min(scriptData.count, offset + chunkSize)
+        let slice = scriptData.subdata(in: offset..<end)
+        return .ok(.init(
+          path: path,
+          revision: "cc3.rev1",
+          sizeBytes: scriptData.count,
+          offset: offset,
+          data: slice.base64EncodedString()
+        ))
+      },
+      store: store
+    )
+    guard case .ok(let scriptHandle) = assembledScript else {
+      return XCTFail("Expected chunk-assembled JS file to succeed, got \(assembledScript)")
+    }
+    let storedScript = try XCTUnwrap(store.get(scriptHandle))
+    XCTAssertEqual(storedScript.data, scriptData)
+    XCTAssertEqual(storedScript.kind, "text")
+    XCTAssertEqual(storedScript.path, "assets/app.js")
+    XCTAssertEqual(storedScript.session, "s1")
+    XCTAssertEqual(seenOffsets, [0, 65_536])
+    XCTAssertEqual(seenRevisions, [nil, "cc3.rev1"])
+
+    // 4. Large binary PNG image (> 64 KiB) falls back to readFileChunk and classifies as image/png.
+    let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+    let pngBody = Data(repeating: 0xAB, count: 80_000)
+    let pngData = pngHeader + pngBody
+    let assembledPng = try await FilePreview.readContent(
+      sessionId: "s1",
+      path: "docs/screenshot.png",
+      readSingle: { _, _ in .failed(code: "too_large") },
+      readChunk: { _, path, offset, _ in
+        let end = min(pngData.count, offset + chunkSize)
+        let slice = pngData.subdata(in: offset..<end)
+        return .ok(.init(
+          path: path,
+          revision: "cc3.png1",
+          sizeBytes: pngData.count,
+          offset: offset,
+          data: slice.base64EncodedString()
+        ))
+      },
+      store: store
+    )
+    guard case .ok(let pngHandle) = assembledPng else {
+      return XCTFail("Expected chunk-assembled PNG to succeed, got \(assembledPng)")
+    }
+    let storedPng = try XCTUnwrap(store.get(pngHandle))
+    XCTAssertEqual(storedPng.data, pngData)
+    XCTAssertEqual(storedPng.kind, "image")
+    XCTAssertEqual(storedPng.mimeType, "image/png")
+
+    // 5. Files exceeding maxBytes fail fast after chunk 0 without downloading remaining chunks.
+    var overBudgetCalls = 0
+    let overBudget = try await FilePreview.readContent(
+      sessionId: "s1",
+      path: "huge.png",
+      maxBytes: 100_000,
+      readSingle: { _, _ in .failed(code: "too_large") },
+      readChunk: { _, path, offset, _ in
+        overBudgetCalls += 1
+        return .ok(.init(
+          path: path,
+          revision: "cc3.huge",
+          sizeBytes: 250_000,
+          offset: offset,
+          data: Data(repeating: 1, count: 16).base64EncodedString()
+        ))
+      },
+      store: store
+    )
+    XCTAssertEqual(overBudget, .failed(code: "too_large"))
+    XCTAssertEqual(overBudgetCalls, 1)
+
+    // 6. unsupported_protocol from chunk RPC maps back to too_large; revision drift maps to file_changed.
+    let unsupported = try await FilePreview.readContent(
+      sessionId: "s1",
+      path: "legacy.bin",
+      readSingle: { _, _ in .failed(code: "too_large") },
+      readChunk: { _, path, _, _ in .error(.init(path: path, code: "unsupported_protocol")) },
+      store: store
+    )
+    XCTAssertEqual(unsupported, .failed(code: "too_large"))
+
+    let drifted = try await FilePreview.readContent(
+      sessionId: "s1",
+      path: "changing.txt",
+      readSingle: { _, _ in .failed(code: "too_large") },
+      readChunk: { _, path, offset, _ in
+        .ok(.init(
+          path: path,
+          revision: offset == 0 ? "rev-a" : "rev-b",
+          sizeBytes: 100,
+          offset: offset,
+          data: Data(repeating: 65, count: 50).base64EncodedString()
+        ))
+      },
+      store: store
+    )
+    XCTAssertEqual(drifted, .failed(code: "file_changed"))
+  }
+
+  func testSessionArchivedAndForbiddenAreTerminalInAutoRefreshDiffAndHTMLPreview() {
+    XCTAssertFalse(AutoRefreshClassifier.isRetryable(makeError("command_failed: session_archived")))
+    XCTAssertFalse(AutoRefreshClassifier.isRetryable(makeError("command_failed: forbidden")))
+
+    let archivedDiff = RuntimeContract.DiffResult.unavailable(.init(base: .current, path: "a.txt", reason: "session_archived"))
+    if case .terminal = archivedDiff.autoRefreshOutcome {} else {
+      XCTFail("Expected session_archived diff result to be terminal")
+    }
+    let archivedChanges = RuntimeContract.WorkspaceChanges.unavailable(.init(reason: "session_archived"))
+    if case .terminal = archivedChanges.autoRefreshOutcome {} else {
+      XCTFail("Expected session_archived workspaceChanges result to be terminal")
+    }
+
+    XCTAssertEqual(HTMLPreviewText.readError(makeError("command_failed: forbidden")), "forbidden")
+    XCTAssertEqual(HTMLPreviewText.readError(makeError("command_failed: session_archived")), "session_archived")
+    XCTAssertEqual(HTMLPreviewText.issue(["code": "forbidden"]), String(localized: "native.file.error.permissionDenied", bundle: .lody))
+    XCTAssertEqual(HTMLPreviewText.issue(["code": "session_archived"]), String(localized: "files.error.archived", bundle: .lody))
   }
 }
