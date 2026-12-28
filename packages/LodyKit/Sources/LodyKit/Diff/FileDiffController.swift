@@ -36,6 +36,7 @@ class FileDiffController: UIViewController {
   private var coverage: RuntimeContract.PageCoverage?
   private var seenCursors = Set<String>()
   private var loadingMore = false
+  private var stalePagination = false
   private var generation = 0
   private var style = DiffDocumentStyle.unified
   private var readyAt: CFTimeInterval = 0
@@ -58,7 +59,7 @@ class FileDiffController: UIViewController {
     return nil
   }
   private var completeSides: (old: String, new: String)? {
-    guard nextCursor == nil, coverage != .partial, coverage != .limited else { return nil }
+    guard !stalePagination, nextCursor == nil, coverage != .partial, coverage != .limited else { return nil }
     return sides
   }
 
@@ -132,6 +133,7 @@ class FileDiffController: UIViewController {
     generation += 1
     let gen = generation
     loadingMore = false
+    stalePagination = false
     seenCursors.removeAll()
     var initialRequest = request
     initialRequest.cursor = nil
@@ -214,7 +216,14 @@ class FileDiffController: UIViewController {
             self.newText = ""
             self.nextCursor = nil
             self.coverage = nil
+            self.stalePagination = false
             self.show(.notice(String(localized: String.LocalizationValue(access.localizationKey), bundle: .lody), allowsPreview: false))
+          } else if FileReadErrorMapper.isStalePaginationReason(unavailable.reason) {
+            self.nextCursor = nil
+            self.stalePagination = true
+            LodyToastOverlay.shared.show(message: String(localized: "native.file.error.stale", bundle: .lody), kind: .error)
+            self.updateCoverageBanner()
+            self.renderHeader()
           } else {
             LodyToastOverlay.shared.show(message: String(localized: "diff.toast.loadMoreFailed", bundle: .lody), kind: .error)
             self.renderHeader()
@@ -230,7 +239,14 @@ class FileDiffController: UIViewController {
           self.newText = ""
           self.nextCursor = nil
           self.coverage = nil
+          self.stalePagination = false
           self.show(.notice(String(localized: String.LocalizationValue(access.localizationKey), bundle: .lody), allowsPreview: false))
+        } else if FileReadErrorMapper.isStalePaginationError(error) {
+          self.nextCursor = nil
+          self.stalePagination = true
+          LodyToastOverlay.shared.show(message: String(localized: "native.file.error.stale", bundle: .lody), kind: .error)
+          self.updateCoverageBanner()
+          self.renderHeader()
         } else {
           LodyToastOverlay.shared.show(message: String(localized: "diff.toast.loadMoreFailed", bundle: .lody), kind: .error)
           self.renderHeader()
@@ -314,6 +330,10 @@ class FileDiffController: UIViewController {
       coverageLabel.text = String(localized: "diff.notice.limited", bundle: .lody)
       coverageBanner.isHidden = false
       document.collectionView.contentInset.bottom = 120
+    } else if stalePagination {
+      coverageLabel.text = String(localized: "native.file.error.stale", bundle: .lody)
+      coverageBanner.isHidden = false
+      document.collectionView.contentInset.bottom = 120
     } else if nextCursor != nil || coverage == .partial {
       coverageLabel.text = String(localized: "diff.notice.partial", bundle: .lody)
       coverageBanner.isHidden = false
@@ -360,6 +380,8 @@ class FileDiffController: UIViewController {
     if !html { actions.append(action("diff.action.previewFile", "eye") { $0.preview() }) }
     if nextCursor != nil {
       actions.append(action("diff.action.loadMore", "arrow.down.circle", disabled: loadingMore) { $0.loadMore() })
+    } else if stalePagination {
+      actions.append(action("session.preview.reload", "arrow.clockwise") { $0.reload() })
     }
     let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: actions))
     more.accessibilityLabel = String(localized: "common.more", bundle: .lody)
@@ -373,6 +395,12 @@ class FileDiffController: UIViewController {
       )
       loadMoreItem.isEnabled = !loadingMore
       items.append(loadMoreItem)
+    } else if stalePagination {
+      let reloadItem = UIBarButtonItem(
+        title: String(localized: "session.preview.reload", bundle: .lody),
+        primaryAction: UIAction { [weak self] _ in self?.reload() }
+      )
+      items.append(reloadItem)
     }
     if html {
       let eye = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: "eye")) { [weak self] _ in self?.preview() })
