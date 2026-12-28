@@ -79,8 +79,8 @@ class FilesController: UIViewController {
           self.truncated = next.truncated
           self.loadedOnce = true
         case .failure(let error):
-          let archived = Self.isPermissionDenied(error)
-          if archived {
+          let failure = Self.classifyError(error)
+          if failure.clearEntries {
             self.entries = []
             self.seenNames.removeAll()
             self.nextCursor = nil
@@ -88,8 +88,7 @@ class FilesController: UIViewController {
             self.truncated = false
             self.loadedOnce = false
           }
-          let key = archived ? "files.error.archived" : "files.error.directory"
-          self.error = String(localized: String.LocalizationValue(key), bundle: .lody)
+          self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         }
         self.render()
       }
@@ -129,8 +128,8 @@ class FilesController: UIViewController {
         guard gen == self.generation else { return }
         self.loadingMore = false
         self.seenCursors.remove(cursor)
-        let archived = Self.isPermissionDenied(error)
-        if archived {
+        let failure = Self.classifyError(error)
+        if failure.clearEntries {
           self.entries = []
           self.seenNames.removeAll()
           self.nextCursor = nil
@@ -138,17 +137,17 @@ class FilesController: UIViewController {
           self.truncated = false
           self.loadedOnce = false
         }
-        let key = archived ? "files.error.archived" : "files.error.directory"
-        self.error = String(localized: String.LocalizationValue(key), bundle: .lody)
+        self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         self.render()
       }
     }
   }
 
-  private static func isPermissionDenied(_ error: Error) -> Bool {
-    let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
-    return AutoRefreshClassifier.containsToken("permission_denied", in: text)
-      || AutoRefreshClassifier.containsToken("forbidden", in: text)
+  static func classifyError(_ error: Error) -> (key: String, clearEntries: Bool) {
+    if let access = FileReadErrorMapper.remoteAccessError(for: error) {
+      return (access.localizationKey, true)
+    }
+    return ("files.error.directory", false)
   }
 
   private func appendEntries(_ incoming: [RuntimeContract.DirectoryListingEntriesItem]) {

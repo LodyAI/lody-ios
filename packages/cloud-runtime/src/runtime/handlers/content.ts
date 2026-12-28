@@ -38,9 +38,10 @@ export function registerContent(ctx: RuntimeContext) {
   );
   channel.handle('readFileChunk', async (args) => {
     const files = machineFor(ctx, args.sessionId, args.path);
+    const plainCtx = await files.plainV3?.context();
     const hasV3Files =
       files.e2eeV3Context?.capabilities.codeCollabV3E2eeFiles === 1 ||
-      !!(await files.plainV3?.context());
+      plainCtx?.capabilities.codeCollabV3StreamsFiles === 1;
     if (args.revision?.startsWith('cc3.') && !hasV3Files)
       return {
         status: 'error' as const,

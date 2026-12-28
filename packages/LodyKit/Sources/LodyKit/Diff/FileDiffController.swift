@@ -156,10 +156,7 @@ class FileDiffController: UIViewController {
         case .success(let value):
           self.loaded(value)
         case .failure(let error):
-          let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
-          let archived = AutoRefreshClassifier.containsToken("permission_denied", in: text)
-            || AutoRefreshClassifier.containsToken("forbidden", in: text)
-          let key = archived ? "files.error.archived" : "diff.error.offline"
+          let key = Self.failureLocalizationKey(for: error)
           self.show(.notice(String(localized: String.LocalizationValue(key), bundle: .lody), allowsPreview: false))
         }
       }
@@ -211,13 +208,13 @@ class FileDiffController: UIViewController {
         case .unavailable(let unavailable):
           self.loadingMore = false
           self.seenCursors.remove(cursor)
-          if unavailable.reason == "permission_denied" || unavailable.reason == "forbidden" {
+          if let access = FileReadErrorMapper.remoteAccessError(forReason: unavailable.reason) {
             self.result = nil
             self.oldText = ""
             self.newText = ""
             self.nextCursor = nil
             self.coverage = nil
-            self.show(.notice(String(localized: "files.error.archived", bundle: .lody), allowsPreview: false))
+            self.show(.notice(String(localized: String.LocalizationValue(access.localizationKey), bundle: .lody), allowsPreview: false))
           } else {
             LodyToastOverlay.shared.show(message: String(localized: "diff.toast.loadMoreFailed", bundle: .lody), kind: .error)
             self.renderHeader()
@@ -227,16 +224,13 @@ class FileDiffController: UIViewController {
         guard gen == self.generation else { return }
         self.loadingMore = false
         self.seenCursors.remove(cursor)
-        let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
-        let denied = AutoRefreshClassifier.containsToken("permission_denied", in: text)
-          || AutoRefreshClassifier.containsToken("forbidden", in: text)
-        if denied {
+        if let access = FileReadErrorMapper.remoteAccessError(for: error) {
           self.result = nil
           self.oldText = ""
           self.newText = ""
           self.nextCursor = nil
           self.coverage = nil
-          self.show(.notice(String(localized: "files.error.archived", bundle: .lody), allowsPreview: false))
+          self.show(.notice(String(localized: String.LocalizationValue(access.localizationKey), bundle: .lody), allowsPreview: false))
         } else {
           LodyToastOverlay.shared.show(message: String(localized: "diff.toast.loadMoreFailed", bundle: .lody), kind: .error)
           self.renderHeader()
@@ -245,10 +239,24 @@ class FileDiffController: UIViewController {
     }
   }
 
+  static func failureLocalizationKey(for error: Error) -> String {
+    FileReadErrorMapper.remoteAccessError(for: error)?.localizationKey ?? "diff.error.offline"
+  }
+
+  static func unavailableLocalizationKey(forReason reason: String) -> String? {
+    if let access = FileReadErrorMapper.remoteAccessError(forReason: reason) {
+      return access.localizationKey
+    }
+    return Self.reasons[reason]
+  }
+
   private func loaded(_ value: RuntimeContract.DiffResult) {
     switch value {
     case .unavailable(let unavailable):
-      let text = Self.reasons[unavailable.reason].map { String(localized: String.LocalizationValue($0), bundle: .lody) } ?? unavailable.message ?? String(localized: "diff.error.fetch", bundle: .lody)
+      let text = Self.unavailableLocalizationKey(forReason: unavailable.reason)
+        .map { String(localized: String.LocalizationValue($0), bundle: .lody) }
+        ?? unavailable.message
+        ?? String(localized: "diff.error.fetch", bundle: .lody)
       show(.notice(text, allowsPreview: unavailable.reason == "unsupported_binary"))
     case .ok(let ok):
       result = ok

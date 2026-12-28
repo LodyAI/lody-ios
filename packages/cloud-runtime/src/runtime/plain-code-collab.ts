@@ -10,15 +10,30 @@ const base64 = (bytes: Uint8Array) =>
     .replaceAll('+', '-')
     .replaceAll('/', '_')
     .replace(/=+$/, '');
+const capabilitiesSchema = z
+  .object({
+    codeCollabV3StreamsBrowse: z.literal(1).optional(),
+    codeCollabV3StreamsFiles: z.literal(1).optional(),
+    codeCollabV3StreamsDiffList: z.literal(1).optional(),
+    codeCollabV3StreamsDiff: z.literal(1).optional(),
+  })
+  .transform((caps): Record<string, number> => {
+    const files = caps.codeCollabV3StreamsFiles === 1;
+    const diff = caps.codeCollabV3StreamsDiff === 1;
+    const browse = files || caps.codeCollabV3StreamsBrowse === 1;
+    const diffList = diff || caps.codeCollabV3StreamsDiffList === 1;
+    const resolved: Record<string, number> = {};
+    if (browse) resolved.codeCollabV3StreamsBrowse = 1;
+    if (diffList) resolved.codeCollabV3StreamsDiffList = 1;
+    if (files) resolved.codeCollabV3StreamsFiles = 1;
+    if (diff) resolved.codeCollabV3StreamsDiff = 1;
+    return resolved;
+  })
+  .refine((caps) => Object.keys(caps).length > 0);
 const contextSchema = z.object({
   hostInstance: z.string().regex(/^[0-9a-f]{32}$/),
   capabilityGeneration: z.number().int().positive(),
-  capabilities: z.object({
-    codeCollabV3StreamsBrowse: z.literal(1),
-    codeCollabV3StreamsFiles: z.literal(1),
-    codeCollabV3StreamsDiffList: z.literal(1),
-    codeCollabV3StreamsDiff: z.literal(1),
-  }),
+  capabilities: capabilitiesSchema,
 });
 const identitySchema = z.object({
   grantToken: z
@@ -108,6 +123,7 @@ type Scope = {
   pending?: Promise<Lease>;
   workspaceId: string;
   userId: string;
+  admittedV3: Set<string>;
   directory?: {
     until: number;
     value: Promise<Map<string, Snapshot | undefined>>;
@@ -117,7 +133,7 @@ const directorySchema = z.object({
   machines: z.array(
     z.object({
       machineId: z.string().min(1),
-      context: contextSchema.optional(),
+      context: contextSchema.nullish(),
     }),
   ),
 });
@@ -131,7 +147,7 @@ async function directory(
   const machines = new Map<string, Snapshot | undefined>();
   for (const item of result.data.machines) {
     if (machines.has(item.machineId)) invalid();
-    machines.set(item.machineId, item.context);
+    machines.set(item.machineId, item.context ?? undefined);
   }
   return machines;
 }
@@ -151,7 +167,7 @@ export function plainCodeCollab(
   const scope: Scope =
     current?.workspaceId === workspaceId && current.userId === userId
       ? current
-      : { workspaceId, userId };
+      : { workspaceId, userId, admittedV3: new Set() };
   scopes.set(state, scope);
   const check = () => {
     if (
@@ -178,9 +194,16 @@ export function plainCodeCollab(
     }
     const machines = await cached.value;
     check();
-    // Only an authenticated owner row without an advertisement may use legacy reads.
+    // Reject machines absent from the authenticated workspace directory, and
+    // never silently downgrade a machine previously admitted to v3 reads.
     if (!machines.has(machineId)) denied();
-    return machines.get(machineId);
+    const snapshot = machines.get(machineId);
+    if (snapshot) {
+      scope.admittedV3.add(machineId);
+      return snapshot;
+    }
+    if (scope.admittedV3.has(machineId)) denied();
+    return undefined;
   }
   async function authorize(
     method: string,

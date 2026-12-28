@@ -120,8 +120,19 @@ after a cold launch to check restored history. Keep tokens out of logs.
 ## Targeted diagnostics
 
 Use `--scenario login-smoke` for sign-in only, `chat-roundtrip --reset-app`
-for the plaintext turn across restart, or `rust-history --engine rust
---session-id "$SID" --nonce "$PROMPT"` for a pre-existing scripted ACP turn.
+for the plaintext turn across restart, `plaintext-files` to reproduce and verify
+Project Files browsing and preview in the default WebView runtime across
+`machines:listSessionAccess` modes (`--session-access-mode matrix|teammate|null-context|denied|owner`,
+either against an existing `--ready-file` or in one command with `--lody-root "$LODY_ROOT"`),
+or `rust-history --engine rust --session-id "$SID" --nonce "$PROMPT"` for a
+pre-existing scripted ACP turn.
 The history check reads both bubbles, opens and closes the exact session,
 and requires the runtime's live status. See `--help` for explicit HTTPS
 configuration, timeouts and caller-owned Simulator options.
+
+```sh
+# One-command plaintext Project Files matrix (teammate, null-context, denied) on default WebView runtime
+LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
+  --engine webview --scenario plaintext-files --session-access-mode matrix \
+  --lody-root "$LODY_ROOT"
+```

@@ -2655,6 +2655,83 @@ test('one verified owner directory serves concurrent machines for two minutes an
   assert.equal((await machine('new').context()).capabilityGeneration, 3);
 });
 
+test('plainCodeCollab accepts null context rows for legacy fallback and refuses to downgrade a previously admitted v3 machine', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const state = { workspaceMode: 'plaintext', workspace: 'w', userId: 'u1' };
+  const v3Context = {
+    hostInstance: 'b'.repeat(32),
+    capabilityGeneration: 1,
+    capabilities: {
+      codeCollabV3StreamsBrowse: 1,
+      codeCollabV3StreamsFiles: 1,
+      codeCollabV3StreamsDiffList: 1,
+      codeCollabV3StreamsDiff: 1,
+    },
+  };
+  let phase = 1;
+  const broker = async () =>
+    JSON.stringify({
+      machines:
+        phase === 1
+          ? [
+              { machineId: 'teammate' },
+              { machineId: 'null-ctx', context: null },
+              { machineId: 'v3-machine', context: v3Context },
+            ]
+          : [
+              { machineId: 'teammate' },
+              { machineId: 'null-ctx', context: null },
+              { machineId: 'v3-machine' },
+            ],
+    });
+  const teammate = runtime.plainCodeCollab(state, broker, 'teammate');
+  const nullCtx = runtime.plainCodeCollab(state, broker, 'null-ctx');
+  const v3Machine = runtime.plainCodeCollab(state, broker, 'v3-machine');
+
+  assert.equal(await teammate.context(), undefined);
+  assert.equal(await nullCtx.context(), undefined);
+  assert.equal((await v3Machine.context()).capabilityGeneration, 1);
+
+  // Expire directory cache; v3-machine loses its context and must NOT downgrade to legacy.
+  phase = 2;
+  t.mock.timers.tick(120_000);
+  assert.equal(await teammate.context(), undefined);
+  assert.equal(await nullCtx.context(), undefined);
+  await assert.rejects(v3Machine.context(), {
+    code: 'permission_denied',
+    message: 'permission_denied',
+  });
+  runtime.resetPlainCodeCollab(state);
+});
+
+test('plainCodeCollab admits partial read capability subsets and resolves implied browse/diffList caps', async () => {
+  const state = { workspaceMode: 'plaintext', workspace: 'w', userId: 'u1' };
+  const broker = async () =>
+    JSON.stringify({
+      machines: [
+        {
+          machineId: 'files-only',
+          context: {
+            hostInstance: 'c'.repeat(32),
+            capabilityGeneration: 1,
+            capabilities: {
+              codeCollabV3StreamsFiles: 1,
+              codeCollabV3StreamsSave: 1,
+            },
+          },
+        },
+      ],
+    });
+  const snap = await runtime
+    .plainCodeCollab(state, broker, 'files-only')
+    .context();
+  assert.deepEqual(snap.capabilities, {
+    codeCollabV3StreamsBrowse: 1,
+    codeCollabV3StreamsFiles: 1,
+  });
+  runtime.resetPlainCodeCollab(state);
+});
+
 test('a v3 continuation can only advance once, and clearing scope discards an in-flight page', async () => {
   runtime.clearDiffCursors();
   const files = {

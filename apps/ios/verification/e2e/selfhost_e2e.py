@@ -5,18 +5,24 @@ import argparse
 from contextlib import ExitStack, closing, nullcontext
 from datetime import datetime, timezone
 import hashlib
+import http.client
+import http.server
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import select
+import socket
 import sqlite3
 import ssl
 import tempfile
+import threading
 import subprocess
 import sys
 import time
 import urllib.error
+from urllib.parse import urlsplit
 import urllib.request
 import uuid
 
@@ -47,6 +53,8 @@ def local_log_timestamp():
 
 
 ELECTRON_VAULT_SCENARIO = 'e2ee-electron-vault'
+PLAINTEXT_FILES_SCENARIO = 'plaintext-files'
+SESSION_ACCESS_MODES = ('owner', 'teammate', 'null-context', 'denied', 'matrix')
 ENCRYPTED_CHAT = ('e2ee-chat', 'e2ee-resume', 'e2ee-roost', 'e2ee-today', 'e2ee-files', 'e2ee-all')
 ENCRYPTED = (*ENCRYPTED_CHAT, ELECTRON_VAULT_SCENARIO)
 LIVE = ('plaintext', 'permission-recovery', *ENCRYPTED_CHAT)
@@ -71,7 +79,8 @@ def build_parser():
     parser.add_argument('--email', help='Login email address')
     parser.add_argument('--password', help='Login password')
     parser.add_argument('--engine', choices=['webview', 'rust'], default='webview', help='Data runtime engine (default webview)')
-    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history', *LIVE, ELECTRON_VAULT_SCENARIO], default='login-smoke', help='E2E scenario to execute')
+    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history', PLAINTEXT_FILES_SCENARIO, *LIVE, ELECTRON_VAULT_SCENARIO], default='login-smoke', help='E2E scenario to execute')
+    parser.add_argument('--session-access-mode', choices=SESSION_ACCESS_MODES, default='matrix', help='machines:listSessionAccess mode for plaintext-files (default matrix)')
     parser.add_argument('--split-origins', action='store_true', help='Require separate control, Site and Worker evidence')
     parser.add_argument('--access-log', type=Path, help='JSONL from observe.cjs in the local self-host process')
     parser.add_argument('--lody-root', type=Path, help='Lody checkout with the connected dev-custody CLI and scripted ACP')
@@ -250,6 +259,12 @@ def ensure_built_app(args, config, udid):
     env = os.environ.copy()
     env.update({key: config[field] for key, field in BUILD_ORIGINS.items()})
     env['LODY_VERIFY_UDID'] = udid
+    if args.engine == 'webview':
+        env.setdefault('LODY_REQUIRE_RUST_UNIFFI', '0')
+    if args.lody_root and not env.get('LODY_GENUI_ROOT'):
+        genui = Path(args.lody_root).expanduser().resolve() / 'packages/genui'
+        if (genui / 'src/index.ts').is_file():
+            env['LODY_GENUI_ROOT'] = str(genui)
     if args.no_rebuild:
         if args.app is not None:
             app_path = args.app.expanduser().resolve()
@@ -694,7 +709,7 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
     nonce = f'[MARK:{marker}]'
     timeout = args.reply_timeout
     rust = engine == 'rust'
-    if rust:
+    if rust or args.scenario == PLAINTEXT_FILES_SCENARIO:
         wait_for_home_machine(ui, max(105, timeout) if encrypted else timeout)
     entered_via = args.session_id
     if not entered_via:
@@ -711,7 +726,7 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=
     created = entered_via in ('home-new-session', 'home-create')
     field = 'create-session-input' if created else 'session-input'
     ui.element(field, timeout=timeout)
-    if created and rust:
+    if created and (rust or args.scenario == PLAINTEXT_FILES_SCENARIO):
         ui.capture('05-create')
         select_sample_project(ui)
     ui.fill_and_submit([(field, nonce)])
@@ -769,6 +784,381 @@ def stop_child(process):
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+
+
+def start_selfhost_server(lody_root, run_dir, *, access_log=None, split_origins=False):
+    """Spawn mobile-selfhost-server.mts from a companion Lody checkout and return (process, ready_file)."""
+    root = Path(lody_root).expanduser().resolve()
+    server = root / 'apps/cli-rs/parity-e2e/mobile-selfhost-server.mts'
+    resolver = root / 'apps/electron/scripts/node-test-ts-resolve.mjs'
+    require(server.is_file() and resolver.is_file(), f'Missing mobile-selfhost-server.mts under {root}')
+    certs_dir = run_dir / 'certs'
+    ready_file = run_dir / 'ready.json'
+    env = os.environ.copy()
+    for key in ('http_proxy', 'https_proxy', 'all_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NODE_USE_ENV_PROXY'):
+        env.pop(key, None)
+    # Prefer prebuilt dev-custody binaries when present so startup takes seconds instead of a Cargo build.
+    if not env.get('LODY_RUST_CLI_BIN') or not env.get('LODY_SCRIPTED_ACP_BIN'):
+        for rel in ('apps/cli-rs/target/e2ee-local/debug', 'apps/cli-rs/target/debug'):
+            cli_bin = root / rel / 'lody'
+            acp_bin = root / rel / 'lody-scripted-acp'
+            if cli_bin.is_file() and acp_bin.is_file():
+                env.setdefault('LODY_RUST_CLI_BIN', str(cli_bin))
+                env.setdefault('LODY_SCRIPTED_ACP_BIN', str(acp_bin))
+                break
+    cmd = ['node', '--no-use-env-proxy']
+    if access_log is not None:
+        env['LODY_E2E_ACCESS_LOG'] = str(access_log)
+        cmd.extend(['--require', str(Path(__file__).resolve().with_name('observe.cjs'))])
+    cmd.extend([
+        '--import', str(resolver),
+        str(server),
+        '--no-seed-e2ee',
+        '--port', '0',
+        '--cert-dir', str(certs_dir),
+        '--ready-file', str(ready_file),
+    ])
+    if split_origins:
+        cmd.append('--split-origins')
+    log_file = (run_dir / 'selfhost-server.log').open('wb')
+    process = subprocess.Popen(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT)
+    return process, ready_file, log_file
+
+
+def rewrite_session_access_payload(body_bytes, mode):
+    """Rewrite a Convex machines:listSessionAccess query payload for plaintext-files E2E modes."""
+    if mode == 'owner':
+        return body_bytes, None
+    data = json.loads(body_bytes.decode('utf-8'))
+    if data.get('status') != 'success' or not isinstance(data.get('value'), list):
+        return body_bytes, None
+    rows = data['value']
+    if mode == 'denied':
+        data['value'] = []
+    elif mode == 'teammate':
+        for row in rows:
+            if isinstance(row, dict):
+                row['canManage'] = False
+    elif mode == 'null-context':
+        for row in rows:
+            if isinstance(row, dict):
+                row['codeCollabV3StreamsContext'] = None
+    else:
+        raise ValueError(f'Unsupported session access mode: {mode}')
+    return json.dumps(data).encode('utf-8'), len(data['value'])
+
+
+class SessionAccessForwarder:
+    """Transparent local HTTPS forwarder for selfhost E2E (listSessionAccess modes + WebView CORS/WS)."""
+
+    def __init__(self, upstream_url, ca_path, mode='owner', *, port=0):
+        self.upstream = urlsplit(upstream_url)
+        self.upstream_origin = f'{self.upstream.scheme}://{self.upstream.netloc}'
+        self.ca_path = Path(ca_path).resolve()
+        self.cert_path = self.ca_path.with_name('server-cert.pem')
+        self.key_path = self.ca_path.with_name('server-key.pem')
+        require(
+            self.cert_path.is_file() and self.key_path.is_file(),
+            f'Missing server-cert.pem / server-key.pem beside CA {self.ca_path}',
+        )
+        self.mode = mode
+        self.requested_port = port
+        self.queries = []
+        self._lock = threading.Lock()
+        self._client_ssl = ssl.create_default_context(cafile=str(self.ca_path))
+        self._server = None
+        self._thread = None
+
+    @property
+    def origin(self):
+        return f'https://127.0.0.1:{self._server.server_address[1]}'
+
+    def start(self):
+        forwarder = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, fmt, *args):
+                return
+
+            def _tunnel_websocket(self):
+                raw_sock = socket.create_connection((forwarder.upstream.hostname, forwarder.upstream.port), timeout=15)
+                upstream_sock = forwarder._client_ssl.wrap_socket(raw_sock, server_hostname=forwarder.upstream.hostname)
+                upstream_sock.settimeout(None)
+                self.connection.settimeout(None)
+                try:
+                    lines = [f'{self.command} {self.path} HTTP/1.1']
+                    for k, v in self.headers.items():
+                        if k.lower() == 'host':
+                            lines.append(f'Host: {forwarder.upstream.netloc}')
+                        else:
+                            lines.append(f'{k}: {v}')
+                    raw_req = ('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1')
+                    upstream_sock.sendall(raw_req)
+                    sockets = [self.connection, upstream_sock]
+                    while True:
+                        readable, _, _ = select.select(sockets, [], [], 60)
+                        if not readable:
+                            continue
+                        for src in readable:
+                            dst = upstream_sock if src is self.connection else self.connection
+                            try:
+                                chunk = src.recv(65536)
+                            except OSError:
+                                return
+                            if not chunk:
+                                return
+                            try:
+                                dst.sendall(chunk)
+                            except OSError:
+                                return
+                finally:
+                    upstream_sock.close()
+                    self.close_connection = True
+
+            def _proxy(self):
+                if (self.headers.get('Upgrade') or '').lower() == 'websocket':
+                    self._tunnel_websocket()
+                    return
+                length = int(self.headers.get('Content-Length') or '0')
+                req_body = self.rfile.read(length) if length > 0 else b''
+                hop_by_hop = {'host', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+                              'te', 'trailers', 'transfer-encoding', 'upgrade', 'accept-encoding'}
+                fwd_headers = {k: v for k, v in self.headers.items() if k.lower() not in hop_by_hop}
+                fwd_headers['Host'] = forwarder.upstream.netloc
+                fwd_headers['Connection'] = 'close'
+                conn = http.client.HTTPSConnection(
+                    forwarder.upstream.hostname,
+                    forwarder.upstream.port,
+                    context=forwarder._client_ssl,
+                    timeout=35,
+                )
+                try:
+                    conn.request(self.command, self.path, body=req_body if req_body else None, headers=fwd_headers)
+                    resp = conn.getresponse()
+                    resp_body = resp.read()
+                    status = resp.status
+                    reason = resp.reason
+                    headers = resp.getheaders()
+                finally:
+                    conn.close()
+
+                req_path = urlsplit(self.path).path
+                if self.command == 'POST' and req_path == '/api/query' and status == 200:
+                    try:
+                        req_json = json.loads(req_body.decode('utf-8'))
+                    except Exception:
+                        req_json = None
+                    if isinstance(req_json, dict) and req_json.get('path') == 'machines:listSessionAccess':
+                        with forwarder._lock:
+                            active_mode = forwarder.mode
+                        rewritten, count = rewrite_session_access_payload(resp_body, active_mode)
+                        resp_body = rewritten
+                        with forwarder._lock:
+                            forwarder.queries.append({'mode': active_mode, 'rows': count})
+
+                if self.command == 'POST' and req_path == '/api/loro-streams/token' and status == 200:
+                    try:
+                        token_json = json.loads(resp_body.decode('utf-8'))
+                        if isinstance(token_json, dict):
+                            if token_json.get('gatewayBaseUrl') == forwarder.upstream_origin:
+                                token_json['gatewayBaseUrl'] = forwarder.origin
+                            if isinstance(token_json.get('routeCandidates'), list):
+                                for item in token_json['routeCandidates']:
+                                    if isinstance(item, dict) and item.get('gatewayBaseUrl') == forwarder.upstream_origin:
+                                        item['gatewayBaseUrl'] = forwarder.origin
+                            resp_body = json.dumps(token_json).encode('utf-8')
+                    except Exception:
+                        pass
+
+                out_headers = []
+                saw_allow_origin = False
+                saw_allow_creds = False
+                saw_allow_headers = False
+                saw_allow_methods = False
+                saw_expose_headers = False
+                req_origin = (self.headers.get('Origin') or '').strip()
+                req_cors_headers = self.headers.get('Access-Control-Request-Headers') or ''
+                for k, v in headers:
+                    kl = k.lower()
+                    if kl in {'transfer-encoding', 'content-length', 'connection', 'keep-alive'}:
+                        continue
+                    if kl == 'access-control-allow-origin':
+                        saw_allow_origin = True
+                        if req_origin == 'https://lody.ai':
+                            v = req_origin
+                    elif kl == 'access-control-allow-credentials':
+                        saw_allow_creds = True
+                    elif kl == 'access-control-allow-methods':
+                        saw_allow_methods = True
+                    elif kl == 'access-control-expose-headers':
+                        saw_expose_headers = True
+                    elif kl == 'access-control-allow-headers':
+                        saw_allow_headers = True
+                        extras = [h.strip() for h in req_cors_headers.split(',') if h.strip()]
+                        existing_low = {h.strip().lower() for h in v.split(',') if h.strip()}
+                        for extra in ['X-Request-ID', *extras]:
+                            if extra.lower() not in existing_low:
+                                v = f'{v}, {extra}'
+                                existing_low.add(extra.lower())
+                    out_headers.append((k, v))
+                if req_origin == 'https://lody.ai':
+                    if not saw_allow_origin:
+                        out_headers.append(('Access-Control-Allow-Origin', req_origin))
+                    if not saw_allow_creds:
+                        out_headers.append(('Access-Control-Allow-Credentials', 'true'))
+                    if not saw_expose_headers:
+                        out_headers.append((
+                            'Access-Control-Expose-Headers',
+                            'Set-Better-Auth-Cookie, Stream-Next-Offset, Stream-Prev-Offset, '
+                            'Stream-End-Offset, Stream-At-Start, Stream-At-Retained-Start, '
+                            'Stream-Up-To-Date, Stream-Server-Time-Ms, Stream-SSE-Data-Encoding, '
+                            'Stream-Content-Offset, Stream-Snapshot-Offset, Stream-Error-Code, '
+                            'Stream-Closed, Producer-Epoch, Producer-Seq, Content-Encoding, Content-Length, ETag',
+                        ))
+                    if self.command == 'OPTIONS' and not saw_allow_methods:
+                        out_headers.append(('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS'))
+                if self.command == 'OPTIONS' and not saw_allow_headers and req_cors_headers:
+                    out_headers.append(('Access-Control-Allow-Headers', req_cors_headers))
+
+                self.send_response(status, reason)
+                for k, v in out_headers:
+                    self.send_header(k, v)
+                self.send_header('Content-Length', str(len(resp_body)))
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                if resp_body:
+                    self.wfile.write(resp_body)
+
+            do_GET = _proxy
+            do_POST = _proxy
+            do_PUT = _proxy
+            do_DELETE = _proxy
+            do_PATCH = _proxy
+            do_HEAD = _proxy
+            do_OPTIONS = _proxy
+
+        class ReusableThreadingHTTPSServer(http.server.ThreadingHTTPServer):
+            allow_reuse_address = True
+
+        bind_port = self.requested_port
+        try:
+            self._server = ReusableThreadingHTTPSServer(('127.0.0.1', bind_port), Handler)
+        except OSError:
+            self._server = ReusableThreadingHTTPSServer(('127.0.0.1', 0), Handler)
+        server_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ssl.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
+        self._server.socket = server_ssl.wrap_socket(self._server.socket, server_side=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None
+
+
+def plaintext_files_roundtrip(ui, udid, engine, args, sid, forwarder):
+    """Verify Project Files browsing & preview across plaintext machines:listSessionAccess modes."""
+    timeout = args.reply_timeout
+    archived_copy = catalog.text('files.error.archived')
+    denied_copy = catalog.text('files.error.permissionDenied')
+    dir_error_copy = catalog.text('files.error.directory')
+    phases = ['teammate', 'null-context', 'denied'] if args.session_access_mode == 'matrix' else [args.session_access_mode]
+    results = {}
+
+    for index, phase in enumerate(phases):
+        if forwarder is not None:
+            with forwarder._lock:
+                forwarder.mode = phase
+                before_queries = len(forwarder.queries)
+        else:
+            before_queries = 0
+
+        if index > 0:
+            launch_real_app(udid, engine, require_termination=True)
+            ui.invalidate_axe()
+            _wait_clearing_system_alerts(
+                ui,
+                lambda cur: is_home_visible(cur) and find_element(cur, sid),
+                f'Session {sid} did not reappear after relaunch for phase {phase}',
+                timeout=timeout,
+            )
+            ui.tap_id(sid)
+
+        ui.element('chat-more', timeout=timeout)
+        ui.tap_id('chat-more', post_delay='.5')
+        ui.axe('tap', '--label', 'Project Files')
+
+        if phase == 'denied':
+            def denied_settled(items):
+                if UI.find_text(items, archived_copy):
+                    return ('archived_bug', archived_copy)
+                if UI.find_text(items, denied_copy):
+                    return ('denied_ok', denied_copy)
+                if UI.find_text(items, dir_error_copy):
+                    return ('dir_error', dir_error_copy)
+                return None
+
+            kind, text = ui.wait(
+                denied_settled,
+                'Project Files did not show a permission error in denied mode',
+                timeout=timeout,
+            )
+            ui.capture(f'files-{phase}')
+            require(
+                kind == 'denied_ok',
+                f'Expected "{denied_copy}" in denied mode, but saw "{text}" ({kind})',
+            )
+            results[phase] = {'status': 'denied_ok', 'message': text}
+        else:
+            expected_entries = {'entry:README.md', 'entry:src'}
+
+            def listing_settled(items):
+                ids = {n.get('AXUniqueId') for n in items}
+                if expected_entries <= ids:
+                    return ('ok', '')
+                for label in (archived_copy, denied_copy, dir_error_copy):
+                    if UI.find_text(items, label):
+                        return ('error', label)
+                return None
+
+            kind, err_text = ui.wait(
+                listing_settled,
+                f'Project Files neither loaded entries nor surfaced an error in {phase} mode',
+                timeout=timeout,
+            )
+            ui.capture(f'files-{phase}-list')
+            require(
+                kind == 'ok',
+                f'Project Files failed in {phase} mode with visible error: "{err_text}"',
+            )
+            ui.tap_id('entry:README.md')
+            ui.wait(
+                lambda items: find_element(items, 'file-share') or find_element(items, 'file-preview-toggle'),
+                f'README.md preview did not load in {phase} mode',
+                timeout=timeout,
+            )
+            ui.capture(f'files-{phase}-preview')
+            ui.tap_id('file-back', post_delay='.4')
+            results[phase] = {'status': 'previewed', 'file': 'README.md'}
+
+        if forwarder is not None:
+            with forwarder._lock:
+                phase_queries = forwarder.queries[before_queries:]
+            require(
+                any(q['mode'] == phase for q in phase_queries),
+                f'Expected machines:listSessionAccess query during phase {phase}',
+            )
+            results[phase]['sessionAccessQueries'] = len(phase_queries)
+
+    return results
 
 
 def resolve_rust_binaries(lody_root, env=None, *, cwd=None):
@@ -1419,6 +1809,7 @@ def main(argv=None):
     live = args.scenario in LIVE
     encrypted = args.scenario in ENCRYPTED
     vault_restore = args.scenario == ELECTRON_VAULT_SCENARIO
+    plaintext_files = args.scenario == PLAINTEXT_FILES_SCENARIO
     if (live or vault_restore or args.split_origins) and args.engine != 'rust':
         parser.error('live scenarios, e2ee-electron-vault, and --split-origins require --engine rust')
     if (args.split_origins or encrypted) and not args.access_log:
@@ -1427,7 +1818,7 @@ def main(argv=None):
         parser.error('encrypted scenarios create their own session and require --lody-root')
     if vault_restore and not args.ready_file:
         parser.error('e2ee-electron-vault requires --ready-file')
-    if live or vault_restore:
+    if live or vault_restore or plaintext_files:
         args.reset_app = True
     history = args.scenario == 'rust-history'
     if history and (args.engine != 'rust' or not args.session_id or not args.nonce):
@@ -1470,8 +1861,32 @@ def main(argv=None):
 
     config = None
     lease_cm = nullcontext(udid) if udid else sim_tool.SimulatorPool().lease('Selfhost E2E', keep_booted=not args.shutdown_on_exit)
-    try:
+    with ExitStack() as outer_resources:
+      try:
+        if args.lody_root and not args.ready_file and not args.backend:
+            server_dir = Path(outer_resources.enter_context(tempfile.TemporaryDirectory(prefix='lody-selfhost-')))
+            server_proc, auto_ready, server_log = start_selfhost_server(
+                args.lody_root, server_dir, access_log=args.access_log, split_origins=args.split_origins
+            )
+            outer_resources.callback(server_log.close)
+            outer_resources.callback(stop_child, server_proc)
+            args.ready_file = auto_ready
+
         config = run_step('resolve_config', lambda: resolve_run_config(args))
+        forwarder = None
+        if plaintext_files and (args.session_access_mode != 'owner' or args.engine == 'webview'):
+            initial_mode = 'teammate' if args.session_access_mode == 'matrix' else args.session_access_mode
+            upstream_port = urlsplit(config['convexUrl']).port or 0
+            forwarder_port = upstream_port + 1 if upstream_port and upstream_port < 65535 else 0
+            forwarder = SessionAccessForwarder(
+                config['convexUrl'], config['caPath'], mode=initial_mode, port=forwarder_port
+            ).start()
+            outer_resources.callback(forwarder.stop)
+            config['convexUrl'] = forwarder.origin
+            if args.engine == 'webview':
+                config['convexSiteUrl'] = forwarder.origin
+                config['cfWorkerUrl'] = forwarder.origin
+                config['streamsUrl'] = ''
         report['backend'] = config['backend']
 
         audit = None
@@ -1556,11 +1971,17 @@ def main(argv=None):
                 run_step('create_unlock_pair', lambda: create_and_pair(ui, config, args, audit, resources, launch, launch_start_log))
             if history:
                 run_step('rust_history', lambda: perform_rust_history(ui, args, launch, launch_start_log))
-            elif live or args.scenario == 'chat-roundtrip':
+            elif live or plaintext_files or args.scenario == 'chat-roundtrip':
                 roundtrip_detail = run_step('chat_roundtrip', lambda: perform_chat_roundtrip(ui, udid, args.engine, config, args, launch, launch_start_log, audit))
                 report['nonce'] = roundtrip_detail['nonce']
                 report['backendStateSnapshot'] = roundtrip_detail['backendState']
-                if live:
+                if plaintext_files:
+                    sid = roundtrip_detail['sessionId']
+                    report['plaintextFiles'] = run_step(
+                        'plaintext_files',
+                        lambda: plaintext_files_roundtrip(ui, udid, args.engine, args, sid, forwarder),
+                    )
+                elif live:
                     restart, since = roundtrip_detail['restart'], roundtrip_detail['restartStart']
                     sid = roundtrip_detail['sessionId']
                     if encrypted:
@@ -1592,17 +2013,17 @@ def main(argv=None):
                 run_step('split_origins', lambda: audit.routes(encrypted))
         report['status'] = 'passed'
         return 0
-    except Exception as error:
+      except Exception as error:
         if report['error'] is None:
             report['error'] = {'step': 'setup', 'type': type(error).__name__, 'message': str(error)}
-        if report['error']['step'] in ('chat_roundtrip', 'controls', 'files', 'today', 'create_unlock_pair', 'encrypted_resume'):
+        if report['error']['step'] in ('chat_roundtrip', 'controls', 'files', 'plaintext_files', 'today', 'create_unlock_pair', 'encrypted_resume'):
             try:
                 ui.screenshot('scenario-failed')
             except Exception as capture_error:
                 report['captureError'] = str(capture_error)
         print(f'[selfhost_e2e] FAILED at {report["error"]["step"]}: {report["error"]["message"]}', file=sys.stderr)
         return 1
-    finally:
+      finally:
         if udid:
             try:
                 report['simulatorLogPath'] = collect_simulator_log(udid, launch_start_log, output_dir / 'simulator.log')

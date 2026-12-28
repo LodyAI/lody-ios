@@ -13,10 +13,27 @@ class FileContentController: UIViewController {
   private let notice = LodyEmptyStateView()
   private let summary = FileIssuesSummary()
   private let content = UIView()
-  private enum LoadedFile {
+  private static let maxTextPreviewBytes: Int64 = 5 * 1024 * 1024
+
+  enum LoadedFile {
     case ready(handle: String, text: String)
     case binary(url: URL, byteCount: Int64)
     case failed(stage: FileReadFailureStage, code: String, message: String, rawCode: String?)
+  }
+
+  /// Promotes a chunk-downloaded file (for example > 64 KiB over Code Collab v3) to an inline
+  /// text/Markdown/HTML preview when it is valid UTF-8 without NUL bytes and within the 5 MiB text budget.
+  static func loadDownloadedFile(url: URL, path: String, sessionId: String) -> LoadedFile {
+    let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+    if size <= maxTextPreviewBytes,
+       let data = try? Data(contentsOf: url),
+       !data.contains(0),
+       let contents = String(data: data, encoding: .utf8) {
+      let kind = ContentStore.classify(path: path, binary: false, mimeType: nil)
+      let handle = ContentStore.shared.put(StoredContent(data: data, kind: kind, path: path, session: sessionId, mimeType: nil))
+      return .ready(handle: handle, text: contents)
+    }
+    return .binary(url: url, byteCount: size)
   }
 
   private let loader = AutoRefreshLoader(policy: .transientRead)
@@ -103,8 +120,7 @@ class FileContentController: UIViewController {
               )
               try Task.checkCancellation()
               if case .ready(let url) = download {
-                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-                return .complete(.binary(url: url, byteCount: size))
+                return .complete(Self.loadDownloadedFile(url: url, path: path, sessionId: sessionId))
               }
               if case .failed(let stage, let downloadCode, let message, let retryable) = download {
                 let failure = LoadedFile.failed(stage: stage, code: downloadCode, message: message, rawCode: downloadCode)

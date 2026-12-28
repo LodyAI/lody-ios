@@ -742,5 +742,32 @@ class EvidenceTests(unittest.TestCase):
                 self.driver.Evidence.scan_vault(audit, state, 'ws-e2ee-1', '2026-12-18')
 
 
+class PlaintextFilesScenarioTests(unittest.TestCase):
+    def test_rewrite_session_access_payload_modes(self):
+        e2e = load_e2e()
+        raw = json.dumps({
+            'status': 'success',
+            'value': [{'machineId': 'm1', 'canManage': True, 'readSharedSessionIds': []}],
+        }).encode('utf-8')
+
+        owner_bytes, owner_count = e2e.rewrite_session_access_payload(raw, 'owner')
+        self.assertEqual(owner_bytes, raw)
+        self.assertIsNone(owner_count)
+
+        teammate_bytes, teammate_count = e2e.rewrite_session_access_payload(raw, 'teammate')
+        self.assertEqual(teammate_count, 1)
+        self.assertFalse(json.loads(teammate_bytes)['value'][0]['canManage'])
+
+        null_bytes, null_count = e2e.rewrite_session_access_payload(raw, 'null-context')
+        self.assertEqual(null_count, 1)
+        row = json.loads(null_bytes)['value'][0]
+        self.assertIn('codeCollabV3StreamsContext', row)
+        self.assertIsNone(row['codeCollabV3StreamsContext'])
+
+        denied_bytes, denied_count = e2e.rewrite_session_access_payload(raw, 'denied')
+        self.assertEqual(denied_count, 0)
+        self.assertEqual(json.loads(denied_bytes)['value'], [])
+
+
 if __name__ == '__main__':
     unittest.main()
