@@ -3,6 +3,30 @@ import XCTest
 @testable import LodyKit
 
 final class LogicalParentTests: XCTestCase {
+  @MainActor
+  func testStatusPreviewDetachAndReparentAcrossGroupingsAndRelations() throws {
+    StatusViewPreview.reset(children: true)
+    defer { StatusViewPreview.reset() }
+
+    for parent in [nil, "refused"] {
+      XCTAssertEqual(StatusViewPreview.setParent("waiting", to: parent), 1)
+      var catalog = SessionCatalog()
+      StatusViewPreview.project(into: &catalog)
+      let child = try XCTUnwrap(catalog.session("waiting"))
+      XCTAssertEqual(child.openedBySessionId, "parent")
+      XCTAssertEqual(child.detached, parent == nil)
+      XCTAssertEqual(child.parentConversationId, parent)
+      let view = try XCTUnwrap(catalog.statusView)
+      XCTAssertEqual(view.parents?["waiting"], parent)
+      for grouping in [HomeGrouping.status, .time, .project] {
+        let rows = InboxSections.home(catalog, grouping: grouping, layout: view.team).flatMap(\.rows)
+        XCTAssertEqual(rows.filter { $0.id == "waiting" }.map(\.parentId), [parent ?? ""], "\(grouping)")
+      }
+      let tree = SessionRelations.tree(sessions: catalog.sessions, current: "waiting")
+      XCTAssertEqual(tree.rows.map(\.session.id), [parent, "waiting"].compactMap { $0 })
+    }
+  }
+
   func testLegacyOpenedDescendantsTraverseFamiliesBreadthFirst() throws {
     let saved = #"""
       {"catalog":{"projects":[],"machineIds":[],"sessions":[

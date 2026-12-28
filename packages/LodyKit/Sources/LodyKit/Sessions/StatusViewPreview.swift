@@ -7,7 +7,10 @@ enum StatusViewPreview {
   private static var layout = StatusViewLayout()
   private static var pendingMove: StatusViewLayout?
   private static var initialIds: [String] = []
+  private static var showsChildren = false
   private static var archivedIds: Set<String> = []
+  // A stored nil explicitly detaches a conversation. Only a missing key inherits its opener.
+  private static var parentOverrides: [String: String?] = [:]
   private static var snapshotNow = 0.0
   private static let hour = 3_600_000.0
 
@@ -43,7 +46,7 @@ enum StatusViewPreview {
     return String(decoding: data, as: UTF8.self)
   }
 
-  static func reset() {
+  static func reset(children: Bool = LodyUIVerify.has("--ui-review-status-children")) {
     let now = LodyRelativeTime.now()
     snapshotNow = now
     func row(_ id: String, _ tier: StatusViewRow.Tier, until: Double? = nil, follows: Bool = false) -> StatusViewRow {
@@ -84,7 +87,8 @@ enum StatusViewPreview {
       done.placeholderParentId = "focus-a"
       layout.settled.append(done)
     }
-    if LodyUIVerify.has("--ui-review-status-children") {
+    showsChildren = children
+    if children {
       var parent = row("parent", .focus)
       parent.children = ["waiting", "running", "error", "unread"].map { row($0, .focus, follows: true) }
       layout.pinned = [.init(sectionId: "review", name: "Review")]
@@ -94,22 +98,22 @@ enum StatusViewPreview {
     }
     initialIds = layout.index.keys.sorted().filter { $0 != "ui-design" && $0 != "ui-pinned" }
     archivedIds = []
+    parentOverrides = [:]
     pendingMove = nil
   }
 
   static func project(into catalog: inout SessionCatalog) {
     let now = snapshotNow > 0 ? snapshotNow : LodyRelativeTime.now()
     var view = StatusViewLayouts(mine: layout, team: layout, nowMs: now)
+    let index = layout.index
     // The runtime's parent rule for the fixture's open conversations.
-    view.parents = Dictionary(uniqueKeysWithValues: layout.index.keys.compactMap { id in opener(of: id).map { (id, $0) } })
+    view.parents = Dictionary(uniqueKeysWithValues: index.keys.compactMap { id in parent(of: id).map { (id, $0) } })
     catalog.statusView = view
     catalog.pinSections = layout.pinned.compactMap { section in
       guard let id = section.sectionId, let name = section.name else { return nil }
       return .init(id: id, name: name, orderKey: nil)
     }
-    let index = layout.index
     let parity = LodyUIVerify.has("--ui-review-status-parity")
-    let children = LodyUIVerify.has("--ui-review-status-children")
     if parity {
       catalog.projects.append(.init(id: "ui:docs", name: "Docs"))
       if let pin = catalog.sessions.firstIndex(where: { $0.id == "ui-pinned" }) {
@@ -128,11 +132,18 @@ enum StatusViewPreview {
         item.lastReadAt = message
         item.machineId = "ui"
       }
-      if children {
+      if showsChildren {
+        item.projectId = "ui:local:lody"
+        item.machineId = "ui"
         if ["waiting", "running", "error"].contains(id) { item.status = id }
         if id != "unread" { item.lastReadAt = message }
       }
       return item
+    }
+    for (id, parent) in parentOverrides {
+      guard let i = catalog.sessions.firstIndex(where: { $0.id == id }) else { continue }
+      catalog.sessions[i].parentConversationId = parent
+      catalog.sessions[i].detached = parent == nil
     }
     if let wake = index["ui-design"], wake.woken, let root = catalog.sessions.firstIndex(where: { $0.id == wake.id }) {
       let message = wake.activityAt - hour
@@ -182,7 +193,7 @@ enum StatusViewPreview {
     case .snooze(_, let until, _) where until <= LodyRelativeTime.now():
       return 0
     case .snooze(let id, _, let includeOpened), .settle(let id, let includeOpened), .moveToFocus(let id, let includeOpened):
-      let opened = includeOpened ? initialIds.filter { opener(of: $0) == id } : []
+      let opened = includeOpened ? initialIds.filter { parent(of: $0) == id } : []
       if let hold = StatusViewHold(command, base: layout, openedIds: opened) { layout = hold.apply(to: layout) }
     case .createSection(let id, let name):
       layout.pinned.append(.init(sectionId: id, name: name))
@@ -218,10 +229,12 @@ enum StatusViewPreview {
     case "pin-child": return "pin-a"
     case "settled-child": return "focus-a"
     case "waiting", "running", "error", "unread": return "parent"
-    case "focus-a", "focus-b", "quiet-week":
-      return layout.focus.first { $0.children.contains { $0.id == id } }?.id
     default: return nil
     }
+  }
+
+  private static func parent(of id: String) -> String? {
+    parentOverrides[id] ?? opener(of: id)
   }
 
   // Scripted responses for the picker in the small Focus fixture.
@@ -234,6 +247,7 @@ enum StatusViewPreview {
           parent.map({ parentCandidates(id).contains($0) }) ?? true else { return 0 }
     layout.focus.removeAll { $0.id == id }
     for index in layout.focus.indices { layout.focus[index].children.removeAll { $0.id == id } }
+    parentOverrides.updateValue(parent, forKey: id)
     child.followsParent = parent != nil
     if let index = layout.focus.firstIndex(where: { $0.id == parent }) {
       layout.focus[index].children.append(child)
