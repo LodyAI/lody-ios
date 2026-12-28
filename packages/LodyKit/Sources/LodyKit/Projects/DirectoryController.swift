@@ -9,9 +9,17 @@ import UIKit
 /// - `close()` sends `cancel` at most once and only when the flow was not completed.
 @MainActor
 final class DirectoryBrowser {
+  struct Location {
+    let homeDir: String
+    let pathSeparator: String
+    /// nil until drive discovery completes. POSIX homes have no drives.
+    let drives: [String]?
+  }
+
   let service: DirectoryService
   private let select: (CreateProject?, UIViewController?) -> Void
-  private var rootsByMachine: [String: DirectoryRoots] = [:]
+  private var locations: [String: Location] = [:]
+  private var rootLoads: [String: Task<Void, Never>] = [:]
   private var completed = false
   private var cancelled = false
 
@@ -20,25 +28,52 @@ final class DirectoryBrowser {
     self.select = select
   }
 
-  func cachedRoots(for machineId: String) -> DirectoryRoots? {
-    rootsByMachine[machineId]
+  func location(for machineId: String) -> Location? {
+    locations[machineId]
   }
 
-  func loadRoots(for machineId: String) async -> DirectoryRoots? {
-    if let cached = rootsByMachine[machineId] { return cached }
-    guard let fetched = try? await service.roots(machineId) else { return nil }
-    rootsByMachine[machineId] = fetched
-    return fetched
+  func browse(_ machineId: String, path: String?) async throws -> DirectoryListing {
+    let listing = try await service.browse(machineId, path, nil)
+    try Task.checkCancellation()
+    // With no explicit path the daemon lists its canonical home. That is
+    // enough for the home warning, even while Windows is enumerating drives.
+    if path == nil {
+      let posix = listing.path.hasPrefix("/")
+      locations[machineId] = Location(
+        homeDir: listing.path,
+        pathSeparator: posix ? "/" : "\\",
+        drives: posix ? [] : locations[machineId]?.drives
+      )
+    }
+    return listing
+  }
+
+  // Only Windows drives and a manually entered path before home loaded
+  // need a metadata request. Share it across pages of the same browser.
+  func loadRootsIfNeeded(for machineId: String) -> Task<Void, Never>? {
+    guard locations[machineId]?.drives == nil, !completed, !cancelled else { return nil }
+    if let pending = rootLoads[machineId] { return pending }
+    let task = Task { [weak self, service] in
+      defer { self?.rootLoads[machineId] = nil }
+      guard !Task.isCancelled, let roots = try? await service.roots(machineId), !Task.isCancelled else { return }
+      self?.locations[machineId] = Location(
+        homeDir: roots.homeDir, pathSeparator: roots.pathSeparator, drives: roots.drives ?? []
+      )
+    }
+    rootLoads[machineId] = task
+    return task
   }
 
   func finish(with project: CreateProject, from controller: UIViewController) {
     completed = true
+    for task in rootLoads.values { task.cancel() }
     select(project, controller)
   }
 
   func close() {
     guard !completed, !cancelled else { return }
     cancelled = true
+    for task in rootLoads.values { task.cancel() }
     service.cancel()
     select(nil, nil)
   }
@@ -85,7 +120,8 @@ class DirectoryController: UIViewController {
   private var mode: Mode
   private var activity: Activity = .loading
   private(set) var error = ""
-  private var activeTask: Task<Void, Never>?
+  private(set) var activeTask: Task<Void, Never>?
+  private var locationUpdate: Task<Void, Never>?
 
   private lazy var useItem = LodyFormController.barButton(symbol: "checkmark", label: Self.text("accessibility.use"), prominent: true) {
     [weak self] in self?.confirm()
@@ -115,6 +151,7 @@ class DirectoryController: UIViewController {
 
   isolated deinit {
     activeTask?.cancel()
+    locationUpdate?.cancel()
   }
 
   override func viewDidLoad() {
@@ -134,6 +171,7 @@ class DirectoryController: UIViewController {
     if SettingsPage.leaving(self) {
       activeTask?.cancel()
       activeTask = nil
+      locationUpdate?.cancel()
       if root { browser.close() }
     }
   }
@@ -148,6 +186,7 @@ class DirectoryController: UIViewController {
   }
 
   func load() {
+    locationUpdate?.cancel()
     activity = .loading
     error = ""
     render()
@@ -155,14 +194,19 @@ class DirectoryController: UIViewController {
       do {
         switch controller.mode {
         case .folder(let machine, let requestedPath, _):
-          let rootsTask = Task { @MainActor in
-            await controller.browser.loadRoots(for: machine.id)
-          }
-          defer { rootsTask.cancel() }
-          let next = try await controller.browser.service.browse(machine.id, requestedPath, nil)
-          _ = await rootsTask.value
+          let next = try await controller.browser.browse(machine.id, path: requestedPath)
           guard !Task.isCancelled else { return }
           controller.mode = .folder(machine: machine, requestedPath: requestedPath, listing: next)
+          if let roots = controller.browser.loadRootsIfNeeded(for: machine.id) {
+            controller.locationUpdate = Task { [weak controller] in
+              await roots.value
+              guard !Task.isCancelled, let controller else { return }
+              if controller.browser.location(for: machine.id) == nil, controller.error.isEmpty {
+                controller.error = Self.text("error.read")
+              }
+              controller.render()
+            }
+          }
         case .machines(_, let initialMachineId, let appliedInitial):
           let next = try await controller.browser.service.machines()
           guard !Task.isCancelled else { return }
@@ -222,8 +266,8 @@ class DirectoryController: UIViewController {
 
   func confirm() {
     guard case .folder(let machine, _, let listing?) = mode, activity == .idle else { return }
-    if let roots = browser.cachedRoots(for: machine.id),
-       Self.isSamePath(listing.path, roots.homeDir, separator: roots.pathSeparator) {
+    guard let roots = browser.location(for: machine.id) else { return }
+    if Self.isSamePath(listing.path, roots.homeDir, separator: roots.pathSeparator) {
       SettingsPage.confirm(
         from: self,
         title: Self.text("homeWarning.title"),
@@ -391,7 +435,7 @@ class DirectoryController: UIViewController {
     case .folder(let machine, let requestedPath, let listing):
       let ready = listing != nil && activity == .idle
       useItem.accessibilityLabel = Self.text(activity == .saving ? "accessibility.using" : "accessibility.use")
-      useItem.isEnabled = ready
+      useItem.isEnabled = ready && browser.location(for: machine.id) != nil
       var rightItems = [useItem]
       if machine.supportsCreateDirectory {
         newFolderItem.isEnabled = ready
@@ -465,7 +509,7 @@ class DirectoryController: UIViewController {
     var sections: [LodyListSection] = [
       .group("location", header: machine.name, footer: footer, locationRows),
     ]
-    if let drives = browser.cachedRoots(for: machine.id)?.drives, drives.count > 1 {
+    if let drives = browser.location(for: machine.id)?.drives, drives.count > 1 {
       sections.append(.group("drives", drives.map { drive in
         .item("drive:\(drive)", drive, image: "externaldrive", action: !busy && !loading, disclosure: true, navigates: true)
       }))

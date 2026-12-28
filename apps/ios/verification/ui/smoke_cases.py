@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 BATCHES = {
-    'pages': ['navigation', 'schedule-card', 'home-grouping-crash', 'home-status-drag', 'morph', 'sheet-zoom-project'],
+    'pages': ['navigation', 'schedule-card', 'home-grouping-crash', 'home-status-drag', 'morph', 'sheet-zoom-project', 'directory-browser'],
     'send': ['create-keyboard', 'create-overview', 'create-composer-resize', 'send-scroll-normal', 'send-scroll-guide', 'send-scroll-queue'],
 }
 SUITES = {
