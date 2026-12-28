@@ -63,13 +63,19 @@ export async function projectControl(
   getGrant: Grant,
   signal: AbortSignal,
 ) {
+  // list-roots is machine-scoped. The daemon drops unknown fields before
+  // dispatch, so its workspace belongs only on the outer RPC envelope.
+  const target =
+    request.type === 'local-project/list-roots'
+      ? { type: request.type, machineId }
+      : { ...request, workspaceId, machineId };
   let reply: Awaited<ReturnType<typeof machineRpc>>;
   try {
     reply = await machineRpc(
       workspaceId,
       machineId,
       'local-project/control',
-      { request: { ...request, workspaceId, machineId } },
+      { request: target },
       getGrant,
       signal,
     );

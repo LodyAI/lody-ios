@@ -275,8 +275,12 @@ test('registration imports acknowledged framed updates and promotes hidden proje
 });
 
 test('localProjects handler scopes readiness, enforces ownership/E2EE policy, and propagates wire errors', async () => {
-  const sent = [];
-  const channel = runtime.createChannel((text) => sent.push(JSON.parse(text)));
+  const replies = new Map();
+  const channel = runtime.createChannel((text) => {
+    const reply = JSON.parse(text);
+    replies.get(reply.id)?.(reply);
+    replies.delete(reply.id);
+  });
   const state = {
     workspace: 'ws-1',
     userId: 'user-1',
@@ -341,7 +345,8 @@ test('localProjects handler scopes readiness, enforces ownership/E2EE policy, an
   runtime.registerProjects(ctx);
 
   const call = async (id, payload) => {
-    const start = sent.length;
+    const { promise, resolve } = Promise.withResolvers();
+    replies.set(id, resolve);
     channel.receive(
       JSON.stringify({
         v: 1,
@@ -357,10 +362,7 @@ test('localProjects handler scopes readiness, enforces ownership/E2EE policy, an
         },
       }),
     );
-    while (sent.length === start) {
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
-    return sent[sent.length - 1];
+    return promise;
   };
 
   // Plaintext: owner + service machine are addable; teammate machine is read-only.
@@ -405,9 +407,14 @@ test('localProjects handler scopes readiness, enforces ownership/E2EE policy, an
   assert.equal(roCreate.kind, 'error');
   assert.equal(roCreate.error.code, 'workspace_read_only');
 
-  // Structured control error surfaces with its exact code over the channel.
   state.workspaceReadOnly = false;
   let lastEnvelope;
+  const home = {
+    platform: 'darwin',
+    pathSeparator: '/',
+    homeDir: '/Users/dev',
+  };
+  let result = { ok: true, type: 'local-project/list-roots', result: home };
   globalThis.__projectClient = class {
     async create() {
       return { ok: true };
@@ -423,22 +430,29 @@ test('localProjects handler scopes readiness, enforces ownership/E2EE policy, an
           nextOffset: '1',
           payload: {
             body: new TextEncoder().encode(
-              JSON.stringify([
-                {
-                  id: lastEnvelope.id,
-                  result: {
-                    ok: false,
-                    type: 'local-project/create-directory',
-                    error: 'already_exists',
-                    message: 'Folder exists',
-                  },
-                },
-              ]),
+              JSON.stringify([{ id: lastEnvelope.id, result }]),
             ),
           },
         },
       };
     }
+  };
+  // The daemon strictly validates the inner request and drops it on extra keys.
+  const roots = await call('roots', { action: 'roots', machineId: 'm-mine' });
+  assert.equal(roots.kind, 'result');
+  assert.deepEqual(roots.payload, { outcome: 'roots', ...home });
+  assert.equal(lastEnvelope.workspaceId, 'ws-1');
+  assert.deepEqual(lastEnvelope.params.request, {
+    type: 'local-project/list-roots',
+    machineId: 'm-mine',
+  });
+
+  // Structured control errors surface with their exact code over the channel.
+  result = {
+    ok: false,
+    type: 'local-project/create-directory',
+    error: 'already_exists',
+    message: 'Folder exists',
   };
   const existsErr = await call('5', {
     action: 'createDirectory',
@@ -446,6 +460,7 @@ test('localProjects handler scopes readiness, enforces ownership/E2EE policy, an
     path: '/Users/dev',
     name: 'existing',
   });
+  assert.equal(lastEnvelope.params.request.workspaceId, 'ws-1');
   assert.equal(existsErr.kind, 'error');
   assert.equal(existsErr.error.code, 'already_exists');
   assert.equal(existsErr.error.detail, 'Folder exists');

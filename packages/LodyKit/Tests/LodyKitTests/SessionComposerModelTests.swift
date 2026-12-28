@@ -1054,7 +1054,10 @@ final class SessionComposerModelTests: XCTestCase {
 
     let service = DirectoryService(
       machines: { [ownedMachine, teammateMachine] },
-      roots: { _ in DirectoryRoots(platform: .darwin, pathSeparator: "/", homeDir: "/Users/dev") },
+      roots: { _ in
+        XCTFail("A POSIX home listing already identifies home for the whole browser")
+        throw SettingsError("offline")
+      },
       browse: { _, path, _ in
         let current = path ?? "/Users/dev"
         return DirectoryListing(path: current, parentPath: "/", entries: [], truncated: false)
@@ -1077,21 +1080,22 @@ final class SessionComposerModelTests: XCTestCase {
     // 1. Tapping a teammate's machine surfaces ownerOnly without pushing a folder browser.
     let machinePicker = DirectoryController(browser: browser)
     machinePicker.loadViewIfNeeded()
-    await Task.yield()
-    await Task.yield()
+    await machinePicker.activeTask?.value
     machinePicker.event("rowPress", ["id": teammateMachine.id])
     XCTAssertEqual(machinePicker.error, DirectoryController.text("error.ownerOnly"))
 
     // 2. Folder creation maps wrapped DataRuntime wire codes (`runtimeCodeKey`) to localized messages.
-    let homeFolder = DirectoryController(browser: browser, machine: ownedMachine, path: "/Users/dev")
+    let homeFolder = DirectoryController(browser: browser, machine: ownedMachine)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
     window.rootViewController = homeFolder
     window.makeKeyAndVisible()
     homeFolder.loadViewIfNeeded()
-    for _ in 0..<5 { await Task.yield() }
+    await homeFolder.activeTask?.value
+    XCTAssertEqual(browser.location(for: ownedMachine.id)?.homeDir, "/Users/dev")
+    XCTAssertNil(browser.location(for: teammateMachine.id))
 
     homeFolder.createFolder(named: "existing")
-    for _ in 0..<5 { await Task.yield() }
+    await homeFolder.activeTask?.value
     XCTAssertEqual(homeFolder.error, DirectoryController.text("newFolder.error.exists"))
 
     // 3. Confirming home folder presents a confirmation alert instead of calling add immediately.
@@ -1104,16 +1108,83 @@ final class SessionComposerModelTests: XCTestCase {
     let projectFolder = DirectoryController(browser: browser, machine: ownedMachine, path: "/Users/dev/repo")
     window.rootViewController = projectFolder
     projectFolder.loadViewIfNeeded()
-    for _ in 0..<5 { await Task.yield() }
+    await projectFolder.activeTask?.value
 
     projectFolder.confirm()
-    for _ in 0..<5 { await Task.yield() }
+    await projectFolder.activeTask?.value
     XCTAssertEqual(addCalls, 1)
     XCTAssertEqual(selectedProject?.id, "m1:local:p9")
 
     browser.close()
     XCTAssertEqual(cancelCalls, 0, "Closing after a completed project add must not send a spurious cancel RPC")
     window.isHidden = true
+  }
+
+  func testDirectoryNavigationDoesNotWaitForDriveDiscovery() async throws {
+    let machine = DirectoryMachine(
+      id: "win", name: "PC", os: "win32", online: true, supportsCreateDirectory: true, canAdd: true
+    )
+    let home = #"C:\Users\Dev"#
+    let (responses, sender) = AsyncStream<DirectoryRoots>.makeStream()
+    defer { sender.finish() }
+    var service = DirectoryService.live(workspaceId: "test")
+    service.roots = { _ in
+      for await roots in responses { return roots }
+      throw SettingsError("offline")
+    }
+    service.browse = { _, path, _ in
+      DirectoryListing(path: path ?? home, parentPath: nil, entries: [], truncated: false)
+    }
+    var selected: CreateProject?
+    service.add = { id, path in
+      LocalProjectAddResult(project: RuntimeContract.Project(id: "p", machineId: id, name: "Repo", rootPath: path))
+    }
+    let browser = DirectoryBrowser(service: service) { project, _ in selected = project }
+    let first = DirectoryController(browser: browser, machine: machine)
+    first.loadViewIfNeeded()
+    await first.activeTask?.value
+    let pending = try XCTUnwrap(browser.loadRootsIfNeeded(for: machine.id))
+    XCTAssertEqual(browser.location(for: machine.id)?.homeDir, home)
+    XCTAssertEqual(browser.location(for: machine.id)?.pathSeparator, "\\")
+
+    let repo = home + #"\Repo"#
+    let child = DirectoryController(browser: browser, machine: machine, path: repo)
+    child.loadViewIfNeeded()
+    await child.activeTask?.value
+    XCTAssertEqual(browser.loadRootsIfNeeded(for: machine.id), pending)
+    child.confirm()
+    await child.activeTask?.value
+    XCTAssertEqual(selected?.rootPath, repo)
+    sender.yield(DirectoryRoots(platform: .win32, pathSeparator: "\\", homeDir: home, drives: ["C:\\", "D:\\"]))
+    await pending.value
+    XCTAssertNil(browser.location(for: machine.id)?.drives, "A completed browser ignores late metadata")
+  }
+
+  func testDirectoryExplicitPathCanRecoverMissingHomeWithoutMistakingItForHome() async throws {
+    var service = DirectoryService.live(workspaceId: "test")
+    let repo = #"D:\Repo"#
+    let home = #"C:\Users\Dev"#
+    var metadata: DirectoryRoots?
+    service.roots = { _ in
+      guard let metadata else { throw SettingsError("offline") }
+      return metadata
+    }
+    service.browse = { _, path, _ in
+      DirectoryListing(path: path ?? home, parentPath: nil, entries: [], truncated: false)
+    }
+    let browser = DirectoryBrowser(service: service) { _, _ in }
+    let listing = try await browser.browse("win", path: repo)
+    XCTAssertEqual(listing.path, repo)
+    let first = try XCTUnwrap(browser.loadRootsIfNeeded(for: "win"))
+    await first.value
+    XCTAssertNil(browser.location(for: "win"))
+
+    metadata = DirectoryRoots(platform: .win32, pathSeparator: "\\", homeDir: home, drives: ["C:\\", "D:\\"])
+    let retry = try XCTUnwrap(browser.loadRootsIfNeeded(for: "win"))
+    await retry.value
+    XCTAssertEqual(browser.location(for: "win")?.homeDir, home)
+    XCTAssertEqual(browser.location(for: "win")?.drives, ["C:\\", "D:\\"])
+    XCTAssertNil(browser.loadRootsIfNeeded(for: "win"))
   }
 
   func testCreateSessionFiltersPathlessPlaceholdersSyncsCatalogAndAppliesSharedVisibility() async {
