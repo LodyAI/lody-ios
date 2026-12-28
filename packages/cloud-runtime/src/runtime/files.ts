@@ -365,6 +365,29 @@ function parseContextMismatchUpdate(
   return hasE2eeV3Cap(next, requiredCap) ? next : undefined;
 }
 
+function hasPlainV3Cap(
+  context: CodeCollabV3Context,
+  cap: E2eeV3ReadCapability,
+): boolean {
+  const caps = context.capabilities;
+  switch (cap) {
+    case 'codeCollabV3E2eeBrowse':
+      return (
+        caps.codeCollabV3StreamsBrowse === 1 ||
+        caps.codeCollabV3StreamsFiles === 1
+      );
+    case 'codeCollabV3E2eeFiles':
+      return caps.codeCollabV3StreamsFiles === 1;
+    case 'codeCollabV3E2eeDiffList':
+      return (
+        caps.codeCollabV3StreamsDiffList === 1 ||
+        caps.codeCollabV3StreamsDiff === 1
+      );
+    case 'codeCollabV3E2eeDiff':
+      return caps.codeCollabV3StreamsDiff === 1;
+  }
+}
+
 async function refreshV3Context(
   ctx: FileContext,
   active: CodeCollabV3Context,
@@ -377,6 +400,7 @@ async function refreshV3Context(
   const next = await ctx.plainV3.context();
   if (
     next &&
+    hasPlainV3Cap(next, cap) &&
     (next.hostInstance !== active.hostInstance ||
       next.capabilityGeneration !== active.capabilityGeneration)
   )
@@ -393,7 +417,9 @@ async function resolveV3Context(
     if (!ctx.plainV3) throw new Error('rpc_identity_unavailable');
     if (await isEncryptedWorkspace(ctx.workspaceId, ctx.getGrant))
       throw new Error('workspace_changed');
-    return ctx.plainV3.context();
+    const snapshot = await ctx.plainV3.context();
+    if (!snapshot || !hasPlainV3Cap(snapshot, requiredCap)) return undefined;
+    return snapshot;
   }
   if (ctx.workspaceMode !== 'e2ee') return undefined;
   const snapshot = ctx.e2eeV3Context;

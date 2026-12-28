@@ -180,4 +180,110 @@ final class FileReadErrorMapperTests: XCTestCase {
     XCTAssertEqual(secondFields["stage"], "quicklook_response")
     XCTAssertEqual(secondFields["fileErrorCode"], "unknown")
   }
+
+  @MainActor
+  func testFilesControllerErrorClassificationSeparatesPermissionDeniedFromArchived() {
+    let denied = FilesController.classifyError(makeError("command_failed: permission_denied"))
+    XCTAssertEqual(denied.key, "files.error.permissionDenied")
+    XCTAssertTrue(denied.clearEntries)
+
+    let forbidden = FilesController.classifyError(makeError("command_failed: forbidden"))
+    XCTAssertEqual(forbidden.key, "files.error.permissionDenied")
+    XCTAssertTrue(forbidden.clearEntries)
+
+    let archived = FilesController.classifyError(makeError("command_failed: session_archived"))
+    XCTAssertEqual(archived.key, "files.error.archived")
+    XCTAssertTrue(archived.clearEntries)
+
+    let generic = FilesController.classifyError(makeError("command_failed: machine_offline"))
+    XCTAssertEqual(generic.key, "files.error.directory")
+    XCTAssertFalse(generic.clearEntries)
+  }
+
+  func testSessionSharingProjectsTeammateAndNullContextRowsWithoutFailing() throws {
+    let validContext: [String: Any] = [
+      "hostInstance": String(repeating: "a", count: 32),
+      "capabilityGeneration": 1,
+      "capabilities": [
+        "codeCollabV3StreamsBrowse": 1,
+        "codeCollabV3StreamsFiles": 1,
+        "codeCollabV3StreamsDiffList": 1,
+        "codeCollabV3StreamsDiff": 1,
+      ],
+    ]
+    let rows: [[String: Any]] = [
+      ["machineId": "owned-v3", "canManage": true, "codeCollabV3StreamsContext": validContext],
+      ["machineId": "owned-null", "canManage": true, "codeCollabV3StreamsContext": NSNull()],
+      ["machineId": "teammate-legacy", "canManage": false, "codeCollabV3StreamsContext": validContext],
+      ["machineId": "teammate-null", "canManage": false, "codeCollabV3StreamsContext": NSNull()],
+    ]
+    let projected = try SessionSharing.projectSessionAccessRows(rows)
+    XCTAssertEqual(projected.map { $0["machineId"] as? String }, ["owned-v3", "owned-null", "teammate-legacy", "teammate-null"])
+    XCTAssertNotNil(projected[0]["context"] as? [String: Any])
+    XCTAssertNil(projected[1]["context"])
+    XCTAssertNil(projected[2]["context"])
+    XCTAssertNil(projected[3]["context"])
+
+    XCTAssertThrowsError(try SessionSharing.projectSessionAccessRows([
+      ["machineId": "bad-context", "canManage": true, "codeCollabV3StreamsContext": "not-an-object"],
+    ]))
+  }
+
+  @MainActor
+  func testDiffAndWorkspaceChangesNeverMislabelPermissionDeniedAsArchived() {
+    XCTAssertEqual(FileDiffController.failureLocalizationKey(for: makeError("command_failed: permission_denied")), "files.error.permissionDenied")
+    XCTAssertEqual(FileDiffController.failureLocalizationKey(for: makeError("command_failed: forbidden")), "files.error.permissionDenied")
+    XCTAssertEqual(FileDiffController.failureLocalizationKey(for: makeError("command_failed: session_archived")), "files.error.archived")
+    XCTAssertEqual(FileDiffController.failureLocalizationKey(for: makeError("command_failed: machine_offline")), "diff.error.offline")
+
+    XCTAssertEqual(FileDiffController.unavailableLocalizationKey(forReason: "permission_denied"), "files.error.permissionDenied")
+    XCTAssertEqual(FileDiffController.unavailableLocalizationKey(forReason: "forbidden"), "files.error.permissionDenied")
+    XCTAssertEqual(FileDiffController.unavailableLocalizationKey(forReason: "session_archived"), "files.error.archived")
+    XCTAssertEqual(FileDiffController.unavailableLocalizationKey(forReason: "base_unavailable"), "diff.reason.baseUnavailable")
+
+    let wsDenied = WorkspaceChangesController.classifyUnavailable(reason: "permission_denied")
+    XCTAssertEqual(wsDenied.key, "files.error.permissionDenied")
+    XCTAssertTrue(wsDenied.clearResults)
+
+    let wsArchived = WorkspaceChangesController.classifyUnavailable(reason: "session_archived")
+    XCTAssertEqual(wsArchived.key, "files.error.archived")
+    XCTAssertTrue(wsArchived.clearResults)
+
+    let wsThrownDenied = WorkspaceChangesController.classifyError(makeError("command_failed: forbidden"))
+    XCTAssertEqual(wsThrownDenied.key, "files.error.permissionDenied")
+    XCTAssertTrue(wsThrownDenied.clearResults)
+
+    let wsThrownGeneric = WorkspaceChangesController.classifyError(makeError("command_failed: timeout"))
+    XCTAssertEqual(wsThrownGeneric.key, "workspaceChanges.error")
+    XCTAssertFalse(wsThrownGeneric.clearResults)
+  }
+
+  @MainActor
+  func testChunkDownloadedUtf8MarkdownOver64KiBPromotesToTextPreviewWhileBinaryStaysBinary() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "lody-chunk-preview-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let largeMarkdown = "# Large report\n\n" + String(repeating: "line of markdown prose\n", count: 4000)
+    let mdURL = dir.appending(path: "report.md")
+    try Data(largeMarkdown.utf8).write(to: mdURL)
+    let loadedText = FileContentController.loadDownloadedFile(url: mdURL, path: "docs/report.md", sessionId: "s-chunk-1")
+    if case .ready(let handle, let text) = loadedText {
+      XCTAssertEqual(text, largeMarkdown)
+      let stored = try XCTUnwrap(ContentStore.shared.get(handle))
+      XCTAssertEqual(stored.kind, "markdown")
+    } else {
+      XCTFail("Expected large UTF-8 Markdown download to promote to .ready, got \(loadedText)")
+    }
+
+    let binURL = dir.appending(path: "archive.bin")
+    try Data([0x00, 0x01, 0x02, 0xFF]).write(to: binURL)
+    let loadedBinary = FileContentController.loadDownloadedFile(url: binURL, path: "archive.bin", sessionId: "s-chunk-1")
+    if case .binary(let url, let bytes) = loadedBinary {
+      XCTAssertEqual(url, binURL)
+      XCTAssertEqual(bytes, 4)
+    } else {
+      XCTFail("Expected binary file with NUL bytes to remain .binary, got \(loadedBinary)")
+    }
+  }
 }

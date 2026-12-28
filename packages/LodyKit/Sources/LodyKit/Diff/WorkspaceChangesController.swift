@@ -79,10 +79,11 @@ class WorkspaceChangesController: UIViewController {
             coverage: value.coverage
           )
         case .success(.unavailable(let value)):
-          let key = value.reason == "base_unavailable" ? "diff.reason.baseUnavailable" : "workspaceChanges.error"
-          self.error = String(localized: String.LocalizationValue(key), bundle: .lody)
-        case .failure:
-          self.error = String(localized: "workspaceChanges.error", bundle: .lody)
+          let failure = Self.classifyUnavailable(reason: value.reason)
+          self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
+        case .failure(let error):
+          let failure = Self.classifyError(error)
+          self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         }
         self.loading = false
         self.render()
@@ -124,12 +125,12 @@ class WorkspaceChangesController: UIViewController {
           )
         case .unavailable(let value):
           self.seenCursors.remove(cursor)
-          if value.reason == "permission_denied" || value.reason == "forbidden" {
+          let failure = Self.classifyUnavailable(reason: value.reason)
+          if failure.clearResults {
             self.result = nil
             self.seenPaths.removeAll()
           }
-          let key = value.reason == "base_unavailable" ? "diff.reason.baseUnavailable" : "workspaceChanges.error"
-          self.error = String(localized: String.LocalizationValue(key), bundle: .lody)
+          self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         }
         self.loadingMore = false
         self.render()
@@ -137,17 +138,32 @@ class WorkspaceChangesController: UIViewController {
         guard gen == self.generation else { return }
         self.loadingMore = false
         self.seenCursors.remove(cursor)
-        let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
-        let denied = AutoRefreshClassifier.containsToken("permission_denied", in: text)
-          || AutoRefreshClassifier.containsToken("forbidden", in: text)
-        if denied {
+        let failure = Self.classifyError(error)
+        if failure.clearResults {
           self.result = nil
           self.seenPaths.removeAll()
         }
-        self.error = String(localized: "workspaceChanges.error", bundle: .lody)
+        self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         self.render()
       }
     }
+  }
+
+  static func classifyUnavailable(reason: String) -> (key: String, clearResults: Bool) {
+    if let access = FileReadErrorMapper.remoteAccessError(forReason: reason) {
+      return (access.localizationKey, true)
+    }
+    if reason == "base_unavailable" {
+      return ("diff.reason.baseUnavailable", false)
+    }
+    return ("workspaceChanges.error", false)
+  }
+
+  static func classifyError(_ error: Error) -> (key: String, clearResults: Bool) {
+    if let access = FileReadErrorMapper.remoteAccessError(for: error) {
+      return (access.localizationKey, true)
+    }
+    return ("workspaceChanges.error", false)
   }
 
   private func render() {

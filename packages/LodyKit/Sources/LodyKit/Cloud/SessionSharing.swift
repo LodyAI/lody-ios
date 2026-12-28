@@ -11,7 +11,7 @@ import Security
   }
   private static let transport = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
   private struct HTTPStatus: Error { let code: Int }
-  private static func failure() -> NSError {
+  nonisolated private static func failure() -> NSError {
     NSError(domain: "LodyKit.SessionSharing", code: 1, userInfo: [NSLocalizedDescriptionKey: "share_unavailable"])
   }
   private static func identifier(_ value: Any?) throws -> String {
@@ -79,20 +79,7 @@ import Security
           ], transport: transport)
           try check()
           guard response["status"] as? String == "success", let rows = response["value"] as? [[String: Any]] else { throw failure() }
-          var seen = Set<String>()
-          var machines = [[String: Any]]()
-          for row in rows {
-            guard let machine = row["machineId"] as? String, !machine.isEmpty, seen.insert(machine).inserted,
-              let permission = row["canManage"] as? NSNumber, CFGetTypeID(permission) == CFBooleanGetTypeID() else { throw failure() }
-            guard permission.boolValue else { continue }
-            var item: [String: Any] = ["machineId": machine]
-            if let value = row["codeCollabV3StreamsContext"] {
-              guard let context = value as? [String: Any] else { throw failure() }
-              item["context"] = context
-            }
-            machines.append(item)
-          }
-          result = ["machines": machines]
+          result = ["machines": try projectSessionAccessRows(rows)]
         } else {
           let response = try await request("\(BackendEnvironment.site)/api/rpc/identity", credential: credential, body: intent, transport: transport)
           try check()
@@ -144,6 +131,24 @@ import Security
     try check()
     guard response["status"] as? String == "success", let result = response["value"] else { throw failure() }
     return result
+  }
+  nonisolated static func projectSessionAccessRows(_ rows: [[String: Any]]) throws -> [[String: Any]] {
+    var seen = Set<String>()
+    var machines = [[String: Any]]()
+    for row in rows {
+      guard let machine = row["machineId"] as? String, !machine.isEmpty, seen.insert(machine).inserted,
+        let permission = row["canManage"] as? NSNumber, CFGetTypeID(permission) == CFBooleanGetTypeID() else { throw failure() }
+      var item: [String: Any] = ["machineId": machine]
+      // Match web `streams-code-collab-v3-adapter`: only `canManage` rows are admitted to
+      // ordinary v3 Streams reads; teammate (`canManage == false`) and null-context rows stay
+      // in the directory without a v3 context so they can fall back to legacy reads.
+      if permission.boolValue, let value = row["codeCollabV3StreamsContext"], !(value is NSNull) {
+        guard let context = value as? [String: Any] else { throw failure() }
+        item["context"] = context
+      }
+      machines.append(item)
+    }
+    return machines
   }
   private static func request(_ address: String, credential: String, body: [String: Any]? = nil, transport: URLSession, timeout: TimeInterval = 30) async throws -> [String: Any] {
     var request = URLRequest(url: URL(string: address)!, timeoutInterval: timeout)

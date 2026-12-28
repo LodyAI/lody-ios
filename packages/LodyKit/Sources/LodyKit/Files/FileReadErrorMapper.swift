@@ -18,6 +18,39 @@ enum FileReadErrorMapper {
     let isRetryable: Bool
   }
 
+  /// Access rejections for directory listing and diff surfaces.
+  /// Never map `permission_denied` / `forbidden` to `files.error.archived`.
+  enum RemoteAccessError: Equatable, Sendable {
+    case sessionArchived
+    case permissionDenied
+
+    var localizationKey: String {
+      switch self {
+      case .sessionArchived: return "files.error.archived"
+      case .permissionDenied: return "files.error.permissionDenied"
+      }
+    }
+  }
+
+  static func remoteAccessError(forReason reason: String) -> RemoteAccessError? {
+    let normalized = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if normalized == "session_archived" { return .sessionArchived }
+    if normalized == "permission_denied" || normalized == "forbidden" { return .permissionDenied }
+    return nil
+  }
+
+  static func remoteAccessError(for error: Error) -> RemoteAccessError? {
+    let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+    if AutoRefreshClassifier.containsToken("session_archived", in: text) {
+      return .sessionArchived
+    }
+    if AutoRefreshClassifier.containsToken("permission_denied", in: text)
+      || AutoRefreshClassifier.containsToken("forbidden", in: text) {
+      return .permissionDenied
+    }
+    return nil
+  }
+
   /// All `FilePreviewV3ErrorCode` values returned by the machine's `file/preview` v3 RPC.
   static let previewErrorKeys: [String: String] = [
     "too_large": "native.file.error.tooLarge",
