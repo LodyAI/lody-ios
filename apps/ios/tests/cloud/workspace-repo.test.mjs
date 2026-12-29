@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { LoroDoc, LoroMap } from 'loro-crdt/base64';
+import { projectRows } from '../../../../packages/cloud-runtime/src/protocol/catalog.ts';
 
 const root = new URL('../../../../', import.meta.url).pathname;
 
@@ -729,6 +730,143 @@ test('getLoroStreamsShardUrls validates shardHostSuffix and builds per-traffic p
     'https://api-b.streams.example.test',
   ]);
 });
+
+for (const backend of ['bundled SQLite', 'Node IndexedDB']) {
+  test(`LoroRepo keeps detached Meta across catch-up, reload and echo before ACK (${backend})`, async (t) => {
+    const native = backend === 'bundled SQLite';
+    const host = native ? createSqliteRepoHost() : undefined;
+    const prevIdb = globalThis.indexedDB;
+    const prevRange = globalThis.IDBKeyRange;
+    if (!native) {
+      globalThis.indexedDB = new IDBFactory();
+      globalThis.IDBKeyRange = IDBKeyRange;
+    }
+    t.after(() => {
+      host?.close();
+      globalThis.indexedDB = prevIdb;
+      globalThis.IDBKeyRange = prevRange;
+    });
+    const mod = native
+      ? await loadWorkspaceRepoModules()
+      : {
+          ...(await import('../../../../packages/cloud-runtime/src/runtime/workspace-repo.ts')),
+          ...(await import('../../../../packages/cloud-runtime/src/runtime/flock-stage.ts')),
+        };
+    const key = ['m', 'session-child', 'parentConversationId'];
+    const seed = new Flock('seed');
+    for (const id of ['root', 'child']) {
+      seed.set(['e', 'session-' + id], true);
+      seed.set(['m', 'session-' + id], {
+        machineId: 'm1',
+        ...(id === 'child' ? { openedBySessionId: 'root' } : {}),
+      });
+    }
+    seed.commit();
+    const frames = [encodeFlockUpdateFrame(seed.exportJson())];
+    const server = await startSyntheticStreamsServer(
+      new Map([['w1:meta', { frames }]]),
+    );
+    const scope = { accountId: 'account', workspaceId: 'w1' };
+    const getGrant = async () => ({
+      gatewayBaseUrl: server.baseUrl,
+      token: 'synthetic',
+      expiresIn: 3600,
+    });
+    const open = () =>
+      mod.openWorkspaceRepo({
+        ...scope,
+        getGrant,
+        nativeStorage: host?.callHost,
+        webSocketEnabled: false,
+      });
+    let repo;
+    t.after(async () => {
+      await repo?.destroy();
+      await server.close();
+    });
+    repo = await open();
+    const sync = async () =>
+      assert.equal((await repo.syncMetaOnce()).result.ok, true);
+    const detached = () => {
+      const meta = repo.repo.getMeta();
+      assert.equal(meta.get(key), null);
+      const child = projectRows(meta.scan(), 'meta').sessions.find(
+        (row) => row.id === 'child',
+      );
+      assert.equal(child.openedBySessionId, 'root');
+      assert.equal(child.parentConversationId, null);
+    };
+    await sync();
+    const remote = new Flock('remote');
+    const update = async (value) => {
+      remote.put(key, value);
+      remote.commit();
+      frames.push(encodeFlockUpdateFrame(remote.exportJson()));
+      await sync();
+    };
+    await update(null);
+    detached();
+    await repo.destroy();
+    if (host) {
+      const log = await host.callHost({
+        ...scope,
+        operation: 'captureReplica',
+        createCheckpoint: false,
+      });
+      assert.ok(
+        log.updates.some(({ data }) => {
+          const bytes = Buffer.from(data, 'base64').toString();
+          return (
+            bytes.startsWith('{') &&
+            JSON.parse(bytes).entries[JSON.stringify(key)]?.d === null
+          );
+        }),
+        'SQLite retains the explicit null in the incremental log',
+      );
+    }
+    repo = await open();
+    detached();
+    await update('root');
+    assert.equal(repo.repo.getMeta().get(key), 'root');
+    const client = {
+      async append({ part }) {
+        frames.push(part.body);
+        await sync();
+        detached();
+        return { ok: true };
+      },
+    };
+    mod.bindMetaClient(client, 'account', await getGrant(), 'w1:meta', () => ({
+      userId: 'account',
+      workspace: 'w1',
+    }));
+    await mod.stageFlockAppend(repo.repo.getMeta(), client, (staged) =>
+      staged.set(key, null),
+    );
+    detached();
+    await repo.destroy();
+    if (host) {
+      const store = new mod.NativeSqliteRepoStore({
+        ...scope,
+        callHost: host.callHost,
+      });
+      try {
+        await store.storage.compactMeta();
+        const saved = await host.callHost({
+          ...scope,
+          operation: 'captureReplica',
+          createCheckpoint: false,
+        });
+        assert.ok(saved.snapshot);
+        assert.equal(saved.updates.length, 0);
+      } finally {
+        store.close();
+      }
+    }
+    repo = await open();
+    detached();
+  });
+}
 
 test('Meta catch-up reads an earlier acknowledged key even after importing a later clock on the same peer', async (t) => {
   const mod = await loadWorkspaceRepoModules();

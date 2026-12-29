@@ -565,7 +565,13 @@ test('planned writes land in the meta and workspace Flocks, one append each', as
     appended.map((entry) => entry.name),
     ['workspace', 'meta'],
   );
-  assert.equal(meta.flock.get(['m', 'session-s1', 'snoozedUntil']), undefined);
+  const cleared = ['m', 'session-s1', 'snoozedUntil'];
+  assert.equal(meta.flock.get(cleared), undefined);
+  assert.ok(meta.flock.getEntry(cleared)?.clock);
+  assert.equal(
+    'd' in meta.flock.exportJson().entries[JSON.stringify(cleared)],
+    false,
+  );
   assert.equal(meta.flock.get(['m', 'session-s1', 'settledAt']), 20);
   assert.equal(meta.flock.get(['m', 'session-s2', 'orderKey']), '7F');
   assert.deepEqual(ids(pinSectionRows(workspace.flock.scan())), ['a']);
