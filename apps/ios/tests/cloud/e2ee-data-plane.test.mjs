@@ -474,6 +474,53 @@ async function makeSqliteSession() {
   return session;
 }
 
+test('opening a stream frame never reads the signing seed, sealing still signs', async () => {
+  const session = await makeSqliteSession();
+  const { seeds } = session.requireUnlocked('ws-sql');
+  const signatureSeed = seeds.signatureSeed;
+  let reads = 0;
+  Object.defineProperty(seeds, 'signatureSeed', {
+    get: () => {
+      reads += 1;
+      return signatureSeed;
+    },
+  });
+  const { provider } = createStreamsPayloadProtectionResolver(
+    session,
+    'ws-sql',
+  )({ kind: 'meta' }).config;
+  const additionalData = new TextEncoder().encode('aad');
+  for (const context of [
+    { kind: 'update_batch' },
+    { kind: 'snapshot', continuationOffset: '7' },
+  ].map((kind) => ({
+    protocol: 'loro-streams-crdt-payload-protection',
+    version: 2,
+    ...kind,
+  }))) {
+    reads = 0;
+    const frame = await provider.seal({
+      context,
+      plaintext: new TextEncoder().encode('catalog row'),
+      additionalData: () => additionalData,
+    });
+    assert.ok(reads > 0, 'sealing signs with the device key');
+
+    // Deriving the signer costs far more than opening; a replay opens thousands of frames.
+    reads = 0;
+    const opened = await provider.open({ context, ...frame, additionalData });
+    assert.equal(new TextDecoder().decode(opened), 'catalog row');
+    assert.equal(reads, 0);
+
+    const tampered = new Uint8Array(frame.sealed);
+    tampered[tampered.length - 1] ^= 1;
+    await assert.rejects(
+      provider.open({ context, ...frame, sealed: tampered, additionalData }),
+      { code: 'bad-content-signature' },
+    );
+  }
+});
+
 test('createCiphertextRepoStorageCall persists real upstream 0.21 ciphertext frames to RepoSqliteStore', async () => {
   const session = await makeSqliteSession();
   const persisted = new Map();
