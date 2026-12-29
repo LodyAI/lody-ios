@@ -155,7 +155,12 @@ struct SessionItem: Equatable, Sendable {
   }
 
   var activityAt: Double {
-    if let lastMessageAt { return lastMessageAt }
+    var best: Double?
+    for candidate in [lastMessageAt, lastRunningSeen, awaitingUserSince] {
+      guard let candidate, candidate.isFinite else { continue }
+      best = best.map { max($0, candidate) } ?? candidate
+    }
+    if let best { return best }
     if let cached = cachedCreatedAtMs.value { return cached }
     return createdAt.isEmpty ? .nan : Self.parse(createdAt) ?? .nan
   }
