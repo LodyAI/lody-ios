@@ -147,10 +147,10 @@ enum SessionRows {
   }
 
   static func treeRows(
-    _ sessions: [SessionItem], all: [SessionItem], maxRoots: Int = .max, row: (SessionItem) -> LodyListRow
+    _ sessions: [SessionItem], all: [SessionItem], parents: [String: String]? = nil, maxRoots: Int = .max, row: (SessionItem) -> LodyListRow
   ) -> [LodyListRow] {
     let indexed = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    return treeRows(tree(sessions, indexed: indexed), attention: conversationAttention(all, indexed: indexed), maxRoots: maxRoots, row: row)
+    return treeRows(tree(sessions, indexed: indexed, parents: parents), attention: conversationAttention(all, indexed: indexed), maxRoots: maxRoots, row: row)
   }
 
   /// Render already partitioned families without rebuilding catalog-wide projections per section.
@@ -241,17 +241,11 @@ enum SessionRows {
       return current
     }
     func parent(of session: SessionItem) -> String? {
-      func visibleParent(_ id: String) -> Bool {
-        id != session.id && visible[id].map { sessions[$0].archived } == session.archived
+      session.familyParent(parents: parents) { candidate in
+        let id = conversation(candidate)
+        guard id != session.id, let position = visible[id], sessions[position].archived == session.archived else { return nil }
+        return id
       }
-      if let parents, !session.archived {
-        guard let parent = parents[session.id].map(conversation), visibleParent(parent) else { return nil }
-        return parent
-      }
-      // Older catalogs and archived rows follow the opener, resolving Tabs to conversations.
-      if let opener = session.openedBySessionId.map(conversation), visibleParent(opener) { return opener }
-      if let root = session.openedByRootSessionId.map(conversation), visibleParent(root) { return root }
-      return nil
     }
     func root(of session: SessionItem) -> String {
       guard var id = parent(of: session) else { return session.id }

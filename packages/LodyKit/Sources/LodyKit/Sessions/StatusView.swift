@@ -289,17 +289,20 @@ struct StatusViewLayouts: Decodable, Equatable, Sendable {
   func descendants(of id: String) -> [String] {
     var children: [String: [String]] = [:]
     for (child, parent) in (parents ?? [:]).sorted(by: { $0.key < $1.key }) { children[parent, default: []].append(child) }
-    var result: [String] = []
+    return Self.descendants(of: id, children: children)
+  }
+
+  fileprivate static func descendants(of id: String, children: [String: [String]]) -> [String] {
     var seen: Set = [id]
     var queue = [id]
-    while !queue.isEmpty {
-      let next = queue.removeFirst()
-      for child in children[next] ?? [] where seen.insert(child).inserted {
-        result.append(child)
+    var index = 0
+    while index < queue.count {
+      for child in children[queue[index]] ?? [] where seen.insert(child).inserted {
         queue.append(child)
       }
+      index += 1
     }
-    return result
+    return Array(queue.dropFirst())
   }
 
   /// The layout a Home scope renders. A read-only member (the host knows the role, the runtime
@@ -871,7 +874,7 @@ struct StatusViewHold: Equatable, Sendable {
 }
 
 /// An optimistic Archive / Unarchive write held until the catalog reads back `archived`.
-/// Applies `archived` across `sessionId` and its open tabs / opened tree, and drops
+/// Applies `archived` across `sessionId` and its Tabs and logical descendants, and drops
 /// newly archived sessions from the Status view layout until read-back.
 struct ArchiveHold: Equatable, Sendable {
   var sessionId: String
@@ -881,12 +884,14 @@ struct ArchiveHold: Equatable, Sendable {
   init(sessionId: String, archived: Bool, catalog: SessionCatalog) {
     self.sessionId = sessionId
     self.archived = archived
+    let known = Set(catalog.sessions.map(\.id))
     var children: [String: [String]] = [:]
     for session in catalog.sessions {
-      for owner in [session.parentSessionId, session.openedBySessionId, session.openedByRootSessionId] {
-        guard let owner, !owner.isEmpty, owner != session.id else { continue }
-        children[owner, default: []].append(session.id)
+      let owner = session.parentSessionId ?? session.familyParent(parents: catalog.statusView?.parents) {
+        known.contains($0) ? $0 : nil
       }
+      guard let owner, owner != session.id else { continue }
+      children[owner, default: []].append(session.id)
     }
     var visited: Set = [sessionId]
     var queue = [sessionId]
@@ -943,7 +948,7 @@ struct ArchiveHold: Equatable, Sendable {
 
 extension SessionCatalog {
   /// Active (not archived) conversations below `id` by the runtime's parent rule (the planner's
-  /// opened tree), Tabs excluded. A runtime older than `parents` falls back to direct openers.
+  /// opened tree), Tabs excluded. Older catalogs use the same fallback as the conversation list.
   func activeOpenedDescendants(of id: String) -> [String] {
     if let view = statusView, view.parents != nil {
       return view.descendants(of: id).filter { childId in
@@ -951,12 +956,16 @@ extension SessionCatalog {
         return !session.archived && !SessionRows.isTab(session)
       }
     }
-    return sessions.compactMap { session in
-      guard !session.archived, !SessionRows.isTab(session), session.id != id,
-        session.openedBySessionId == id || session.openedByRootSessionId == id
-      else { return nil }
-      return session.id
+    let indexed = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var children: [String: [String]] = [:]
+    for session in sessions where !session.archived && !SessionRows.isTab(session) {
+      let parent = session.familyParent(parents: nil) { target in
+        guard let row = indexed[target] else { return nil }
+        return row.parentSessionId ?? row.id
+      }
+      if let parent { children[parent, default: []].append(session.id) }
     }
+    return StatusViewLayouts.descendants(of: id, children: children)
   }
 }
 

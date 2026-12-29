@@ -97,6 +97,9 @@ struct SessionItem: Equatable, Sendable {
   }
   var openedBySessionId: String?
   var openedByRootSessionId: String?
+  /// An absent field inherits the opener. Explicit null (detached) suppresses both opener fields.
+  var parentConversationId: String?
+  var detached = false
   var childSessionPlacement: String?
   var parentSessionId: String?
   var lastMessageAt: Double?
@@ -174,6 +177,18 @@ struct SessionItem: Equatable, Sendable {
 }
 
 extension SessionItem {
+  var logicalParentId: String? {
+    detached ? nil : parentConversationId ?? openedBySessionId
+  }
+
+  /// Runtime parents omit roots. Without that map only legacy rows may try the recorded root.
+  func familyParent(parents: [String: String]?, resolve: (String) -> String?) -> String? {
+    if !archived, let parents { return parents[id].flatMap(resolve) }
+    if let parent = logicalParentId.flatMap(resolve) { return parent }
+    guard !detached, parentConversationId == nil else { return nil }
+    return openedByRootSessionId.flatMap(resolve)
+  }
+
   /// The latest finished turn failed and has not been closed, archived, or viewed yet
   /// (web `hasUnseenFailedLatestTurn`). A later handled or canceled turn moves
   /// `lastHandledUserMsgId` on, and viewing writes `lastSeenFailedUserMsgId`.
@@ -213,7 +228,7 @@ extension SessionItem {
 extension SessionItem: Decodable {
   private enum CodingKeys: String, CodingKey {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
-    case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, lastRunningSeen, awaitingUserSince
+    case parentConversationId, childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, lastRunningSeen, awaitingUserSince
     case snoozedUntil, settledAt, focusRestoredAt, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
     case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId, agentRoleId
@@ -249,6 +264,8 @@ extension SessionItem: Decodable {
     cachedCreatedAtMs = IgnoredInEquality(Self.parse(createdAt))
     openedBySessionId = present(value(.openedBySessionId))
     openedByRootSessionId = present(value(.openedByRootSessionId))
+    parentConversationId = present(value(.parentConversationId))
+    detached = values.contains(.parentConversationId) && ((try? values.decodeNil(forKey: .parentConversationId)) ?? false)
     parentSessionId = present(value(.parentSessionId))
     childSessionPlacement = present(value(.childSessionPlacement))
     lastMessageAt = value(.lastMessageAt)

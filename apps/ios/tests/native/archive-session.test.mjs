@@ -926,3 +926,61 @@ test('freshMetaSessions publishes consumed catalog updates even when archiveSess
     250,
   );
 });
+
+test('archive follows logical parents and Tabs in both catalog and scan traversal', async () => {
+  for (const projected of [true, false]) {
+    const flock = new Flock('archive');
+    const opened = { openedBySessionId: 'old', openedByRootSessionId: 'old' };
+    for (const [id, fields] of Object.entries({
+      old: {},
+      next: {},
+      alone: opened,
+      moved: { ...opened, parentConversationId: 'next' },
+      tab: { parentSessionId: 'moved' },
+      legacy: opened,
+      blank: {
+        parentSessionId: '  ',
+        parentConversationId: '',
+        openedByRootSessionId: ' old ',
+      },
+      padded: { parentSessionId: ' old ' },
+      whitespace: { parentConversationId: '  ', openedByRootSessionId: 'old' },
+      lost: { openedBySessionId: 'missing', openedByRootSessionId: 'old' },
+      nested: { openedBySessionId: 'alone', openedByRootSessionId: 'old' },
+    })) {
+      flock.set(['e', 'session-' + id], true);
+      flock.set(['m', 'session-' + id], { id, machineId: 'm1', ...fields });
+    }
+    flock.set(['m', 'session-alone', 'parentConversationId'], null);
+    flock.commit();
+    const archive = (sessionId) =>
+      archiveSession(
+        { workspaceId: 'w1', sessionId, archived: true },
+        {
+          flock,
+          client: {
+            async append() {
+              return { ok: true };
+            },
+          },
+        },
+        new Map(),
+        async () => ({ token: 't', gatewayBaseUrl: 'https://x' }),
+        {
+          sessions: projected
+            ? projectRows(flock.scan(), 'meta').sessions
+            : undefined,
+        },
+      );
+    assert.deepEqual((await archive('old')).sort(), [
+      'blank',
+      'legacy',
+      'lost',
+      'old',
+      'padded',
+      'whitespace',
+    ]);
+    assert.equal(flock.get(['m', 'session-alone', 'isArchived']), undefined);
+    assert.deepEqual((await archive('next')).sort(), ['moved', 'next', 'tab']);
+  }
+});
