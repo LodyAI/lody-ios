@@ -1078,7 +1078,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     composer.translatesAutoresizingMaskIntoConstraints = false
     composer.allowsFullScreen = true
     let composerWidth = composer.widthAnchor.constraint(equalTo: safeAreaLayoutGuide.widthAnchor)
-    composerWidth.priority = .defaultHigh
+    // Yields only to the reading-column cap. At .defaultHigh, the action bar and a long prompt
+    // suggestion together outvote it and widen the composer past both screen edges.
+    composerWidth.priority = UILayoutPriority(999)
     overlayBottomToComposer = overlay.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -8)
     overlayBottomToSelectionToolbar = overlay.bottomAnchor.constraint(equalTo: shareSelectionToolbar.topAnchor, constant: -8)
     NSLayoutConstraint.activate([
