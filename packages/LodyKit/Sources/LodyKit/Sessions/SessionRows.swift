@@ -58,7 +58,29 @@ enum SessionRows {
 
   static func byActivity(_ left: SessionItem, _ right: SessionItem) -> Bool {
     if left.pinned != right.pinned { return left.pinned }
-    return left.activityAt > right.activityAt
+    return isMoreRecent(left.activityAt, than: right.activityAt)
+  }
+
+  /// Strict weak ordering descending by timestamp, placing finite values ahead of NaN.
+  static func isMoreRecent(_ left: Double, than right: Double) -> Bool {
+    switch (left.isFinite, right.isFinite) {
+    case (true, true): return left > right
+    case (true, false): return true
+    case (false, true), (false, false): return false
+    }
+  }
+
+  /// True while a non-archived session is actively executing or waiting on a user reply/permission.
+  /// Excludes stalled auto-delivery so PR delivery stalls do not masquerade as live execution.
+  static func isActiveExecution(_ session: SessionItem) -> Bool {
+    guard !session.archived else { return false }
+    if session.awaitingUserSince != nil { return true }
+    switch session.status {
+    case "running", "initializing", "processing", "in_progress", "queued", "requestPermission", "waiting":
+      return true
+    default:
+      return false
+    }
   }
 
   static func projectId(ofRow id: String) -> String? {
@@ -70,7 +92,8 @@ enum SessionRows {
   }
 
   static func row(
-    _ session: SessionItem, projectName: String = "", now: Double = LodyRelativeTime.now(), includeTime: Bool = true
+    _ session: SessionItem, projectName: String = "", now: Double = LodyRelativeTime.now(), includeTime: Bool = true,
+    activityAt: Double? = nil
   ) -> LodyListRow {
     let state = SessionState(session)
     var row = LodyListRow()
@@ -81,7 +104,7 @@ enum SessionRows {
     row.modelName = session.modelNeverRan ? String(localized: "session.notRun", bundle: .lody) : session.modelName ?? ""
     row.diff = session.diff
     if includeTime {
-      (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(session.activityAt, now: now)
+      (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(activityAt ?? session.activityAt, now: now)
     }
     row.unread = needsEmphasis(session)
     row.pinned = session.pinned
@@ -142,6 +165,41 @@ enum SessionRows {
       summary.unread = summary.unread || isUnread(tab)
       summary.emphasis = summary.emphasis || needsEmphasis(tab)
       result[id] = summary
+    }
+    return result
+  }
+
+  /// Effective activity timestamp per open conversation, rolling up non-archived internal Tabs on
+  /// the same machine (matching `conversationAttention`).
+  static func conversationActivity(
+    _ sessions: [SessionItem], indexed: some SessionLookup, tabs: [SessionItem]? = nil
+  ) -> [String: Double] {
+    var result: [String: Double] = [:]
+    for tab in tabs ?? sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
+      let tabActivity = tab.activityAt
+      guard tabActivity.isFinite else { continue }
+      let id = DirectoryTabs.root(tab, indexed: indexed)
+      guard let owner = indexed[id], !isTab(owner), !owner.archived, owner.machineId == tab.machineId else { continue }
+      let baseline = result[id] ?? (owner.activityAt.isFinite ? owner.activityAt : tabActivity)
+      result[id] = max(baseline, tabActivity)
+    }
+    return result
+  }
+
+  /// Conversations whose own session or a non-archived internal Tab on the same machine is actively
+  /// running or waiting on user approval.
+  static func conversationActive(
+    _ sessions: [SessionItem], indexed: some SessionLookup, tabs: [SessionItem]? = nil
+  ) -> Set<String> {
+    var result: Set<String> = []
+    for session in sessions where !isTab(session) && isActiveExecution(session) {
+      result.insert(session.id)
+    }
+    for tab in tabs ?? sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
+      guard isActiveExecution(tab) else { continue }
+      let id = DirectoryTabs.root(tab, indexed: indexed)
+      guard let owner = indexed[id], !isTab(owner), !owner.archived, owner.machineId == tab.machineId else { continue }
+      result.insert(id)
     }
     return result
   }
