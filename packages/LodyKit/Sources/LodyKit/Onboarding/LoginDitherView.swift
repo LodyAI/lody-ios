@@ -1,14 +1,11 @@
 import MetalKit
 import UIKit
 
-/// The sign-in page's inset visual: web `login-dither-visual.tsx` on Metal. A
-/// ray-marched jellyfish (the Lody mark) drawn as 1-bit ordered dither in the
-/// surface's own ink and paper. It is decoration only: without Metal it is the
-/// plain paper surface, and Reduce Motion leaves one still frame.
+/// Metal port of web's `login-dither-visual.tsx`. Reduce Motion leaves one still frame.
 @MainActor
 final class LoginDitherView: UIView, MTKViewDelegate {
   /// Points per dither cell before snapping to whole device pixels. Web uses
-  /// 3 CSS pixels on a wide panel; the phone's inset visual is only about 100
+  /// 3 CSS pixels on a wide panel; the phone's visual is only about 100
   /// such cells across, which reads as a blurred jellyfish, so cells are halved.
   private static let targetCell: CGFloat = 1.5
   /// The entrance: the dither develops outward from the centre over this long.
@@ -24,6 +21,7 @@ final class LoginDitherView: UIView, MTKViewDelegate {
   private var rows = 0
   private var cellPixels = 0
   private var observers: [NSObjectProtocol] = []
+  var folded = false { didSet { if folded != oldValue { updatePlayback() } } }
 
   override init(frame: CGRect) {
     let renderer = Self.renderer
@@ -32,7 +30,7 @@ final class LoginDitherView: UIView, MTKViewDelegate {
       view.colorPixelFormat = .bgra8Unorm
       view.framebufferOnly = true
       view.autoResizeDrawable = false
-      view.isOpaque = true
+      view.isOpaque = false
       view.preferredFramesPerSecond = 60
       // The drawable is sized in whole cells and magnified without filtering, so
       // every cell is the same whole number of device pixels and the pattern never swims on resize.
@@ -47,7 +45,7 @@ final class LoginDitherView: UIView, MTKViewDelegate {
     super.init(frame: frame)
     isAccessibilityElement = false
     accessibilityElementsHidden = true
-    backgroundColor = LoginPalette.visualPaper
+    backgroundColor = .clear
     clipsToBounds = true
     if let metal {
       metal.delegate = self
@@ -100,15 +98,16 @@ final class LoginDitherView: UIView, MTKViewDelegate {
   }
 
   /// Keep UI verification deterministic and avoid starving software-rendered
-  /// CI Simulators with a 60 fps Metal ray-march loop while AXe queries the tree.
-  private static let freezeForVerify = ProcessInfo.processInfo.arguments.contains("--ui-verify")
+  /// CI Simulators with a Metal ray-march loop while AXe queries the tree.
+  /// Recordings of the page pass `--ui-verify-login-motion` to keep it moving.
+  private static let freezeForVerify = LodyUIVerify.enabled && !LodyUIVerify.has("--ui-verify-login-motion")
 
   private var staticFrame: Bool {
     UIAccessibility.isReduceMotionEnabled || Self.freezeForVerify
   }
 
   private var animates: Bool {
-    window != nil && !staticFrame && UIApplication.shared.applicationState != .background
+    window != nil && !folded && !staticFrame && UIApplication.shared.applicationState != .background
   }
 
   private func updatePlayback() {
@@ -148,18 +147,13 @@ final class LoginDitherView: UIView, MTKViewDelegate {
       revealStarted = revealStarted ?? now
       reveal = Float(min(1, (now - (revealStarted ?? now)) / Self.revealDuration))
     }
-    let paper = Self.rgb(LoginPalette.visualPaper.resolvedColor(with: traitCollection))
-    let ink = Self.rgb(LoginPalette.visualInk.resolvedColor(with: traitCollection))
-    // Matches the shader's `Uniforms` layout: float4 paper, float4 ink, float2 r,
-    // float2 m, float2 clearTo, float t, float reveal.
+    let ink = Self.rgb(LoginPalette.label.resolvedColor(with: traitCollection))
+    // Keep the floats in the same order as the shader's Uniforms.
     var uniforms: [Float] = [
-      paper.0, paper.1, paper.2, 1,
       ink.0, ink.1, ink.2, 1,
       Float(view.drawableSize.width), Float(view.drawableSize.height),
       pointer.x, pointer.y,
-      // Nothing to keep clear: the page has no tagline over the visual.
-      -1, -1,
-      Float(elapsed + 3), reveal,
+      Float(elapsed + 3), reveal, 0, 0, // Tail padding for Metal's 16-byte struct alignment.
     ]
     encoder.setRenderPipelineState(renderer.pipeline)
     encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Float>.stride * uniforms.count, index: 0)
@@ -192,14 +186,13 @@ final class LoginDitherView: UIView, MTKViewDelegate {
     return Renderer(device: device, queue: queue, pipeline: pipeline)
   }()
 
-  // A line-for-line port of web's fragment shader. Metal's fragment origin is the
-  // top-left, so `frag` flips y back to GL's bottom-left before anything reads it;
+  // Metal's top-left fragment origin is flipped back to GL's bottom-left in `frag`;
   // `ss` is GLSL's smoothstep, which web also calls with reversed edges.
   private static let shader = """
   #include <metal_stdlib>
   using namespace metal;
 
-  struct Uniforms { float4 paper; float4 ink; float2 r; float2 m; float2 clearTo; float t; float reveal; };
+  struct Uniforms { float4 ink; float2 r; float2 m; float t; float reveal; };
   struct Out { float4 position [[position]]; };
 
   vertex Out loginDitherVertex(uint id [[vertex_id]]) {
@@ -245,13 +238,14 @@ final class LoginDitherView: UIView, MTKViewDelegate {
     float t = u.t; float2 r = u.r; float2 m = u.m;
     float2 frag = float2(in.position.x, r.y - in.position.y);
     float2 sp = frag / r;
-    float2 uv = (frag - .5 * r) / r.y;
+    // A little smaller than web's, so the bell clears the faded edge.
+    float2 uv = (frag - .5 * r) / r.y * 1.24;
     // Wide surfaces set the jellyfish off to the right; square and tall ones centre it.
     float aspect = r.x / r.y;
     float3 ro = float3(-.75 * clamp((aspect - 1.) / .6, 0., 1.), -.95, 7.4), rd = normalize(float3(uv, -1.7));
     float d = 0., hit = 0.;
     for (int i = 0; i < 80; i++) { float h = map(ro + rd * d, t, m); if (h < .002) { hit = 1.; break; } d += h * .8; if (d > 13.) break; }
-    float L = .02 + .1 * (1. - sp.y) + .04 * sin(sp.x * 9. + t * .4 + sin(sp.y * 7. - t * .3) * 2.);
+    float L = .01 + .035 * (1. - sp.y) + .02 * sin(sp.x * 9. + t * .4 + sin(sp.y * 7. - t * .3) * 2.);
     if (hit > .5) {
       float3 p = ro + rd * d; float2 e = float2(.003, 0.);
       float3 n = normalize(float3(map(p + e.xyy, t, m) - map(p - e.xyy, t, m), map(p + e.yxy, t, m) - map(p - e.yxy, t, m), map(p + e.yyx, t, m) - map(p - e.yyx, t, m)));
@@ -259,12 +253,13 @@ final class LoginDitherView: UIView, MTKViewDelegate {
       float rim = pow(1. - max(dot(n, -rd), 0.), 2.);
       L = .12 + .6 * dif + .55 * rim;
     }
-    float clearZone = (1. - ss(u.clearTo.x, u.clearTo.x + .15, sp.x)) * (1. - ss(u.clearTo.y, u.clearTo.y + .12, sp.y));
-    L *= 1. - clearZone;
     // Entrance: density grows outward from the centre instead of arriving at once.
     L *= ss(0., 1., u.reveal * 1.8 - length(uv) * .8);
     float on = step(b8(frag) + .001, clamp(L, 0., 1.));
-    return float4(mix(u.paper.rgb, u.ink.rgb, on), 1.);
+    // The visual has no panel. Fading the ink rather than its density keeps the
+    // pattern whole, so no row of dots marks an edge.
+    float fade = clamp((1. - length((sp - float2(.5, .54)) / float2(.56, .52))) / .54, 0., 1.) * ss(0., .1, 1. - sp.y);
+    return u.ink * (on * fade * mix(.22, 1., hit));
   }
   """
 }

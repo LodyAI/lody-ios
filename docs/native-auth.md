@@ -8,18 +8,21 @@ Passwords are cleared from the form after submission and are never persisted.
 
 ## Sign-in page
 
-`OnboardingController` reproduces web `/login` (`packages/components/src/components/login-page.tsx`)
-in UIKit: full screen on iPhone (a form sheet on iPad), the dithered jellyfish surface on top
-(`LoginDitherView`, web's WebGL fragment shader ported line for line to a Metal source compiled at
-runtime, ~1.5 pt cells snapped to whole device pixels, 1.6 s centre-out reveal, one still frame under Reduce Motion), then a
-bottom-anchored column: title and description, one group of equal GitHub / Google / Apple / Discord
-buttons, the "Continue with email" row, and the legal notice. The method this device last completed
-(`NativeLastLoginMethod`, written by `AuthSession` after a credential is installed) carries the
-"Last used" badge. The email view slides in beside the providers and folds the visual away; it
-holds web's sign-in / create-account form (create account applies web's letters-and-digits,
+`OnboardingController` is full screen on iPhone and a form sheet on iPad. It deliberately differs
+from web `/login` (`packages/components/src/components/login-page.tsx`) in its providers view: the
+jellyfish (`LoginDitherView`, web's WebGL fragment shader ported to a Metal source compiled at
+runtime, ~1.5 pt cells snapped to whole device pixels, 1.6 s centre-out reveal, one still frame under
+Reduce Motion) uses the title's ink directly on the page. GitHub / Google / Apple / Discord / email appear in
+one row of equal squares below the title and description, above the legal notice. The method this
+device last completed (`NativeLastLoginMethod`, written by `AuthSession` after a credential is
+installed) carries an ink edge and says "Last used" to VoiceOver; the method being authenticated shows
+a spinner. Choosing email pauses the jellyfish and replaces the providers with a top-aligned form
+that stays in place as the keyboard opens. It follows web's sign-in / create-account form
+(create account applies web's letters-and-digits,
 8-character rule), and a sent verification link (`AuthSnapshot.verificationSent`) replaces the form
-with web's "Next steps" panel. Colours are web's product palette (`LoginPalette`); controls keep
-44 pt touch targets where web uses 36 px buttons. Provider marks live in `App/Icons.xcassets`.
+with web's "Next steps" panel. Page, text and border colours are the app's own tokens (`LoginPalette`),
+so the first-run pages after it match; fields are outlined, the filled button is a 48 pt capsule, and
+other controls keep 44 pt touch targets. Provider marks live in `App/Icons.xcassets`.
 
 ## Public protocol
 

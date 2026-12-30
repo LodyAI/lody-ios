@@ -8,6 +8,7 @@ final class SessionListView: UIView {
   private let retry = UIButton(type: .system)
   private var retryAction: (() -> Void)?
   private var onboarding: HomeOnboardingView?
+  private var firstRunGuide: FirstRunGuideView?
   private var onboardingVisible = false
   private var appActive = UIApplication.shared.applicationState == .active
   /// Presents the first-run guide's share sheet.
@@ -39,6 +40,7 @@ final class SessionListView: UIView {
     chats.frame = bounds
     retry.frame = CGRect(x: 20, y: bounds.midY + 60, width: max(0, bounds.width - 40), height: 44)
     onboarding?.frame = bounds
+    firstRunGuide?.frame = bounds
   }
 
   /// The visible scroll view: the first-run guide while it stands in for the empty chats.
@@ -46,6 +48,7 @@ final class SessionListView: UIView {
 
   func setOnboardingVisible(_ visible: Bool) {
     onboardingVisible = visible
+    firstRunGuide?.playback.visible = visible
     onboarding?.pairing.setVisible(visible && appActive)
   }
 
@@ -71,8 +74,18 @@ final class SessionListView: UIView {
       onboarding = guide
       setAppActive(appActive)
     }
-    chats.isHidden = pairing != nil
+    chats.isHidden = pairing != nil || firstRunGuide != nil
     return true
+  }
+
+  /// Replaces the empty Chats list of a plaintext workspace with the first-run pictures.
+  func setFirstRunGuide(_ connect: (@MainActor () -> Void)?) {
+    guard (connect != nil) != (firstRunGuide != nil) else { return }
+    firstRunGuide?.removeFromSuperview()
+    firstRunGuide = connect.map { FirstRunGuideView(frame: bounds, connect: $0) }
+    firstRunGuide?.playback.visible = onboardingVisible
+    if let firstRunGuide { addSubview(firstRunGuide) }
+    chats.isHidden = firstRunGuide != nil || onboarding != nil
   }
   func setRetry(_ action: (() -> Void)?) {
     retryAction = action

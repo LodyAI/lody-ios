@@ -55,6 +55,7 @@ public final class LodyApplication {
   private let runtime = DataRuntime(localStore: .shared)
   private var observers: [NSObjectProtocol] = []
   private var onboarding: LodyPageController?
+  private var firstRunWorkspace: LodyPageController?
   private var link: PendingSessionLink?
   private var pendingEncryptionLink: EncryptionLink?
   private weak var encryptionPage: LodyPageController?
@@ -274,7 +275,7 @@ public final class LodyApplication {
     encryptionPage = page
     page.onClose = { [weak self] in
       self?.encryptionPage = nil
-      DispatchQueue.main.async { self?.presentEncryptionLink() }
+      DispatchQueue.main.async { self?.reconcile() }
     }
   }
 
@@ -304,6 +305,7 @@ public final class LodyApplication {
       LodyImagePipeline.clearAuthenticatedMemoryCache()
       MobileTelemetry.shared.reconcile(accountId: nil)
       shares.stop()
+      if let page = firstRunWorkspace { LodyShell.shared.close(from: page); return }
       guard onboarding == nil else { return }
       let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
       let page = LodyShell.shared.presentNative(OnboardingController(), title: "", dismissible: false,
@@ -315,9 +317,32 @@ public final class LodyApplication {
     if let account = auth.account {
       presentEncryptionLink()
       MobileTelemetry.shared.reconcile(accountId: account.user.id)
+      reconcileFirstRunWorkspace(account)
     }
     routeNotification()
     shares.reconcile()
+  }
+
+  /// An account without a workspace names one before anything else. An encryption
+  /// link goes first: it may be the invitation that gives the account a workspace.
+  private func reconcileFirstRunWorkspace(_ account: AuthAccount) {
+    guard onboarding == nil, encryptionPage == nil, pendingEncryptionLink == nil else { return }
+    if let page = firstRunWorkspace {
+      if !account.workspaces.isEmpty { LodyShell.shared.close(from: page) }
+      return
+    }
+    guard account.workspaces.isEmpty else { return }
+    let controller = FirstRunWorkspaceController(
+      email: account.user.email, name: account.user.name,
+      create: { try await AuthSession.shared.createWorkspace(name: $0) },
+      created: { CatalogSession.shared.selectWorkspace($0.id) },
+      signOut: { Task { await AuthSession.shared.logout() } }
+    )
+    let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
+    let page = LodyShell.shared.presentNative(controller, title: "", dismissible: false,
+      style: regular ? "formSheet" : "fullScreen", headerShown: false)
+    firstRunWorkspace = page
+    page.onClose = { [weak self] in self?.firstRunWorkspace = nil; self?.reconcile() }
   }
 
   private var unlockRequest: String?

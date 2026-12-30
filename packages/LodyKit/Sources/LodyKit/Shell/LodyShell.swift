@@ -187,7 +187,8 @@ final class LodyShell {
       return
     }
     NotificationCenter.default.post(name: Notification.Name("LodyWillPush"), object: page)
-    target.pushViewController(page, animated: page.spec.animation != "none")
+    // UIKit can start a separate push animator even inside performWithoutAnimation.
+    target.pushViewController(page, animated: UIView.areAnimationsEnabled && page.spec.animation != "none")
   }
 
   func openSessionFromExternal(_ id: String, choice: ModelChoice? = nil) {

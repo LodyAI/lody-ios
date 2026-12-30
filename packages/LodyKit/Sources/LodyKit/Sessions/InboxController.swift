@@ -74,6 +74,8 @@ final class InboxController: UIViewController {
   private let runSearch: SearchRunner
   private let pairingService: (SessionListState) -> MachinePairingService?
   private var pairing: (scope: PairingScope, model: HomeMachinePairing)?
+  /// Set by Home, which also decides when the connect page opens by itself.
+  var firstRun: FirstRunConnectFlow?
   private var views: [String: Double] = [:]
   private var seenFailures: [String: String] = [:]
   private var viewsKey = ""
@@ -128,7 +130,7 @@ final class InboxController: UIViewController {
       if state.workspace?.resolvedMode == .e2ee {
         return EncryptedMachinePairing.live(userId: state.userId, workspaceId: state.workspaceId)
       }
-      return MachinePairingCloud.service(userId: state.userId, workspaceId: state.workspaceId)
+      return nil
     }
     super.init(nibName: nil, bundle: nil)
   }
@@ -233,6 +235,7 @@ final class InboxController: UIViewController {
     render(onlyIfContentChanged: true)
     list.setAppActive(UIApplication.shared.applicationState == .active)
     list.setOnboardingVisible(true)
+    firstRun?.update()
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -351,10 +354,14 @@ final class InboxController: UIViewController {
     }
     // The guide follows loading / connection too, so it is set before the content-only guard.
     let showGuide = term.isEmpty && shouldShowOnboarding(state, scope: scope)
-    if showGuide, pairing == nil, let scope {
-      pairing = (scope, HomeMachinePairing(service: pairingService(state), encrypted: scope.mode == .e2ee))
+    // A plaintext computer registers itself on sign-in; only an encrypted one has to be paired.
+    let plaintextGuide = showGuide && scope?.mode == .plaintext
+    if showGuide, !plaintextGuide, pairing == nil, let scope {
+      pairing = (scope, HomeMachinePairing(service: pairingService(state), encrypted: true))
     }
-    if list.setOnboarding(showGuide ? pairing?.model : nil) {
+    let connect: @MainActor () -> Void = { [weak self] in self?.firstRun?.present() }
+    list.setFirstRunGuide(plaintextGuide && traitCollection.horizontalSizeClass != .regular ? connect : nil)
+    if list.setOnboarding(showGuide && !plaintextGuide ? pairing?.model : nil) {
       LodyScrollEdges.bind(list.scrollView, to: self)
       chrome.attachScrollEdge(list.scrollView)
     }

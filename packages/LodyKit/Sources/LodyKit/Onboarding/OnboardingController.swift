@@ -1,34 +1,32 @@
+import LodyDesignSystem
 import UIKit
 
-/// Native sign-in, laid out as web `/login` (`login-page.tsx`): the dithered
-/// jellyfish surface on top, then a bottom-anchored column with the title, one
-/// group of equal provider buttons, the email entry and the legal notice. The
-/// email view slides in beside the providers and folds the visual away.
+/// Native sign-in: the dithered jellyfish drawn on the page itself, then a
+/// bottom-anchored column with the title, one row of equal method squares and
+/// the legal notice. The email form stays at the top as the keyboard rises.
 @MainActor
 class OnboardingController: UIViewController, UITextFieldDelegate {
   private enum Screen { case providers, email }
   private enum Mode { case signIn, signUp }
 
-  private static let transition = (duration: 0.32, from: CGPoint(x: 0.4, y: 0), to: CGPoint(x: 0.2, y: 1))
-
   private let service: OnboardingService
   private let lastUsed = NativeLastLoginMethod.read()
   private var screen = Screen.providers
   private var mode = Mode.signIn
-  /// The method this page started, so its row reads "Authenticating...".
+  /// The method this page started, whose button shows the spinner.
   private var started: NativeLastLoginMethod?
   /// Local validation, shown until the next edit or attempt.
   private var validation: String?
   private var observers: [NSObjectProtocol] = []
   private var finished = false
-  private var animator: UIViewPropertyAnimator?
-
   private let visual = LoginDitherView()
   private var visualHeight: NSLayoutConstraint?
   private var visualMinimumHeight: NSLayoutConstraint?
   private var visualTop: NSLayoutConstraint?
   private let scroll = UIScrollView()
+  private var columnTop: NSLayoutConstraint?
   private var columnBottom: NSLayoutConstraint?
+  private var fillHeight: NSLayoutConstraint?
 
   private let backRow = UIView()
   private let titleLabel = UILabel()
@@ -42,10 +40,9 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private let formPanel = UIStackView()
   private let verificationPanel = UIStackView()
   private let legal = UITextView()
-  private let legalRule = UIView()
 
   private var providerButtons: [(NativeLastLoginMethod, LoginButton)] = []
-  private var emailEntry: LoginButton!
+  private let providersCaption = UILabel()
   private let nameRow = UIView()
   private let nameField = LoginField(label: String(localized: "auth.login.nameLabel", bundle: .lody))
   private let emailField = LoginField(label: String(localized: "auth.login.emailLabel", bundle: .lody))
@@ -122,62 +119,67 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
 
   private func buildLayout() {
     visual.translatesAutoresizingMaskIntoConstraints = false
-    visual.layer.cornerRadius = 14
-    visual.layer.cornerCurve = .continuous
     view.addSubview(visual)
     scroll.translatesAutoresizingMaskIntoConstraints = false
     scroll.keyboardDismissMode = .interactive
     scroll.alwaysBounceVertical = false
     scroll.showsVerticalScrollIndicator = false
     view.addSubview(scroll)
-    let column = UIStackView(arrangedSubviews: [header, errorBox, slot, legalBlock])
+    let column = UIStackView(arrangedSubviews: [header, errorBox, slot, legal])
     column.axis = .vertical
-    column.spacing = 24
+    column.spacing = LodySpacing.xxl
+    column.setCustomSpacing(LodySpacing.xxxl, after: slot)
     column.translatesAutoresizingMaskIntoConstraints = false
     scroll.addSubview(column)
     let top = visual.topAnchor.constraint(equalTo: view.topAnchor, constant: 12)
     let height = visual.heightAnchor.constraint(equalToConstant: 0)
-    // Prefer web's 42vh / 360 pt surface, but reserve room for the native
-    // 44 pt controls and legal notice before allowing the column to scroll.
+    // Reserve room for the controls and legal notice before allowing the column to scroll.
     height.priority = UILayoutPriority(249)
     let minimumHeight = visual.heightAnchor.constraint(greaterThanOrEqualToConstant: 0)
     minimumHeight.priority = UILayoutPriority(251)
-    let bottom = column.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12)
+    let inset = column.topAnchor.constraint(greaterThanOrEqualTo: scroll.contentLayoutGuide.topAnchor, constant: LodySpacing.xxl)
+    let hugTop = column.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor)
+    hugTop.priority = UILayoutPriority(248)
+    let bottom = column.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24)
     let fill = scroll.contentLayoutGuide.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
     fill.priority = .defaultLow
+    fillHeight = fill
     visualTop = top
     visualHeight = height
     visualMinimumHeight = minimumHeight
+    columnTop = inset
     columnBottom = bottom
     NSLayoutConstraint.activate([
       top, height, minimumHeight,
-      visual.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-      visual.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+      visual.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      visual.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       scroll.topAnchor.constraint(equalTo: visual.bottomAnchor),
       scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
       scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-      scroll.contentLayoutGuide.heightAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.heightAnchor),
-      fill,
-      // The sign-in group sits at the bottom, within reach of a thumb.
-      column.topAnchor.constraint(greaterThanOrEqualTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
-      bottom,
-      column.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 32),
-      column.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -32),
+      // Anchor providers to the bottom, but never move the form when the keyboard arrives.
+      inset, hugTop, bottom,
+      column.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: LodySpacing.xxl),
+      column.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -LodySpacing.xxl),
     ])
     errorBox.isHidden = true
   }
 
-  /// Web: `clamp(200px, 42svh, 360px)`, folded away in the email view and absent
+  /// Up to about half the page, folded away in the email view and absent
   /// when a phone on its side leaves no room above the form. The preferred
   /// height yields toward 200 pt to keep native controls and legal copy visible.
   private func layoutVisual() {
     let bounds = view.bounds.height
     let folded = screen == .email || (bounds < 600 && traitCollection.verticalSizeClass == .compact)
-    let target: CGFloat = folded ? 0 : min(360, max(200, bounds * 0.42))
+    // On short screens, reserve the space above the keyboard for the submit button.
+    let compactForm = screen == .email && bounds < 740
+    columnTop?.constant = screen == .email ? LodySpacing.xs : LodySpacing.xxl
+    descriptionLabel.isHidden = compactForm || descriptionLabel.text?.isEmpty == true
+    let target: CGFloat = folded ? 0 : min(440, max(200, bounds * 0.52))
     if visualHeight?.constant != target { visualHeight?.constant = target }
     visualMinimumHeight?.constant = folded ? 0 : 200
+    visual.folded = folded
     visual.alpha = folded ? 0 : 1
   }
 
@@ -185,51 +187,31 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     let stack = UIStackView(arrangedSubviews: [backRow, titleLabel, descriptionLabel])
     stack.axis = .vertical
     stack.alignment = .fill
-    stack.setCustomSpacing(8, after: backRow)
+    stack.setCustomSpacing(LodySpacing.lg, after: backRow)
     stack.setCustomSpacing(8, after: titleLabel)
     return stack
   }()
 
-  private lazy var legalBlock: UIView = {
-    let block = UIView()
-    legalRule.backgroundColor = LoginPalette.separator
-    legalRule.translatesAutoresizingMaskIntoConstraints = false
-    legal.translatesAutoresizingMaskIntoConstraints = false
-    block.addSubview(legalRule)
-    block.addSubview(legal)
-    NSLayoutConstraint.activate([
-      legalRule.topAnchor.constraint(equalTo: block.topAnchor),
-      legalRule.leadingAnchor.constraint(equalTo: block.leadingAnchor),
-      legalRule.trailingAnchor.constraint(equalTo: block.trailingAnchor),
-      legalRule.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
-      legal.topAnchor.constraint(equalTo: legalRule.bottomAnchor, constant: 16),
-      legal.leadingAnchor.constraint(equalTo: block.leadingAnchor),
-      legal.trailingAnchor.constraint(equalTo: block.trailingAnchor),
-      legal.bottomAnchor.constraint(equalTo: block.bottomAnchor),
-    ])
-    return block
-  }()
-
   private func buildHeader() {
-    let back = LoginButton(.ghost, title: String(localized: "auth.login.back", bundle: .lody),
-                           image: UIImage(systemName: "arrow.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
+    let back = firstRunGlassButton(String(localized: "auth.login.back", bundle: .lody), symbol: "chevron.backward") { [weak self] in
+      self?.leaveEmail()
+    }
     back.accessibilityIdentifier = "auth-email-back"
-    back.addAction(UIAction { [weak self] _ in self?.leaveEmail() }, for: .touchUpInside)
     controls.append(back)
     backRow.addSubview(back)
     NSLayoutConstraint.activate([
       back.topAnchor.constraint(equalTo: backRow.topAnchor),
       back.bottomAnchor.constraint(equalTo: backRow.bottomAnchor),
-      // Web pulls the ghost button out by its padding so the arrow meets the edge.
-      back.leadingAnchor.constraint(equalTo: backRow.leadingAnchor, constant: -14),
+      // The system's bar buttons sit 16 pt from the edge, the column 24 pt.
+      back.leadingAnchor.constraint(equalTo: backRow.leadingAnchor, constant: -LodySpacing.sm),
     ])
-    titleLabel.font = LoginType.title
+    titleLabel.font = LodyTextStyle.largeTitle.uiFont
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = LoginPalette.label
     titleLabel.numberOfLines = 0
     titleLabel.accessibilityTraits = .header
     titleLabel.attributedText = nil
-    descriptionLabel.font = LoginType.description
+    descriptionLabel.font = LodyTextStyle.body.uiFont
     descriptionLabel.adjustsFontForContentSizeCategory = true
     descriptionLabel.textColor = LoginPalette.secondaryLabel
     descriptionLabel.numberOfLines = 0
@@ -257,40 +239,52 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
 
   private func buildProviders() {
     let group = UIStackView()
-    group.axis = .vertical
-    group.spacing = 8
+    group.axis = .horizontal
+    group.spacing = 10
+    group.distribution = .fillEqually
     // `apple.logo` is the iOS 18 symbol name; earlier systems use `applelogo`.
-    let appleConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+    let appleConfiguration = UIImage.SymbolConfiguration(pointSize: 23, weight: .medium)
     let appleMark = UIImage(systemName: "apple.logo", withConfiguration: appleConfiguration)
       ?? UIImage(systemName: "applelogo", withConfiguration: appleConfiguration)
-    let marks: [(NativeLastLoginMethod, NativeLoginMethod, String, String, UIImage?)] = [
-      (.github, .github, String(localized: "auth.login.github", bundle: .lody), "auth.native.github", UIImage(named: "lody-login-github")),
-      (.google, .google, String(localized: "auth.login.google", bundle: .lody), "auth.native.google", UIImage(named: "lody-login-google")),
-      (.apple, .apple, String(localized: "auth.login.apple", bundle: .lody), "auth-apple", appleMark),
-      (.discord, .discord, String(localized: "auth.login.discord", bundle: .lody), "auth.native.discord", UIImage(named: "lody-login-discord")),
+    let mailMark = UIImage(systemName: "envelope", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+    // One row of equal squares: a method is a choice, not a recommendation.
+    let marks: [(NativeLastLoginMethod, String, String, UIImage?, @MainActor () -> Void)] = [
+      (.github, String(localized: "auth.login.github", bundle: .lody), "auth.native.github",
+       UIImage(named: "lody-login-github"), { [weak self] in self?.submit(.github) }),
+      (.google, String(localized: "auth.login.google", bundle: .lody), "auth.native.google",
+       UIImage(named: "lody-login-google"), { [weak self] in self?.submit(.google) }),
+      (.apple, String(localized: "auth.login.apple", bundle: .lody), "auth-apple",
+       appleMark, { [weak self] in self?.submit(.apple) }),
+      (.discord, String(localized: "auth.login.discord", bundle: .lody), "auth.native.discord",
+       UIImage(named: "lody-login-discord"), { [weak self] in self?.submit(.discord) }),
+      (.email, String(localized: "auth.login.email", bundle: .lody), "auth-email-entry",
+       mailMark, { [weak self] in self?.enterEmail() }),
     ]
-    for (kind, method, label, identifier, image) in marks {
-      // One group of equal buttons: a provider is a choice, not a recommendation.
-      let button = LoginButton(.secondary, title: label, image: image?.withRenderingMode(.alwaysTemplate))
+    for (kind, label, identifier, image, action) in marks {
+      let button = LoginButton(.secondary, title: "", image: image?.withRenderingMode(.alwaysTemplate), centered: true)
       button.accessibilityIdentifier = identifier
-      button.addAction(UIAction { [weak self] _ in self?.submit(method) }, for: .touchUpInside)
+      button.isLastUsed = kind == lastUsed
+      button.accessibilityLabel = kind == lastUsed
+        ? "\(label), \(String(localized: "auth.login.lastUsed", bundle: .lody))"
+        : label
+      button.addAction(UIAction { _ in
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        action()
+      }, for: .touchUpInside)
+      // Square on a phone; a wide sheet stops growing them.
+      let square = button.heightAnchor.constraint(equalTo: button.widthAnchor)
+      square.priority = .defaultHigh
+      NSLayoutConstraint.activate([square, button.heightAnchor.constraint(lessThanOrEqualToConstant: 64)])
       controls.append(button)
       providerButtons.append((kind, button))
       group.addArrangedSubview(button)
     }
-    let entry = LoginButton(.ghost, title: String(localized: "auth.login.email", bundle: .lody),
-                            image: UIImage(systemName: "envelope", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)))
-    entry.accessibilityIdentifier = "auth-email-entry"
-    entry.addAction(UIAction { [weak self] _ in self?.enterEmail() }, for: .touchUpInside)
-    controls.append(entry)
-    emailEntry = entry
-    for (kind, button) in providerButtons + [(.email, entry)] where kind == lastUsed {
-      button.setTrailing(LoginBadge(String(localized: "auth.login.lastUsed", bundle: .lody)))
-      button.accessibilityLabel = "\(button.titleText), \(String(localized: "auth.login.lastUsed", bundle: .lody))"
-    }
+    providersCaption.font = LoginType.small
+    providersCaption.adjustsFontForContentSizeCategory = true
+    providersCaption.textColor = LoginPalette.secondaryLabel
     providersPanel.axis = .vertical
-    providersPanel.spacing = 12
-    [group, entry].forEach(providersPanel.addArrangedSubview)
+    providersPanel.spacing = 8
+    [providersCaption, group].forEach(providersPanel.addArrangedSubview)
     install(providersPanel, for: .providers)
   }
 
@@ -348,7 +342,10 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     ])
 
     submit.accessibilityIdentifier = "auth-email-submit"
-    submit.addAction(UIAction { [weak self] _ in self?.submitEmail() }, for: .touchUpInside)
+    submit.addAction(UIAction { [weak self] _ in
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      self?.submitEmail()
+    }, for: .touchUpInside)
     controls.append(submit)
 
     let resend = loginTextButton(String(localized: "auth.login.resendVerification", bundle: .lody), strong: false) { [weak self] in
@@ -475,7 +472,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineHeightMultiple = 1.25
     let attributed = NSMutableAttributedString(string: text, attributes: [
-      .font: LoginType.legal, .foregroundColor: LoginPalette.tertiaryLabel, .paragraphStyle: paragraph,
+      .font: LoginType.legal, .foregroundColor: LoginPalette.secondaryLabel, .paragraphStyle: paragraph,
     ])
     for (word, path) in [(terms, "\(prefix)/terms"), (privacy, "\(prefix)/privacy")] {
       let range = (text as NSString).range(of: word)
@@ -638,45 +635,28 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   // MARK: Rendering
 
   private func show(_ next: Screen, animated: Bool) {
-    let previous = screen
+    let moving = animated && screen != next && !UIAccessibility.isReduceMotionEnabled && view.window != nil
     screen = next
-    let incoming = next == .providers ? providersPanel : emailPanel
-    let outgoing = next == .providers ? emailPanel : providersPanel
     slotBottoms.values.forEach { $0.isActive = false }
     slotBottoms[next]?.isActive = true
+    fillHeight?.isActive = false
+    providersPanel.isHidden = next != .providers
+    emailPanel.isHidden = next != .email
     render()
-    let moving = animated && previous != next && !UIAccessibility.isReduceMotionEnabled && view.window != nil
-    guard moving else {
-      incoming.isHidden = false
-      incoming.transform = .identity
-      outgoing.isHidden = true
-      view.setNeedsLayout()
-      if next == .email, animated { email.becomeFirstResponder() }
-      return
+    scroll.contentOffset = .zero
+    if moving {
+      // Lay out the new column as a unit so the legal notice never crosses the form.
+      scroll.layoutIfNeeded()
+      slot.alpha = 0
     }
-    // Both panels slide together, as web's `LoginViewSlot`: the email view comes
-    // in from the trailing side and the visual folds away in the same motion.
-    animator?.stopAnimation(true)
-    let distance = (slot.bounds.width + 32) * (next == .email ? 1 : -1)
-    let direction: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
-    incoming.isHidden = false
-    incoming.transform = CGAffineTransform(translationX: distance * direction, y: 0)
-    let animator = UIViewPropertyAnimator(duration: Self.transition.duration, controlPoint1: Self.transition.from,
-                                          controlPoint2: Self.transition.to) { [weak self] in
-      guard let self else { return }
-      outgoing.transform = CGAffineTransform(translationX: -distance * direction, y: 0)
-      incoming.transform = .identity
+    fillHeight?.isActive = next == .providers
+    UIView.animate(withDuration: moving ? LodyMotion.slow : 0, delay: 0,
+      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
       self.layoutVisual()
       self.view.layoutIfNeeded()
+      self.slot.alpha = 1
     }
-    animator.addCompletion { [weak self] _ in
-      guard let self, self.screen == next else { return }
-      outgoing.isHidden = true
-      outgoing.transform = .identity
-      if next == .email { self.email.becomeFirstResponder() }
-    }
-    self.animator = animator
-    animator.startAnimation()
+    if next == .email { email.becomeFirstResponder() }
   }
 
   private func applyMode() {
@@ -730,16 +710,12 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
       detail = String(localized: "auth.login.emailDescription", bundle: .lody)
     }
     if titleLabel.text != heading || descriptionLabel.text != detail {
-      let apply = {
-        self.titleLabel.attributedText = NSAttributedString(string: heading, attributes: [.kern: -0.7])
-        self.descriptionLabel.text = detail
-        self.descriptionLabel.isHidden = detail.isEmpty
-      }
-      if titleLabel.text == nil || view.window == nil { apply() }
-      else { UIView.transition(with: header, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: apply) }
+      titleLabel.attributedText = firstRunText(heading, .largeTitle, alignment: .natural)
+      descriptionLabel.attributedText = firstRunText(detail, .body, alignment: .natural)
+      descriptionLabel.isHidden = detail.isEmpty
     }
     backRow.isHidden = screen != .email
-    legalRule.superview?.isHidden = verifying
+    legal.isHidden = verifying
 
     formPanel.isHidden = verifying
     verificationPanel.isHidden = !verifying
@@ -748,11 +724,11 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     if verifying { paintVerificationBody() }
 
     controls.forEach { $0.isEnabled = !state.busy }
-    for (kind, button) in providerButtons {
-      button.titleText = started == kind && state.busy
-        ? String(localized: "auth.login.loading", bundle: .lody)
-        : providerTitle(kind)
-    }
+    let connecting = state.busy && started != nil && screen == .providers
+    providersCaption.text = connecting
+      ? String(localized: "auth.login.loading", bundle: .lody)
+      : String(localized: "auth.login.continueWith", bundle: .lody)
+    for (kind, button) in providerButtons { button.setWorking(connecting && started == kind) }
     submit.setWorking(state.busy && started == .email)
     if state.busy, started == .email {
       submit.titleText = signUp ? String(localized: "auth.login.creatingAccount", bundle: .lody) : String(localized: "auth.login.loading", bundle: .lody)
@@ -767,18 +743,11 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     // which is how an unverified address first shows up.
     resendInline.isHidden = signUp || state.error == nil || validation != nil
     errorBox.isHidden = message == nil
-    if let message, errorLabel.text != message { UIAccessibility.post(notification: .announcement, argument: message) }
-    errorLabel.text = message
-  }
-
-  private func providerTitle(_ kind: NativeLastLoginMethod) -> String {
-    switch kind {
-    case .github: String(localized: "auth.login.github", bundle: .lody)
-    case .google: String(localized: "auth.login.google", bundle: .lody)
-    case .apple: String(localized: "auth.login.apple", bundle: .lody)
-    case .discord: String(localized: "auth.login.discord", bundle: .lody)
-    case .email: String(localized: "auth.login.email", bundle: .lody)
+    if let message, errorLabel.text != message {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      UIAccessibility.post(notification: .announcement, argument: message)
     }
+    errorLabel.text = message
   }
 
   private func paintVerificationBody() {
