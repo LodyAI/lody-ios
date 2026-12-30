@@ -538,7 +538,7 @@ enum PullRequestsOverviewModel {
       case .settled: return .settled
       case .later: return .later
       case .pinned, .focus:
-        return statusRow.unread ? .unread : .focus
+        return !session.isAttachedConversation && statusRow.unread ? .unread : .focus
       }
     }
 

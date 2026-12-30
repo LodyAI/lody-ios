@@ -518,6 +518,7 @@ struct TodayResolvedSession: Equatable, Sendable {
   let isAccessible: Bool
   let isUnread: Bool
   let statusRow: StatusViewRow?
+  var canToggleUnread = true
 }
 
 /// Pre-indexed snapshot of `SessionSource.state` built once per catalog refresh so row measurement and
@@ -565,25 +566,23 @@ final class TodaySessionSnapshot {
     }
     let layoutRow = teamIndex[sessionId] ?? mineIndex[sessionId]
     let sessionState = SessionState(session)
-    let unread = layoutRow?.unread ?? SessionRows.needsEmphasis(session)
+    let canToggleUnread = !session.isAttachedConversation
+    let unread = canToggleUnread && (layoutRow?.unread ?? SessionRows.needsEmphasis(session))
+    func result(_ status: TodaySessionStatusKind) -> TodayResolvedSession {
+      TodayResolvedSession(
+        id: session.id, title: session.title, status: status, isAccessible: true,
+        isUnread: status != .settledOrArchived && unread, statusRow: layoutRow, canToggleUnread: canToggleUnread
+      )
+    }
 
-    if sessionState == .attention {
-      return TodayResolvedSession(id: session.id, title: session.title, status: .waiting, isAccessible: true, isUnread: unread, statusRow: layoutRow)
-    }
-    if sessionState == .live {
-      return TodayResolvedSession(id: session.id, title: session.title, status: .running, isAccessible: true, isUnread: unread, statusRow: layoutRow)
-    }
+    if sessionState == .attention { return result(.waiting) }
+    if sessionState == .live { return result(.running) }
     if let snoozedUntil = layoutRow?.snoozedUntil, snoozedUntil > now {
       let countdown = StatusViewFormat.countdown(until: snoozedUntil, now: now) ?? "<1m"
-      return TodayResolvedSession(id: session.id, title: session.title, status: .later(countdown: countdown), isAccessible: true, isUnread: unread, statusRow: layoutRow)
+      return result(.later(countdown: countdown))
     }
-    if session.archived || layoutRow?.tier == .settled {
-      return TodayResolvedSession(id: session.id, title: session.title, status: .settledOrArchived, isAccessible: true, isUnread: false, statusRow: layoutRow)
-    }
-    if unread {
-      return TodayResolvedSession(id: session.id, title: session.title, status: .unread, isAccessible: true, isUnread: true, statusRow: layoutRow)
-    }
-    return TodayResolvedSession(id: session.id, title: session.title, status: .idle, isAccessible: true, isUnread: false, statusRow: layoutRow)
+    if session.archived || layoutRow?.tier == .settled { return result(.settledOrArchived) }
+    return result(unread ? .unread : .idle)
   }
 }
 
