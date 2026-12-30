@@ -1606,6 +1606,30 @@ def queue_steer_action(rows):
                  and r.get('enabled') and r.get('AXLabel') == label), None)
 
 
+def pending_steer_action(item, row, key, target, revision, operation, *, restarted):
+    # The sender can exhaust its bounded checks while the link is cut.
+    # Only the retained, unresolved queue move may explain the repair action.
+    require(row and row.get('guide') is True and row.get('steerTarget') == target
+            and row.get('queueSourceId') == key and row.get('queueSourceCid'),
+            'Lost the original queue-to-Steer target or source')
+    if revision:
+        require(row['queueSourceCid'] == revision and row.get('queueSourceRevision') == revision[4:]
+                and operation and row.get('queueOperationId') == operation,
+                'Changed the pending Steer revision or operation')
+    blocked = row.get('handoffBlocked') is True
+    button = item.get('role') == 'AXButton' and item.get('enabled')
+    if blocked:
+        require(not row.get('queueTransferVerified') and row.get('steerDelivery') != 'accepted'
+                and (not revision or row.get('phase') == 'unknown'), 'Unexpected blocked Steer state')
+        repair = catalog.text('send.recover.title') + ' · ' + catalog.text('send.recover.action')
+        return button and item.get('AXLabel') == repair
+    label = item.get('AXLabel')
+    if restarted:
+        return button and label == catalog.text('native.chat.message.guide.unknown')
+    return label in (catalog.text('native.chat.message.guide.confirming'),
+                     catalog.text('native.chat.message.guide.unknown'))
+
+
 class MessageRecovery:
     """Observe the actual UI, local SQLite and remote execution independently."""
 
@@ -1618,11 +1642,13 @@ class MessageRecovery:
         self.direct = recovery_cache(primary, config, audit, sid)
         self.local = recovery_cache(peer, peer_config, audit, sid)
 
-    def bubble(self, view, text, step, expected=None, *, status=None, actionable=False):
+    def bubble(self, view, text, step, expected=None, *, status=None, actionable=False, inspection=None):
         def visible(rows):
             key = user_input(rows, text)
             if key:
                 check_delivery_position(rows, key)
+                if inspection and not inspection(find_element(rows, key + ':delivery') or {}):
+                    return None
             if key and status:
                 suffix, labels = status
                 item = find_element(rows, key + suffix) or {}
@@ -1660,7 +1686,7 @@ class MessageRecovery:
         self.open_peer()
         self.bubble(self.peer, text, step, key, **kwargs)
 
-    def cold(self, launch, text, key, step, behavior):
+    def cold(self, launch, text, key, step, behavior, *, inspection=None):
         peer = self.peer
         require(not self.link.online and self.local.local(text, key), 'No durable offline send before termination')
         crash_app(launch, sim_tool.get_app_container(peer.udid, container_type='app'))
@@ -1669,8 +1695,7 @@ class MessageRecovery:
         fresh = self.launch_peer(behavior)
         require(fresh['stdout'] != launch['stdout'], 'Expected a fresh app process')
         self.open_peer()
-        status = (':delivery', [catalog.text('native.chat.message.guide.unknown')]) if behavior == 'guide' else None
-        self.bubble(peer, text, step, key, status=status, actionable=behavior == 'guide')
+        self.bubble(peer, text, step, key, inspection=inspection)
         return fresh
 
     def settle(self, inputs, revisions=None):
@@ -1883,9 +1908,15 @@ class MessageRecovery:
                 poll(lambda: self.direct.applied([key], target, receipts),
                      self.timeout, 'Missing applied receipt on connected client')
             audit.verify_steers(held, [marker])
-            unconfirmed = [catalog.text('native.chat.message.guide.' + state) for state in ('confirming', 'unknown')]
-            self.bubble(peer, text, 'lost-receipt', key, status=(':delivery', unconfirmed))
-            self.cold(launch, text, key, 'lost-receipt-restarted', 'guide')
+            operation = (self.local.local_row(text, key) or {}).get('queueOperationId')
+
+            def inspect(item, restarted=False):
+                return pending_steer_action(item, self.local.local_row(text, key), key, target,
+                                            self.revisions.get(key), operation, restarted=restarted)
+
+            self.bubble(peer, text, 'lost-receipt', key, inspection=inspect)
+            self.cold(launch, text, key, 'lost-receipt-restarted', 'guide',
+                      inspection=lambda item: inspect(item, restarted=True))
             self.bubble(self.primary, text, 'accepted-remotely', key)
         poll(lambda: self.direct.settled({key: text}, receipts), self.timeout, 'Host did not settle accepted Steer')
         return start, held, target, marker, key, text

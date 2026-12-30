@@ -193,7 +193,11 @@ closes the sockets.
 It then pauses the scripted Agent, checks the queued Steer request and cuts
 the sender's link before the Agent can reply. It restarts that app offline,
 checks the same bubble for an enabled inspection action and reconnects during
-the next turn. On a versioned queue the first device edits
+the next turn. The retained Steer must still target the original turn and
+preserve its queue source, revision and operation ID. Expect Check and
+continue only when the stored queue move is blocked after bounded checks.
+Otherwise the action must report unconfirmed Steer delivery.
+On a versioned queue the first device edits
 the second queued input. Both caches must agree on the new revision before
 the other device converts that input to a Steer. Open the queue menu once
 and wait for its enabled action by role and exact label. A previous reply

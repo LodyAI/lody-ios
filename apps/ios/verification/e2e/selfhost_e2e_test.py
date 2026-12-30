@@ -394,6 +394,37 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
             row['frame']['y'] = 676
             e2e.check_delivery_position([row, pill], 'turn')
 
+    def test_offline_steer_requires_the_action_for_the_retained_queue_move(self):
+        e2e = load_e2e()
+        revision = 'qr1:' + 'a' * 64
+        row = dict(guide=True, steerTarget='held', queueSourceId='turn', queueSourceCid=revision,
+                   queueSourceRevision=revision[4:], queueOperationId='move', phase='unknown')
+        blocked = dict(row, handoffBlocked=True)
+        unknown = dict(role='AXButton', enabled=True, AXLabel=e2e.catalog.text('native.chat.message.guide.unknown'))
+        repair = dict(unknown, AXLabel=e2e.catalog.text('send.recover.title') + ' · ' +
+                      e2e.catalog.text('send.recover.action'))
+        confirming = dict(role='AXStaticText', AXLabel=e2e.catalog.text('native.chat.message.guide.confirming'))
+
+        def matches(item, saved, restarted=True):
+            return e2e.pending_steer_action(item, saved, 'turn', 'held', revision, 'move', restarted=restarted)
+
+        self.assertTrue(matches(confirming, row, restarted=False))
+        self.assertFalse(matches(confirming, row))
+        self.assertTrue(matches(unknown, row))
+        self.assertFalse(matches(repair, row))
+        self.assertFalse(matches(unknown, blocked))
+        self.assertTrue(matches(repair, blocked))
+        for item, saved in [(unknown, row), (repair, blocked)]:
+            self.assertFalse(matches(dict(item, enabled=False), saved))
+            self.assertFalse(matches(dict(item, role='AXStaticText'), saved))
+            for change in [dict(steerTarget='next'), dict(queueOperationId='new'), dict(queueSourceId='other'),
+                           dict(queueSourceRevision='older'), dict(queueSourceCid='qr1:other'), dict(guide=False)]:
+                with self.assertRaises(AssertionError):
+                    matches(item, dict(saved, **change))
+        for change in [dict(queueTransferVerified=True), dict(steerDelivery='accepted'), dict(phase='failed')]:
+            with self.assertRaises(AssertionError):
+                matches(repair, dict(blocked, **change))
+
     def test_queue_steer_waits_for_the_action_after_a_steered_reply(self):
         e2e = load_e2e()
         label = e2e.catalog.text('native.chat.composer.steer')
