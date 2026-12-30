@@ -49,7 +49,7 @@
 
 - Follow [archived chats and permanent deletion](../../../../../docs/rules/home.md#archived-chats-and-permanent-deletion) for single and batch actions. Only a confirmed deletion may retire local copies that are waiting for history.
 
-- Conversation sends and queue promotion follow [the Outbox rules](../../../../../docs/rules/cloud-runtime.md) and [transcript ownership](../../../../../docs/rules/conversation.md). Keep every pending input independently addressable across navigation and retry. Steer delivery checks are read-only. Persist the source container, revision and destination before moving a queue item. An absent queue item alone cannot release the local copy. Explicit resend creates a separate ordinary input after warning about duplicate work.
+- Conversation sends and queue promotion follow [the Outbox rules](../../../../../docs/rules/cloud-runtime.md) and [transcript ownership](../../../../../docs/rules/conversation.md). Keep every pending input independently addressable across navigation and retry. Steer delivery checks are read-only. Persist the source container, revision and destination before moving a queue item. Merge visible copies by input and revision. Release the local body only after the committed cache and transfer evidence agree on that revision. Explicit resend creates a separate ordinary input after warning about duplicate work.
 
 ## Agent handover
 

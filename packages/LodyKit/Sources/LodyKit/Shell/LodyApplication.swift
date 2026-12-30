@@ -110,7 +110,6 @@ public final class LodyApplication {
     AuthSession.shared.removeWorkspaceStorage = { accountId, workspaceId in
       await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
     }
-    OutboxSession.shared.presenter = { LodyShell.shared.presenter }
     OutboxSession.shared.attach(runtime)
     shares.prepareDelivery = { [weak self] workspaceId, userId in
       guard let self else { return }

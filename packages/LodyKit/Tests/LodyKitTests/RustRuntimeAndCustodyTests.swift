@@ -458,6 +458,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     typealias Retry = RuntimeContract.Calls.RetryPendingInput
     let checks: [Retry.Params] = [
       .init(sessionId: "s", inputId: "a", readOnly: true),
+      .init(sessionId: "s", inputId: "a", ownedRequest: "prepared"),
       .init(sessionId: "s", inputId: "a", steerTarget: "target"),
       .init(sessionId: "s", inputId: "a", queueSourceId: "a", queueSourceCid: "c"),
       .init(sessionId: "s", inputId: "a", repairDispatch: true),
@@ -471,7 +472,42 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(retry.state, .accepted)
   }
 
+  func testRustInputProtocolRequiresSupportFromTheActiveSDK() async throws {
+    let client = RuntimeClientProbe()
+    client.runtimeReplies["sendTurn"] = #"{"state":"accepted","id":"a"}"#
+    client.runtimeReplies["manageMessageQueue"] = #"{"state":"ok"}"#
+    let runtime = try startCatalogRuntime(in: makeTempDirectory(), client: client)
+    defer { runtime.stop() }
+    try await waitForBridge { runtime.activeBackend.callsReady }
+    let revision = "qr1:" + String(repeating: "a", count: 64)
+    typealias Send = RuntimeContract.Calls.SendTurn
+    typealias Queue = RuntimeContract.Calls.ManageMessageQueue
+    let turn = Send.Params(sessionId: "s", ownedRequest: "prepared", ownedRevision: revision, id: "a", guide: true,
+                           steerTarget: "target", machineId: "m", text: "guide", billingEntitlement: nil)
+    let removal = Queue.Params.remove(.init(sessionId: "s", itemId: revision))
+    do {
+      _ = try await runtime.perform(Send.self, turn)
+      XCTFail("A legacy SDK would ignore the prepared body")
+    } catch {}
+    do {
+      _ = try await runtime.perform(Queue.self, removal)
+      XCTFail("A legacy SDK would ignore the revision")
+    } catch {}
+    XCTAssertFalse(client.runtimeCalls.contains { ["sendTurn", "manageMessageQueue"].contains($0.method) })
+
+    client.runtimeReplies["capabilities"] = #"{"sessionInputProtocol":1}"#
+    client.runtimeReplies["retryPendingInput"] = #"{"state":"settled","revisionId":"\#(revision)"}"#
+    let probe = try await runtime.perform(RuntimeContract.Calls.RetryPendingInput.self,
+      .init(sessionId: "s", inputId: "a", ownedRequest: "prepared", ownedRevision: revision, steerTarget: "target", readOnly: true))
+    XCTAssertEqual(probe, .init(revisionId: revision, state: .settled))
+    let accepted = try await runtime.perform(Send.self, turn)
+    XCTAssertEqual(accepted, .accepted(.init(id: "a")))
+    let sent = try XCTUnwrap(client.runtimeCalls.last(where: { $0.method == "sendTurn" }))
+    XCTAssertEqual(try JSONDecoder().decode(Send.Params.self, from: Data(sent.params.utf8)), turn)
+  }
+
   func testRustQueueReceiptsOnlyConfirmTheLiveMove() async throws {
+    try WorkspaceModePins.shared.observe("ws", mode: .plaintext)
     let dir = makeTempDirectory()
     let local = makeRuntimeStore(in: dir, file: "queue.sqlite")
     let stores = OutboxStores(persistence: .stored(in: local)) { "confirm" }

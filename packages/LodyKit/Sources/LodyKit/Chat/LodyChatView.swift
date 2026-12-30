@@ -463,6 +463,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var composerRetired = false
   let edgeFade = LodyEdgeFade()
   let overlay = ChatOverlay()
+  var connectionSpaceRowID: String?
   var liveStatusLabel: String?
   var hasLivePrompt = true
   var shareSelection: ChatShareSelectionSession?
@@ -471,7 +472,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var onPreviewShareImage: ((ChatShareSelectionSession, [RuntimeContract.ConversationShareMessage]) -> Void)?
   var overlayBottomToComposer: NSLayoutConstraint!
   var overlayBottomToSelectionToolbar: NSLayoutConstraint!
-  var localAttachments: [String: [ChatMessageAttachment]] = [:]
   var expandedPlans = Set<String>()
   /// Plans already opened in full for a pending approval, so a reader's fold sticks.
   var awaitingPlansOpened = Set<String>()
@@ -1542,8 +1542,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     applyRows()
   }
 
-  func retainUntilRendered(_ id: String, queued: Bool = false) {
+  func retainUntilRendered(_ id: String, queued: Bool = false, revision: String? = nil) {
     guard let index = pendingSends.firstIndex(where: { $0.id == id }) else { return }
+    if let revision { pendingSends[index].inputRevision = revision }
     pendingSends[index].queue = queued
     retiringSendIDs.insert(id)
   }
@@ -1587,11 +1588,18 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       return
     }
     composer.setPendingSend(value)
-    showPrimary(value, newSend: previous[value.id] == nil && value.awaitingTranscript != true)
+    // A restored primary can be new to this view without being a new
+    // submission. Only the composer or its live relay may pin a turn.
+    if previous[value.id] == nil && value.awaitingTranscript != true { composerHasAcknowledgedSend = false }
+    pendingSend = value
+    applyRows()
   }
 
   private func preparedPending(_ pending: ChatPendingSend, previous: ChatPendingSend?) -> ChatPendingSend {
     var value = pending
+    let previous = previous.flatMap { prior in
+      prior.inputRevision == pending.inputRevision && prior.text == pending.text ? prior : nil
+    }
     if value.displayText == nil {
       value.displayText = previous?.displayText
       value.references = previous?.references
@@ -1613,10 +1621,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     let index = pendingSends.firstIndex { $0.id == pending.id }
     let value = preparedPending(pending, previous: index.map { pendingSends[$0] })
     if let index { pendingSends[index] = value } else { pendingSends.append(value) }
-    showPrimary(value, newSend: pendingSend?.id != value.id)
-  }
-
-  private func showPrimary(_ value: ChatPendingSend, newSend: Bool) {
+    let newSend = pendingSend?.id != value.id
     pendingSend = value
     if newSend { composerHasAcknowledgedSend = false }
     if newSend && value.queue != true {

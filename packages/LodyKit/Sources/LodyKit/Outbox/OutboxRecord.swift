@@ -2,6 +2,7 @@ import Foundation
 import LodyCore
 
 typealias OutboxValue = RuntimeContract.JSONValue
+typealias OutboxUpload = @MainActor ([[String: OutboxValue]]) async throws -> Void
 
 extension RuntimeContract.JSONValue {
   var string: String? {
@@ -33,14 +34,6 @@ extension RuntimeContract.JSONValue {
 /// Lifecycle phase of a persisted Outbox turn.
 enum OutboxPhase: String, Sendable {
   case waiting, creating, sending, accepted, uploaded, queued, unknown, failed
-
-  /// True while the record occupies a background dispatch/sync reserve slot.
-  var isOccupying: Bool {
-    switch self {
-    case .creating, .sending, .unknown, .uploaded: return true
-    case .waiting, .accepted, .queued, .failed: return false
-    }
-  }
 
   /// True once the turn has durably left the local sending phase (history or queue)
   /// and is eligible for post-handoff read-only inspection.
@@ -90,10 +83,32 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   var sendId: String { send["id"]?.string ?? "" }
   var phase: String { send["phase"]?.string ?? "" }
   var typedPhase: OutboxPhase? { OutboxPhase(rawValue: phase) }
+  var localSaveFailed: Bool { typedPhase == .failed && send["reasonCode"] == .string("local_save_failed") }
+  var missingProgress: Bool { send["reasonCode"] == .string("missing_progress") }
+  var isQueueEdit: Bool { send["intent"] == .string("queue_edit") }
+  var queueEditUnconfirmed: Bool { isQueueEdit && typedPhase == .failed && send["reasonCode"] != .string("queue_edit_rejected") }
   var isGuide: Bool { send["guide"]?.truthy == true }
   typealias SteerDelivery = RuntimeContract.SteerReceiptEventDelivery
 
+  var ownedRequest: String? { send["ownedRequest"]?.string }
+  var ownedRevision: String? { send["ownedRevision"]?.string }
+  /// A saved edit has its own local operation ID. Its destination keeps the
+  /// original message ID with the new revision issued by the Session owner.
+  var inputId: String { isQueueEdit ? send["editInputId"]?.string ?? sendId : sendId }
+  var inputRevision: String? {
+    if let revision = ownedRevision ?? send["inputRevision"]?.string { return revision }
+    if let cid = send["queueSourceCid"]?.string, cid.hasPrefix("qr1:") { return cid }
+    return nil
+  }
+
+  var deliveryUnknown: Bool { send["reasonCode"] == .string("delivery_unknown") }
+  var needsOwnerReceipt: Bool { ownedRequest != nil && typedPhase == .unknown && !deliveryUnknown }
+
   var steerTarget: String? { send["steerTarget"]?.string }
+  var submissionTarget: String? {
+    guard isGuide, send["switchAgentConfigId"] == nil, let target = steerTarget, !target.isEmpty else { return nil }
+    return target
+  }
   var steerDelivery: SteerDelivery? {
     guard isGuide else { return nil }
     return send["steerDelivery"]?.string.flatMap(SteerDelivery.init(rawValue:))
@@ -109,7 +124,7 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   /// An interrupted request may have been routed to the regular queue or
   /// history. A read-only route check cannot prove its dispatch marker landed.
   var needsHandoffRecovery: Bool {
-    needsQueueRecovery || send["dispatchUnconfirmed"] == .bool(true)
+    needsOwnerReceipt || needsQueueRecovery || send["dispatchUnconfirmed"] == .bool(true)
   }
 
   var handoffBlocked: Bool { needsHandoffRecovery && send["handoffBlocked"] == .bool(true) }
@@ -125,12 +140,13 @@ struct OutboxRecord: Codable, Sendable, Equatable {
 
   func recoveryRequest(readOnly: Bool) -> RuntimeContract.RetryPendingInputParams {
     RuntimeContract.RetryPendingInputParams(
-      sessionId: sessionId, inputId: sendId,
+      sessionId: sessionId, inputId: sendId, ownedRequest: ownedRequest, ownedRevision: ownedRevision,
       queueSourceId: needsQueueRecovery ? send["queueSourceId"]?.string : nil,
       queueSourceCid: needsQueueRecovery ? send["queueSourceCid"]?.string : nil,
       queueSourceRevision: needsQueueRecovery ? send["queueSourceRevision"]?.string : nil,
+      queueOperationId: needsQueueRecovery ? send["queueOperationId"]?.string : nil,
       repairDispatch: send["dispatchUnconfirmed"] == .bool(true) ? true : nil,
-      steerTarget: isGuide ? steerTarget : nil, readOnly: readOnly ? true : nil
+      steerTarget: isGuide ? steerTarget : nil, readOnly: readOnly || missingProgress || (ownedRequest != nil && !needsOwnerReceipt) ? true : nil
     )
   }
 
@@ -151,13 +167,13 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   /// A queue handoff is a display snapshot. Only the original composer
   /// input has the attachment sources and configuration for a new send.
   var canCopySteer: Bool {
-    guard needsSteerInspection, steerDelivery != .confirming,
+    guard deliveryUnknown || (needsSteerInspection && steerDelivery != .confirming), !needsOwnerReceipt,
           send["queueSourceId"] == nil, send["choice"]?.object != nil,
           let text = send["text"]?.string, case .array(let attachments)? = send["attachments"] else { return false }
     return !text.isEmpty || !attachments.isEmpty || send["quotes"] != nil
   }
 
-  var releasesComposer: Bool { ChatPendingSend.releasesComposer(phase: phase, guide: isGuide) }
+  var releasesComposer: Bool { deliveryUnknown || ChatPendingSend.releasesComposer(phase: phase, guide: isGuide) }
   var isRpcAccepted: Bool { send["rpcAccepted"] != .bool(false) }
   var awaitingTranscript: Bool { send["awaitingTranscript"] == .bool(true) }
   var holdsComposer: Bool { typedPhase != .failed && !releasesComposer }
@@ -187,6 +203,30 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   func isOptimisticallyWorking(now: Double) -> Bool {
     guard now.isFinite, let deadline = optimisticWorkingDeadlineMs() else { return false }
     return now < deadline && deadline - now <= ChatPendingSend.optimisticWorkingWindowMs
+  }
+
+  /// The upload service assigns remote IDs. Freeze their order and storage
+  /// scope before publishing any request that references those files.
+  func recordingUploads(_ blocks: [[String: OutboxValue]], appendingToRetained: Bool = false) throws -> Self {
+    guard case .array(let items)? = send["attachments"], !items.isEmpty else { throw OutboxError.missingAttachment }
+    var uploaded = blocks[...]
+    var references: [OutboxValue] = []
+    for (index, item) in items.enumerated() {
+      guard let kind = item.object?["kind"]?.string, kind == "file" || kind == "image" else {
+        throw OutboxError.missingAttachment
+      }
+      let retained = appendingToRetained ? item.object?["queued"]?.object : nil
+      guard var block = retained ?? uploaded.popFirst(), block["type"]?.string == kind,
+            block[kind == "image" ? "imageId" : "fileId"]?.string?.isEmpty == false else {
+        throw OutboxError.missingAttachment
+      }
+      block["editId"] = .string("kept:\(index)")
+      references.append(.object(block))
+    }
+    guard uploaded.isEmpty else { throw OutboxError.missingAttachment }
+    var next = self
+    next.send["uploadedAttachments"] = .array(references)
+    return next
   }
 
   /// Transitions `phase` while enforcing that non-`.accepted` records never carry stale `rpcAccepted`/`acceptedAt`.
@@ -223,6 +263,7 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   /// The projection keeps an authoritative queue row until it moves into history.
   func awaitingTranscriptEntry() -> OutboxRecord {
     var next = accepting(.unconfirmed)
+    if deliveryUnknown { next.send["reasonCode"] = nil }
     next.send["awaitingTranscript"] = .bool(true)
     next.send["preserveDraft"] = .bool(true)
     return next
@@ -269,6 +310,12 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     return next
   }
 
+  func failingLocalSave() -> OutboxRecord {
+    var failed = with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody))
+    failed.send["reasonCode"] = .string("local_save_failed")
+    return failed
+  }
+
   /// Resets to `.waiting` for a clean retry while preserving `sendId` and draft payload.
   func resettingToWaiting() -> OutboxRecord {
     var next = with(phase: .waiting)
@@ -278,12 +325,49 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     return next
   }
 
+  /// Recovery can observe the host's enqueue receipt after the original
+  /// request was interrupted. Bind that revision before considering any
+  /// cache proof, whether the item is still queued or has already run.
+  func applyingReconcileReceipt(_ receipt: RuntimeContract.RetryPendingInputResult) -> OutboxReconcileMutation {
+    guard let revision = receipt.revisionId else { return applyingReconcileResult(receipt.state) }
+    guard revision.hasPrefix("qr1:"), inputRevision == nil || inputRevision == revision,
+          ownedRequest == nil, !needsQueueRecovery, !deliveryUnknown, !missingProgress,
+          receipt.state == .queued || receipt.state == .settled else { return .unchanged }
+    var queued = markingQueued()
+    queued.send["inputRevision"] = .string(revision)
+    queued.send["dispatchUnconfirmed"] = nil
+    queued.send["handoffBlocked"] = nil
+    return .update(receipt.state == .queued ? queued : queued.awaitingTranscriptEntry())
+  }
+
   /// Single source of truth mapping an authoritative `RetryPendingInput` outcome to an Outbox store mutation
   /// (shared by automatic `OutboxDispatcher.reconcile` and explicit user recovery in `SessionSender`).
   func applyingReconcileResult(
     _ result: RuntimeContract.RetryPendingInputResultState,
     replacementId: @autoclosure () -> String = UUID().uuidString.lowercased()
   ) -> OutboxReconcileMutation {
+    if deliveryUnknown && result != .settled { return .unchanged }
+    if ownedRequest != nil {
+      if awaitingTranscript { return .unchanged }
+      // Neither a generic failure nor absence may remove this request or
+      // rotate its identity. Only the original storage command is repairable.
+      switch result {
+      case .terminal, .notSaved, .queued, .pending: return .unchanged
+      case .accepted where isGuide || typedPhase == .accepted: return .unchanged
+      default: break
+      }
+    }
+    if missingProgress {
+      // Neither a missing lookup nor a generic history hit establishes the
+      // original dispatch or Steer outcome. Never infer permission to retry.
+      switch result {
+      case .pending, .notSaved, .terminal, .accepted, .queued: return .unchanged
+      case .settled, .deliveryUnknown, .steerApplied, .steerConfirming, .steerWaiting, .steerRejected, .steerUnknown:
+        var observed = self
+        observed.send["reasonCode"] = nil
+        return observed.applyingReconcileResult(result)
+      }
+    }
     if send["dispatchUnconfirmed"] == .bool(true) {
       // The body was observed. Never turn an interrupted activation into a
       // fresh send if a subsequent history window is missing that body.
@@ -309,6 +393,8 @@ struct OutboxRecord: Codable, Sendable, Equatable {
         original.send["steerTarget"] = nil
         original.send["awaitingTranscript"] = .bool(true)
         return .update(original)
+      case .deliveryUnknown:
+        return verified.applyingReconcileResult(result)
       case .accepted, .settled:
         return .update(verified.awaitingTranscriptEntry())
       case .steerConfirming, .steerApplied, .steerWaiting, .steerRejected, .steerUnknown:
@@ -321,6 +407,14 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     switch result {
     case .steerApplied: delivery = .accepted
     case .steerConfirming: delivery = .confirming
+    case .deliveryUnknown:
+      // A proven refusal can lead to an ordinary follow-up. Its own
+      // submission may be unknown even after the Steer was marked waiting.
+      var unknown = with(phase: .unknown)
+      if isGuide { unknown.send["steerDelivery"] = .string(SteerDelivery.unknown.rawValue) }
+      unknown.send["reasonCode"] = .string("delivery_unknown")
+      unknown.send["handoffBlocked"] = nil
+      return .update(unknown)
     case .steerUnknown: delivery = .unknown
     case .steerWaiting: delivery = .waiting
     case .steerRejected: delivery = .rejected
@@ -358,40 +452,63 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     return next == self ? .unchanged : .update(next)
   }
 
-  static func restore(_ raw: String?, awaitingConfirmation: String) -> [OutboxRecord] {
-    guard let raw, let saved = try? JSONDecoder().decode(OutboxValue.self, from: Data(raw.utf8)),
-          case .array(let items) = saved else { return [] }
-    // Existing stores contain an ordered array, formerly limited to one turn per session.
+  var hasInput: Bool {
+    guard !sessionId.isEmpty, !sendId.isEmpty, send["text"]?.string != nil,
+          case .array? = send["attachments"], send["choice"]?.object != nil else { return false }
+    return true
+  }
+
+  func recovered(awaitingConfirmation: String) -> OutboxRecord {
+    var record = self
+    // An older client queued the displayed wording. Expanding its references requires a new tap.
+    if record.send.removeValue(forKey: "literalReferences") == .bool(true), record.typedPhase == .waiting {
+      record = record.with(phase: .failed, reason: "mention_expansion_failed")
+    } else if record.typedPhase == nil || record.typedPhase == .creating || record.typedPhase == .sending {
+      // An unrecognized phase carries no evidence that replay is safe.
+      record = record.with(phase: .unknown, reason: awaitingConfirmation)
+    }
+    // A process restart ends the client's wait for a response. The same
+    // input may still have been applied on the computer. Inspect, never replay.
+    if record.tracksSteer, record.typedPhase == .uploaded,
+       record.steerDelivery == nil || record.steerDelivery == .confirming {
+      record = record.recordingSteer(.unknown)
+    }
+    return record
+  }
+
+  typealias Legacy = (records: [OutboxRecord], invalid: [OutboxValue])
+
+  /// Decode the legacy workspace array once. Preserve its order and use the
+  /// last progress for a duplicate ID so an interrupted send is never replayed.
+  static func legacy(_ raw: String) -> Legacy? {
+    guard let saved = try? JSONDecoder().decode(OutboxValue.self, from: Data(raw.utf8)),
+          case .array(let items) = saved else { return nil }
     var positions: [Key: Int] = [:]
-    var restored: [OutboxRecord] = []
+    var records: [OutboxRecord] = []
+    var invalid: [OutboxValue] = []
     for item in items {
-      guard let session = item.object?["session"]?.object, session["id"]?.truthy == true,
-            let send = item.object?["send"]?.object, send["id"]?.truthy == true,
-            send["text"]?.string != nil, case .array? = send["attachments"],
-            send["choice"]?.truthy == true else { continue }
-      var record = OutboxRecord(session: session, send: send)
-      guard !record.sessionId.isEmpty, !record.sendId.isEmpty else { continue }
-      // An older client queued the displayed wording. Expanding its references requires a new tap.
-      if record.send.removeValue(forKey: "literalReferences") == .bool(true), record.typedPhase == .waiting {
-        record = record.with(phase: .failed, reason: "mention_expansion_failed")
-      } else if record.typedPhase == nil || record.typedPhase == .creating || record.typedPhase == .sending {
-        // An unrecognized phase carries no evidence that replay is safe.
-        record = record.with(phase: .unknown, reason: awaitingConfirmation)
+      guard let session = item.object?["session"]?.object, let send = item.object?["send"]?.object else {
+        invalid.append(item)
+        continue
       }
-      // A process restart ends the client's wait for a response. The same
-      // input may still have been applied on the computer. Inspect, never replay.
-      if record.tracksSteer, record.typedPhase == .uploaded,
-         record.steerDelivery == nil || record.steerDelivery == .confirming {
-        record = record.recordingSteer(.unknown)
+      let record = OutboxRecord(session: session, send: send)
+      guard record.hasInput else {
+        invalid.append(item)
+        continue
       }
       if let index = positions[record.key] {
-        restored[index] = record
+        records[index] = record
       } else {
-        positions[record.key] = restored.count
-        restored.append(record)
+        positions[record.key] = records.count
+        records.append(record)
       }
     }
-    return restored
+    return (records, invalid)
+  }
+
+  static func restore(_ raw: String?, awaitingConfirmation: String) -> [OutboxRecord] {
+    guard let raw, let saved = legacy(raw) else { return [] }
+    return saved.records.map { $0.recovered(awaitingConfirmation: awaitingConfirmation) }
   }
 
   static func serialize(_ records: [OutboxRecord]) throws -> String {

@@ -11,12 +11,15 @@ struct SessionSendEnvironment {
   var serverCreated: @MainActor (_ sessionId: String) -> Bool
   var foreground: @MainActor (_ sessionId: String, _ active: Bool) -> Void
   var control: SessionControl.Request
-  var manageQueue: @MainActor (_ payload: String) async throws -> String = { payload in
+  var queueRequest: @MainActor (String, OutboxUpload) async throws -> String = { payload, uploaded in
     guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-    return try await RuntimeJSON.string(runtime.manageMessageQueue(payload))
+    return try await RuntimeJSON.string(runtime.manageMessageQueue(payload, uploaded: uploaded))
+  }
+  func manageQueue(_ payload: String, uploaded: OutboxUpload = { _ in }) async throws -> String {
+    try await queueRequest(payload, uploaded)
   }
   var composer: SessionComposerService
-  var retryInput: @MainActor (String, String, OutboxRecord) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, record in
+  var retryInput: @MainActor (String, String, OutboxRecord) async throws -> RuntimeContract.RetryPendingInputResult = { workspace, user, record in
     let sessionId = record.sessionId
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     try await runtime.ensureSession(sessionId)
@@ -24,10 +27,9 @@ struct SessionSendEnvironment {
       if runtime.workspace == workspace, runtime.userId == user { runtime.releaseReserve(sessionId) }
     }
     guard runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
-    let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
+    return try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
       record.recoveryRequest(readOnly: record.tracksSteer && !record.needsHandoffRecovery)
     }
-    return result.state
   }
   var forgetInput: @MainActor (String, String, String, String) async throws -> Void = { workspace, user, sessionId, inputId in
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
@@ -35,10 +37,7 @@ struct SessionSendEnvironment {
       RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
     }
   }
-  var turn: @MainActor (_ payload: String) async throws -> String = { payload in
-    guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-    return try await RuntimeJSON.string(runtime.sendTurn(payload))
-  }
+  var previewDecision: (@MainActor (String) async throws -> String)?
   var readEdit: @MainActor (_ payload: String) async throws -> String = { payload in
     guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
     return try await RuntimeJSON.string(runtime.readEdit(payload))
@@ -47,7 +46,7 @@ struct SessionSendEnvironment {
   static let live = SessionSendEnvironment(
     store: { OutboxSession.shared.outboxStore(user: $0, workspace: $1) },
     services: { OutboxSession.shared.services },
-    inflight: OutboxSession.published.inflight,
+    inflight: OutboxSession.inflight,
     serverCreated: { OutboxSession.shared.serverCreated($0) },
     foreground: { id, active in
       if active { OutboxSession.shared.setForeground(id) } else { OutboxSession.shared.leaveForeground(id) }
@@ -59,22 +58,25 @@ struct SessionSendEnvironment {
 
 extension SessionController {
   func startSender(_ state: SessionListState) {
-    guard sender == nil else { return }
+    let store = environment.store(state.userId, state.workspaceId)
+    // The catalog can arrive before the workspace mode is known. Rebind
+    // when it becomes readable or its previous store has been invalidated.
+    guard sender == nil || sender?.store !== store else { return }
     let sender = SessionSender(
-      sessionId: sessionId, store: environment.store(state.userId, state.workspaceId),
+      sessionId: sessionId, store: store,
       services: environment.services(), inflight: environment.inflight
     )
     sender.changed = { [weak self] in self?.renderComposer() }
     sender.clearDraft = { [weak self] in self?.chat.clearDraft(token: $0, id: $1) }
-    sender.cacheHandoff = { [weak self] in self?.chat.retainUntilRendered($0, queued: $1) }
+    sender.cacheHandoff = { [weak self] in self?.chat.retainUntilRendered($0, queued: $1, revision: $2) }
     sender.restoreDraft = { [weak self] in self?.chat.restoreDraft(token: $0) }
     composerModel.changed = { [weak self] in self?.renderComposer() }
     composerModel.draftAgentChanged = { [weak self] agent in self?.updateDraftTabAgent(agent) }
     control.changed = { [weak self] in self?.renderComposer() }
     let scopeKey = state.key
-    control.prepareSteer = { [weak self, weak sender] id, target in
+    control.prepareSteer = { [weak self, weak sender] id, target, cid in
       guard let self, let sender, self.sender === sender,
-            let item = self.feed?.state.queuedMessages.first(where: { $0.id == id }) else { throw OutboxError.scopeExpired }
+            let item = self.feed?.state.queuedMessages.first(where: { $0.id == id && (cid == nil || $0.cid == cid) }) else { throw OutboxError.scopeExpired }
       let move = try await sender.stageQueueHandoff(item, steerTarget: target)
       guard self.sender === sender, self.feed?.state.transcript.unfinishedTurnId == target,
             self.source.state.key == scopeKey else {
@@ -122,11 +124,11 @@ extension SessionController {
       else if body["forget"] as? Bool == true { self?.confirmForgetPendingInput(body["id"] as? String) }
       else if let id = body["id"] as? String {
         guard let self else { return }
-        if let record = self.sender?.record, record.sendId == id, record.typedPhase == .failed, record.creation != nil {
-          self.presentFailedCreationActions(record)
-        } else {
-          self.sender?.retry(id)
-        }
+        guard let record = self.sender?.record(for: id), record.typedPhase == .failed else { return }
+        if record.isQueueEdit { self.presentQueueEditActions(record) }
+        else if record.creation != nil { self.presentFailedCreationActions(record) }
+        else if record.localSaveFailed { self.presentLocalSaveActions(record) }
+        else { self.sender?.retry(id) }
       }
     }
     chat.onComposerOptionChange = { [weak self] body in self?.composerModel.change(body) }
@@ -256,6 +258,56 @@ extension SessionController {
     }
   }
 
+  private func presentQueueEditActions(_ record: OutboxRecord) {
+    let title = record.queueEditUnconfirmed ? String(localized: "send.recover.title", bundle: .lody)
+      : String(localized: "native.chat.queue.editFailed", bundle: .lody)
+    let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+    if sender?.canSend == true {
+      alert.addAction(UIAlertAction(title: String(localized: "send.steer.resend", bundle: .lody), style: .default) { [weak self] _ in
+        self?.sender?.sendEditAsNew(record)
+      })
+    }
+    if let text = record.send["text"]?.string, !text.isEmpty {
+      alert.addAction(UIAlertAction(title: String(localized: "common.copy", bundle: .lody), style: .default) { [weak self] _ in
+        guard self?.sender?.record(for: record.sendId) == record else { return }
+        UIPasteboard.general.setMessageMarkdown(text)
+      })
+    }
+    alert.addAction(UIAlertAction(title: String(localized: "share.discard", bundle: .lody), style: .destructive) { [weak self] _ in
+      self?.sender?.store?.remove(record)
+    })
+    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
+    present(alert, animated: true)
+  }
+
+  private func presentLocalSaveActions(_ record: OutboxRecord) {
+    let saved = sender?.store?.hasSavedInput(record.key) == true
+    let title = saved ? String(localized: "send.error.notSent", bundle: .lody) : String(localized: "send.error.draftSaveShort", bundle: .lody)
+    let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+    let id = record.sendId
+    if sender?.canSend == true {
+      alert.addAction(UIAlertAction(title: String(localized: "common.retry", bundle: .lody), style: .default) { [weak self] _ in
+        guard self?.sender?.record(for: id) == record else { return }
+        self?.sender?.retry(id)
+      })
+      if !isQueueEditVisible {
+        alert.addAction(UIAlertAction(title: String(localized: "common.edit", bundle: .lody), style: .default) { [weak self] _ in
+          guard let self, self.sender?.record(for: id) == record,
+                let input = self.chat.pendingSends.first(where: { $0.id == id }) else { return }
+          self.chat.composer.editFailedInput(input)
+        })
+      }
+    }
+    if let text = record.send["copyText"]?.string ?? record.send["text"]?.string, !text.isEmpty {
+      alert.addAction(UIAlertAction(title: String(localized: "common.copy", bundle: .lody), style: .default) { [weak self] _ in
+        guard self?.sender?.record(for: id) == record else { return }
+        UIPasteboard.general.setMessageMarkdown(text)
+      })
+    }
+    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
+    present(alert, animated: true)
+  }
+
   private func presentFailedCreationActions(_ record: OutboxRecord) {
     let sendId = record.sendId
     let reason = record.send["reason"]?.string
@@ -297,8 +349,9 @@ extension SessionController {
       initialAttachmentsJSON: attachmentsJSON,
       initialSelection: selection,
       sheet: true,
-      onSubmitted: { [weak self] in
-        self?.sender?.discardFailedCreation(sendId)
+      onSubmitted: { [weak sender] in
+        guard sender?.record(for: sendId) == record else { return }
+        sender?.discardFailedCreation(sendId)
       }
     )
     do {
@@ -321,8 +374,8 @@ extension SessionController {
     if record.needsHandoffRecovery {
       action = String(localized: "send.recover.action", bundle: .lody)
       message = nil
-    } else if record.tracksSteer {
-      guard record.needsSteerInspection else { return }
+    } else if record.tracksSteer || record.deliveryUnknown {
+      guard record.needsSteerInspection || record.deliveryUnknown else { return }
       action = String(localized: "send.steer.check", bundle: .lody)
       message = canCopy ? String(localized: "send.steer.warning", bundle: .lody) : nil
     } else {
@@ -392,12 +445,14 @@ extension SessionController {
     }
   }
 
-  func controlTurn(_ action: String, messageId: String? = nil, interruptTurnID: String? = nil) {
+  func controlTurn(_ action: String, messageId: String? = nil, interruptTurnID: String? = nil, queueCid: String? = nil) {
     guard let session = source.state.catalog.session(sessionId), let state = feed?.state else { return }
     guard action != "steer" || interruptTurnID != nil || (state.liveStatus != nil && composerModel.steerable) else { return }
+    let selected = state.queuedMessages.first { $0.id == messageId }
+    if let queueCid, selected?.cid != queueCid { return }
     control.act(
       action, messageId: messageId, session: session, transcript: state.transcript, live: state.controlReady,
-      overflow: state.overflow, interruptTurnID: interruptTurnID
+      overflow: state.overflow, interruptTurnID: interruptTurnID, source: selected
     )
   }
 
@@ -476,20 +531,21 @@ extension SessionController {
     send["creation"] = .string(Self.json(creationFields))
     send["phase"] = .string("waiting")
     let record = OutboxRecord(session: sessionValue, send: send)
-    draftTabSubmitted = true
-    let put = store.put(record, submitted: chat.takeSubmittedDraft(record.sendId))
-    render()
-    Task { @MainActor in
-      guard case .failure = await put.result else { return }
-      store.put(record.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+    store.put(record, submitted: chat.takeSubmittedDraft(record.sendId))
+    guard store.snapshot.record(record.key) != nil else {
+      draftRestoreToken += 1
+      chat.restoreDraft(token: draftRestoreToken)
+      return
     }
+    draftTabSubmitted = true
+    render()
   }
 
   func renderComposer(_ session: SessionItem, _ feed: SessionFeedState) {
     syncOperationRoleBadges()
     let state = source.state, live = feed.status == "live"
-    chat.setNavigationMachineState(composerModel.navigationStatus(
-      machine: session.machineId, presence: state.presence.status(of: session.machineId)))
+    let presence = state.presence.status(of: session.machineId)
+    chat.setNavigationMachineState(composerModel.navigationStatus(machine: session.machineId, presence: presence))
     let projection = feed.composerJSON.flatMap { CreateJSON.decode(ComposerProjection.self, $0) }
     composerModel.configureSwitch(session: session, pendingId: projection?.pendingAgentConfigId, supported: !isDraftTab && !session.archived
       && !StatusViewActions.readOnly(state) && feed.transcript.conversational
@@ -515,7 +571,8 @@ extension SessionController {
       watermarks: session.outboxWatermarks, transcript: feed.transcript
     )
     let inputs = SessionSender.Inputs(
-      userId: state.userId, connected: state.connected && !state.loading, session: session, context: context
+      userId: state.userId, connected: state.connected && !state.loading,
+      machineOnline: presence == "online", session: session, context: context
     )
     if let sender, sender.inputs != inputs { sender.update(inputs) }
     let control = self.control.state(

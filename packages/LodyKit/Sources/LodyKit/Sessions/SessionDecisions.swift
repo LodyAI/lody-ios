@@ -3,7 +3,13 @@ import LodyCore
 
 @MainActor
 final class SessionDecision {
-  enum Kind { case plan, retry }
+  enum Kind: String { case plan, retry }
+
+  enum Submission {
+    case outbox
+    case rejected
+    case preview(String)
+  }
 
   struct Attempt: Equatable {
     var target: SessionItemTarget
@@ -11,7 +17,7 @@ final class SessionDecision {
     var phase: String
   }
 
-  typealias Request = @MainActor (_ target: SessionItemTarget, _ id: String) async throws -> String
+  typealias Request = @MainActor (_ target: SessionItemTarget, _ id: String) async throws -> Submission
 
   let kind: Kind
   var changed: (() -> Void)?
@@ -39,11 +45,18 @@ final class SessionDecision {
     }
     guard action == "execute", !id.isEmpty else { return }
     update(Attempt(target: target, sendId: id, phase: "pending"))
-    var phase = "unknown"
-    if let result = try? await request(target, id),
-       let state = (try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])?["state"] as? String {
-      if state == "not_sent" { phase = "failed" }
-      if ["accepted", "uploaded", "queued"].contains(state) { phase = "accepted" }
+    let phase: String
+    switch try? await request(target, id) {
+    case .outbox: phase = "outbox"
+    case .rejected: phase = "failed"
+    case .preview(let reply):
+      let state = (try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any])?["state"] as? String
+      switch state {
+      case "not_sent": phase = "failed"
+      case "accepted", "uploaded", "queued": phase = "accepted"
+      default: phase = "unknown"
+      }
+    case nil: phase = "unknown"
     }
     update(Attempt(target: target, sendId: id, phase: phase))
   }
@@ -53,13 +66,15 @@ final class SessionDecision {
     changed?()
   }
 
-  func state(target: SessionItemTarget?, enabled: Bool, answered: Set<String>) -> [String: Any] {
+  func state(target: SessionItemTarget?, enabled: Bool, answered: Set<String>, inOutbox: Bool = false) -> [String: Any] {
+    if inOutbox { return [:] }
     var selected = target
     let replied = attempt.map { answered.contains($0.sendId) } ?? false
     if pending || (target == nil && attempt?.phase == "unknown" && !replied) { selected = attempt?.target }
     guard let selected else { return [:] }
     let same = same(attempt, selected)
     let phase = same ? attempt?.phase ?? "" : ""
+    guard phase != "outbox" else { return [:] }
     var state: [String: Any] = ["entryId": selected.entryId, "itemId": selected.itemId, "pending": pending]
     switch kind {
     case .plan:
@@ -121,31 +136,38 @@ final class SessionDecision {
     return next
   }
 
-  static func turnPayload(
-    id: String, sessionId: String, session: SessionItem, userId: String,
-    text: String, choice: ModelChoice, capability: Capability?
-  ) -> [String: Any] {
-    var payload: [String: Any] = [
-      "id": id, "sessionId": sessionId, "machineId": session.machineId, "userId": userId,
-      "cliType": session.cliType, "agentType": session.agentType, "text": text, "attachments": [Any](),
-      "queue": false, "guide": false,
-    ]
-    payload["resume"] = session.resume
-    payload["modeId"] = choice.modeId
-    payload["reasoningEffortConfigId"] = capability?.reasoningEffortConfigId
-    let chosenModel = CreateLogic.chosenModelId(capability, choice)
-    let chosenEffort = CreateLogic.chosenEffort(capability, choice)
-    for (key, value) in [("modelId", chosenModel), ("reasoningEffort", chosenEffort)] {
-      if let value { payload[key] = value } else if capability != nil { payload[key] = NSNull() }
+  nonisolated static func identity(_ kind: Kind, _ target: SessionItemTarget) -> OutboxValue {
+    .object([
+      "kind": .string(kind.rawValue), "entryId": .string(target.entryId),
+      "target": .string(kind == .plan ? target.detail : target.itemId),
+    ])
+  }
+
+  static func input(
+    kind: Kind, target: SessionItemTarget, id: String, session: SessionItem, text: String,
+    choice: ModelChoice, capability: Capability?, now: Double
+  ) -> OutboxRecord {
+    var config: [String: OutboxValue] = [:]
+    config["modeId"] = choice.modeId.map(OutboxValue.string)
+    config["reasoningEffortConfigId"] = capability?.reasoningEffortConfigId.map(OutboxValue.string)
+    let model = CreateLogic.chosenModelId(capability, choice)
+    let effort = CreateLogic.chosenEffort(capability, choice)
+    for (key, value) in [("modelId", model), ("effort", effort)] {
+      if let value { config[key] = .string(value) } else if capability != nil { config[key] = .null }
     }
     if let values = choice.configOptionValues {
-      payload["configOptionValues"] = values.mapValues { value -> Any in
+      config["configOptionValues"] = .object(values.mapValues { value in
         switch value {
-        case .string(let text): text
-        case .bool(let flag): flag
+        case .string(let text): .string(text)
+        case .bool(let flag): .bool(flag)
         }
-      }
+      })
     }
-    return payload
+    return OutboxRecord(session: session.outboxValue, send: [
+      "id": .string(id), "phase": .string("waiting"), "startedAt": .number(now),
+      "text": .string(text), "attachments": .array([]), "choice": .object(config),
+      "preserveDraft": .bool(true), "decision": identity(kind, target),
+      "intent": .string("direct"), "queue": .bool(false), "guide": .bool(false),
+    ])
   }
 }

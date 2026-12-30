@@ -113,9 +113,20 @@ final class ChatQueueView: CKGlassSurface {
 
   private var rendered: [ChatQueuedDraft] = []
   private var rows: [String: UIView] = [:]
-  private var moreButtons: [String: UIButton] = [:]
+  // Row positions and buttons belong to the same render. A local fallback
+  // and a newer queued edit can share the message ID, never the button.
+  private var moreButtons: [Int: UIButton] = [:]
   private var expanded = true
-  private var lastKey = ""
+  private struct RowContext: Equatable {
+    let canMutate: Bool
+    let running: Bool
+    let steeringID: String
+    let interruptTurnID: String?
+    let editingCid: String?
+  }
+
+  private var rowContext: RowContext?
+  private var canSteer = false
   private var lastSteeringID = ""
 
   var onSteer: ((String) -> Void)?
@@ -257,22 +268,22 @@ final class ChatQueueView: CKGlassSurface {
     updateHeaderCount(for: drafts, steeringID: steeringID)
     updateDisclosureVisuals(animated: false)
 
-    let renderKey = "\(canMutate)|\(running)|\(canSteerNow)|\(steeringID)|\(interruptTurnID ?? "")|\(editingCid ?? "")"
-    if rendered != drafts || lastKey != renderKey {
+    let context = RowContext(
+      canMutate: canMutate, running: running, steeringID: steeringID,
+      interruptTurnID: interruptTurnID, editingCid: editingCid
+    )
+    let rebuild = rendered != drafts || rowContext != context
+    if rebuild {
       for draft in rendered where !drafts.contains(where: { $0.id == draft.id || $0.cid == draft.cid }) {
         guard !suppressedHandoffIDs.contains(draft.id), !suppressedHandoffIDs.contains(draft.cid),
               let row = rows[draft.id], !draft.text.isEmpty else { continue }
         ChatSendHandoff.begin(id: draft.id, source: row, straight: true)
       }
       rendered = drafts
-      lastKey = renderKey
+      rowContext = context
       stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
       rows.removeAll()
       moreButtons.removeAll()
-
-      let realDrafts = drafts.filter { !$0.isPendingLocal }
-      let firstSteerableId = realDrafts.first?.id
-      let anyEditing = editingCid != nil
 
       for (index, draft) in drafts.enumerated() {
         let isEditedHere = editingCid != nil && (draft.cid == editingCid || draft.id == editingCid)
@@ -281,21 +292,35 @@ final class ChatQueueView: CKGlassSurface {
         let rowView = buildRow(
           draft: draft,
           index: index,
-          realCount: realDrafts.count,
-          canMutate: canMutate,
-          running: running,
-          canSteerNow: canSteerNow,
-          steeringID: steeringID,
-          interruptTurnID: interruptTurnID,
-          firstSteerableId: firstSteerableId,
           isEditedHere: isEditedHere,
           isEditedElsewhere: isEditedElsewhere,
-          isSteering: isSteering,
-          anyEditing: anyEditing
+          isSteering: isSteering
         )
         stack.addArrangedSubview(rowView)
         rowView.heightAnchor.constraint(equalToConstant: ChatQueuedDraft.rowHeight(draft, steering: isSteering)).isActive = true
         rows[draft.id] = rowView
+      }
+    }
+
+    // UIKit dismisses the open menu if its source leaves the hierarchy.
+    // A live-status refresh can briefly withdraw Steer for the same turn.
+    if rebuild || canSteer != canSteerNow {
+      canSteer = canSteerNow
+      let realDrafts = drafts.filter { !$0.isPendingLocal }
+      for (index, draft) in drafts.enumerated() {
+        guard let button = moreButtons[index] else { continue }
+        let menu = buildRowMenu(
+          source: button,
+          draft: draft,
+          index: index,
+          realCount: realDrafts.count,
+          context: context,
+          firstSteerableId: realDrafts.first?.id
+        )
+        button.menu = menu
+        if button.isHeld {
+          button.contextMenuInteraction?.updateVisibleMenu { _ in menu }
+        }
       }
     }
 
@@ -309,17 +334,9 @@ final class ChatQueueView: CKGlassSurface {
   private func buildRow(
     draft: ChatQueuedDraft,
     index: Int,
-    realCount: Int,
-    canMutate: Bool,
-    running: Bool,
-    canSteerNow: Bool,
-    steeringID: String,
-    interruptTurnID: String?,
-    firstSteerableId: String?,
     isEditedHere: Bool,
     isEditedElsewhere: Bool,
-    isSteering: Bool,
-    anyEditing: Bool
+    isSteering: Bool
   ) -> UIView {
     let container = UIView()
     container.accessibilityIdentifier = draft.id + ":queue-row"
@@ -418,22 +435,10 @@ final class ChatQueueView: CKGlassSurface {
       button.accessibilityIdentifier = draft.id + ":queue-more"
       button.accessibilityLabel = String(localized: "native.chat.queue.moreActions", bundle: .lody)
       button.showsMenuAsPrimaryAction = true
-      button.menu = buildRowMenu(
-        draft: draft,
-        index: index,
-        realCount: realCount,
-        canMutate: canMutate,
-        running: running,
-        canSteerNow: canSteerNow,
-        steeringID: steeringID,
-        interruptTurnID: interruptTurnID,
-        firstSteerableId: firstSteerableId,
-        anyEditing: anyEditing
-      )
       button.setContentCompressionResistancePriority(.required, for: .horizontal)
       button.widthAnchor.constraint(equalToConstant: 44).isActive = true
       button.heightAnchor.constraint(equalToConstant: 44).isActive = true
-      moreButtons[draft.id] = button
+      moreButtons[index] = button
       trailingView = button
     }
 
@@ -489,34 +494,33 @@ final class ChatQueueView: CKGlassSurface {
   }
 
   private func buildRowMenu(
+    source: UIButton,
     draft: ChatQueuedDraft,
     index: Int,
     realCount: Int,
-    canMutate: Bool,
-    running: Bool,
-    canSteerNow: Bool,
-    steeringID: String,
-    interruptTurnID: String?,
-    firstSteerableId: String?,
-    anyEditing: Bool
+    context: RowContext,
+    firstSteerableId: String?
   ) -> UIMenu {
+    let canMutate = context.canMutate
+    let anyEditing = context.editingCid != nil
     var actions: [UIMenuElement] = []
 
-    let waiting = steeringID == draft.id || !draft.canSteer
-    if running {
-      if canSteerNow && !waiting {
+    let waiting = context.steeringID == draft.id || !draft.canSteer
+    if context.running {
+      if canSteer && !waiting {
         actions.append(UIAction(
           title: String(localized: "native.chat.composer.steer", bundle: .lody),
           image: UIImage(systemName: "arrow.up.circle")
-        ) { [weak self] _ in
-          if let onAction = self?.onAction {
+        ) { [weak self, weak source] _ in
+          guard let self, let source, canSteer, moreButtons[index] === source else { return }
+          if let onAction {
             onAction(.steer(draft))
           } else {
-            self?.onSteer?(draft.id)
+            onSteer?(draft.id)
           }
         })
       }
-      if let interruptTurnID, !waiting, !anyEditing, !draft.isEditing,
+      if let interruptTurnID = context.interruptTurnID, !waiting, !anyEditing, !draft.isEditing,
          draft.id == firstSteerableId || draft.paused {
         actions.append(UIAction(
           title: String(localized: "native.chat.queue.interruptAndSend", bundle: .lody),

@@ -25,13 +25,13 @@ final class PermissionPreviewController: SessionController {
       services: { OutboxServices(
         createSession: { _ in throw OutboxError.scopeExpired },
         ensureSession: { _ in throw OutboxError.scopeExpired },
-        sendSessionTurn: { _ in throw OutboxError.scopeExpired },
+        sendSessionTurn: { _, _ in throw OutboxError.scopeExpired },
         releaseReserve: { _ in }, alert: { _, _ in }
       ) },
       inflight: OutboxInflight(), serverCreated: { _ in true }, foreground: { _, _ in },
       control: { _ in throw OutboxError.scopeExpired },
       composer: SessionComposerService(options: { _, _ in throw OutboxError.scopeExpired }, tier: { _, _ in nil }),
-      turn: { _ in throw OutboxError.scopeExpired }, readEdit: { _ in throw OutboxError.scopeExpired }
+      readEdit: { _ in throw OutboxError.scopeExpired }
     )
   }
 

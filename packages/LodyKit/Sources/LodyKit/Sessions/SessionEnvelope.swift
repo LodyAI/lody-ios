@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 
 struct SessionBrowserPreview: Equatable, Sendable {
   var label: String
@@ -120,6 +121,7 @@ struct QueuedMessageItem: Equatable, Sendable {
   var task: String
   var displayText: String
   var editText: String
+  var references: [ChatTextReference] = []
   var quotes: [QueuedMessageQuote] = []
   var attachments: [QueuedMessageAttachment] = []
   var userId: String?
@@ -140,6 +142,12 @@ struct QueuedMessageItem: Equatable, Sendable {
       let task = item["task"] as? String ?? ""
       let displayText = item["displayText"] as? String ?? task
       let editText = item["editText"] as? String ?? task
+      var references: [ChatTextReference] = []
+      if let raw = item["references"] as? [[String: Any]],
+         let data = try? JSONSerialization.data(withJSONObject: raw),
+         let decoded = try? JSONDecoder().decode([ChatTextReference].self, from: data) {
+        references = decoded
+      }
       var quotes: [QueuedMessageQuote] = []
       if let rawQuotes = item["quotes"] as? [[String: Any]],
          let data = try? JSONSerialization.data(withJSONObject: rawQuotes),
@@ -160,6 +168,7 @@ struct QueuedMessageItem: Equatable, Sendable {
         task: task,
         displayText: displayText,
         editText: editText,
+        references: references,
         quotes: quotes,
         attachments: attachments,
         userId: (item["userId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
@@ -292,6 +301,7 @@ struct SessionTranscriptFacts: Equatable, Sendable {
   var settled: Set<String> = []
   var queued: Set<String> = []
   var delivered: Set<String> = []
+  var ownedOutcomes: [String: SessionInputEvidence] = [:]
   var steerUnknown: Set<String> = []
   var pendingSteers: [String: OutboxRecord.SteerDelivery] = [:]
   var answered: Set<String> = []
@@ -333,6 +343,11 @@ struct SessionTranscriptFacts: Equatable, Sendable {
       if let delivery = entry["delivery"] as? String, !delivery.isEmpty { delivered.insert(id) }
       switch entry["role"] as? String {
       case "user":
+        if entry["status"] as? String != "queued" {
+          ownedOutcomes[id] = SessionInputEvidence(
+            revision: entry["inputRevision"] as? String, user: entry["userId"] as? String,
+            target: entry["inputTarget"] as? String, result: entry["inputResult"] as? String)
+        }
         preceding = id
         conversational = true
         if let status = entry["status"] as? String {

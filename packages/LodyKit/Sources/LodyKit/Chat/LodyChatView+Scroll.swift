@@ -1,16 +1,32 @@
 import UIKit
 
+private extension ChatRow {
+  var isDeliveryStatus: Bool { kind == "delivery" || kind == "pending" }
+}
+
 extension LodyChatView {
   var composerInset: CGFloat {
     if shareSelection != nil, !shareSelectionToolbar.isHidden {
       return max(0, bounds.maxY - shareSelectionToolbar.frame.minY - collection.safeAreaInsets.bottom) + 8
     }
     // Retiring glass keeps its drawing space, not the transcript's scroll space.
-    return processEntryID.isEmpty ? max(0, bounds.maxY - composer.frame.minY - composer.retiringQueueHeight - collection.safeAreaInsets.bottom) + 8 : 0
+    guard processEntryID.isEmpty else { return 0 }
+    let height = bounds.maxY - composer.frame.minY - composer.retiringQueueHeight - collection.safeAreaInsets.bottom
+    let status = connectionSpaceRowID != nil && !overlay.crowded ? ChatOverlay.controlSize : 0
+    return max(0, height) + 8 + status
   }
 
   @discardableResult
   func updateBottomInset() -> Bool {
+    // Reconnecting can alternate between live and offline several times.
+    // Once the pill needs space, keep the same tap target still until that
+    // delivery row leaves the tail. A new message never inherits the gap.
+    let tail = committedState.itemIDs.last.flatMap { rows[$0] }
+    if let tail, tail.isDeliveryStatus, connectionSpaceRowID == tail.id || (!overlay.crowded && overlay.slot != .idle) {
+      connectionSpaceRowID = tail.id
+    } else {
+      connectionSpaceRowID = nil
+    }
     let base = composerInset
     var space: CGFloat = 0
     if let id = anchoredUserID,
@@ -105,15 +121,17 @@ extension LodyChatView {
       openAttachment(file)
       return
     }
-    let pendingSend = pendingSends.first { $0.id == row.entryID }
-    if let pendingSend, pendingSend.isRecoverable || ["unknown", "uploaded"].contains(pendingSend.phase ?? ""),
-       id == pendingSend.id + ":delivery" {
-      if pendingSend.guide == true && !pendingSend.isRecoverable { return }
-      onRetrySend([pendingSend.isRecoverable ? "pendingActions" : "forget": true, "id": pendingSend.id])
-      return
-    }
-    if let pendingSend, pendingSend.failed == true, id == pendingSend.id + ":pending" {
-      onRetrySend(["id": pendingSend.id])
+    if let action = row.pendingAction {
+      guard let pending = pendingSends.first(where: { $0.id == row.entryID }) else { return }
+      switch action {
+      case .retry where pending.failed == true:
+        onRetrySend(["id": pending.id])
+      case .inspect where pending.isRecoverable:
+        onRetrySend(["pendingActions": true, "id": pending.id])
+      case .forget where pending.phase == "unknown" && !pending.isRecoverable:
+        onRetrySend(["forget": true, "id": pending.id])
+      default: break
+      }
       return
     }
     onActivityPress(["entryId": row.entryID, "itemId": row.itemID, "processStartId": row.processStartID])
@@ -422,7 +440,18 @@ extension LodyChatView {
       bottomInset: Double(collection.adjustedContentInset.bottom)))
   }
 
+  // The inset reserves the destination, but the display link moves the
+  // transcript there over several frames. Give the local action priority
+  // during both the approach and the glass surface's exit animation.
+  func updateDeliveryOverlap() {
+    let band = overlay.convert(overlay.bounds, to: collection)
+    overlay.overlapsDelivery = collection.visibleCells.contains { cell in
+      (cell as? ChatCell)?.row?.isDeliveryStatus == true && cell.frame.intersects(band)
+    }
+  }
+
   func updateBottomButton() {
+    if overlay.slot != .idle || !overlay.isHidden { updateDeliveryOverlap() }
     let bottom = bottomOffset
     overlay.scrollVisible = processEntryID.isEmpty && !followsBottom && bottom - collection.contentOffset.y > CGFloat(ChatScroll.resumeDistance)
   }

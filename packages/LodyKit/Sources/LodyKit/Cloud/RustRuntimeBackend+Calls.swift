@@ -65,6 +65,37 @@ extension RustRuntimeBackend {
 
   var callsReady: Bool { isStarted && state.ledger != nil }
 
+  // The SDK is independently pinned. Older libraries accept these methods but
+  // ignore the prepared request, comparison revision, target or read-only flag.
+  private struct InputCapabilities: Decodable {
+    let sessionInputProtocol: Int?
+  }
+
+  private static func needsInputProtocol(_ params: Any) -> Bool {
+    func versioned(_ cid: String?) -> Bool { cid?.hasPrefix("qr1:") == true }
+    switch params {
+    case let p as RuntimeContract.SendTurnParams:
+      return p.ownedRequest != nil || p.ownedRevision != nil || p.steerTarget != nil
+    case let p as RuntimeContract.RetryPendingInputParams:
+      return p.ownedRequest != nil || p.ownedRevision != nil || p.readOnly == true || p.steerTarget != nil || p.repairDispatch == true ||
+        p.queueSourceId != nil || p.queueSourceCid != nil || p.queueSourceRevision != nil || p.queueOperationId != nil
+    case let p as RuntimeContract.ControlTurnParams:
+      return versioned(p.queueSourceCid) || p.queueSourceRevision != nil || p.queueOperationId != nil
+    case let p as RuntimeContract.ManageMessageQueueParams:
+      switch p {
+      case .lock(let value): return versioned(value.itemId)
+      case .unlock(let value): return versioned(value.itemId)
+      case .remove(let value): return versioned(value.itemId)
+      case .reorder(let value): return value.expectedIds != nil || value.orderedIds.contains { versioned($0) }
+      case .save(let value): return versioned(value.itemId) || value.queueOperationId != nil
+      case .send(let value):
+        return versioned(value.itemId) || versioned(value.queueSourceCid) ||
+          value.queueSourceRevision != nil || value.queueOperationId != nil
+      }
+    default: return false
+    }
+  }
+
   func performRuntimeCall<C: RuntimeCall>(
     _ call: C.Type, _ params: C.Params, timeout: Double? = nil, e2ee: Bool = false
   ) async throws -> C.Result {
@@ -86,14 +117,20 @@ extension RustRuntimeBackend {
     if !e2ee {
       guard callsReady, let workspace, modePins.allowsRuntime(workspace) else { throw DataRuntime.notReady }
     }
-    // The legacy Rust retry command only reads the IDs. It may dispatch a
-    // turn, so it cannot implement an inspection or a guarded repair.
-    if let input = params as? RuntimeContract.RetryPendingInputParams,
-       input.readOnly == true || input.steerTarget != nil || input.repairDispatch == true ||
-       input.queueSourceId != nil || input.queueSourceCid != nil || input.queueSourceRevision != nil {
-      return try castResult(RuntimeContract.RetryPendingInputResult(state: .pending), as: call)
-    }
     let scope = generation
+    if Self.needsInputProtocol(params) {
+      let raw = try await runClientCall { try client.runtimeCall(method: "capabilities", paramsJson: "{}") }
+      try Task.checkCancellation()
+      guard scope == generation, activeClient === client, callsReady,
+            let workspace, modePins.allowsRuntime(workspace) else { throw DataRuntime.notReady }
+      let capabilities = try? JSONDecoder().decode(InputCapabilities.self, from: Data(raw.utf8))
+      if capabilities?.sessionInputProtocol != 1 {
+        if params is RuntimeContract.RetryPendingInputParams {
+          return try castResult(RuntimeContract.RetryPendingInputResult(state: .pending), as: call)
+        }
+        throw DataRuntime.failure("input_owner_unavailable", C.method)
+      }
+    }
     let tracksWrite = Self.isMutatingCall(call, params: params)
     if tracksWrite { beginInFlightWriteCall(generation: scope) }
     defer {
@@ -109,7 +146,8 @@ extension RustRuntimeBackend {
     pulled = true
     // An ambiguous write must go through Outbox reconciliation. A receipt for
     // another session, turn or client generation cannot acknowledge this input.
-    if params is RuntimeContract.ControlTurnParams || params is RuntimeContract.ManageMessageQueueParams {
+    if params is RuntimeContract.ControlTurnParams || params is RuntimeContract.ManageMessageQueueParams ||
+        params is RuntimeContract.RetryPendingInputParams {
       guard scope == generation, activeClient === client else { throw DataRuntime.failure("invalid_reply", C.method) }
     }
     if let receipt = result as? RuntimeContract.CreateSessionResult {
@@ -128,6 +166,7 @@ extension RustRuntimeBackend {
        let receipt = result as? RuntimeContract.SendTurnResult {
       let id: String?
       switch receipt {
+      case .prepared(let value): id = value.id
       case .notSent(let value): id = value.id
       case .unknown(let value): id = value.id
       case .accepted(let value): id = value.id
