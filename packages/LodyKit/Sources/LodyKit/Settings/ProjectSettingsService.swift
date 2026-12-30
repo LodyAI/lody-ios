@@ -21,6 +21,8 @@ enum ProjectSettingsTarget: Equatable, Sendable {
     var conversationCount: Int
 
     var canManageResources: Bool { owned || sharedCloud }
+    /// The path is empty when the machine's catalog has no such project, so there is no name to write.
+    var canRename: Bool { canManageResources && !rootPath.isEmpty }
   }
 
   var title: String {
@@ -95,6 +97,7 @@ private extension RuntimeContract.ProjectSettingsParams {
     case .importHistory(let p): return p.workspaceId
     case .resolveHistoryConflict(let p): return p.workspaceId
     case .deleteLocalProject(let p): return p.workspaceId
+    case .renameLocalProject(let p): return p.workspaceId
     }
   }
 }

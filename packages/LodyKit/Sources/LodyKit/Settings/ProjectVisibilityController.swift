@@ -21,6 +21,18 @@ class ProjectVisibilityController: UIViewController {
   private var version = 0
   private var observer: NSObjectProtocol?
   private var groupObserver: NSObjectProtocol?
+  /// Names shown before the catalog carries them, by catalog project id.
+  private struct PendingName {
+    var name: String
+    /// The catalog's name when the rename was made; a different one means the catalog moved on.
+    var base: String
+    var saved = false
+    var id: Int
+  }
+  private var pendingNames: [String: PendingName] = [:]
+  private var renameCount = 0
+  private var renameWrite: Task<Void, Never>?
+  private weak var detail: ProjectDetailController?
   private let search = LodyNavigationSearch()
   private var query = ""
 
@@ -108,6 +120,7 @@ class ProjectVisibilityController: UIViewController {
     // projection reconfigures every row and makes their values blink.
     guard force || scopeChanged || next != workspace else { return }
     workspace = next
+    if scopeChanged { pendingNames = [:] } else { dropArrivedNames() }
     guard force || scopeChanged else { return render() }
     snapshot = nil
     failed = false
@@ -167,7 +180,7 @@ class ProjectVisibilityController: UIViewController {
   // The local project catalog is shown at once; registrations (cached, then live) add each
   // project's sharing state and enabled GitHub repositories, so a slow or failed read never blanks the page.
   private func render() {
-    let catalog = workspace.catalog
+    let catalog = namedCatalog
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let presence = workspace.connected ? workspace.presence : .unknown
     let localSections = ProjectVisibilitySections.make(
@@ -223,14 +236,18 @@ class ProjectVisibilityController: UIViewController {
       pushProjectDetail(.github(repo))
       return
     }
-    let catalog = workspace.catalog
+    if let target = localTarget(for: rowId) { pushProjectDetail(.local(target)) }
+  }
+
+  private func localTarget(for rowId: String) -> ProjectSettingsTarget.LocalProjectTarget? {
+    let catalog = namedCatalog
     let presence = workspace.connected ? workspace.presence : .unknown
     if let row = snapshot?.effectiveRows(catalog: catalog).first(where: { $0.id == rowId }) {
       let projectId = "\(row.machineId):local:\(row.localProjectId)"
       let project = catalog.projects.first { $0.id == projectId }
       let owned = row.ownerUserId == snapshot?.userId
       let sharedCloud = snapshot?.isSharedCloudMachine(row.machineId) == true
-      let target = ProjectSettingsTarget.LocalProjectTarget(
+      return ProjectSettingsTarget.LocalProjectTarget(
         machineId: row.machineId,
         machineName: catalog.machineNames[row.machineId].flatMap { $0.isEmpty ? nil : $0 } ?? row.machineId,
         machineOs: catalog.machineOs[row.machineId] ?? "",
@@ -243,20 +260,18 @@ class ProjectVisibilityController: UIViewController {
         visibilityRow: row,
         conversationCount: catalog.sessionCounts[projectId] ?? 0
       )
-      pushProjectDetail(.local(target))
-      return
     }
     if rowId.hasPrefix("unknown:") {
       let projectId = String(rowId.dropFirst("unknown:".count))
       guard let project = catalog.projects.first(where: { $0.id == projectId }),
-            let localId = ProjectVisibilitySections.localId(project) else { return }
+            let localId = ProjectVisibilitySections.localId(project) else { return nil }
       let ownerId = catalog.machineOwners[project.machineId] ?? ""
       let owned = !workspace.userId.isEmpty && ownerId == workspace.userId
       let sharedCloud =
         WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace.workspaceId) &&
         !workspace.workspaceId.isEmpty &&
         ownerId == "svc_ws_\(workspace.workspaceId)"
-      let target = ProjectSettingsTarget.LocalProjectTarget(
+      return ProjectSettingsTarget.LocalProjectTarget(
         machineId: project.machineId,
         machineName: catalog.machineNames[project.machineId].flatMap { $0.isEmpty ? nil : $0 } ?? project.machineId,
         machineOs: catalog.machineOs[project.machineId] ?? "",
@@ -269,8 +284,8 @@ class ProjectVisibilityController: UIViewController {
         visibilityRow: nil,
         conversationCount: catalog.sessionCounts[projectId] ?? 0
       )
-      pushProjectDetail(.local(target))
     }
+    return nil
   }
 
   private func pushProjectDetail(_ target: ProjectSettingsTarget) {
@@ -298,9 +313,101 @@ class ProjectVisibilityController: UIViewController {
         guard let self else { return }
         self.changed()
         self.read()
-      }
+      },
+      onRename: { [weak self] item, name in self?.rename(item, to: name) }
     )
+    detail = controller
     LodyShell.shared.pushNative(controller, title: target.title, from: self)
+  }
+
+  // MARK: Rename
+
+  /// The catalog with the names still being saved.
+  private var namedCatalog: SettingsCatalog {
+    var catalog = workspace.catalog
+    guard !pendingNames.isEmpty else { return catalog }
+    for index in catalog.projects.indices {
+      if let pending = pendingNames[catalog.projects[index].id] { catalog.projects[index].name = pending.name }
+    }
+    return catalog
+  }
+
+  private func dropArrivedNames() {
+    guard !pendingNames.isEmpty else { return }
+    let names = Dictionary(workspace.catalog.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    pendingNames = pendingNames.filter { !$0.value.saved || names[$0.key] == $0.value.base }
+  }
+
+  /// Shows the name at once in the list and the open project, then saves it. The write outlives
+  /// both pages; a failure restores the name and offers the typed one again.
+  private func rename(_ item: ProjectSettingsTarget.LocalProjectTarget, to name: String) {
+    let projectId = "\(item.machineId):local:\(item.localProjectId)"
+    renameCount += 1
+    let id = renameCount, workspaceId = workspace.workspaceId, userId = workspace.userId
+    let base = workspace.catalog.projects.first { $0.id == projectId }?.name ?? item.name
+    pendingNames[projectId] = PendingName(name: name, base: base, id: id)
+    show(name, of: projectId)
+    // Renames are saved in the order they were made.
+    let previous = renameWrite
+    renameWrite = Task { @MainActor [weak self, projectSettingsService] in
+      await previous?.value
+      do {
+        _ = try await projectSettingsService.call(.renameLocalProject(
+          RuntimeContract.ProjectSettingsParamsRenameLocalProject(
+            workspaceId: workspaceId, userId: userId, machineId: item.machineId,
+            localProjectId: item.localProjectId, name: name
+          )
+        ))
+        guard let self, self.pendingNames[projectId]?.id == id else { return }
+        self.pendingNames[projectId]?.saved = true
+        self.dropArrivedNames()
+        self.render()
+      } catch {
+        if let self {
+          self.renameFailed(item, name: name, base: base, id: id)
+        } else {
+          LodyToastOverlay.shared.show(message: ProjectVisibilitySections.text("renameFailed"), kind: .error)
+        }
+      }
+    }
+  }
+
+  private func renameFailed(
+    _ item: ProjectSettingsTarget.LocalProjectTarget, name: String, base: String, id: Int
+  ) {
+    let projectId = "\(item.machineId):local:\(item.localProjectId)"
+    let key = workspace.key
+    // A newer rename of the same project keeps its own name on screen.
+    let latest = pendingNames[projectId]?.id == id
+    if latest {
+      pendingNames[projectId] = nil
+      show(workspace.catalog.projects.first { $0.id == projectId }?.name ?? base, of: projectId)
+    }
+    var reopen: (() -> Void)?
+    if latest, renamePresenter != nil {
+      reopen = { [weak self] in
+        guard let self, self.workspace.key == key, let presenter = self.renamePresenter else { return }
+        let shown = self.namedCatalog.projects.first { $0.id == projectId }?.name ?? base
+        ProjectDisplayName.edit(current: shown, typed: name, rootPath: item.rootPath, from: presenter) { [weak self] next in
+          self?.rename(item, to: next)
+        }
+      }
+    }
+    LodyToastOverlay.shared.show(
+      message: ProjectVisibilitySections.text("renameFailed"), kind: .error,
+      actionTitle: reopen == nil ? nil : String(localized: "common.edit", bundle: .lody), action: reopen
+    )
+  }
+
+  private func show(_ name: String, of projectId: String) {
+    if detail?.localProjectId == projectId { detail?.show(name: name) }
+    render()
+  }
+
+  /// The page on screen that can present the editor again.
+  private var renamePresenter: UIViewController? {
+    let pages: [UIViewController?] = [detail, self]
+    return pages.compactMap { $0 }.first { $0.viewIfLoaded?.window != nil && $0.presentedViewController == nil }
   }
 
   private func event(_ name: String, _ body: [String: Any]) {
@@ -314,6 +421,12 @@ class ProjectVisibilityController: UIViewController {
     case "rowPress":
       guard let id = body["id"] as? String else { return }
       openDetail(for: id)
+    case "rowAction":
+      guard body["actionId"] as? String == "rename", let id = body["id"] as? String,
+            let item = localTarget(for: id), item.canRename else { return }
+      ProjectDisplayName.edit(current: item.name, rootPath: item.rootPath, from: self) { [weak self] name in
+        self?.rename(item, to: name)
+      }
     case "noticeAction", "unavailableAction":
       read()
     default:
