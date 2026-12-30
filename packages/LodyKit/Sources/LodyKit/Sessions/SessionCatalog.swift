@@ -97,6 +97,8 @@ struct SessionItem: Equatable, Sendable {
   }
   var openedBySessionId: String?
   var openedByRootSessionId: String?
+  var parentConversationId: String?
+  var detached = false
   var childSessionPlacement: String?
   var parentSessionId: String?
   var lastMessageAt: Double?
@@ -160,8 +162,13 @@ struct SessionItem: Equatable, Sendable {
     return createdAt.isEmpty ? .nan : Self.parse(createdAt) ?? .nan
   }
 
+  /// An explicit null detaches even when the immutable opener remains. Tabs own their receipts.
+  var isAttachedConversation: Bool {
+    parentSessionId == nil && !detached && (parentConversationId ?? openedBySessionId) != nil
+  }
+
   /// The message time that drives unread (shared `resolveSessionEffectiveUnreadAt`).
-  var unreadAt: Double? { unreadQuiet ? nil : unreadMessageAt ?? lastMessageAt }
+  var unreadAt: Double? { isAttachedConversation || unreadQuiet ? nil : unreadMessageAt ?? lastMessageAt }
 
   private static let isoFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
   private static let isoPlain = Date.ISO8601FormatStyle()
@@ -213,7 +220,7 @@ extension SessionItem {
 extension SessionItem: Decodable {
   private enum CodingKeys: String, CodingKey {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
-    case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, lastRunningSeen, awaitingUserSince
+    case childSessionPlacement, parentSessionId, parentConversationId, lastMessageAt, unreadMessageAt, lastReadAt, lastRunningSeen, awaitingUserSince
     case snoozedUntil, settledAt, focusRestoredAt, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
     case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId, agentRoleId
@@ -249,6 +256,8 @@ extension SessionItem: Decodable {
     cachedCreatedAtMs = IgnoredInEquality(Self.parse(createdAt))
     openedBySessionId = present(value(.openedBySessionId))
     openedByRootSessionId = present(value(.openedByRootSessionId))
+    parentConversationId = present(value(.parentConversationId))
+    detached = values.contains(.parentConversationId) && ((try? values.decodeNil(forKey: .parentConversationId)) ?? false)
     parentSessionId = present(value(.parentSessionId))
     childSessionPlacement = present(value(.childSessionPlacement))
     lastMessageAt = value(.lastMessageAt)

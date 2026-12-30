@@ -175,7 +175,7 @@ enum InboxSections {
     }
 
     for id in scopedIds {
-      guard let session = indexed[id], !session.archived, !SessionRows.isTab(session), !session.pending else { continue }
+      guard let session = indexed[id], !session.archived, !session.isAttachedConversation, !SessionRows.isTab(session), !session.pending else { continue }
       var conversationUnread = false
 
       if let tabs = tabsByOwner[id] {
@@ -429,12 +429,13 @@ enum InboxSections {
     // `row.unread` arrives with the conversation's own and its internal Tabs' unread output
     // (`SessionRows.treeRows`); the layout adds a woken snooze. Either keeps the dot.
     let tabsOrOwn = row.unread
+    let layoutUnread = !session.isAttachedConversation && source.unread
     if source.activityAt.isFinite {
       (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(source.activityAt, now: now)
       // The local viewed watermark clears emphasis before the read receipt syncs, as elsewhere.
-      row.unread = tabsOrOwn || (source.unread && (session.lastViewedMessageAt.map { $0 < source.activityAt } ?? true))
+      row.unread = tabsOrOwn || (layoutUnread && (session.lastViewedMessageAt.map { $0 < source.activityAt } ?? true))
     } else {
-      row.unread = tabsOrOwn || source.unread
+      row.unread = tabsOrOwn || layoutUnread
     }
     if source.tier == .later, let until = source.snoozedUntil, let countdown = StatusViewFormat.countdown(until: until, now: now) {
       row.value = countdown

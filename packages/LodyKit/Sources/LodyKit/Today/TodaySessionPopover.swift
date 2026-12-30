@@ -133,9 +133,11 @@ private final class TodaySessionPopoverView: UIView {
       statusRow.distribution = .fillEqually
       statusRow.spacing = 6
 
-      let readKey = resolved.isUnread ? "session.action.read" : "session.action.unread"
-      let readSymbol = resolved.isUnread ? "envelope.open" : "envelope.badge"
-      statusRow.addArrangedSubview(Self.quickButton(titleKey: readKey, symbol: readSymbol, id: "today-pop-read", action: onToggleRead))
+      if resolved.canToggleUnread {
+        let readKey = resolved.isUnread ? "session.action.read" : "session.action.unread"
+        let readSymbol = resolved.isUnread ? "envelope.open" : "envelope.badge"
+        statusRow.addArrangedSubview(Self.quickButton(titleKey: readKey, symbol: readSymbol, id: "today-pop-read", action: onToggleRead))
+      }
       if resolved.statusRow?.followsParent != true {
         statusRow.addArrangedSubview(Self.quickButton(titleKey: "home.status.later", symbol: "clock", id: "today-pop-later", action: onLater))
       }

@@ -139,8 +139,10 @@ enum SessionRows {
       if let rank = priority.firstIndex(of: state), rank < (priority.firstIndex(of: summary.state) ?? priority.count) {
         summary.state = state
       }
-      summary.unread = summary.unread || isUnread(tab)
-      summary.emphasis = summary.emphasis || needsEmphasis(tab)
+      if !owner.isAttachedConversation {
+        summary.unread = summary.unread || isUnread(tab)
+        summary.emphasis = summary.emphasis || needsEmphasis(tab)
+      }
       result[id] = summary
     }
     return result
@@ -176,7 +178,6 @@ enum SessionRows {
       // Archived families retain their archive badge without contributing to live attention.
       parent.collapsedBadge = summary.top?.badge ?? (group.session.archived ? parent.badge : "")
       parent.collapsedImageTint = summary.top?.tint ?? ""
-      parent.collapsedUnread = summary.top == nil && summary.unread > 0
       parent.collapsedSummary = summary.label
       return [parent] + group.children.enumerated().map { index, child in
         var item = displayRow(child)
@@ -193,25 +194,22 @@ enum SessionRows {
   }
 
   /// What a folded family's line shows for its hidden children (desktop's collapsed opener mark):
-  /// the highest status among them, Waiting > Working > Failed > Unread, and every count for
+  /// the highest status among them, Waiting > Working > Failed, and every count for
   /// VoiceOver. Archived children do not count.
   static func familySummary(
     _ children: [SessionItem], attention: [String: ListAttention]
-  ) -> (top: SessionState?, unread: Int, label: String) {
+  ) -> (top: SessionState?, label: String) {
     var counts: [SessionState: Int] = [:]
-    var unread = 0
     for child in children where !child.archived {
       let state = attention[child.id]?.state ?? SessionState(child)
       if [.attention, .live, .failed].contains(state) { counts[state, default: 0] += 1 }
-      if attention[child.id]?.emphasis ?? needsEmphasis(child) { unread += 1 }
     }
     let order: [(SessionState, String)] = [(.attention, "home.tree.waiting"), (.live, "home.tree.working"), (.failed, "home.tree.failed")]
     let top = order.first { (counts[$0.0] ?? 0) > 0 }?.0
-    var parts = order.compactMap { state, key in
+    let parts = order.compactMap { state, key in
       counts[state].map { String.localizedStringWithFormat(String(localized: String.LocalizationValue(key), bundle: .lody), $0) }
     }
-    if unread > 0 { parts.append(String.localizedStringWithFormat(String(localized: "home.tree.unread", bundle: .lody), unread)) }
-    return (top, unread, parts.joined(separator: ", "))
+    return (top, parts.joined(separator: ", "))
   }
 
   /// A Tab or side chat (`parentSessionId`) belongs to its parent conversation, not the list
@@ -248,6 +246,9 @@ enum SessionRows {
         guard let parent = parents[session.id].map(conversation), visibleParent(parent) else { return nil }
         return parent
       }
+      // Detached rows stay standalone even when a cached layout is unavailable.
+      if session.detached { return nil }
+      if let parent = session.parentConversationId.map(conversation) { return visibleParent(parent) ? parent : nil }
       // Older catalogs and archived rows follow the opener, resolving Tabs to conversations.
       if let opener = session.openedBySessionId.map(conversation), visibleParent(opener) { return opener }
       if let root = session.openedByRootSessionId.map(conversation), visibleParent(root) { return root }
