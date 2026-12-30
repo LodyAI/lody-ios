@@ -287,6 +287,35 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
                     verify(invalid)
             self.assertEqual(verify(writes)['pid'], 42)
 
+    def test_offline_rust_restart_needs_fresh_sync_and_presence_after_reconnect(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory, patch.object(e2e, 'collect_simulator_log'):
+            ui = Mock(output=Path(directory))
+            launch = {'stdout': 'ai.lody.mobile: 42'}
+            before, after = '2026-01-01 08:00:01.012', '2026-01-01 08:00:01.013'
+            startup = ['Rust runtime linked=1 forbidWebView=1 webViews=0 issuer=https://127.0.0.1',
+                       'RustRuntimeBackend state=live reason=rust_ready generation=1 webViews=0',
+                       'Rust openSession succeeded']
+            offline = 'RustRuntimeBackend request_catalog failed [upstream_unavailable]'
+            online = ['Rust machinePresence state=live online=1', 'Rust session decoded synced=true bytes=200']
+
+            def verify(earlier, later, reconnect=after):
+                lines = [f'{before} Df Lody[42:1] {line}' for line in startup + online + earlier]
+                lines.extend(f'{after} Df Lody[42:1] {line}' for line in later)
+                (ui.output / 'simulator.log').write_text('\n'.join(lines))
+                return e2e.verify_rust_chat(ui, launch, before, 0, reconnected_at=reconnect)
+
+            self.assertEqual(verify([offline], online)['offlineCatalogFailures'], 1)
+            for partial in (online[:1], online[1:], online + [offline]):
+                with self.assertRaises(AssertionError):
+                    verify([offline], partial)
+            with self.assertRaises(AssertionError):
+                verify([offline], online, None)
+            for failure in (offline.replace('request_catalog', 'sendTurn'), 'invalid_runtime_event',
+                            offline.replace('upstream_unavailable', 'unsupported_method')):
+                with self.assertRaises(AssertionError):
+                    verify([failure], online)
+
     def test_history_requires_both_exact_bubbles_from_the_same_turn(self):
         e2e = load_e2e()
         user = {'AXUniqueId': 'u-1:user', 'AXLabel': 'nonce'}
@@ -353,6 +382,26 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
                 self.frames.append((frame, kwargs))
 
         return FakeUI(states)
+
+    def test_recovery_rejects_an_enabled_button_covered_by_the_connection_pill(self):
+        e2e = load_e2e()
+        pill = dict(AXUniqueId='chat-overlay-status', frame=dict(x=140, y=738, width=122, height=30))
+        for suffix in (':pending', ':delivery'):
+            row = dict(AXUniqueId='turn' + suffix, role='AXButton', enabled=True,
+                       frame=dict(x=110, y=718, width=260, height=44))
+            with self.assertRaisesRegex(AssertionError, 'covers'):
+                e2e.check_delivery_position([row, pill], 'turn')
+            row['frame']['y'] = 676
+            e2e.check_delivery_position([row, pill], 'turn')
+
+    def test_queue_steer_waits_for_the_action_after_a_steered_reply(self):
+        e2e = load_e2e()
+        label = e2e.catalog.text('native.chat.composer.steer')
+        reply = dict(role='AXStaticText', AXLabel='Hold started.Steered: [MARK:previous]', enabled=True)
+        source = dict(reply, AXLabel=label)
+        button = dict(role='AXButton', AXLabel=label, enabled=True)
+        ui = self._make_fake_ui([[reply, source], [dict(button, enabled=False)], [button]])
+        self.assertIs(ui.wait(e2e.queue_steer_action, 'Steer unavailable'), button)
 
     def test_open_home_tab_taps_pinned_tab_directly(self):
         e2e = load_e2e()
@@ -519,6 +568,26 @@ class EvidenceTests(unittest.TestCase):
                        dict(path='/api/query'), dict(rpc='e2eeWorkspaces:create'), dict(path='/ds/lody/w')):
             with self.assertRaises(AssertionError):
                 verify(self.traffic + [{**self.traffic[1], **change}])
+
+    def test_recovery_needs_streams_on_both_links_with_the_selected_runtime(self):
+        audit = object.__new__(self.driver.Evidence)
+        audit.ports, audit.config = self.ports, {'iosPeerPort': 1003}
+        reads = [dict(self.traffic[2], clientPort=port, method='GET') for port in (1000, 1003)]
+        preflights = [dict(row, method='OPTIONS', code=204, iosWebView=True, originAllowed=True) for row in reads]
+
+        def verify(engine, events):
+            with patch.object(audit, 'events', return_value=events):
+                audit.verify_recovery_links(engine)
+
+        verify('rust', reads)
+        verify('webview', reads + preflights)
+        for engine in ('rust', 'webview'):
+            for missing in (0, 1):
+                remaining = [reads[1 - missing], dict(reads[missing], code=503)]
+                with self.assertRaises(AssertionError):
+                    verify(engine, remaining + (preflights if engine == 'webview' else []))
+                with self.assertRaises(AssertionError):
+                    verify(engine, reads + [preflights[missing]])
 
     def test_streams_and_worker_cannot_substitute_for_each_other(self):
         ports = dict(self.ports, streamsUrl=1003)
@@ -713,7 +782,7 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     verify(*events)
 
-    def test_steer_rpc_requires_same_target_and_an_applied_receipt_after_the_cut(self):
+    def test_steer_rpc_distinguishes_storage_from_application_and_matches_the_revision(self):
         with tempfile.TemporaryDirectory() as folder:
             audit = object.__new__(self.driver.Evidence)
             audit.db = Path(folder) / 'streams'
@@ -751,6 +820,53 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     audit.steer_rpc(0, 's', 't', ['u'])
 
+                cut = audit.last_entry()
+                revision = 'qr1:' + 'a' * 64
+                queued = dict(method='session/queue-operation', id='queued')
+                append(1, dict(queued, params=dict(sessionId='s', operationId='op',
+                               command=dict(action='steer', revisionId=revision, expectedTurnId='t'))))
+                revisions = dict(u=revision)
+                self.assertTrue(audit.steer_rpc(cut, 's', 't', ['u'], revisions=revisions, before_reply=True))
+                stored = dict(operationId='op', action='steer', state='claimed', inputId='u',
+                              revisionId=revision, destinationId='u', expectedTurnId='t')
+                append(2, dict(queued, result=dict(sessionId='s', receipt=stored)))
+                self.assertTrue(audit.steer_rpc(cut, 's', 't', ['u'], revisions=revisions, before_reply=True))
+                self.assertTrue(audit.steer_rpc(cut, 's', 't', ['u'], revisions=revisions))
+                consumed = dict(operationId='op', action='steer', state='queue_consumed', inputId='u',
+                                revisionId=revision, destinationId='u', expectedTurnId='t', outcome='applied')
+                append(2, dict(queued, result=dict(sessionId='s', receipt=consumed)))
+                self.assertTrue(audit.steer_rpc(cut, 's', 't', ['u'], revisions=revisions))
+                with self.assertRaises(AssertionError):
+                    audit.steer_rpc(cut, 's', 't', ['u'], revisions={'u': 'qr1:' + 'b' * 64})
+                revisions['v'] = 'qr1:' + 'b' * 64
+                later = dict(queued, id='later')
+                append(1, dict(later, params=dict(sessionId='s', operationId='op2',
+                               command=dict(action='steer', revisionId=revisions['v'], expectedTurnId='next'))))
+                append(2, dict(later, result=dict(sessionId='s', receipt=dict(
+                    consumed, operationId='op2', inputId='v', destinationId='v',
+                    revisionId=revisions['v'], expectedTurnId='next'))))
+                self.assertTrue(audit.steer_rpc(cut, 's', 't', ['u'], revisions=revisions))
+                self.assertTrue(audit.steer_rpc(cut, 's', 'next', ['v'], revisions=revisions))
+                append(1, dict(queued, id='duplicate', params=dict(sessionId='s', operationId='replay',
+                               command=dict(action='steer', revisionId=revision, expectedTurnId='next'))))
+                with self.assertRaises(AssertionError):
+                    audit.steer_rpc(cut, 's', 't', ['u'], revisions=revisions)
+
+                cut = audit.last_entry()
+                params = dict(sessionId='s', machineId='owner', userId='me', operationId='dispatch:direct',
+                              command=dict(action='dispatch', historyBackend='roost', inputId='direct',
+                                           expectedTurnId='t', body=dict(task='第二版', acpSessionConfig=dict(prompt='第二版'))))
+                direct = dict(queued, id='direct')
+                append(1, dict(direct, params=params))
+                expected = 'qr1:2434a4e7c886a3f5bc6b9fb3b7fd114586431b1d1f0af12e9a7e9f6f30445363'
+                handoff = dict(stored, action='dispatch', operationId='dispatch:direct', inputId='direct',
+                               destinationId='direct', revisionId=expected)
+                append(2, dict(direct, result=dict(sessionId='s', receipt=handoff)))
+                self.assertEqual(audit.steer_rpc(cut, 's', 't', ['direct']), {'direct': expected})
+                append(2, dict(direct, result=dict(sessionId='s', receipt=dict(handoff, revisionId=revision))))
+                with self.assertRaises(AssertionError):
+                    audit.steer_rpc(cut, 's', 't', ['direct'])
+
     def test_recovery_requires_one_user_body_and_durable_history_handoff(self):
         text = '[MARK:probe]'
         nodes = [dict(AXUniqueId=uid, AXLabel=text) for uid in ['assistant-1', 'session-input', '2:queued']]
@@ -759,6 +875,8 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.driver.user_input(nodes, text), 'turn')
         with self.assertRaises(AssertionError):
             self.driver.user_input([*nodes, dict(AXUniqueId='2:user-text', AXLabel=text)], text)
+        with self.assertRaises(AssertionError):
+            self.driver.user_input([*nodes, dict(AXUniqueId='turn:user:local', AXLabel=text)], text)
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder)
             url = 'https://127.0.0.1:18443'
@@ -788,10 +906,64 @@ class EvidenceTests(unittest.TestCase):
                 write(cache.session, dict(live, controlReady=False))
                 self.assertFalse(cache.steerable(text, 'turn'))
                 write(cache.session, dict(entries=[row]))
-                write(cache.outbox, outbox)
+                write('pending-input:u:ws:abc', dict(session=dict(id='s'), send=dict(id='turn', text=text)))
+                with self.assertRaises(AssertionError):
+                    cache.settled({'turn': text})
+                write('pending-state:u:ws:abc', dict(phase='waiting'))
+                self.assertEqual(cache.local(text, 'turn'), 'waiting')
+                command = dict(action='dispatch', inputId='turn', historyBackend='loro', body=dict(prompt=text))
+                params = dict(userId='u', machineId='m', sessionId='s', operationId='dispatch:turn', command=command)
+                wire = json.dumps(['ws', False, params], sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+                revision = 'qr1:' + hashlib.sha256(wire.encode()).hexdigest()
+                def freeze():
+                    raw = json.dumps(dict(params, workspaceId='ws'))
+                    write('pending-input:u:ws:abc', dict(session=dict(id='s'), send=dict(
+                        id='turn', text=text, ownedRequest=raw, ownedRevision=revision)))
+                freeze()
+                self.assertEqual(cache.frozen_dispatch(text, 'turn'), revision)
+                command['body']['prompt'] += ' changed'
+                freeze()
+                with self.assertRaisesRegex(AssertionError, 'different revision'):
+                    cache.frozen_dispatch(text, 'turn')
+                params['operationId'] = 'dispatch:other'
+                freeze()
+                with self.assertRaisesRegex(AssertionError, 'changed its target'):
+                    cache.frozen_dispatch(text, 'turn')
+                write('pending-input:u:ws:abc', dict(session=dict(id='s'), send=dict(id='turn', text=text)))
+                write('pending-state:u:ws:abc', dict(phase='accepted'))
+                self.assertEqual(cache.local(text, 'turn'), 'accepted')
                 self.assertFalse(cache.settled({'turn': text}))
-                write('pending-sends:u:ws', [])
+                db.execute("DELETE FROM cache WHERE key IN ('pending-input:u:ws:abc', 'pending-state:u:ws:abc')")
+                db.commit()
                 self.assertTrue(cache.settled({'turn': text}))
+                version = 'qr1:' + 'a' * 64
+                proof = {'turn': version}
+                self.assertFalse(cache.settled({'turn': text}, proof))
+                applied = dict(row, inputTarget='target', inputResult='steer_applied', inputRevision=version)
+                write(cache.session, dict(entries=[applied]))
+                self.assertTrue(cache.applied(['turn'], 'target', proof))
+                with self.assertRaisesRegex(AssertionError, 'local copy'):
+                    cache.applied({'turn': text}, 'target', proof, sending=True)
+                retained = dict(id='turn', text=text, steerTarget='target', ownedRevision=version)
+                write('pending-input:u:ws:abc', dict(session=dict(id='s'), send=retained))
+                write('pending-state:u:ws:abc', dict(phase='uploaded'))
+                self.assertTrue(cache.applied({'turn': text}, 'target', proof, sending=True))
+                write('pending-input:u:ws:abc', dict(session=dict(id='s'), send=dict(retained, ownedRevision='older')))
+                with self.assertRaisesRegex(AssertionError, 'different revision'):
+                    cache.applied({'turn': text}, 'target', proof, sending=True)
+                write('pending-input:u:ws:abc', dict(session=dict(id='s'), send=dict(id='op', editInputId='turn')))
+                write(cache.session, live)
+                self.assertFalse(cache.steerable(text, 'turn'))
+                write(cache.session, dict(entries=[dict(applied, inputResult='settled')]))
+                self.assertFalse(cache.settled({'turn': text}, proof))
+                db.execute("DELETE FROM cache WHERE key IN ('pending-input:u:ws:abc', 'pending-state:u:ws:abc')")
+                db.commit()
+                write(cache.session, dict(entries=[applied]))
+                with self.assertRaises(AssertionError):
+                    cache.applied(['turn'], 'target', {})
+                write(cache.session, dict(entries=[dict(applied, inputResult='settled')]))
+                self.assertTrue(cache.settled({'turn': text}, proof))
+                self.assertFalse(cache.settled({'turn': text}, {'turn': 'qr1:' + 'b' * 64}))
                 write(cache.session, dict(entries=[dict(row, status='pending_apply')]))
                 self.assertFalse(cache.settled({'turn': text}))
                 write(cache.session, dict(entries=[row, dict(row, id='another')]))

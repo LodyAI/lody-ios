@@ -30,7 +30,8 @@ if mode == 'queue':
     ui.axe('tap', '--id', 'send-complete')
     queued = ui.wait(lambda items: next((i for i in items if (i.get('AXUniqueId') or '').endswith(':queue-more') and i.get('enabled')), None), 'Queued message actions did not appear')
     turn = queued['AXUniqueId'].removesuffix(':queue-more')
-    ui.capture('before-steer')
+    before = ui.capture('before-steer')
+    assert sum(i.get('AXUniqueId') == turn + ':queue-row' for i in before) == 1, 'Queue acknowledgement duplicated the local draft'
     ui.axe('tap', '--id', queued['AXUniqueId'])
     steer = catalog.text('native.chat.composer.steer')
     ui.wait(lambda items: any(i.get('AXLabel') == steer and i.get('enabled') for i in items), 'Queued message did not become steerable')
@@ -72,7 +73,7 @@ if mode != 'normal':
     if mode == 'queue':
         assert request['queueSourceCid'] == turn and request['queueSourceRevision'] == 'a' * 64
         ui.wait(lambda items: sum(i.get('AXUniqueId') == turn + ':user' for i in items) == 1
-                and not any(i.get('AXUniqueId') in (turn + ':delivery', turn + ':queue-more') for i in items),
+                and not any(i.get('AXUniqueId') in (turn + ':delivery', turn + ':queue-more', turn + ':queue-row') for i in items),
                 'The accepted Steer kept a stale receipt or queue item')
 ui.element(turn + ':user')
 ui.capture('after-history')
@@ -144,7 +145,8 @@ if mode == 'guide':
     def queued_copy(items):
         ids = [i['AXUniqueId'].removesuffix(':queue-more') for i in items
                if (i.get('AXUniqueId') or '').endswith(':queue-more')]
-        if len(ids) == 1 and ids[0] not in {turn, second}:
+        rows = [i['AXUniqueId'] for i in items if (i.get('AXUniqueId') or '').endswith(':queue-row')]
+        if len(ids) == 1 and ids[0] not in {turn, second} and rows == [ids[0] + ':queue-row']:
             return ids[0]
 
     copy = ui.wait(lambda items: queued_copy(items) if pair_with_receipts(items, {second}) else None,

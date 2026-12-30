@@ -83,7 +83,7 @@ def build_parser():
     parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history', PLAINTEXT_FILES_SCENARIO, *LIVE, ELECTRON_VAULT_SCENARIO], default='login-smoke', help='E2E scenario to execute')
     parser.add_argument('--session-access-mode', choices=SESSION_ACCESS_MODES, default='matrix', help='machines:listSessionAccess mode for plaintext-files (default matrix)')
     parser.add_argument('--message-recovery', choices=('loro', 'roost'),
-                        help='Test WebView sends across two Simulators, restart and a network partition')
+                        help='Test sends across two Simulators, restart and a network partition')
     parser.add_argument('--split-origins', action='store_true', help='Require separate control, Site and Worker evidence')
     parser.add_argument('--access-log', type=Path, help='JSONL from observe.cjs in the local self-host process')
     parser.add_argument('--lody-root', type=Path, help='Lody checkout with the connected dev-custody CLI and scripted ACP')
@@ -651,7 +651,7 @@ def perform_rust_history(ui, args, launch, start):
     return {'bubbles': bubbles, 'runtime': list(markers)}
 
 
-def wait_for_rust_session(ui, launch, start, timeout, markers):
+def wait_for_rust_session(ui, launch, start, timeout, markers, *, reconnected_at=None):
     """Check the entire process lifetime for errors, and each marker after its triggering action."""
     pid = int(launch['stdout'].rsplit(':', 1)[-1])
     path = ui.output / 'simulator.log'
@@ -659,26 +659,38 @@ def wait_for_rust_session(ui, launch, start, timeout, markers):
     while True:
         collect_simulator_log(ui.udid, start, path)
         lines = [line for line in path.read_text().splitlines() if f'Lody[{pid}:' in line]
-        if any('unsupported_method' in line or 'invalid_runtime_event' in line
-               or ('RustRuntimeBackend' in line and ' failed [' in line) for line in lines):
-            raise AssertionError('Rust runtime error during session verification (see simulator.log)')
+        offline_errors = 0
+        for line in lines:
+            if 'unsupported_method' in line or 'invalid_runtime_event' in line:
+                raise AssertionError('Rust runtime error during session verification (see simulator.log)')
+            if 'RustRuntimeBackend' in line and ' failed [' in line:
+                if (reconnected_at and line[:23] < reconnected_at
+                        and line.endswith('RustRuntimeBackend request_catalog failed [upstream_unavailable]')):
+                    offline_errors += 1
+                    continue
+                raise AssertionError('Rust runtime error during session verification (see simulator.log)')
         missing = [marker for marker, earliest in markers.items()
                    if not any(line[:23] >= earliest and marker in line for line in lines)]
         if rust_startup_evidence(lines) and not missing:
-            return {'pid': pid, 'markers': list(markers), 'webViews': 0}
+            evidence = {'pid': pid, 'markers': list(markers), 'webViews': 0}
+            if reconnected_at:
+                evidence.update(reconnectedAt=reconnected_at, offlineCatalogFailures=offline_errors)
+            return evidence
         if time.monotonic() >= deadline:
             raise AssertionError(f'Missing Rust session evidence {missing} or runtime readiness for PID {pid}')
         time.sleep(.5)
 
 
-def verify_rust_chat(ui, launch, start, timeout, *, created=False, sent_after=None):
-    markers = {'Rust openSession succeeded': start, 'Rust session decoded synced=true ': sent_after or start}
+def verify_rust_chat(ui, launch, start, timeout, *, created=False, sent_after=None, reconnected_at=None):
+    markers = {'Rust openSession succeeded': start, 'Rust session decoded synced=true ': reconnected_at or sent_after or start}
+    if reconnected_at:
+        markers['Rust machinePresence state=live online=1'] = reconnected_at
     if sent_after:
         markers['Rust sendTurn decoded state=accepted webViews=0'] = sent_after
         markers['Rust machinePresence state=live online=1'] = start
         if created:
             markers['Rust createSession decoded state=created webViews=0'] = sent_after
-    return wait_for_rust_session(ui, launch, start, timeout, markers)
+    return wait_for_rust_session(ui, launch, start, timeout, markers, reconnected_at=reconnected_at)
 
 
 def select_sample_project(ui):
@@ -1572,29 +1584,72 @@ def new_message():
     return marker, f'[MARK:{marker}]'
 
 
+def check_delivery_position(rows, key):
+    # A visible AX button can still be covered by the connecting pill.
+    overlay = find_element(rows, 'chat-overlay-status')
+    if not overlay:
+        return
+    for suffix in (':pending', ':delivery'):
+        row = find_element(rows, key + suffix)
+        if not row:
+            continue
+        a, b = overlay['frame'], row['frame']
+        clear = (a['x'] + a['width'] <= b['x'] or b['x'] + b['width'] <= a['x']
+                 or a['y'] + a['height'] <= b['y'] or b['y'] + b['height'] <= a['y'])
+        require(clear, 'Connection status covers the pending input action')
+
+
+def queue_steer_action(rows):
+    # The previous turn can already say "Steered" while the menu opens.
+    label = catalog.text('native.chat.composer.steer')
+    return next((r for r in rows if r.get('role') in ('AXButton', 'AXMenuItem')
+                 and r.get('enabled') and r.get('AXLabel') == label), None)
+
+
 class MessageRecovery:
     """Observe the actual UI, local SQLite and remote execution independently."""
 
     def __init__(self, primary, peer, config, peer_config, link, audit, args, sid):
         self.primary, self.peer, self.link = primary, peer, link
         self.audit, self.sid = audit, sid
+        self.engine = args.engine
         self.timeout, self.roost = args.reply_timeout, args.message_recovery == 'roost'
+        self.revisions = {}
         self.direct = recovery_cache(primary, config, audit, sid)
         self.local = recovery_cache(peer, peer_config, audit, sid)
 
-    def bubble(self, view, text, step, expected=None, *, status=None):
+    def bubble(self, view, text, step, expected=None, *, status=None, actionable=False):
         def visible(rows):
             key = user_input(rows, text)
+            if key:
+                check_delivery_position(rows, key)
             if key and status:
                 suffix, labels = status
-                label = (find_element(rows, key + suffix) or {}).get('AXLabel')
-                if label not in labels:
+                item = find_element(rows, key + suffix) or {}
+                if item.get('AXLabel') not in labels:
+                    return None
+                if actionable and (item.get('role') != 'AXButton' or not item.get('enabled')):
                     return None
             return key
         key = view.wait(visible, 'Missing bubble or status at ' + step, timeout=self.timeout)
         require(not expected or key == expected, 'Changed input identity at ' + step)
         view.capture(step, reuse_state=True)
         return key
+
+    def launch_peer(self, behavior):
+        self.reconnected_at = None
+        self.peer_start = local_log_timestamp()
+        self.peer_launch = launch_real_app(self.peer.udid, self.engine, roost=self.roost, behavior=behavior)
+        return self.peer_launch
+
+    def reconnect(self):
+        # Compare against the simulator log's millisecond timestamps.
+        self.reconnected_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+        self.link.reconnect()
+
+    def verify_peer(self):
+        return verify_rust_chat(self.peer, self.peer_launch, self.peer_start, self.timeout,
+                                reconnected_at=self.reconnected_at)
 
     def open_peer(self):
         self.peer.element(self.sid, timeout=self.timeout)
@@ -1611,39 +1666,116 @@ class MessageRecovery:
         crash_app(launch, sim_tool.get_app_container(peer.udid, container_type='app'))
         require(self.local.local(text, key), 'Abrupt termination lost the pending send')
         peer.invalidate_axe()
-        fresh = launch_real_app(peer.udid, 'webview', roost=self.roost, behavior=behavior)
+        fresh = self.launch_peer(behavior)
         require(fresh['stdout'] != launch['stdout'], 'Expected a fresh app process')
         self.open_peer()
         status = (':delivery', [catalog.text('native.chat.message.guide.unknown')]) if behavior == 'guide' else None
-        self.bubble(peer, text, step, key, status=status)
+        self.bubble(peer, text, step, key, status=status, actionable=behavior == 'guide')
         return fresh
 
-    def settle(self, inputs):
-        poll(lambda: self.direct.settled(inputs) and self.local.settled(inputs),
+    def settle(self, inputs, revisions=None):
+        poll(lambda: self.direct.settled(inputs, revisions) and self.local.settled(inputs, revisions),
              self.timeout, 'Both clients must persist each handled input once and release its Outbox row')
 
-    def offline_send(self, launch):
+    def check_while_offline(self, text, key, marker):
+        peer = self.peer
+        check = catalog.text('send.recover.action')
+        label = catalog.text('send.recover.title') + ' · ' + check
+        self.bubble(peer, text, 'check-offline', key, status=(':delivery', [label]), actionable=True)
+        peer.tap_id(key + ':delivery', recover=False)
+
+        def check_button(rows):
+            return next((r for r in rows if r.get('role') == 'AXButton' and r.get('AXLabel') == check
+                         and r.get('enabled')), None)
+
+        peer.wait(check_button, 'Missing check action on the unconfirmed input')
+        peer.axe('tap', '--label', check, recover=False)
+        peer.wait(lambda rows: not check_button(rows) and user_input(rows, text) == key,
+                  'Checking the unreachable owner lost the original bubble')
+        require(not self.link.online and not self.audit.acp_event(marker, 'prompt-start'),
+                'Offline inspection reached the Agent')
+
+    def offline_send(self, launch, *, waiting=False):
         peer, audit, link = self.peer, self.audit, self.link
         marker, text = new_message()
+        silent = self.engine == 'rust' and not waiting
+        preflight = silent and self.roost
+        failed = (':pending', [catalog.text('native.chat.message.retry')])
+        prefix = 'waiting' if waiting else 'offline'
+        if self.engine == 'rust':
+            poll(lambda: self.local.snapshot()[1].get('sendReady') is True,
+                 self.timeout, 'Rust peer was not ready before partition')
+        rejected = link.rejected
+        if waiting:
+            # The session cache describes the last synced page. Start a new
+            # subscription offline and observe the actual composer and Outbox.
+            peer.tap_id('BackButton')
+            peer.element(self.sid, timeout=self.timeout)
+            require(link.disconnect(), 'No connection to cut before opening the offline session')
+            self.open_peer()
+            poll(lambda: link.rejected > rejected, self.timeout, 'No refused offline request')
         peer.fill_and_submit([('session-input', text)])
         peer.wait(lambda rows: (find_element(rows, 'session-send') or {}).get('enabled'), 'Send is disabled')
-        rejected = link.rejected
-        require(link.disconnect(), 'No active peer connection to interrupt')
+        if not waiting:
+            require(link.disconnect(silent=silent), 'No active peer connection to interrupt')
         peer.tap_id('session-send', recover=False)
-        key = self.bubble(peer, text, 'offline-local')
+        waiting_status = (':delivery', [catalog.text('send.status.awaitingConnection')]) if waiting else None
+        key = self.bubble(peer, text, prefix + '-local', status=waiting_status)
+        revision = None
+        if preflight:
+            # Roost requires live metadata before it can prepare a request.
+            poll(lambda: self.local.local(text, key) == 'failed', self.timeout,
+                 'Roost did not preserve the preflight failure')
+            require(not self.local.frozen_dispatch(text, key), 'Preflight failure followed a frozen dispatch')
+        elif silent:
+            revision = poll(lambda: self.local.frozen_dispatch(text, key), self.timeout,
+                            'The Rust peer did not retain a frozen dispatch')
+        if silent:
+            link.disconnect()
         poll(lambda: self.local.local(text, key) and link.rejected > rejected,
              self.timeout, 'Expected local persistence and a refused connection')
-        self.reopen(text, key, 'offline-reopened')
-        fresh = self.cold(launch, text, key, 'offline-restarted', 'queue')
-        # The execution host and the other client must still be able to make progress.
+
         control, control_text = new_message()
-        send_text(self.primary, control_text)
-        echo = self.primary.wait(lambda rows: history_bubbles(rows, control_text),
-                                 'Control client failed during partition', timeout=self.timeout)
+
+        def control_turn():
+            send_text(self.primary, control_text)
+            return self.primary.wait(lambda rows: history_bubbles(rows, control_text),
+                                     'Control client failed during partition', timeout=self.timeout)
+
+        if waiting:
+            require(self.local.local(text, key) == 'waiting' and not self.local.frozen_dispatch(text, key),
+                    'Input dispatched despite blocked history writes')
+            # Keep the chat offscreen through an independent durable roundtrip.
+            # The catalog can look live while this session cannot send.
+            peer.tap_id('BackButton')
+            peer.element(self.sid, timeout=self.timeout)
+            echo = control_turn()
+            poll(lambda: self.direct.settled({echo['user'].rsplit(':', 1)[0]: control_text}),
+                 self.timeout, 'The independent turn did not reach durable history')
+            require(self.local.local(text, key) == 'waiting' and not self.local.frozen_dispatch(text, key),
+                    'Background checks spent the retry budget while the session was offline')
+            self.open_peer()
+            self.bubble(peer, text, prefix + '-reopened', key, status=waiting_status)
+        else:
+            self.reopen(text, key, prefix + '-reopened', status=failed if preflight else None,
+                        actionable=preflight)
+        if revision:
+            self.check_while_offline(text, key, marker)
+        fresh = self.cold(launch, text, key, prefix + '-restarted', 'queue')
+        if revision:
+            require(self.local.frozen_dispatch(text, key) == revision, 'Restart changed the frozen dispatch')
+        if preflight:
+            self.bubble(peer, text, 'failed-restarted', key, status=failed, actionable=True)
+            require(self.local.local(text, key) == 'failed', 'Restart changed the preflight failure')
+        if waiting:
+            require(self.local.local(text, key) == 'waiting' and not self.local.frozen_dispatch(text, key),
+                    'Restart submitted the offline input before a connection returned')
+        if not waiting:
+            echo = control_turn()
         require(not user_input(peer.state(), control_text) and not user_input(self.primary.state(), text)
                 and not audit.acp_event(marker, 'prompt-start'), 'Peer traffic bypassed the partition')
-        self.bubble(peer, text, 'offline-control', key)
-        link.reconnect()
+        self.bubble(peer, text, prefix + '-control', key)
+        self.reconnect()
 
         # A known unsent input can resume. A killed in-flight send may instead
         # require explicit retry after reconciliation proves it was not saved.
@@ -1651,21 +1783,28 @@ class MessageRecovery:
             if history_bubbles(rows, text):
                 return 'resumed'
             if self.local.local(text, key) == 'failed' and find_element(rows, key + ':pending'):
+                require(not revision and not waiting, 'A pending Rust input became a fresh retry')
                 return 'retry'
         route = peer.wait(result, 'No recovery or retry action after reconnection', timeout=self.timeout)
+        if preflight:
+            require(route == 'retry', 'A failed input restarted without the user')
         if route == 'retry':
-            failed = (':pending', [catalog.text('native.chat.message.retry')])
             self.bubble(peer, text, 'failed', key, status=failed)
-            self.reopen(text, key, 'failed-reopened', status=failed)
+            self.reopen(text, key, 'failed-reopened', status=failed, actionable=True)
             require(self.local.local(text, key) == 'failed' and not audit.acp_event(marker, 'prompt-start'),
                     'Unsafe retry of a submitted message')
             peer.tap_id(key + ':pending', recover=False)
-        self.bubble(peer, text, 'reconnected', key)
+        self.bubble(peer, text, prefix + '-reconnected', key)
         pair = peer.wait(lambda rows: history_bubbles(rows, text), 'Missing recovered reply', timeout=self.timeout)
         require(pair['user'].rsplit(':', 1)[0] == key, 'Retry replaced the input ID')
         self.primary.wait(lambda rows: history_bubbles(rows, text) == pair,
                           'Different recovered turn on control client', timeout=self.timeout)
-        self.settle({key: text, echo['user'].rsplit(':', 1)[0]: control_text})
+        self.settle({key: text, echo['user'].rsplit(':', 1)[0]: control_text}, {key: revision} if revision else None)
+        # An Outbox-only first frame can otherwise hide every earlier turn
+        # behind the local bubble, even after both SQLite copies converge.
+        peer.wait(lambda rows: history_bubbles(rows, control_text) == echo,
+                  'Synced control turn hidden after reopening', timeout=self.timeout)
+        peer.capture(prefix + '-history', reuse_state=True)
         return fresh, dict(route=route, peerPrompts=audit.verify_single_prompt(marker),
                            controlPrompts=audit.verify_single_prompt(control)), (marker, control)
 
@@ -1688,6 +1827,9 @@ class MessageRecovery:
 
     def queue_action(self, view, text):
         send_text(view, text)
+        return self.open_queue_menu(view, text)
+
+    def open_queue_menu(self, view, text, *, edited=None):
         def queued(rows):
             actions = [row['AXUniqueId'] for row in rows if (row.get('AXUniqueId') or '').endswith(':queue-more')]
             require(len(actions) <= 1, 'Unexpected additional queued input')
@@ -1701,15 +1843,27 @@ class MessageRecovery:
         # The menu is constructed from a specific queue revision. A local
         # draft can render before it is eligible to steer on the session.
         cache = self.local if view is self.peer else self.direct
-        poll(lambda: cache.steerable(text, key), self.timeout, 'No steerable queued input')
-        view.capture('queued')
-        view.tap_id(action)
+        draft = poll(lambda: cache.steerable(text, key), self.timeout, 'No steerable queued input')
+        if edited:
+            require(key == edited and draft['cid'].startswith('qr1:')
+                    and draft['cid'] != self.revisions[edited], 'Edit lost its input ID or reused a revision')
+            local = poll(lambda: self.direct.steerable(text, key), self.timeout, 'Missing edit on sender')
+            require(local['cid'] == draft['cid'], 'Clients disagree about the saved queue revision')
+        if draft['cid'].startswith('qr1:'):
+            require(draft['cid'][4:] == draft['revision'], 'Queue snapshot revision mismatch')
+            self.revisions[key] = draft['cid']
+        view.capture('edited-queue' if edited else 'queued')
+        # Exercise the actual touch path of the UIButton's primary menu.
+        view.tap_id(action, tap_style='physical', recover=False)
         try:
-            view.wait_for_text(catalog.text('native.chat.composer.steer'))
+            view.wait(queue_steer_action, 'Missing enabled Steer action in queue menu')
         except AssertionError:
             view.capture('queue-menu-failed', reuse_state=True)
             raise
         return key
+
+    def steer_rpc(self, *args, **kwargs):
+        return self.audit.steer_rpc(*args, **kwargs, revisions=self.revisions)
 
     def lost_receipt(self, launch):
         peer, audit, link = self.peer, self.audit, self.link
@@ -1720,31 +1874,53 @@ class MessageRecovery:
             start = audit.last_entry()
             with paused_agent(audit, held):
                 peer.axe('tap', '--label', catalog.text('native.chat.composer.steer'), recover=False)
-                poll(lambda: audit.steer_rpc(start, self.sid, target, [key], before_reply=True),
+                poll(lambda: self.steer_rpc(start, self.sid, target, [key], before_reply=True),
                      8, 'Missing pending queue-to-Steer RPC')
                 require(link.disconnect(), 'No connection to cut before Agent receipt')
-            poll(lambda: audit.steer_rpc(start, self.sid, target, [key]), self.timeout, 'Missing applied receipt')
+            receipts = poll(lambda: self.steer_rpc(start, self.sid, target, [key]),
+                            self.timeout, 'Missing ownership receipt')
+            if key in self.revisions:
+                poll(lambda: self.direct.applied([key], target, receipts),
+                     self.timeout, 'Missing applied receipt on connected client')
             audit.verify_steers(held, [marker])
             unconfirmed = [catalog.text('native.chat.message.guide.' + state) for state in ('confirming', 'unknown')]
             self.bubble(peer, text, 'lost-receipt', key, status=(':delivery', unconfirmed))
             self.cold(launch, text, key, 'lost-receipt-restarted', 'guide')
             self.bubble(self.primary, text, 'accepted-remotely', key)
-        poll(lambda: self.direct.settled({key: text}), self.timeout, 'Host did not settle accepted Steer')
+        poll(lambda: self.direct.settled({key: text}, receipts), self.timeout, 'Host did not settle accepted Steer')
         return start, held, target, marker, key, text
 
     def streak(self, lost):
         peer, audit = self.peer, self.audit
         start, previous, previous_target, previous_marker, previous_key, previous_text = lost
         with self.hold() as (held, prompt, target):
-            self.link.reconnect()
-            self.settle({previous_key: previous_text})
+            self.reconnect()
+            self.settle({previous_key: previous_text}, self.revisions)
             self.bubble(peer, prompt, 'next-turn', target.removeprefix('assistant-'))
-            require(audit.steer_rpc(start, self.sid, previous_target, [previous_key]), 'Missing first receipt')
+            require(self.steer_rpc(start, self.sid, previous_target, [previous_key]), 'Missing first receipt')
             audit.verify_steers(previous, [previous_marker])
             marker, text = new_message()
             key = self.queue_action(self.primary, text)
+            edited = key in self.revisions
+            require(edited == (previous_key in self.revisions), 'Queue protocol changed between turns')
+            original = marker
+            sender = self.primary
+            if edited:
+                # Save on the first device and consume only the revision the other
+                # device observes. The original body must not reach the Agent.
+                sender.axe('tap', '--label', catalog.text('common.edit'), recover=False)
+                sender.wait(lambda rows: find_element(rows, 'composer-queue-edit-save'),
+                            'Missing queue editor', timeout=self.timeout)
+                # The scripted Agent logs the last MARK in its actual input.
+                marker, suffix = new_message()
+                sender.axe('type', ' ' + suffix, recover=False)
+                text += ' ' + suffix
+                sender.wait_for_text(text, timeout=self.timeout, case_sensitive=True)
+                sender.tap_id('composer-queue-edit-save', recover=False)
+                sender = peer
+                self.open_queue_menu(sender, text, edited=key)
             offset = audit.last_entry()
-            self.primary.axe('tap', '--label', catalog.text('native.chat.composer.steer'), recover=False)
+            sender.axe('tap', '--label', catalog.text('native.chat.composer.steer'), recover=False)
             self.bubble(self.primary, text, 'converted', key)
             self.bubble(peer, text, 'synced-conversion', key)
             markers, inputs = [marker], {key: text}
@@ -1758,16 +1934,26 @@ class MessageRecovery:
                 inputs[key] = text
             self.reopen(text, key, 'burst-reopened')
             self.bubble(self.primary, text, 'synced-last', key)
-            poll(lambda: audit.steer_rpc(offset, self.sid, target, inputs), self.timeout, 'Missing burst receipts')
+            receipts = poll(lambda: self.steer_rpc(offset, self.sid, target, inputs),
+                            self.timeout, 'Missing burst receipts')
+            if edited:
+                require(all(receipts.values()), 'A Steer bypassed input ownership')
+                poll(lambda: self.direct.applied(inputs, target, receipts)
+                     and self.local.applied(inputs, target, receipts, sending=True),
+                     self.timeout, 'Missing applied input on one of the two clients')
             audit.verify_steers(held, markers)
-        self.settle(inputs)
+        self.settle(inputs, receipts)
+        if edited:
+            require(not audit.acp_event(original, 'session-steer') and not audit.acp_event(original, 'prompt-start'),
+                    'Agent received the unedited queue revision')
         for view in (self.primary, peer):
             self.bubble(view, text, 'settled', key)
             require(not find_element(view.state(), key + ':delivery'), 'Terminal Steer still needs confirmation')
         audit.verify_steers(previous, [previous_marker])
-        require(audit.steer_rpc(start, self.sid, previous_target, [previous_key]), 'Lost receipt replayed')
-        require(audit.steer_rpc(offset, self.sid, target, inputs), 'Burst evidence disappeared')
-        return dict(steers=audit.verify_steers(held, markers), releasedInputs=len(inputs), lostReceiptSteers=1)
+        require(self.steer_rpc(start, self.sid, previous_target, [previous_key]), 'Lost receipt replayed')
+        require(self.steer_rpc(offset, self.sid, target, inputs), 'Burst evidence disappeared')
+        return dict(steers=audit.verify_steers(held, markers), releasedInputs=len(inputs), lostReceiptSteers=1,
+                    versionedQueueSteers=len(self.revisions), crossDeviceEdit=edited)
 
 
 def perform_message_recovery(primary, config, args, audit, initial):
@@ -1784,7 +1970,7 @@ def perform_message_recovery(primary, config, args, audit, initial):
         peer.simctl('install', udid, app)
         run = MessageRecovery(primary, peer, config, peer_config, link, audit, args, initial['sessionId'])
         try:
-            launch = launch_real_app(udid, 'webview', roost=run.roost, behavior='queue')
+            launch = run.launch_peer('queue')
             if _wait_clearing_system_alerts(peer, lambda rows: 'home' if is_home_visible(rows) else
                                            'login' if find_element(rows, 'onboarding-sheet') else None,
                                            'Peer did not launch', timeout=args.login_timeout) == 'home':
@@ -1794,10 +1980,26 @@ def perform_message_recovery(primary, config, args, audit, initial):
             run.open_peer()
             peer.wait(lambda rows: history_bubbles(rows, initial['nonce']) == initial['bubbles'],
                       'Original turn missing on peer', timeout=run.timeout)
-            audit.verify_webview_links()
+            rust = args.engine == 'rust'
+            audit.verify_recovery_links(args.engine)
+            # Each cold launch starts offline. Check that process after the
+            # connection returns and before the next forced exit.
+            peers = [run.verify_peer()] if rust else []
             launch, offline, ordinary = run.offline_send(launch)
+            if rust:
+                peers.append(run.verify_peer())
+                if run.roost:
+                    launch, offline['waiting'], markers = run.offline_send(launch, waiting=True)
+                    ordinary += markers
+                    peers.append(run.verify_peer())
             lost = run.lost_receipt(launch)
             result = run.streak(lost)
+            if rust:
+                peers.append(run.verify_peer())
+                result['runtime'] = dict(
+                    primary=verify_rust_chat(primary, initial['restart'], initial['restartStart'], run.timeout),
+                    peer=peers,
+                )
             for marker in ordinary:
                 audit.verify_single_prompt(marker)
             audit.verify_single_prompt(initial['marker'])
@@ -2086,8 +2288,8 @@ def main(argv=None):
     plaintext_files = args.scenario == PLAINTEXT_FILES_SCENARIO
     recovery = args.message_recovery
     if recovery:
-        if args.scenario != 'chat-roundtrip' or args.engine != 'webview' or args.session_id:
-            parser.error('--message-recovery requires a new --engine webview --scenario chat-roundtrip')
+        if args.scenario != 'chat-roundtrip' or args.split_origins or args.session_id:
+            parser.error('--message-recovery requires a new single-origin --scenario chat-roundtrip')
         if not args.ready_file or not args.access_log or args.no_rebuild or args.app or args.udid:
             parser.error('--message-recovery needs --ready-file, --access-log and two automatically leased builds')
         args.reset_app = True
@@ -2188,8 +2390,10 @@ def main(argv=None):
                     require(config['e2eeWorkspaceId'] and config['userId'] and initial['workspaces']['e2ee'] is None,
                             'Start a fresh server with --no-seed-e2ee')
 
-        with lease_cm as active_udid, ExitStack() as resources:
-            udid = active_udid
+        # Keep exclusive ownership through the failure screenshot and log
+        # collection. Both used to run after shutdown and lease release.
+        udid = outer_resources.enter_context(lease_cm)
+        with ExitStack() as resources:
             report['udid'] = udid
             ui = UI(udid, output_dir)
 
@@ -2209,7 +2413,7 @@ def main(argv=None):
             run_step('install_app', lambda: (ui.simctl('install', udid, str(app_path)), {'installed': str(app_path)})[1])
 
             if recovery:
-                resources.callback(sim_tool.terminate_app, udid, BUNDLE_ID)
+                outer_resources.callback(sim_tool.terminate_app, udid, BUNDLE_ID)
             backend_tag = hashlib.sha256(config['backend'].encode('utf-8')).hexdigest()[:12]
             clean_snapshot_dir = SNAPSHOT_CACHE_ROOT / udid / BUNDLE_ID / f'clean-{backend_tag}'
 
