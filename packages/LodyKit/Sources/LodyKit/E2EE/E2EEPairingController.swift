@@ -1121,8 +1121,9 @@ private struct E2EEPairingView: View {
         if model.isBusy { ProgressView() }
         Text(String(localized: "e2ee.pairing.continueButton", bundle: .lody)).fontWeight(.semibold)
       }
-      .frame(maxWidth: .infinity, minHeight: 44)
+      .frame(maxWidth: .infinity)
     }
+    .buttonStyle(LodyProminentButtonStyle(minHeight: 50, cornerRadius: 12))
     .disabled(code.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
     .accessibilityIdentifier(submitId)
   }
