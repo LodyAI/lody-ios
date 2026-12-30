@@ -14,6 +14,19 @@ final class ProjectDetailController: LodyFormController {
   private let onVisibilityChanged: @MainActor (VisibilitySnapshot) -> Void
   private let onGithubUpdated: @MainActor (VisibilitySnapshot) -> Void
   private let onDeleted: @MainActor () -> Void
+  /// The list owns the write, so it outlives this page and both pages show the same name.
+  private let onRename: @MainActor (ProjectSettingsTarget.LocalProjectTarget, String) -> Void
+
+  private lazy var moreItem: UIBarButtonItem = {
+    let rename = UIAction(title: String(localized: "session.action.rename", bundle: .lody), image: UIImage(systemName: "pencil")) {
+      [weak self] _ in self?.openRename()
+    }
+    rename.accessibilityIdentifier = "project-rename"
+    let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [rename]))
+    item.accessibilityLabel = String(localized: "common.more", bundle: .lody)
+    item.accessibilityIdentifier = "project-more"
+    return item
+  }()
 
   private let headerCard = ProjectDetailHeaderCard()
   private let shareSwitchRow = ProjectShareToggleRow()
@@ -62,7 +75,8 @@ final class ProjectDetailController: LodyFormController {
     service: ProjectSettingsService = .live,
     onVisibilityChanged: @escaping @MainActor (VisibilitySnapshot) -> Void = { _ in },
     onGithubUpdated: @escaping @MainActor (VisibilitySnapshot) -> Void = { _ in },
-    onDeleted: @escaping @MainActor () -> Void = {}
+    onDeleted: @escaping @MainActor () -> Void = {},
+    onRename: @escaping @MainActor (ProjectSettingsTarget.LocalProjectTarget, String) -> Void = { _, _ in }
   ) {
     self.target = target
     self.workspaceId = workspaceId
@@ -72,6 +86,7 @@ final class ProjectDetailController: LodyFormController {
     self.onVisibilityChanged = onVisibilityChanged
     self.onGithubUpdated = onGithubUpdated
     self.onDeleted = onDeleted
+    self.onRename = onRename
     super.init(nibName: nil, bundle: nil)
     title = target.title
   }
@@ -119,6 +134,35 @@ final class ProjectDetailController: LodyFormController {
     seedGithubWorktreeFlags()
     render()
     prefetchSummaries()
+  }
+
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+    guard case .local(let item) = target, item.canRename else { return }
+    header?.rightBarButtonItems = [moreItem]
+  }
+
+  private func openRename() {
+    guard case .local(let item) = target, item.canRename, !deleting else { return }
+    ProjectDisplayName.edit(current: item.name, rootPath: item.rootPath, from: self) { [weak self] name in
+      self?.onRename(item, name)
+    }
+  }
+
+  /// The catalog id of the local project shown here.
+  var localProjectId: String? {
+    guard case .local(let item) = target else { return nil }
+    return "\(item.machineId):local:\(item.localProjectId)"
+  }
+
+  /// Shows a name the list is saving, or the one it went back to.
+  func show(name: String) {
+    guard case .local(var item) = target, item.name != name else { return }
+    item.name = name
+    target = .local(item)
+    title = name
+    header?.title = name
+    if isViewLoaded { render() }
   }
 
   private func seedGithubWorktreeFlags() {

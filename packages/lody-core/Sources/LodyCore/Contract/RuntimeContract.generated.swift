@@ -11030,6 +11030,37 @@ extension RuntimeContract {
     }
   }
 
+  public struct ProjectSettingsParamsRenameLocalProject: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public var name: String
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String, name: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.name = name
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encode(self.name, forKey: Key("name"))
+    }
+  }
+
   public enum ProjectSettingsParams: Codable, Sendable, Equatable {
     case getWorktree(ProjectSettingsParamsGetWorktree)
     case setWorktree(ProjectSettingsParamsSetWorktree)
@@ -11040,6 +11071,7 @@ extension RuntimeContract {
     case importHistory(ProjectSettingsParamsImportHistory)
     case resolveHistoryConflict(ProjectSettingsParamsResolveHistoryConflict)
     case deleteLocalProject(ProjectSettingsParamsDeleteLocalProject)
+    case renameLocalProject(ProjectSettingsParamsRenameLocalProject)
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       let tag = try c.decode(String.self, forKey: Key("action"))
@@ -11053,6 +11085,7 @@ extension RuntimeContract {
       case "importHistory": self = .importHistory(try ProjectSettingsParamsImportHistory(from: decoder))
       case "resolveHistoryConflict": self = .resolveHistoryConflict(try ProjectSettingsParamsResolveHistoryConflict(from: decoder))
       case "deleteLocalProject": self = .deleteLocalProject(try ProjectSettingsParamsDeleteLocalProject(from: decoder))
+      case "renameLocalProject": self = .renameLocalProject(try ProjectSettingsParamsRenameLocalProject(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("action"), in: c, debugDescription: "Unknown action \(tag)")
       }
     }
@@ -11085,6 +11118,9 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .deleteLocalProject(let value):
         try c.encode("deleteLocalProject", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .renameLocalProject(let value):
+        try c.encode("renameLocalProject", forKey: Key("action"))
         try value.encode(to: encoder)
       }
     }
@@ -11232,6 +11268,21 @@ extension RuntimeContract {
     }
   }
 
+  public struct ProjectSettingsResultRenamed: Codable, Sendable, Equatable {
+    public var name: String
+    public init(name: String) {
+      self.name = name
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.name = try c.decode(String.self, forKey: Key("name"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.name, forKey: Key("name"))
+    }
+  }
+
   public enum ProjectSettingsResult: Codable, Sendable, Equatable {
     case worktree(ProjectSettingsResultWorktree)
     case worktreeSaved(ProjectSettingsResultWorktreeSaved)
@@ -11241,6 +11292,7 @@ extension RuntimeContract {
     case historyImported(ProjectSettingsResultHistoryImported)
     case historyConflictResolved(ProjectSettingsResultHistoryConflictResolved)
     case deleted(ProjectSettingsResultDeleted)
+    case renamed(ProjectSettingsResultRenamed)
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       let tag = try c.decode(String.self, forKey: Key("outcome"))
@@ -11253,6 +11305,7 @@ extension RuntimeContract {
       case "historyImported": self = .historyImported(try ProjectSettingsResultHistoryImported(from: decoder))
       case "historyConflictResolved": self = .historyConflictResolved(try ProjectSettingsResultHistoryConflictResolved(from: decoder))
       case "deleted": self = .deleted(try ProjectSettingsResultDeleted(from: decoder))
+      case "renamed": self = .renamed(try ProjectSettingsResultRenamed(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("outcome"), in: c, debugDescription: "Unknown outcome \(tag)")
       }
     }
@@ -11282,6 +11335,9 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .deleted(let value):
         try c.encode("deleted", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .renamed(let value):
+        try c.encode("renamed", forKey: Key("outcome"))
         try value.encode(to: encoder)
       }
     }
