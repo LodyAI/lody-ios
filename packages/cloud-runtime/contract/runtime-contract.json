@@ -1958,6 +1958,11 @@
           "minLength": 64,
           "maxLength": 64
         },
+        "queueOperationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "interrupt": { "type": "boolean" }
       },
       "required": ["action", "sessionId", "machineId", "turnId"]
@@ -5059,6 +5064,11 @@
           "properties": {
             "action": { "type": "string", "const": "reorder" },
             "sessionId": { "type": "string", "minLength": 1 },
+            "expectedIds": {
+              "minItems": 1,
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
             "orderedIds": {
               "minItems": 1,
               "type": "array",
@@ -5090,6 +5100,11 @@
           "properties": {
             "action": { "type": "string", "const": "save" },
             "sessionId": { "type": "string", "minLength": 1 },
+            "queueOperationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
             "itemId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string", "minLength": 1 },
             "userName": { "type": "string" },
@@ -5136,6 +5151,11 @@
               "minLength": 64,
               "maxLength": 64
             },
+            "queueOperationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
             "machineId": { "type": "string", "minLength": 1 },
             "itemId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string", "minLength": 1 },
@@ -5152,7 +5172,8 @@
           "type": "string",
           "enum": ["ok", "gone", "rejected", "unknown"]
         },
-        "reason": { "type": "string" }
+        "reason": { "type": "string" },
+        "revisionId": { "type": "string" }
       },
       "required": ["state"]
     },
@@ -6963,6 +6984,8 @@
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
         "inputId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "ownedRequest": { "type": "string", "minLength": 1 },
+        "ownedRevision": { "type": "string", "pattern": "^qr1:[a-f0-9]{64}$" },
         "background": { "type": "boolean" },
         "queueSourceId": { "type": "string", "minLength": 1, "maxLength": 256 },
         "queueSourceCid": {
@@ -6975,6 +6998,11 @@
           "minLength": 64,
           "maxLength": 64
         },
+        "queueOperationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "repairDispatch": { "type": "boolean" },
         "steerTarget": { "type": "string", "minLength": 1, "maxLength": 256 },
         "readOnly": { "type": "boolean" }
@@ -6984,6 +7012,7 @@
     "RetryPendingInputResult": {
       "type": "object",
       "properties": {
+        "revisionId": { "type": "string", "pattern": "^qr1:[a-f0-9]{64}$" },
         "state": {
           "type": "string",
           "enum": [
@@ -6997,7 +7026,8 @@
             "steer_applied",
             "steer_waiting",
             "steer_rejected",
-            "steer_unknown"
+            "steer_unknown",
+            "delivery_unknown"
           ]
         }
       },
@@ -7248,6 +7278,8 @@
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
+        "ownedRequest": { "type": "string", "minLength": 1 },
+        "ownedRevision": { "type": "string", "pattern": "^qr1:[a-f0-9]{64}$" },
         "id": { "type": "string" },
         "backgroundTaskId": { "type": "string", "minLength": 1 },
         "queue": { "type": "boolean" },
@@ -7295,6 +7327,19 @@
         {
           "type": "object",
           "properties": {
+            "state": { "type": "string", "const": "prepared" },
+            "id": { "type": "string" },
+            "ownedRequest": { "type": "string", "minLength": 1 },
+            "ownedRevision": {
+              "type": "string",
+              "pattern": "^qr1:[a-f0-9]{64}$"
+            }
+          },
+          "required": ["state", "id", "ownedRequest", "ownedRevision"]
+        },
+        {
+          "type": "object",
+          "properties": {
             "state": { "type": "string", "const": "not_sent" },
             "reason": { "type": "string" },
             "id": { "type": "string" }
@@ -7324,7 +7369,8 @@
           "type": "object",
           "properties": {
             "state": { "type": "string", "const": "queued" },
-            "id": { "type": "string" }
+            "id": { "type": "string" },
+            "revisionId": { "type": "string" }
           },
           "required": ["state", "id"]
         },
@@ -8312,6 +8358,11 @@
       "properties": {
         "inputId": { "type": "string", "minLength": 1 },
         "targetId": { "type": "string", "minLength": 1 },
+        "queueOperationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "delivery": {
           "type": "string",
           "enum": ["confirming", "accepted", "waiting", "unknown", "rejected"]

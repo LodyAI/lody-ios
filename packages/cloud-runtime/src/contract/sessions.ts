@@ -310,12 +310,19 @@ export const RetryPendingInputParams = z
   .object({
     sessionId,
     inputId: z.string().min(1).max(256),
+    /** Exact local request. Inspection never issues a storage command. */
+    ownedRequest: z.string().min(1).optional(),
+    ownedRevision: z
+      .string()
+      .regex(/^qr1:[a-f0-9]{64}$/)
+      .optional(),
     /** Automatic Outbox check. Do not subscribe or page through history. */
     background: z.boolean().optional(),
     /** A persisted queue handoff is distinct from an ordinary send or a verdict-only check. */
     queueSourceId: z.string().min(1).max(256).optional(),
     queueSourceCid: z.string().min(1).max(256).optional(),
     queueSourceRevision: z.string().length(64).optional(),
+    queueOperationId: z.string().min(1).max(256).optional(),
     /** Finish only the missing ordinary dispatch marker after a confirmed route change. */
     repairDispatch: z.boolean().optional(),
     /** Bind a guide inspection to the assistant selected at submission. */
@@ -327,6 +334,11 @@ export const RetryPendingInputParams = z
 
 export const RetryPendingInputResult = z
   .object({
+    /** Original host enqueue receipt recovered after a lost reply. */
+    revisionId: z
+      .string()
+      .regex(/^qr1:[a-f0-9]{64}$/)
+      .optional(),
     state: z.enum([
       'pending',
       'accepted',
@@ -339,6 +351,7 @@ export const RetryPendingInputResult = z
       'steer_waiting',
       'steer_rejected',
       'steer_unknown',
+      'delivery_unknown',
     ]),
   })
   .meta({ id: 'RetryPendingInputResult' });
@@ -356,6 +369,11 @@ export const MessageQuoteInput = z
 export const SendTurnParams = z
   .object({
     sessionId,
+    ownedRequest: z.string().min(1).optional(),
+    ownedRevision: z
+      .string()
+      .regex(/^qr1:[a-f0-9]{64}$/)
+      .optional(),
     id: z.string().optional(),
     backgroundTaskId: z.string().min(1).optional(),
     queue: z.boolean().optional(),
@@ -396,6 +414,12 @@ export const SendTurnParams = z
 export const SendTurnResult = z
   .discriminatedUnion('state', [
     z.object({
+      state: z.literal('prepared'),
+      id: z.string(),
+      ownedRequest: z.string().min(1),
+      ownedRevision: z.string().regex(/^qr1:[a-f0-9]{64}$/),
+    }),
+    z.object({
       state: z.literal('not_sent'),
       reason: z.string(),
       id: z.string().optional(),
@@ -411,7 +435,11 @@ export const SendTurnResult = z
       reason: z.string().optional(),
       awaitingGuide: z.boolean().optional(),
     }),
-    z.object({ state: z.literal('queued'), id: z.string() }),
+    z.object({
+      state: z.literal('queued'),
+      id: z.string(),
+      revisionId: z.string().optional(),
+    }),
     z.object({
       state: z.literal('accepted'),
       id: z.string(),
@@ -499,6 +527,7 @@ export const ControlTurnParams = z
     messageId: z.string().optional(),
     queueSourceCid: z.string().min(1).max(256).optional(),
     queueSourceRevision: z.string().length(64).optional(),
+    queueOperationId: z.string().min(1).max(256).optional(),
     interrupt: z.boolean().optional(),
   })
   .meta({ id: 'ControlTurnParams' });
@@ -526,6 +555,7 @@ export const ManageMessageQueueParams = z
     z.object({
       action: z.literal('reorder'),
       sessionId,
+      expectedIds: z.array(z.string().min(1)).min(1).optional(),
       orderedIds: z.array(z.string().min(1)).min(1),
     }),
     z.object({
@@ -541,6 +571,7 @@ export const ManageMessageQueueParams = z
     z.object({
       action: z.literal('save'),
       sessionId,
+      queueOperationId: z.string().min(1).max(256).optional(),
       itemId: z.string().min(1),
       userId: z.string().min(1),
       userName: z.string().optional(),
@@ -561,6 +592,7 @@ export const ManageMessageQueueParams = z
       sessionId,
       queueSourceCid: z.string().min(1).max(256).optional(),
       queueSourceRevision: z.string().length(64).optional(),
+      queueOperationId: z.string().min(1).max(256).optional(),
       machineId: z.string().min(1),
       itemId: z.string().min(1),
       userId: z.string().min(1),
@@ -573,6 +605,7 @@ export const ManageMessageQueueResult = z
   .object({
     state: z.enum(['ok', 'gone', 'rejected', 'unknown']),
     reason: z.string().optional(),
+    revisionId: z.string().optional(),
   })
   .meta({ id: 'ManageMessageQueueResult' });
 

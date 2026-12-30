@@ -1,3 +1,5 @@
+import { canonicalJson } from '../protocol/lody-shared/session-input-delivery.ts';
+export { canonicalJson };
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { LoroDoc } from 'loro-crdt/base64';
@@ -7,10 +9,13 @@ export type QueueSource = {
   queueSourceId: string;
   queueSourceCid: string;
   queueSourceRevision?: string;
+  queueOperationId?: string;
 };
 
 export type QueueRecovery = Partial<QueueSource> & {
   readOnly?: boolean;
+  ownedRequest?: string;
+  ownedRevision?: string;
   repairDispatch?: boolean;
   steerTarget?: string;
 };
@@ -32,12 +37,18 @@ export function queueSourceFor(
   inputId: string,
   options?: QueueRecovery,
 ): QueueSource | undefined {
-  const { queueSourceId, queueSourceCid, queueSourceRevision, steerTarget } =
-    options ?? {};
+  const {
+    queueSourceId,
+    queueSourceCid,
+    queueSourceRevision,
+    queueOperationId,
+    steerTarget,
+  } = options ?? {};
   if (
     queueSourceId === undefined &&
     queueSourceCid === undefined &&
-    queueSourceRevision === undefined
+    queueSourceRevision === undefined &&
+    queueOperationId === undefined
   )
     return;
   if (
@@ -54,7 +65,12 @@ export function queueSourceFor(
     )
   )
     throw new Error('invalid_queue_source');
-  return { queueSourceId, queueSourceCid, queueSourceRevision };
+  return {
+    queueSourceId,
+    queueSourceCid,
+    queueSourceRevision,
+    queueOperationId,
+  };
 }
 
 // Take this before projection normalizes the run configuration. Never persist
@@ -118,20 +134,4 @@ export function findQueueSource(
     found = { index, raw, revision: queueRevision(raw) };
   }
   return found;
-}
-
-export function canonicalJson(value: unknown): string {
-  const normalize = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(normalize);
-    if (v && typeof v === 'object') {
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(v as Record<string, unknown>).sort()) {
-        const child = (v as Record<string, unknown>)[key];
-        if (child !== undefined) out[key] = normalize(child);
-      }
-      return out;
-    }
-    return v;
-  };
-  return JSON.stringify(normalize(value));
 }

@@ -93,6 +93,58 @@ export function registerSessions(
 ) {
   const { channel, state, getGrant } = ctx;
   let creating = false;
+  function queueHost(sessionId: string) {
+    const workspace = state.workspace,
+      userId = state.userId;
+    const owner = (direct = false) => {
+      const flock = state.metaReplica?.flock;
+      if (
+        !flock ||
+        !workspace ||
+        state.workspace !== workspace ||
+        !userId ||
+        state.userId !== userId ||
+        state.workspaceReadOnly ||
+        state.workspaceMode === 'e2ee' ||
+        ctx.e2ee?.isWorkspaceEncrypted(workspace)
+      )
+        return;
+      const meta = metaOf(flock, 'session-' + sessionId);
+      const machineId = meta?.machineId;
+      if (
+        !meta ||
+        meta.isArchived ||
+        meta.userId !== userId ||
+        typeof machineId !== 'string' ||
+        !machineId
+      )
+        return;
+      const caps = machineMeta(flock, machineId).protocolCapabilities as
+        Record<string, unknown> | undefined;
+      if (
+        direct &&
+        !(
+          typeof caps?.sessionInputOwnership === 'number' &&
+          Number.isSafeInteger(caps.sessionInputOwnership) &&
+          caps.sessionInputOwnership >= 1
+        )
+      )
+        return;
+      return typeof caps?.sessionQueueOperations === 'number' &&
+        Number.isSafeInteger(caps.sessionQueueOperations) &&
+        caps.sessionQueueOperations >= 1
+        ? machineId
+        : undefined;
+    };
+    const machineId = owner();
+    if (machineId && userId)
+      return {
+        machineId,
+        userId,
+        current: () => owner() === machineId,
+        ownsInput: () => owner(true) === machineId,
+      };
+  }
   function requireWritableWorkspace(workspaceId: string) {
     if (state.workspaceMode === 'e2ee') {
       ctx.e2ee?.requireUnlocked(workspaceId);
@@ -372,6 +424,8 @@ export function registerSessions(
     async ({
       sessionId,
       inputId,
+      ownedRequest,
+      ownedRevision,
       readOnly,
       background,
       repairDispatch,
@@ -379,6 +433,7 @@ export function registerSessions(
       queueSourceId,
       queueSourceCid,
       queueSourceRevision,
+      queueOperationId,
     }) => {
       if (!state.workspace || !state.userId)
         throw new Error('workspace_changed');
@@ -412,6 +467,7 @@ export function registerSessions(
           return {
             userId,
             machineId: meta.machineId,
+            queueHost: queueHost(sessionId),
             latestUserMsgId:
               typeof meta.latestUserMsgId === 'string'
                 ? meta.latestUserMsgId
@@ -429,6 +485,8 @@ export function registerSessions(
         },
         {
           readOnly,
+          ownedRequest,
+          ownedRevision,
           background: background
             ? {
                 workspace,
@@ -445,6 +503,7 @@ export function registerSessions(
           queueSourceId,
           queueSourceCid,
           queueSourceRevision,
+          queueOperationId,
         },
       );
     },
@@ -1239,6 +1298,7 @@ export function registerSessions(
       typeof capabilities === 'object' &&
       Number((capabilities as Record<string, unknown>).operationInbox) >= 1;
     return controlTurn(args, {
+      queueHost: queueHost(args.sessionId),
       supportsOperationInbox,
       signTurnIntent,
     });
@@ -1258,6 +1318,7 @@ export function registerSessions(
         undefined,
         undefined,
         wire.action === 'send' ? signTurnIntent : undefined,
+        queueHost(wire.sessionId),
       );
     }
     if (!state.metaReplica) {
@@ -1328,6 +1389,7 @@ export function registerSessions(
           ? state.workspaceReplica
           : undefined,
       signTurnIntent,
+      queueHost(wire.sessionId),
     );
   });
   channel.handle('checkTurnQuota', checkTurnQuota);
@@ -1396,6 +1458,7 @@ export function registerSessions(
       reasoningEffort: cleared(wire.reasoningEffort),
       agentRoleId: cleared(wire.agentRoleId),
       agentConfigId: text(meta.agentConfigId) || undefined,
+      queueHost: queueHost(wire.sessionId),
       signTurnIntent,
     };
     const sourceWorkspace = state.workspace;

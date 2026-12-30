@@ -2726,8 +2726,9 @@ extension RuntimeContract {
     public var messageId: String?
     public var queueSourceCid: String?
     public var queueSourceRevision: String?
+    public var queueOperationId: String?
     public var interrupt: Bool?
-    public init(action: ControlTurnParamsAction, sessionId: String, machineId: String, turnId: String, messageId: String? = nil, queueSourceCid: String? = nil, queueSourceRevision: String? = nil, interrupt: Bool? = nil) {
+    public init(action: ControlTurnParamsAction, sessionId: String, machineId: String, turnId: String, messageId: String? = nil, queueSourceCid: String? = nil, queueSourceRevision: String? = nil, queueOperationId: String? = nil, interrupt: Bool? = nil) {
       self.action = action
       self.sessionId = sessionId
       self.machineId = machineId
@@ -2735,6 +2736,7 @@ extension RuntimeContract {
       self.messageId = messageId
       self.queueSourceCid = queueSourceCid
       self.queueSourceRevision = queueSourceRevision
+      self.queueOperationId = queueOperationId
       self.interrupt = interrupt
     }
     public init(from decoder: any Decoder) throws {
@@ -2746,6 +2748,7 @@ extension RuntimeContract {
       self.messageId = try c.decodeIfPresent(String.self, forKey: Key("messageId"))
       self.queueSourceCid = try c.decodeIfPresent(String.self, forKey: Key("queueSourceCid"))
       self.queueSourceRevision = try c.decodeIfPresent(String.self, forKey: Key("queueSourceRevision"))
+      self.queueOperationId = try c.decodeIfPresent(String.self, forKey: Key("queueOperationId"))
       self.interrupt = try c.decodeIfPresent(Bool.self, forKey: Key("interrupt"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -2757,6 +2760,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.messageId, forKey: Key("messageId"))
       try c.encodeIfPresent(self.queueSourceCid, forKey: Key("queueSourceCid"))
       try c.encodeIfPresent(self.queueSourceRevision, forKey: Key("queueSourceRevision"))
+      try c.encodeIfPresent(self.queueOperationId, forKey: Key("queueOperationId"))
       try c.encodeIfPresent(self.interrupt, forKey: Key("interrupt"))
     }
   }
@@ -9713,19 +9717,23 @@ extension RuntimeContract {
 
   public struct ManageMessageQueueParamsReorder: Codable, Sendable, Equatable {
     public var sessionId: String
+    public var expectedIds: [String]?
     public var orderedIds: [String]
-    public init(sessionId: String, orderedIds: [String]) {
+    public init(sessionId: String, expectedIds: [String]? = nil, orderedIds: [String]) {
       self.sessionId = sessionId
+      self.expectedIds = expectedIds
       self.orderedIds = orderedIds
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.expectedIds = try c.decodeIfPresent([String].self, forKey: Key("expectedIds"))
       self.orderedIds = try c.decode([String].self, forKey: Key("orderedIds"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encodeIfPresent(self.expectedIds, forKey: Key("expectedIds"))
       try c.encode(self.orderedIds, forKey: Key("orderedIds"))
     }
   }
@@ -9770,6 +9778,7 @@ extension RuntimeContract {
 
   public struct ManageMessageQueueParamsSave: Codable, Sendable, Equatable {
     public var sessionId: String
+    public var queueOperationId: String?
     public var itemId: String
     public var userId: String
     public var userName: String?
@@ -9784,8 +9793,9 @@ extension RuntimeContract {
     public var reasoningEffortConfigId: String?
     public var configOptionValues: [String: JSONValue]?
     public var agentRoleId: ClearableString?
-    public init(sessionId: String, itemId: String, userId: String, userName: String? = nil, text: String, quotes: [MessageQuoteInput]? = nil, retainedIds: [String]? = nil, attachmentBlocks: [[String: JSONValue]]? = nil, configChanged: Bool? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil) {
+    public init(sessionId: String, queueOperationId: String? = nil, itemId: String, userId: String, userName: String? = nil, text: String, quotes: [MessageQuoteInput]? = nil, retainedIds: [String]? = nil, attachmentBlocks: [[String: JSONValue]]? = nil, configChanged: Bool? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil) {
       self.sessionId = sessionId
+      self.queueOperationId = queueOperationId
       self.itemId = itemId
       self.userId = userId
       self.userName = userName
@@ -9804,6 +9814,7 @@ extension RuntimeContract {
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.queueOperationId = try c.decodeIfPresent(String.self, forKey: Key("queueOperationId"))
       self.itemId = try c.decode(String.self, forKey: Key("itemId"))
       self.userId = try c.decode(String.self, forKey: Key("userId"))
       self.userName = try c.decodeIfPresent(String.self, forKey: Key("userName"))
@@ -9822,6 +9833,7 @@ extension RuntimeContract {
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encodeIfPresent(self.queueOperationId, forKey: Key("queueOperationId"))
       try c.encode(self.itemId, forKey: Key("itemId"))
       try c.encode(self.userId, forKey: Key("userId"))
       try c.encodeIfPresent(self.userName, forKey: Key("userName"))
@@ -9843,14 +9855,16 @@ extension RuntimeContract {
     public var sessionId: String
     public var queueSourceCid: String?
     public var queueSourceRevision: String?
+    public var queueOperationId: String?
     public var machineId: String
     public var itemId: String
     public var userId: String
     public var userName: String?
-    public init(sessionId: String, queueSourceCid: String? = nil, queueSourceRevision: String? = nil, machineId: String, itemId: String, userId: String, userName: String? = nil) {
+    public init(sessionId: String, queueSourceCid: String? = nil, queueSourceRevision: String? = nil, queueOperationId: String? = nil, machineId: String, itemId: String, userId: String, userName: String? = nil) {
       self.sessionId = sessionId
       self.queueSourceCid = queueSourceCid
       self.queueSourceRevision = queueSourceRevision
+      self.queueOperationId = queueOperationId
       self.machineId = machineId
       self.itemId = itemId
       self.userId = userId
@@ -9861,6 +9875,7 @@ extension RuntimeContract {
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.queueSourceCid = try c.decodeIfPresent(String.self, forKey: Key("queueSourceCid"))
       self.queueSourceRevision = try c.decodeIfPresent(String.self, forKey: Key("queueSourceRevision"))
+      self.queueOperationId = try c.decodeIfPresent(String.self, forKey: Key("queueOperationId"))
       self.machineId = try c.decode(String.self, forKey: Key("machineId"))
       self.itemId = try c.decode(String.self, forKey: Key("itemId"))
       self.userId = try c.decode(String.self, forKey: Key("userId"))
@@ -9871,6 +9886,7 @@ extension RuntimeContract {
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encodeIfPresent(self.queueSourceCid, forKey: Key("queueSourceCid"))
       try c.encodeIfPresent(self.queueSourceRevision, forKey: Key("queueSourceRevision"))
+      try c.encodeIfPresent(self.queueOperationId, forKey: Key("queueOperationId"))
       try c.encode(self.machineId, forKey: Key("machineId"))
       try c.encode(self.itemId, forKey: Key("itemId"))
       try c.encode(self.userId, forKey: Key("userId"))
@@ -9933,19 +9949,23 @@ extension RuntimeContract {
   public struct ManageMessageQueueResult: Codable, Sendable, Equatable {
     public var state: ManageMessageQueueResultState
     public var reason: String?
-    public init(state: ManageMessageQueueResultState, reason: String? = nil) {
+    public var revisionId: String?
+    public init(state: ManageMessageQueueResultState, reason: String? = nil, revisionId: String? = nil) {
       self.state = state
       self.reason = reason
+      self.revisionId = revisionId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.state = try c.decode(ManageMessageQueueResultState.self, forKey: Key("state"))
       self.reason = try c.decodeIfPresent(String.self, forKey: Key("reason"))
+      self.revisionId = try c.decodeIfPresent(String.self, forKey: Key("revisionId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.state, forKey: Key("state"))
       try c.encodeIfPresent(self.reason, forKey: Key("reason"))
+      try c.encodeIfPresent(self.revisionId, forKey: Key("revisionId"))
     }
   }
 
@@ -13828,20 +13848,26 @@ extension RuntimeContract {
   public struct RetryPendingInputParams: Codable, Sendable, Equatable {
     public var sessionId: String
     public var inputId: String
+    public var ownedRequest: String?
+    public var ownedRevision: String?
     public var background: Bool?
     public var queueSourceId: String?
     public var queueSourceCid: String?
     public var queueSourceRevision: String?
+    public var queueOperationId: String?
     public var repairDispatch: Bool?
     public var steerTarget: String?
     public var readOnly: Bool?
-    public init(sessionId: String, inputId: String, background: Bool? = nil, queueSourceId: String? = nil, queueSourceCid: String? = nil, queueSourceRevision: String? = nil, repairDispatch: Bool? = nil, steerTarget: String? = nil, readOnly: Bool? = nil) {
+    public init(sessionId: String, inputId: String, ownedRequest: String? = nil, ownedRevision: String? = nil, background: Bool? = nil, queueSourceId: String? = nil, queueSourceCid: String? = nil, queueSourceRevision: String? = nil, queueOperationId: String? = nil, repairDispatch: Bool? = nil, steerTarget: String? = nil, readOnly: Bool? = nil) {
       self.sessionId = sessionId
       self.inputId = inputId
+      self.ownedRequest = ownedRequest
+      self.ownedRevision = ownedRevision
       self.background = background
       self.queueSourceId = queueSourceId
       self.queueSourceCid = queueSourceCid
       self.queueSourceRevision = queueSourceRevision
+      self.queueOperationId = queueOperationId
       self.repairDispatch = repairDispatch
       self.steerTarget = steerTarget
       self.readOnly = readOnly
@@ -13850,10 +13876,13 @@ extension RuntimeContract {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.inputId = try c.decode(String.self, forKey: Key("inputId"))
+      self.ownedRequest = try c.decodeIfPresent(String.self, forKey: Key("ownedRequest"))
+      self.ownedRevision = try c.decodeIfPresent(String.self, forKey: Key("ownedRevision"))
       self.background = try c.decodeIfPresent(Bool.self, forKey: Key("background"))
       self.queueSourceId = try c.decodeIfPresent(String.self, forKey: Key("queueSourceId"))
       self.queueSourceCid = try c.decodeIfPresent(String.self, forKey: Key("queueSourceCid"))
       self.queueSourceRevision = try c.decodeIfPresent(String.self, forKey: Key("queueSourceRevision"))
+      self.queueOperationId = try c.decodeIfPresent(String.self, forKey: Key("queueOperationId"))
       self.repairDispatch = try c.decodeIfPresent(Bool.self, forKey: Key("repairDispatch"))
       self.steerTarget = try c.decodeIfPresent(String.self, forKey: Key("steerTarget"))
       self.readOnly = try c.decodeIfPresent(Bool.self, forKey: Key("readOnly"))
@@ -13862,10 +13891,13 @@ extension RuntimeContract {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encode(self.inputId, forKey: Key("inputId"))
+      try c.encodeIfPresent(self.ownedRequest, forKey: Key("ownedRequest"))
+      try c.encodeIfPresent(self.ownedRevision, forKey: Key("ownedRevision"))
       try c.encodeIfPresent(self.background, forKey: Key("background"))
       try c.encodeIfPresent(self.queueSourceId, forKey: Key("queueSourceId"))
       try c.encodeIfPresent(self.queueSourceCid, forKey: Key("queueSourceCid"))
       try c.encodeIfPresent(self.queueSourceRevision, forKey: Key("queueSourceRevision"))
+      try c.encodeIfPresent(self.queueOperationId, forKey: Key("queueOperationId"))
       try c.encodeIfPresent(self.repairDispatch, forKey: Key("repairDispatch"))
       try c.encodeIfPresent(self.steerTarget, forKey: Key("steerTarget"))
       try c.encodeIfPresent(self.readOnly, forKey: Key("readOnly"))
@@ -13884,19 +13916,24 @@ extension RuntimeContract {
     case steerWaiting = "steer_waiting"
     case steerRejected = "steer_rejected"
     case steerUnknown = "steer_unknown"
+    case deliveryUnknown = "delivery_unknown"
   }
 
   public struct RetryPendingInputResult: Codable, Sendable, Equatable {
+    public var revisionId: String?
     public var state: RetryPendingInputResultState
-    public init(state: RetryPendingInputResultState) {
+    public init(revisionId: String? = nil, state: RetryPendingInputResultState) {
+      self.revisionId = revisionId
       self.state = state
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
+      self.revisionId = try c.decodeIfPresent(String.self, forKey: Key("revisionId"))
       self.state = try c.decode(RetryPendingInputResultState.self, forKey: Key("state"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.revisionId, forKey: Key("revisionId"))
       try c.encode(self.state, forKey: Key("state"))
     }
   }
@@ -14390,6 +14427,8 @@ extension RuntimeContract {
 
   public struct SendTurnParams: Codable, Sendable, Equatable {
     public var sessionId: String
+    public var ownedRequest: String?
+    public var ownedRevision: String?
     public var id: String?
     public var backgroundTaskId: String?
     public var queue: Bool?
@@ -14412,8 +14451,10 @@ extension RuntimeContract {
     public var agentRoleId: ClearableString?
     public var mcpServerIds: [String]?
     public var billingEntitlement: BillingEntitlement?
-    public init(sessionId: String, id: String? = nil, backgroundTaskId: String? = nil, queue: Bool? = nil, guide: Bool? = nil, steerTarget: String? = nil, machineId: String, userId: String? = nil, text: String, attachmentBlocks: [[String: JSONValue]]? = nil, quotes: [MessageQuoteInput]? = nil, cliType: String? = nil, agentType: String? = nil, switchAgentConfigId: String? = nil, resume: String? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil, mcpServerIds: [String]? = nil, billingEntitlement: BillingEntitlement?) {
+    public init(sessionId: String, ownedRequest: String? = nil, ownedRevision: String? = nil, id: String? = nil, backgroundTaskId: String? = nil, queue: Bool? = nil, guide: Bool? = nil, steerTarget: String? = nil, machineId: String, userId: String? = nil, text: String, attachmentBlocks: [[String: JSONValue]]? = nil, quotes: [MessageQuoteInput]? = nil, cliType: String? = nil, agentType: String? = nil, switchAgentConfigId: String? = nil, resume: String? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil, mcpServerIds: [String]? = nil, billingEntitlement: BillingEntitlement?) {
       self.sessionId = sessionId
+      self.ownedRequest = ownedRequest
+      self.ownedRevision = ownedRevision
       self.id = id
       self.backgroundTaskId = backgroundTaskId
       self.queue = queue
@@ -14440,6 +14481,8 @@ extension RuntimeContract {
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.ownedRequest = try c.decodeIfPresent(String.self, forKey: Key("ownedRequest"))
+      self.ownedRevision = try c.decodeIfPresent(String.self, forKey: Key("ownedRevision"))
       self.id = try c.decodeIfPresent(String.self, forKey: Key("id"))
       self.backgroundTaskId = try c.decodeIfPresent(String.self, forKey: Key("backgroundTaskId"))
       self.queue = try c.decodeIfPresent(Bool.self, forKey: Key("queue"))
@@ -14466,6 +14509,8 @@ extension RuntimeContract {
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encodeIfPresent(self.ownedRequest, forKey: Key("ownedRequest"))
+      try c.encodeIfPresent(self.ownedRevision, forKey: Key("ownedRevision"))
       try c.encodeIfPresent(self.id, forKey: Key("id"))
       try c.encodeIfPresent(self.backgroundTaskId, forKey: Key("backgroundTaskId"))
       try c.encodeIfPresent(self.queue, forKey: Key("queue"))
@@ -14488,6 +14533,29 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.agentRoleId, forKey: Key("agentRoleId"))
       try c.encodeIfPresent(self.mcpServerIds, forKey: Key("mcpServerIds"))
       try c.encode(self.billingEntitlement, forKey: Key("billingEntitlement"))
+    }
+  }
+
+  public struct SendTurnResultPrepared: Codable, Sendable, Equatable {
+    public var id: String
+    public var ownedRequest: String
+    public var ownedRevision: String
+    public init(id: String, ownedRequest: String, ownedRevision: String) {
+      self.id = id
+      self.ownedRequest = ownedRequest
+      self.ownedRevision = ownedRevision
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.ownedRequest = try c.decode(String.self, forKey: Key("ownedRequest"))
+      self.ownedRevision = try c.decode(String.self, forKey: Key("ownedRevision"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.ownedRequest, forKey: Key("ownedRequest"))
+      try c.encode(self.ownedRevision, forKey: Key("ownedRevision"))
     }
   }
 
@@ -14554,16 +14622,20 @@ extension RuntimeContract {
 
   public struct SendTurnResultQueued: Codable, Sendable, Equatable {
     public var id: String
-    public init(id: String) {
+    public var revisionId: String?
+    public init(id: String, revisionId: String? = nil) {
       self.id = id
+      self.revisionId = revisionId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.id = try c.decode(String.self, forKey: Key("id"))
+      self.revisionId = try c.decodeIfPresent(String.self, forKey: Key("revisionId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.id, forKey: Key("id"))
+      try c.encodeIfPresent(self.revisionId, forKey: Key("revisionId"))
     }
   }
 
@@ -14587,6 +14659,7 @@ extension RuntimeContract {
   }
 
   public enum SendTurnResult: Codable, Sendable, Equatable {
+    case prepared(SendTurnResultPrepared)
     case notSent(SendTurnResultNotSent)
     case unknown(SendTurnResultUnknown)
     case uploaded(SendTurnResultUploaded)
@@ -14596,6 +14669,7 @@ extension RuntimeContract {
       let c = try decoder.container(keyedBy: Key.self)
       let tag = try c.decode(String.self, forKey: Key("state"))
       switch tag {
+      case "prepared": self = .prepared(try SendTurnResultPrepared(from: decoder))
       case "not_sent": self = .notSent(try SendTurnResultNotSent(from: decoder))
       case "unknown": self = .unknown(try SendTurnResultUnknown(from: decoder))
       case "uploaded": self = .uploaded(try SendTurnResultUploaded(from: decoder))
@@ -14607,6 +14681,9 @@ extension RuntimeContract {
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       switch self {
+      case .prepared(let value):
+        try c.encode("prepared", forKey: Key("state"))
+        try value.encode(to: encoder)
       case .notSent(let value):
         try c.encode("not_sent", forKey: Key("state"))
         try value.encode(to: encoder)
@@ -16817,22 +16894,26 @@ extension RuntimeContract {
   public struct SteerReceiptEvent: Codable, Sendable, Equatable {
     public var inputId: String
     public var targetId: String
+    public var queueOperationId: String?
     public var delivery: SteerReceiptEventDelivery
-    public init(inputId: String, targetId: String, delivery: SteerReceiptEventDelivery) {
+    public init(inputId: String, targetId: String, queueOperationId: String? = nil, delivery: SteerReceiptEventDelivery) {
       self.inputId = inputId
       self.targetId = targetId
+      self.queueOperationId = queueOperationId
       self.delivery = delivery
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.inputId = try c.decode(String.self, forKey: Key("inputId"))
       self.targetId = try c.decode(String.self, forKey: Key("targetId"))
+      self.queueOperationId = try c.decodeIfPresent(String.self, forKey: Key("queueOperationId"))
       self.delivery = try c.decode(SteerReceiptEventDelivery.self, forKey: Key("delivery"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.inputId, forKey: Key("inputId"))
       try c.encode(self.targetId, forKey: Key("targetId"))
+      try c.encodeIfPresent(self.queueOperationId, forKey: Key("queueOperationId"))
       try c.encode(self.delivery, forKey: Key("delivery"))
     }
   }
