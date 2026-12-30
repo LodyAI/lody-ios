@@ -332,6 +332,25 @@ flowchart TB
     State --> Keychain[Keychain credentials]
 ```
 
+The [native Outbox](docs/rules/cloud-runtime.md) displays each input immediately.
+SQLite stores the message, attachment originals and delivery progress separately.
+For a new Session, creation holds the send slot until SQLite saves the
+created Session on the first pending message.
+A failed local save leaves a retryable message and prevents dispatch. If storage
+is full, copy the unsaved input before closing the app.
+
+Reopening a [conversation](docs/rules/conversation.md) can show the Outbox
+before history arrives. The first history page still includes the latest
+synced turns. A known unsent input can wait for reconnection in the
+background. If delivery is uncertain, check the original request before
+offering another send.
+
+After initial sync, the first changed Session snapshot starts a 15-second
+write window. Further updates replace the pending content while keeping
+that deadline. Finishing work and backgrounding flush pending writes early.
+The Outbox retains its copy until SQLite has committed the matching entry
+and delivery is settled.
+
 ## Directory Structure
 
 The Xcode navigator includes app sources, extensions, runtime inputs, scripts and
