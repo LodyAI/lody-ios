@@ -205,8 +205,8 @@ marker and sends the frozen input to `session/queue-operation`. After a lost
 reply, only the same owner can fence a late enqueue and confirm absence.
 Recover the original revision from the accepted `enqueue:<inputId>` receipt.
 Require its current head and row for a queued result. After consumption,
-require the same history revision and its terminal claim. A later edit, a
-claim in progress or an early Roost history row leaves inspection pending.
+require matching history and delivery evidence for the current claim. A later
+edit, a claim in progress or an early Roost history row leaves inspection pending.
 Each accepted version has a `qr1:` identifier. The host orders lease changes,
 edits, reordering, removal and consumption on both history backends. A reorder
 carries both the revision order seen at the tap and the desired order. A newer
@@ -216,12 +216,12 @@ The native Outbox records the operation ID before requesting a move. A queued
 Steer starts with an unknown outcome. The device shows confirmation in progress
 only during the live request. After a disconnect or restart it can inspect the
 original operation even if no history has arrived. A newer revision of the
-same input remains visible in the queue. A duplicate
-or late receipt for a different operation cannot release that snapshot. Recovery
-checks `inputQueueClaims`, the matching `inputQueueReceipts` record, absence of
-the claimed source and the exact `queueRevisionId` in history. A competing
-automatic claim can establish an ordinary delivery. Only a matching Steer
-outcome establishes application. If the owner rejected the original operation,
+same input remains visible in the queue. Display and recovery share the
+[receipt reader](src/protocol/lody-shared/session-input-delivery.ts). The
+claim and the current head must identify the same consumed operation with a
+delivery record. Recovery also checks source retirement and the exact history
+revision. If ordinary consumption won before the tap, the original target
+remains local intent. Only a matching Steer outcome establishes application. If the owner rejected the original operation,
 a current head and row for that same revision restore the queued state.
 
 For edits, the Outbox keeps the changed text, quotes, run choices and ordered

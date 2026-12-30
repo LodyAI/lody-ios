@@ -1510,7 +1510,7 @@ for (const historyBackend of ['loro', 'roost']) {
           (await fixture.runtime.sendTurn(request)).state,
           'unknown',
         );
-        const inspect = async () => {
+        const inspect = async (source) => {
           fixture.server.commit();
           await fixture.pushUpdate();
           return fixture.runtime.actOnPendingInput(
@@ -1523,7 +1523,7 @@ for (const historyBackend of ['loro', 'roost']) {
               historyBackend,
               queueHost,
             }),
-            { readOnly: true },
+            { readOnly: true, ...source },
           );
         };
         const list = fixture.server.getList('inputQueue');
@@ -1589,10 +1589,17 @@ for (const historyBackend of ['loro', 'roost']) {
           history.push({ ...entry, queueRevisionId: v1 });
         }
         assert.deepEqual(await inspect(), { state: 'pending' });
+        const source = {
+          queueSourceId: queueId,
+          queueSourceRevision: v1.slice(4),
+          queueSourceCid: v1,
+          steerTarget: 'active-reply',
+          queueOperationId: 'tap',
+        };
         const claim = 'auto:' + v1;
         heads.set(queueId, claim);
         fixture.server.getMap('inputQueueClaims').set(v1, claim);
-        receipts.set(claim, {
+        const automatic = {
           action: 'automatic',
           operationId: claim,
           state: 'queue_consumed',
@@ -1607,8 +1614,38 @@ for (const historyBackend of ['loro', 'roost']) {
             executionId: 'assistant-' + queueId,
             terminal: 'handled',
           },
-        });
+        };
+        receipts.set(claim, automatic);
         assert.deepEqual(await inspect(), { state: 'settled', revisionId: v1 });
+        assert.deepEqual(await inspect(source), { state: 'settled' });
+
+        const { delivery, ...receipt } = automatic;
+        const steer = {
+          ...receipt,
+          operationId: 'tap',
+          action: 'steer',
+          expectedTurnId: source.steerTarget,
+          outcome: 'applied',
+        };
+        fixture.server.getMap('inputQueueClaims').set(v1, 'tap');
+        receipts.set('tap', steer);
+        heads.set(queueId, 'tap');
+        assert.deepEqual(await inspect(source), { state: 'pending' });
+        receipts.set('tap', {
+          ...steer,
+          delivery: {
+            phase: 'applied',
+            executionId: source.steerTarget,
+            generation: 1,
+            historyFingerprint: delivery.historyFingerprint,
+          },
+        });
+        heads.delete(queueId);
+        assert.deepEqual(await inspect(source), { state: 'pending' });
+        heads.set(queueId, claim);
+        assert.deepEqual(await inspect(source), { state: 'pending' });
+        heads.set(queueId, 'tap');
+        assert.deepEqual(await inspect(source), { state: 'steer_applied' });
       } finally {
         await fixture.close();
         await producer?.close();
@@ -1749,8 +1786,10 @@ test('host queue handoff requires the exact history revision, even if a competin
     };
     fixture.server.getList('history').push(entry);
     fixture.server.getMap('inputQueueClaims').set(v1, op);
+    fixture.server.getMap('inputQueueHeads').set(queueId, op);
     fixture.server.getMap('inputQueueReceipts').set(op, {
       action: 'automatic',
+      delivery: { phase: 'ready', historyFingerprint: 'd'.repeat(64) },
       operationId: op,
       state: 'queue_consumed',
       inputId: queueId,

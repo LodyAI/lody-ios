@@ -506,21 +506,6 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     return (records, invalid)
   }
 
-  static func restore(_ raw: String?, awaitingConfirmation: String) -> [OutboxRecord] {
-    guard let raw, let saved = legacy(raw) else { return [] }
-    return saved.records.map { $0.recovered(awaitingConfirmation: awaitingConfirmation) }
-  }
-
-  static func serialize(_ records: [OutboxRecord]) throws -> String {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = .withoutEscapingSlashes
-    return String(decoding: try encoder.encode(records), as: UTF8.self)
-  }
-
-  static func encode(_ records: [OutboxRecord]) -> String {
-    (try? serialize(records)) ?? "[]"
-  }
-
   static func decode(_ json: String) -> OutboxRecord? {
     try? JSONDecoder().decode(OutboxRecord.self, from: Data(json.utf8))
   }

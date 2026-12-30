@@ -400,7 +400,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
     report(.unlocked)
     let first = input("old")
     let interrupted = input("interrupted").with(phase: .sending)
-    let legacy = OutboxRecord.encode([first, interrupted])
+    let legacy = try legacyOutboxFixture([first, interrupted])
     try store.write(outboxKey, legacy)
     sql("""
       CREATE TRIGGER reject_upgrade BEFORE DELETE ON cache WHEN OLD.key = '\(outboxKey)'
@@ -484,7 +484,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
     XCTAssertNil(try store.read(outboxKey))
     let stale = input("guide", text: "older copy")
     let other = input("next", session: "independent")
-    try store.write(outboxKey, OutboxRecord.encode([stale, other]))
+    try store.write(outboxKey, legacyOutboxFixture([stale, other]))
 
     for _ in 0..<2 {
       relaunch()
@@ -562,9 +562,9 @@ final class EncryptedLocalStoreTests: XCTestCase {
     report(.unlocked)
     let text = String(repeating: "中", count: 31_000)
     let large = (0..<68).map { input("turn-\($0)", text: text).with(phase: .failed) }
-    let legacy = OutboxRecord.encode(Array(large.dropLast()))
+    let legacy = try legacyOutboxFixture(Array(large.dropLast()))
     XCTAssertLessThan(legacy.utf8.count, 12 * 1024 * 1024)
-    XCTAssertGreaterThan(OutboxRecord.encode(large).utf8.count, 12 * 1024 * 1024)
+    XCTAssertGreaterThan(try legacyOutboxFixture(large).utf8.count, 12 * 1024 * 1024)
     try store.write(outboxKey, legacy)
     let box = await openOutbox()
     XCTAssertEqual(box.snapshot.records.map(\.sendId), large.dropLast().map(\.sendId))
@@ -1030,8 +1030,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
         "id": .string("send-\(id)"), "text": .string("hello"), "phase": .string("waiting"), "attachments": .array([]), "choice": .object([:]),
       ])
     }
-    let saved = OutboxRecord.encode([record("first")])
-    XCTAssertEqual(OutboxRecord.restore(saved, awaitingConfirmation: "").map(\.sessionId), ["first"])
+    let saved = try legacyOutboxFixture([record("first")])
     try store.write(key, saved)
 
     relaunch()

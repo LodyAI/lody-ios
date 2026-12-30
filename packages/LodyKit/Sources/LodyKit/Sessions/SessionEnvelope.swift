@@ -134,53 +134,53 @@ struct QueuedMessageItem: Equatable, Sendable {
   var canSteer = true
   var runConfig: QueuedMessageRunConfig?
 
+  /// A cached copy must decode completely. Live display can omit an
+  /// unusable optional field without losing the other queue rows.
+  struct Content: Decodable {
+    let cid: String
+    let id: String?
+    let userId: String?
+    let revision: String?
+    let task: String?
+    let displayText: String?
+    let editText: String?
+    let attachments: [QueuedMessageAttachment]?
+    let references: [ChatTextReference]?
+    let quotes: [QueuedMessageQuote]?
+
+    var item: QueuedMessageItem {
+      QueuedMessageItem(cid: cid, revision: revision, id: id.flatMap { $0.isEmpty ? nil : $0 } ?? cid,
+                        task: task ?? "", displayText: displayText ?? task ?? "", editText: editText ?? task ?? "",
+                        references: references ?? [], quotes: quotes ?? [], attachments: attachments ?? [], userId: userId)
+    }
+  }
+
   static func parseList(_ raw: Any?) -> [QueuedMessageItem] {
     guard let list = raw as? [[String: Any]] else { return [] }
     return list.compactMap { item in
       guard let cid = item["cid"] as? String, !cid.isEmpty else { return nil }
-      let id = (item["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? cid
-      let task = item["task"] as? String ?? ""
-      let displayText = item["displayText"] as? String ?? task
-      let editText = item["editText"] as? String ?? task
-      var references: [ChatTextReference] = []
-      if let raw = item["references"] as? [[String: Any]],
-         let data = try? JSONSerialization.data(withJSONObject: raw),
-         let decoded = try? JSONDecoder().decode([ChatTextReference].self, from: data) {
-        references = decoded
+      func list<Element: Decodable>(_ key: String) -> [Element]? {
+        guard let raw = item[key] as? [[String: Any]],
+              let data = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
+        return try? JSONDecoder().decode([Element].self, from: data)
       }
-      var quotes: [QueuedMessageQuote] = []
-      if let rawQuotes = item["quotes"] as? [[String: Any]],
-         let data = try? JSONSerialization.data(withJSONObject: rawQuotes),
-         let decoded = try? JSONDecoder().decode([QueuedMessageQuote].self, from: data) {
-        quotes = decoded
+      func nonempty(_ key: String) -> String? {
+        (item[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
       }
-      var attachments: [QueuedMessageAttachment] = []
-      if let rawAttachments = item["attachments"] as? [[String: Any]],
-         let data = try? JSONSerialization.data(withJSONObject: rawAttachments),
-         let decoded = try? JSONDecoder().decode([QueuedMessageAttachment].self, from: data) {
-        attachments = decoded
-      }
-      let runConfig = (item["runConfig"] as? [String: Any]).map(QueuedMessageRunConfig.init(json:))
-      return QueuedMessageItem(
-        cid: cid,
-        revision: item["revision"] as? String,
-        id: id,
-        task: task,
-        displayText: displayText,
-        editText: editText,
-        references: references,
-        quotes: quotes,
-        attachments: attachments,
-        userId: (item["userId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-        userName: (item["userName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-        timestamp: (item["timestamp"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-        paused: item["paused"] as? Bool == true,
-        isEditing: item["isEditing"] as? Bool == true,
-        editingStartedAt: (item["editingStartedAt"] as? NSNumber)?.doubleValue,
-        steering: item["steering"] as? Bool == true,
-        canSteer: item["canSteer"] as? Bool != false,
-        runConfig: runConfig
-      )
+      var row = Content(
+        cid: cid, id: nonempty("id"), userId: nonempty("userId"), revision: item["revision"] as? String,
+        task: item["task"] as? String, displayText: item["displayText"] as? String, editText: item["editText"] as? String,
+        attachments: list("attachments"), references: list("references"), quotes: list("quotes")
+      ).item
+      row.userName = nonempty("userName")
+      row.timestamp = nonempty("timestamp")
+      row.paused = item["paused"] as? Bool == true
+      row.isEditing = item["isEditing"] as? Bool == true
+      row.editingStartedAt = (item["editingStartedAt"] as? NSNumber)?.doubleValue
+      row.steering = item["steering"] as? Bool == true
+      row.canSteer = item["canSteer"] as? Bool != false
+      row.runConfig = (item["runConfig"] as? [String: Any]).map(QueuedMessageRunConfig.init(json:))
+      return row
     }
   }
 }

@@ -21,7 +21,18 @@ extension OutboxStore {
   }
 }
 
+func legacyOutboxFixture(_ records: [OutboxRecord]) throws -> String {
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = .withoutEscapingSlashes
+  return String(decoding: try encoder.encode(records), as: UTF8.self)
+}
+
 final class OutboxRecoveryTests: XCTestCase {
+  private func migrate(_ records: [OutboxRecord]) throws -> [OutboxRecord] {
+    let saved = try XCTUnwrap(OutboxRecord.legacy(legacyOutboxFixture(records)))
+    return saved.records.map { $0.recovered(awaitingConfirmation: "confirm") }
+  }
+
   private func record(_ phase: String) -> OutboxRecord {
     OutboxRecord(session: ["id": .string("session")], send: [
       "id": .string("input-\(phase)"), "text": .string("hello"), "phase": .string(phase),
@@ -29,7 +40,7 @@ final class OutboxRecoveryTests: XCTestCase {
     ])
   }
 
-  func testInterruptedWritesRequireReconciliationAndNeverReplayCreation() {
+  func testInterruptedWritesRequireReconciliationAndNeverReplayCreation() throws {
     let waiting = record("waiting")
     let creating = record("creating")
     let sending = record("sending").with(phase: .sending, dropCreation: true)
@@ -37,28 +48,26 @@ final class OutboxRecoveryTests: XCTestCase {
     malformed.send["attachments"] = nil
     var missingPhase = record("legacy")
     missingPhase.send["phase"] = nil
-    let saved = OutboxRecord.encode([waiting, creating, malformed, sending, missingPhase, record("uploaded")])
-    let restored = OutboxRecord.restore(saved, awaitingConfirmation: "confirm")
+    let restored = try migrate([waiting, creating, malformed, sending, missingPhase, record("uploaded")])
     XCTAssertEqual(restored, [waiting, creating.with(phase: .unknown, reason: "confirm"),
                               sending.with(phase: .unknown, reason: "confirm"),
                               missingPhase.with(phase: .unknown, reason: "confirm"), record("uploaded")])
-    XCTAssertEqual(OutboxRecord.restore(OutboxRecord.encode(restored), awaitingConfirmation: "again"), restored)
+    XCTAssertEqual(try migrate(restored), restored)
   }
 
-  func testDuplicateRestoreKeepsLastSavedPhaseWithoutReplayingTheOlderWaitingCopy() {
+  func testDuplicateRestoreKeepsLastSavedPhaseWithoutReplayingTheOlderWaitingCopy() throws {
     let original = record("waiting")
     let latest = original.with(phase: .sending, dropCreation: true)
-    let saved = OutboxRecord.encode([original, record("queued"), latest])
-    XCTAssertEqual(OutboxRecord.restore(saved, awaitingConfirmation: "confirm"),
+    XCTAssertEqual(try migrate([original, record("queued"), latest]),
                    [latest.with(phase: .unknown, reason: "confirm"), record("queued")])
   }
 
-  func testLegacyReferencesNeedANewTapAndPermanentFailureSurvivesRestart() {
+  func testLegacyReferencesNeedANewTapAndPermanentFailureSurvivesRestart() throws {
     var legacy = record("waiting")
     legacy.send["literalReferences"] = .bool(true)
     var rejected = record("failed")
     rejected.send["reasonCode"] = .string("project_unavailable")
-    let restored = OutboxRecord.restore(OutboxRecord.encode([legacy, rejected]), awaitingConfirmation: "confirm")
+    let restored = try migrate([legacy, rejected])
     XCTAssertEqual(restored.first, record("waiting").with(phase: .failed, reason: "mention_expansion_failed"))
     XCTAssertEqual(restored.last?.isPermanentCreationFailure, true)
     XCTAssertEqual(restored.last?.creationRejectReason?.isRetryableCreation, false)
@@ -1417,6 +1426,43 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     }
   }
 
+  func testQueueSteerKeepsItsIntentWhenAnOrdinaryClaimWinsBeforeTheTap() async throws {
+    let revision = "qr1:" + String(repeating: "a", count: 64)
+    var input = guide("step", phase: .unknown)
+    input.send["inputUserId"] = .string("author")
+    input.send["queueSourceId"] = .string("step")
+    input.send["queueSourceCid"] = .string(revision)
+    input.send["queueSourceRevision"] = .string(String(revision.dropFirst(4)))
+    input.send["intent"] = .string("queue_guide")
+    let page = #"{"v":1,"entries":[{"id":"step","userId":"author","role":"user","status":"handled","finished":true,"inputRevision":"\#(revision)","inputResult":"settled","items":[{"itemId":"t","type":"text","text":"合入吧"}]}]}"#
+    for state in [SessionInputEvidence.Result.accepted, .settled] {
+      let box = await memoryStore(initial: [input])
+      guard case .update(let verified) = input.applyingReconcileResult(state) else { return XCTFail() }
+      XCTAssertEqual(verified.steerTarget, "assistant-1")
+      XCTAssertNil(verified.steerDelivery)
+      XCTAssertFalse(verified.needsQueueRecovery)
+      for (field, stale) in [("author", "peer"), (revision, "qr1:other"), ("settled", "accepted"),
+                             ("合入吧", "edited"), (#""handled""#, #""handled","inputTarget":"assistant-2""#)] {
+        let wrong = page.replacingOccurrences(of: field, with: stale)
+        XCTAssertTrue(OutboxCacheCoverage(wrong, turns: [verified]).copies.isEmpty)
+      }
+      func commit(_ turn: OutboxRecord) {
+        box.cacheCommitted(sessionId: turn.sessionId, copies: OutboxCacheCoverage(page, turns: [turn]).copies)
+      }
+      if state == .settled {
+        commit(input)
+        XCTAssertEqual(box.snapshot.record(input.key), input)
+      }
+      try await box.put(verified, replacing: input).value
+      if state == .accepted {
+        XCTAssertEqual(box.snapshot.record(input.key), verified)
+        commit(verified)
+      }
+      await box.flush()
+      XCTAssertNil(box.snapshot.record(input.key))
+    }
+  }
+
   func testUncertainSteerKeepsItsOwnActionAcrossRevisionTargetAndReplyRaces() async throws {
     let v1 = "qr1:" + String(repeating: "1", count: 64), v2 = "qr1:" + String(repeating: "2", count: 64)
     var input = guide("step", phase: .unknown)
@@ -1441,11 +1487,12 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       return merged.filter { $0.kind == "user" || $0.text == "reply" }
     }
     XCTAssertEqual(visible([reply]).map(\.text), ["合入吧", "reply"])
-    for (field, stale) in [(v2, v1), ("assistant-1", "assistant-2"), ("author", "peer"), ("settled", "pending")] {
+    for (field, stale) in [(v2, v1), ("assistant-1", "assistant-2"), (#""inputTarget":"assistant-1","#, ""),
+                           ("author", "peer"), ("settled", "pending")] {
       let json = page.replacingOccurrences(of: field, with: stale)
       let entries = try JSONDecoder().decode(Page.self, from: Data(json.utf8)).entries
       let seen = visible(entries + [reply])
-      XCTAssertEqual(seen.filter { $0.kind == "user" }.count, field == "settled" ? 1 : 2)
+      XCTAssertEqual(seen.filter { $0.kind == "user" }.count, field == "settled" || field.contains("inputTarget") ? 1 : 2)
       let facts = try XCTUnwrap(SessionEnvelope.prepare(json))
       XCTAssertNotEqual(facts.transcript.ownedOutcomes["step"]?.verdict(for: input), .settled)
       XCTAssertTrue(OutboxCacheCoverage(json, turns: [input]).copies.isEmpty)

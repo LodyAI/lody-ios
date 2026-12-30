@@ -1,5 +1,8 @@
-import { canonicalJson } from '../protocol/lody-shared/session-input-delivery.ts';
-export { canonicalJson };
+import {
+  canonicalJson,
+  queueDestinationId,
+} from '../protocol/lody-shared/session-input-delivery.ts';
+export { canonicalJson, queueDestinationId };
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { LoroDoc } from 'loro-crdt/base64';
@@ -30,7 +33,7 @@ export function queueDestination(
 ) {
   const original =
     sourceId === sourceCid && !guide ? 'queued-' + sourceCid : sourceId;
-  return paused ? 'queue-resend:' + original : original;
+  return queueDestinationId(original, paused);
 }
 
 export function queueSourceFor(

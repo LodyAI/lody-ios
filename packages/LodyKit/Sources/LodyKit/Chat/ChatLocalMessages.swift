@@ -13,26 +13,7 @@ struct OutboxCacheCoverage: Sendable {
     let v: Int
     let overflow: Bool?
     let entries: [ChatEntry]
-    let queuedMessages: [QueueRow]?
-  }
-
-  private struct QueueRow: Decodable {
-    let cid: String
-    let id: String?
-    let userId: String?
-    let revision: String?
-    let task: String?
-    let displayText: String?
-    let editText: String?
-    let attachments: [QueuedMessageAttachment]?
-    let references: [ChatTextReference]?
-    let quotes: [QueuedMessageQuote]?
-
-    var item: QueuedMessageItem {
-      QueuedMessageItem(cid: cid, revision: revision, id: id.flatMap { $0.isEmpty ? nil : $0 } ?? cid,
-                        task: task ?? "", displayText: displayText ?? task ?? "", editText: editText ?? task ?? "",
-                        references: references ?? [], quotes: quotes ?? [], attachments: attachments ?? [], userId: userId)
-    }
+    let queuedMessages: [QueuedMessageItem.Content]?
   }
 
   init(_ json: String, turns: [OutboxRecord]) {
@@ -185,7 +166,7 @@ struct ChatLocalMessages {
             partial.insert(id)
           }
           let verdict = entry.inputEvidence?.verdict(
-            revision: turn.inputRevision, user: turn.inputUserId, target: turn.steerTarget)
+            revision: turn.inputRevision, user: turn.inputUserId, target: turn.steerTarget, queueSource: turn.queueSourceCid)
           if turn.handoffBlocked == true || turn.reasonCode == "delivery_unknown"
             || (turn.isRecoverable && (turn.guide != true || (turn.inputRevision != nil && verdict == nil))) {
             localVerdicts.insert(id)

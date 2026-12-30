@@ -2,7 +2,7 @@ import Foundation
 import LodyCore
 
 /// A raw version identifies the body even before the owner has decided
-/// its outcome. Only a verdict for the submitted target advances delivery.
+/// its outcome. A competing ordinary claim can win a queued revision.
 struct SessionInputEvidence: Equatable, Sendable {
   typealias Result = RuntimeContract.RetryPendingInputResultState
   let revision: String
@@ -18,13 +18,19 @@ struct SessionInputEvidence: Equatable, Sendable {
     self.result = result.flatMap(Result.init(rawValue:))
   }
 
-  func verdict(revision: String?, user: String?, target: String?) -> Result? {
-    guard self.revision == revision, self.target == target, user == nil || self.user == user else { return nil }
+  func verdict(revision: String?, user: String?, target requested: String?, queueSource: String? = nil) -> Result? {
+    guard self.revision == revision, user == nil || self.user == user else { return nil }
+    if target == requested { return result }
+    // A settled Steer still carries its actual target. Only a versioned queue
+    // transfer can instead land as an ordinary input, without a target.
+    guard self.revision.hasPrefix("qr1:"), queueSource == self.revision, target == nil,
+          result == .accepted || result == .settled || result == .deliveryUnknown else { return nil }
     return result
   }
 
   func verdict(for input: OutboxRecord) -> Result? {
-    verdict(revision: input.inputRevision, user: input.send["inputUserId"]?.string, target: input.steerTarget)
+    verdict(revision: input.inputRevision, user: input.send["inputUserId"]?.string, target: input.steerTarget,
+            queueSource: input.ownedRequest == nil ? input.send["queueSourceCid"]?.string : nil)
   }
 }
 

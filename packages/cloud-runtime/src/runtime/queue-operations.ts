@@ -9,6 +9,11 @@ import type { RetryPendingInputResult } from '../contract/sessions.ts';
 import {
   SessionQueueReceiptSchema as receiptSchema,
   queueFingerprintPayload,
+  consumedReceipt,
+  queueCommands,
+  queueIdentifier as id,
+  queueScopeId as scope,
+  readQueueReply,
   deliveryResult,
   hostQueue,
   hasHostOffer,
@@ -21,8 +26,6 @@ export {
   hasHostOffer,
 } from '../protocol/lody-shared/session-input-delivery.ts';
 
-const id = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
-const scope = z.string().trim().min(1);
 const bodySchema = z
   .object({
     task: z.string(),
@@ -37,36 +40,10 @@ export type QueueHost = {
   current: () => boolean;
   ownsInput?: () => boolean;
 };
-export type DirectCommand = {
-  action: 'dispatch';
-  inputId: string;
-  historyBackend: 'loro' | 'roost';
-  body: z.input<typeof bodySchema>;
-  expectedTurnId?: string;
-};
-export type HostCommand =
-  | DirectCommand
-  | { action: 'resolveEnqueue'; inputId: string }
-  | {
-      action: 'enqueue';
-      inputId: string;
-      body: z.input<typeof bodySchema>;
-    }
-  | {
-      action: 'save';
-      revisionId: string;
-      leaseId: string;
-      body: z.input<typeof bodySchema>;
-    }
-  | { action: 'lock' | 'unlock'; revisionId: string; leaseId: string }
-  | { action: 'remove'; revisionId: string; leaseId?: string }
-  | { action: 'reorder'; expected: string[]; ordered: string[] }
-  | { action: 'send'; revisionId: string }
-  | {
-      action: 'steer' | 'interrupt';
-      revisionId: string;
-      expectedTurnId: string;
-    };
+const commands = queueCommands(bodySchema);
+const [dispatch] = commands;
+export type DirectCommand = z.input<typeof dispatch>;
+export type HostCommand = z.input<(typeof commands)[number]>;
 
 export function allQueueItems(doc: LoroDoc) {
   return [...doc.getMovableList('mq').toJSON(), ...hostQueue(doc)] as Record<
@@ -75,7 +52,7 @@ export function allQueueItems(doc: LoroDoc) {
   >[];
 }
 
-export { readQueueReply } from '../protocol/lody-shared/session-input-delivery.ts';
+export { readQueueReply };
 
 const directSchema = z
   .object({
@@ -84,15 +61,7 @@ const directSchema = z
     machineId: scope,
     userId: scope,
     operationId: id,
-    command: z
-      .object({
-        action: z.literal('dispatch'),
-        inputId: id,
-        historyBackend: z.enum(['loro', 'roost']),
-        expectedTurnId: id.optional(),
-        body: bodySchema,
-      })
-      .strict(),
+    command: dispatch,
   })
   .strict();
 
@@ -168,19 +137,6 @@ export function dispatchFingerprint(request: DirectRequest) {
   return queueFingerprint(workspaceId, wire.command.historyBackend, wire);
 }
 
-export function checkDispatch(request: DirectRequest, raw: unknown) {
-  const r = receiptSchema.parse(raw);
-  if (
-    r.action !== 'dispatch' ||
-    r.operationId !== request.operationId ||
-    r.fingerprint !== dispatchFingerprint(request) ||
-    (r.state !== 'rejected' &&
-      r.expectedTurnId !== request.command.expectedTurnId)
-  )
-    throw new Error('input_receipt_mismatch');
-  return r;
-}
-
 export function inspectDispatch(
   request: DirectRequest,
   doc: LoroDoc,
@@ -192,7 +148,17 @@ export function inspectDispatch(
     if (hasHostOffer(doc, input)) return { state: 'pending' };
     return;
   }
-  const r = checkDispatch(request, raw);
+  const { receipt: r } = readQueueReply(
+    {
+      type: 'session/queue-operation_response',
+      sessionId: request.sessionId,
+      receipt: raw,
+    },
+    request.sessionId,
+    request.operationId,
+    request.command,
+    dispatchFingerprint(request),
+  );
   if (r.state === 'rejected') return { state: 'pending' };
   if (
     doc.getMap('inputQueueHeads').get(input) !== request.operationId ||
@@ -218,8 +184,7 @@ export function inspectHostHandoff(
   const pending = { state: 'pending' } as const;
   const revisionId = source.queueSourceCid;
   if (source.queueSourceRevision !== revisionId.slice(4)) return pending;
-  const op = doc.getMap('inputQueueClaims').get(revisionId);
-  if (typeof op !== 'string') {
+  if (doc.getMap('inputQueueClaims').get(revisionId) === undefined) {
     // A lost response is not a rejection. Only restore a queued snapshot
     // when the owner declined this tap and still holds the matching draft.
     if (entry || !source.queueOperationId) return pending;
@@ -263,50 +228,23 @@ export function inspectHostHandoff(
       ? { state: 'queued' }
       : pending;
   }
-  const parsed = receiptSchema.safeParse(
-    doc.getMap('inputQueueReceipts').get(op),
-  );
-  if (!parsed.success) return pending;
-  const r = parsed.data;
+  const receipt = consumedReceipt(doc, destination, revisionId);
   if (
-    r.state !== 'queue_consumed' ||
-    r.operationId !== op ||
-    r.inputId !== source.queueSourceId ||
-    r.revisionId !== revisionId ||
-    r.destinationId !== destination ||
+    receipt?.inputId !== source.queueSourceId ||
     !entry ||
     entry.role !== 'user' ||
     entry.userId !== scope.userId ||
     entry.id !== destination ||
+    entry.queueRevisionId !== revisionId ||
     hostQueue(doc).some((row) => row.$cid === revisionId)
   )
     return pending;
-  if (entry.queueRevisionId !== revisionId) return pending;
-  if (r.action === 'steer') {
-    if (!target || r.expectedTurnId !== target) return pending;
-    if (r.delivery) return deliveryResult(r);
-    if (r.outcome === 'preserved') return { state: 'steer_rejected' };
-    if (r.outcome === 'applied') return { state: 'steer_applied' };
-    if (r.outcome === 'delivery-unknown' || r.outcome === 'submitting')
-      return { state: 'steer_unknown' };
-    if (
-      ['not-applied', 'unsupported', 'no-active-turn'].includes(r.outcome ?? '')
-    )
-      return { state: 'steer_waiting' };
-    return pending;
-  }
+  // Another consumer may win the same version. Only Steer must name the original target.
   if (
-    r.action !== 'send' &&
-    r.action !== 'automatic' &&
-    r.action !== 'interrupt'
+    receipt.action === 'steer'
+      ? !target || receipt.expectedTurnId !== target
+      : !['automatic', 'send', 'interrupt'].includes(receipt.action)
   )
     return pending;
-  if (r.delivery) return deliveryResult(r);
-  // An automatic or manual claim can beat the phone's Steer. The destination
-  // is authoritative, but it proves no application to the requested turn.
-  return {
-    state: ['handled', 'canceled', 'failed'].includes(String(entry.status))
-      ? 'settled'
-      : 'accepted',
-  };
+  return deliveryResult(receipt);
 }
