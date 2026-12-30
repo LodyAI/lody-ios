@@ -51,6 +51,24 @@ enum FileReadErrorMapper {
     return nil
   }
 
+  private static let stalePaginationCodes: [String] = [
+    "stale",
+    "handle_expired",
+    "context_mismatch",
+    "invalid_cursor",
+    "cursor_expired",
+  ]
+
+  static func isStalePaginationReason(_ reason: String) -> Bool {
+    let normalized = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return stalePaginationCodes.contains(normalized)
+  }
+
+  static func isStalePaginationError(_ error: Error) -> Bool {
+    let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+    return stalePaginationCodes.contains { AutoRefreshClassifier.containsToken($0, in: text) }
+  }
+
   /// All `FilePreviewV3ErrorCode` values returned by the machine's `file/preview` v3 RPC.
   static let previewErrorKeys: [String: String] = [
     "too_large": "native.file.error.tooLarge",

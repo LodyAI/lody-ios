@@ -5,6 +5,7 @@ import UIKit
 class WorkspaceChangesController: UIViewController {
   private static let defaultPageLimit = 64
   private static let loadMoreRowId = "action:loadMore"
+  private static let reloadRowId = "action:reload"
 
   let sessionId: String
   let feedback: PreviewFeedback?
@@ -15,6 +16,7 @@ class WorkspaceChangesController: UIViewController {
   private var seenPaths = Set<String>()
   private var seenCursors = Set<String>()
   private var loadingMore = false
+  private var stalePagination = false
   private var generation = 0
   private var error = ""
   private var loading = true
@@ -48,6 +50,7 @@ class WorkspaceChangesController: UIViewController {
     generation += 1
     let gen = generation
     loadingMore = false
+    stalePagination = false
     seenCursors.removeAll()
     let sessionId = sessionId
     let service = service
@@ -125,10 +128,19 @@ class WorkspaceChangesController: UIViewController {
           )
         case .unavailable(let value):
           self.seenCursors.remove(cursor)
-          let failure = Self.classifyUnavailable(reason: value.reason)
+          let failure = Self.classifyLoadMoreUnavailable(reason: value.reason)
           if failure.clearResults {
             self.result = nil
             self.seenPaths.removeAll()
+            self.stalePagination = false
+          } else if failure.staleCursor {
+            self.result = RuntimeContract.WorkspaceChangesOk(
+              base: current.base,
+              files: current.files,
+              nextCursor: nil,
+              coverage: current.coverage
+            )
+            self.stalePagination = true
           }
           self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         }
@@ -138,10 +150,19 @@ class WorkspaceChangesController: UIViewController {
         guard gen == self.generation else { return }
         self.loadingMore = false
         self.seenCursors.remove(cursor)
-        let failure = Self.classifyError(error)
+        let failure = Self.classifyLoadMoreError(error)
         if failure.clearResults {
           self.result = nil
           self.seenPaths.removeAll()
+          self.stalePagination = false
+        } else if failure.staleCursor {
+          self.result = RuntimeContract.WorkspaceChangesOk(
+            base: current.base,
+            files: current.files,
+            nextCursor: nil,
+            coverage: current.coverage
+          )
+          self.stalePagination = true
         }
         self.error = String(localized: String.LocalizationValue(failure.key), bundle: .lody)
         self.render()
@@ -166,10 +187,28 @@ class WorkspaceChangesController: UIViewController {
     return ("workspaceChanges.error", false)
   }
 
+  static func classifyLoadMoreUnavailable(reason: String) -> (key: String, clearResults: Bool, staleCursor: Bool) {
+    let base = classifyUnavailable(reason: reason)
+    if base.clearResults { return (base.key, true, false) }
+    if FileReadErrorMapper.isStalePaginationReason(reason) {
+      return ("native.file.error.stale", false, true)
+    }
+    return (base.key, false, false)
+  }
+
+  static func classifyLoadMoreError(_ error: Error) -> (key: String, clearResults: Bool, staleCursor: Bool) {
+    let base = classifyError(error)
+    if base.clearResults { return (base.key, true, false) }
+    if FileReadErrorMapper.isStalePaginationError(error) {
+      return ("native.file.error.stale", false, true)
+    }
+    return (base.key, false, false)
+  }
+
   private func render() {
     var sections: [LodyListSection] = []
     if let result {
-      sections.append(Self.section(result, loadingMore: loadingMore))
+      sections.append(Self.section(result, loadingMore: loadingMore, stalePagination: stalePagination, errorFooter: error))
     }
     var placeholder = String(localized: "workspaceChanges.empty", bundle: .lody)
     if loading {
@@ -183,7 +222,12 @@ class WorkspaceChangesController: UIViewController {
     renderHeader()
   }
 
-  static func section(_ result: RuntimeContract.WorkspaceChangesOk, loadingMore: Bool = false) -> LodyListSection {
+  static func section(
+    _ result: RuntimeContract.WorkspaceChangesOk,
+    loadingMore: Bool = false,
+    stalePagination: Bool = false,
+    errorFooter: String = ""
+  ) -> LodyListSection {
     let files = result.files
     let base = result.base == "diff-store" ? String(localized: "workspaceChanges.localBase", bundle: .lody) : result.base
     var section = LodyListSection()
@@ -193,11 +237,14 @@ class WorkspaceChangesController: UIViewController {
       section.headerValue = "+\(files.reduce(0) { $0 + ($1.add ?? 0) }) −\(files.reduce(0) { $0 + ($1.del ?? 0) })"
     }
     let baseFooter = String.localizedStringWithFormat(String(localized: "workspaceChanges.base", bundle: .lody), String(describing: base))
+    var footerParts = [baseFooter]
     if result.coverage == .limited {
-      section.footer = baseFooter + "\n" + String(localized: "workspaceChanges.limited", bundle: .lody)
-    } else {
-      section.footer = baseFooter
+      footerParts.append(String(localized: "workspaceChanges.limited", bundle: .lody))
     }
+    if !errorFooter.isEmpty {
+      footerParts.append(errorFooter)
+    }
+    section.footer = footerParts.joined(separator: "\n")
     var rows = files.map { file in
       var row = LodyListRow()
       row.id = "file:\(file.path)"
@@ -229,6 +276,12 @@ class WorkspaceChangesController: UIViewController {
         : String(localized: "workspaceChanges.loadMore", bundle: .lody)
       more.action = !loadingMore
       rows.append(more)
+    } else if stalePagination {
+      var refreshRow = LodyListRow()
+      refreshRow.id = Self.reloadRowId
+      refreshRow.title = String(localized: "session.preview.reload", bundle: .lody)
+      refreshRow.action = true
+      rows.append(refreshRow)
     }
     section.rows = rows
     return section
@@ -250,6 +303,10 @@ class WorkspaceChangesController: UIViewController {
       guard let id = body["id"] as? String else { return }
       if id == Self.loadMoreRowId {
         loadMore()
+        return
+      }
+      if id == Self.reloadRowId {
+        refresh()
         return
       }
       guard let file = result?.files.first(where: { "file:\($0.path)" == id }) else { return }

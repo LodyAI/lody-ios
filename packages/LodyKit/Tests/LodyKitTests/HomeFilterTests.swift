@@ -406,4 +406,58 @@ final class HomeFilterTests: XCTestCase {
     let sectionsA = InboxSections.home(catalog, grouping: .status, owner: ownerA, layout: layoutA, now: now)
     XCTAssertTrue(sectionsA.flatMap(\.rows).isEmpty)
   }
+
+  func testTimeGroupingKeepsRunningAndWaitingConversationsFreshAndRollsUpTabs() throws {
+    let day = 86_400_000.0
+    // Use local noon so yesterday/today boundaries are unambiguous in every timezone.
+    var components = Calendar.current.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: 1_798_545_600))
+    components.hour = 12
+    let now = try XCTUnwrap(Calendar.current.date(from: components)).timeIntervalSince1970 * 1000
+    let todayStart = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now / 1000)).timeIntervalSince1970 * 1000
+
+    let catalog = SessionCatalog(
+      sessions: [
+        // Finished 5 minutes ago (idle).
+        SessionItem(id: "idle-recent", title: "Idle Recent", status: "idle", lastMessageAt: now - 300_000, machineId: "m1"),
+        // Old conversation resumed and running now: lastMessageAt is 3 days old, lastRunningSeen is 20m ago.
+        SessionItem(id: "running-resumed", title: "Running Resumed", status: "running", lastMessageAt: now - 3 * day, lastRunningSeen: now - 1_200_000, machineId: "m1"),
+        // Long-running conversation started yesterday night (still running across midnight).
+        SessionItem(id: "running-overnight", title: "Running Overnight", status: "running", lastMessageAt: todayStart - 1_800_000, lastRunningSeen: todayStart - 1_800_000, machineId: "m1"),
+        // Old conversation whose internal Tab started running 10m ago.
+        SessionItem(id: "parent-with-tab", title: "Parent With Tab", status: "idle", lastMessageAt: now - 4 * day, machineId: "m1"),
+        SessionItem(id: "running-tab", title: "Running Tab", status: "running", parentSessionId: "parent-with-tab", lastRunningSeen: now - 600_000, machineId: "m1"),
+        // Stale durable running status from 3 days ago must NOT pollute Today.
+        SessionItem(id: "stale-running", title: "Stale Running", status: "running", lastMessageAt: now - 3 * day, lastRunningSeen: now - 3 * day, machineId: "m1"),
+        // Waiting on user permission (awaitingUserSince is 15m ago, lastMessageAt is 2 days ago).
+        SessionItem(id: "waiting-perm", title: "Waiting Permission", status: "requestPermission", lastMessageAt: now - 2 * day, awaitingUserSince: now - 900_000, machineId: "m1"),
+        // Missing timestamps must not break sorting.
+        SessionItem(id: "missing-ts", title: "Missing Timestamp", status: "idle", machineId: "m1"),
+      ],
+      machineIds: ["m1"]
+    )
+
+    let sections = InboxSections.home(catalog, grouping: .time, now: now)
+    let today = try XCTUnwrap(sections.first { $0.id == "today" })
+    let week = try XCTUnwrap(sections.first { $0.id == "week" })
+
+    // Actively running/waiting recent conversations lead Today (ordered by their latest activity),
+    // followed by Today's idle conversations; stale 3-day-old running stays in Week.
+    XCTAssertEqual(
+      today.rows.map(\.id),
+      ["parent-with-tab", "waiting-perm", "running-resumed", "running-overnight", "idle-recent", "missing-ts"]
+    )
+    XCTAssertEqual(week.rows.map(\.id), ["stale-running"])
+
+    // Once a running conversation finishes with a new lastMessageAt, it orders normally by time.
+    var finished = catalog
+    if let idx = finished.sessions.firstIndex(where: { $0.id == "running-resumed" }) {
+      finished.sessions[idx].status = "idle"
+      finished.sessions[idx].lastMessageAt = now - 60_000
+    }
+    let afterFinish = try XCTUnwrap(InboxSections.home(finished, grouping: .time, now: now).first { $0.id == "today" })
+    XCTAssertEqual(
+      afterFinish.rows.map(\.id),
+      ["parent-with-tab", "waiting-perm", "running-overnight", "running-resumed", "idle-recent", "missing-ts"]
+    )
+  }
 }

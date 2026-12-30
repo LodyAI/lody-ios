@@ -333,9 +333,39 @@ function hasE2eeV3Cap(
   return caps[cap] === 1;
 }
 
+const E2EE_V3_READ_CAP_KEYS = [
+  'codeCollabV3E2eeBrowse',
+  'codeCollabV3E2eeDiffList',
+  'codeCollabV3E2eeFiles',
+  'codeCollabV3E2eeDiff',
+] as const;
+
+function intersectE2eeV3Caps(
+  incoming: Record<string, unknown>,
+  trusted: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const files = incoming.codeCollabV3E2eeFiles === 1;
+  const browse = files || incoming.codeCollabV3E2eeBrowse === 1;
+  const diff = incoming.codeCollabV3E2eeDiff === 1;
+  const diffList = diff || incoming.codeCollabV3E2eeDiffList === 1;
+  const normalized: Record<string, number> = {};
+  if (browse) normalized.codeCollabV3E2eeBrowse = 1;
+  if (diffList) normalized.codeCollabV3E2eeDiffList = 1;
+  if (files) normalized.codeCollabV3E2eeFiles = 1;
+  if (diff) normalized.codeCollabV3E2eeDiff = 1;
+  const out: Record<string, number> = {};
+  for (const key of E2EE_V3_READ_CAP_KEYS) {
+    if (normalized[key] === 1 && trusted[key] === 1) {
+      out[key] = 1;
+    }
+  }
+  return out;
+}
+
 function parseContextMismatchUpdate(
   raw: Record<string, unknown>,
   requiredCap: E2eeV3ReadCapability,
+  active: E2eeCodeCollabV3Context,
 ): E2eeCodeCollabV3Context | undefined {
   const hostInstance = raw.hostInstance;
   const capabilityGeneration = raw.capabilityGeneration;
@@ -354,13 +384,24 @@ function parseContextMismatchUpdate(
   ) {
     return undefined;
   }
+  if (
+    hostInstance === active.hostInstance &&
+    capabilityGeneration === active.capabilityGeneration
+  ) {
+    return undefined;
+  }
   if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
     return undefined;
   }
+  // Never escalate beyond the trusted read-only capabilities already authorized by Meta.
+  const intersected = intersectE2eeV3Caps(
+    caps as Record<string, unknown>,
+    active.capabilities,
+  );
   const next: E2eeCodeCollabV3Context = {
     hostInstance,
     capabilityGeneration,
-    capabilities: caps as Record<string, number>,
+    capabilities: intersected,
   };
   return hasE2eeV3Cap(next, requiredCap) ? next : undefined;
 }
@@ -388,13 +429,56 @@ function hasPlainV3Cap(
   }
 }
 
+function e2eeV3OverrideKey(ctx: FileContext): string {
+  return JSON.stringify([ctx.workspaceId, ctx.machineId, ctx.userId ?? '']);
+}
+
 async function refreshV3Context(
   ctx: FileContext,
   active: CodeCollabV3Context,
   response: Record<string, unknown>,
   cap: E2eeV3ReadCapability,
 ) {
-  if (!ctx.plainV3) return parseContextMismatchUpdate(response, cap);
+  if (!ctx.plainV3) {
+    const epoch = cacheEpoch;
+    const updated = parseContextMismatchUpdate(response, cap, active);
+    if (updated && ctx.workspaceMode === 'e2ee' && ctx.e2eeV3Context) {
+      if (epoch === cacheEpoch) {
+        const key = e2eeV3OverrideKey(ctx);
+        const existing = refreshedE2eeV3Contexts.get(key);
+        let mergedCaps = updated.capabilities;
+        if (
+          existing &&
+          existing.epoch === epoch &&
+          existing.context.hostInstance === updated.hostInstance &&
+          existing.context.capabilityGeneration === updated.capabilityGeneration
+        ) {
+          mergedCaps = {
+            ...existing.context.capabilities,
+            ...updated.capabilities,
+          };
+        }
+        if (
+          !refreshedE2eeV3Contexts.has(key) &&
+          refreshedE2eeV3Contexts.size >= MAX_SCOPED_CURSORS
+        ) {
+          const oldest = refreshedE2eeV3Contexts.keys().next().value;
+          if (oldest !== undefined) refreshedE2eeV3Contexts.delete(oldest);
+        }
+        refreshedE2eeV3Contexts.set(key, {
+          epoch,
+          baseHostInstance: ctx.e2eeV3Context.hostInstance,
+          baseGeneration: ctx.e2eeV3Context.capabilityGeneration,
+          context: {
+            hostInstance: updated.hostInstance,
+            capabilityGeneration: updated.capabilityGeneration,
+            capabilities: mergedCaps,
+          },
+        });
+      }
+    }
+    return updated;
+  }
   // The authenticated mismatch expired the cached snapshot. Only native session
   // access can authorize another Host instance on ordinary Streams.
   const next = await ctx.plainV3.context();
@@ -422,13 +506,14 @@ async function resolveV3Context(
     return snapshot;
   }
   if (ctx.workspaceMode !== 'e2ee') return undefined;
-  const snapshot = ctx.e2eeV3Context;
-  if (!snapshot || !hasE2eeV3Cap(snapshot, requiredCap)) return undefined;
+  const metaSnapshot = ctx.e2eeV3Context;
+  if (!metaSnapshot || !hasE2eeV3Cap(metaSnapshot, requiredCap))
+    return undefined;
   if (
-    typeof snapshot.hostInstance !== 'string' ||
-    !E2EE_V3_HOST_INSTANCE_RE.test(snapshot.hostInstance) ||
-    !Number.isInteger(snapshot.capabilityGeneration) ||
-    snapshot.capabilityGeneration < 1
+    typeof metaSnapshot.hostInstance !== 'string' ||
+    !E2EE_V3_HOST_INSTANCE_RE.test(metaSnapshot.hostInstance) ||
+    !Number.isInteger(metaSnapshot.capabilityGeneration) ||
+    metaSnapshot.capabilityGeneration < 1
   ) {
     return undefined;
   }
@@ -442,7 +527,34 @@ async function resolveV3Context(
   for (const method of methods) {
     if ((await checkMethod(method)) !== true) return undefined;
   }
-  return snapshot;
+  // Reuse an authenticated Host-restart context_mismatch update while Meta
+  // still holds the pre-restart snapshot so subsequent readFileChunk / paged
+  // calls stay consistent with the issued handle.
+  const overrideKey = e2eeV3OverrideKey(ctx);
+  const override = refreshedE2eeV3Contexts.get(overrideKey);
+  if (override) {
+    if (
+      override.epoch === cacheEpoch &&
+      override.baseHostInstance === metaSnapshot.hostInstance &&
+      override.baseGeneration === metaSnapshot.capabilityGeneration
+    ) {
+      const intersected = intersectE2eeV3Caps(
+        override.context.capabilities,
+        metaSnapshot.capabilities,
+      );
+      const effective: E2eeCodeCollabV3Context = {
+        hostInstance: override.context.hostInstance,
+        capabilityGeneration: override.context.capabilityGeneration,
+        capabilities: intersected,
+      };
+      if (hasE2eeV3Cap(effective, requiredCap)) {
+        return effective;
+      }
+    } else {
+      refreshedE2eeV3Contexts.delete(overrideKey);
+    }
+  }
+  return metaSnapshot;
 }
 
 function supportsDiffBlobs(ctx: FileContext): boolean {
@@ -693,16 +805,25 @@ type V3FileHandleEntry = {
   rawBytes: number;
 };
 
+type RefreshedE2eeV3ContextEntry = {
+  epoch: number;
+  baseHostInstance: string;
+  baseGeneration: number;
+  context: E2eeCodeCollabV3Context;
+};
+
 let cacheEpoch = 1;
 const diffCursors = new Map<string, DiffCursorEntry>();
 const listPageCursors = new Map<string, ListPageCursorEntry>();
 const v3FileHandles = new Map<string, V3FileHandleEntry>();
+const refreshedE2eeV3Contexts = new Map<string, RefreshedE2eeV3ContextEntry>();
 
 export function clearDiffCursors(): void {
   cacheEpoch += 1;
   diffCursors.clear();
   listPageCursors.clear();
   v3FileHandles.clear();
+  refreshedE2eeV3Contexts.clear();
 }
 
 type PageContext = FileContext & {
@@ -2333,6 +2454,9 @@ async function listDirV3(
         mapped.push({ name: entry.name, type: 'directory' });
       } else if (entry.kind === 'file') {
         mapped.push({ name: entry.name, type: 'file' });
+      } else {
+        // Filtering symlinks/special entries omits visible items; align with Rust SDK `limited`.
+        stickyLimited = true;
       }
     }
     ctx.assertCurrent();
@@ -2438,12 +2562,15 @@ async function listDirOnDemand(
   if (!Array.isArray(response.entries)) {
     throw codedError('invalid_directory');
   }
+  let filteredNonRegular = false;
   const mapped: DirectoryEntry[] = [];
   for (const entry of response.entries) {
     if (entry.kind === 'dir') {
       mapped.push({ name: entry.name, type: 'directory' });
     } else if (entry.kind === 'file') {
       mapped.push({ name: entry.name, type: 'file' });
+    } else {
+      filteredNonRegular = true;
     }
   }
   ctx.assertCurrent();
@@ -2451,6 +2578,7 @@ async function listDirOnDemand(
   const serverNext = response.nextCursor || undefined;
   const stickyLimited =
     (priorCursor?.stickyLimited ?? false) ||
+    filteredNonRegular ||
     (!!response.truncated && !serverNext);
   const nextCursor = serverNext
     ? storeListPageCursor({
@@ -2786,7 +2914,9 @@ async function readFileV3(
       throw codedError('digest_mismatch', 'v3 file SHA-256 digest mismatch');
     }
   }
-  if (file.kind === 'binary') {
+  // Keep exact raw bytes for binary files, NUL bytes, or invalid UTF-8 after the
+  // Host's 8 KiB prefix probe so sharing never corrupts bytes with U+FFFD.
+  if (file.kind === 'binary' || bytes.includes(0)) {
     return {
       status: 'ok',
       path: displayPath,
@@ -2795,13 +2925,23 @@ async function readFileV3(
       bytes: file.rawBytes,
     };
   }
-  return {
-    status: 'ok',
-    path: displayPath,
-    kind: 'text',
-    text: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
-    bytes: file.rawBytes,
-  };
+  try {
+    return {
+      status: 'ok',
+      path: displayPath,
+      kind: 'text',
+      text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      bytes: file.rawBytes,
+    };
+  } catch {
+    return {
+      status: 'ok',
+      path: displayPath,
+      kind: 'binary',
+      base64: bytesToBase64(bytes),
+      bytes: file.rawBytes,
+    };
+  }
 }
 
 function storeV3FileHandle(entry: V3FileHandleEntry): string {
