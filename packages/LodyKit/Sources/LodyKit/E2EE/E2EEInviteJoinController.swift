@@ -96,6 +96,16 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     self.pollIntervalNanoseconds = pollIntervalNanoseconds
   }
 
+  /// Only the preview names a workspace and an account itself.
+  var preview: (workspace: String, email: String)?
+
+  var email: String? { preview?.email ?? E2EEGuide.email }
+
+  func workspace(startsSentence: Bool = false) -> String {
+    if let preview { return preview.workspace }
+    return E2EEGuide.workspace(activeWorkspaceId ?? pendingInvite?.workspace, startsSentence: startsSentence)
+  }
+
   var hasPrefilledInvite: Bool { pendingInvite != nil }
 
   var prefilledInviteId: String { pendingInvite?.inviteId ?? "" }
@@ -298,199 +308,31 @@ final class E2EEInviteJoinViewModel: ObservableObject {
 
 private struct E2EEInviteJoinContentView: View {
   @ObservedObject var model: E2EEInviteJoinViewModel
+  @State private var copiedMessage = false
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
-        switch model.phase {
-        case .form, .submitting:
-          VStack(alignment: .leading, spacing: 8) {
-            Label(
-              String(localized: "e2ee.invite.join.heading", bundle: .lody),
-              systemImage: "lock.shield"
-            )
-            .font(.headline)
-            Text(String(localized: "e2ee.invite.join.body", bundle: .lody))
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
+    ZStack {
+      if case .approved = model.phase {
+        welcome
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 20) {
+            content
+            errorText
           }
-
-          if model.hasPrefilledInvite {
-            VStack(alignment: .leading, spacing: 6) {
-              Text(String(localized: "e2ee.invite.join.readyLabel", bundle: .lody))
-                .font(.subheadline.weight(.medium))
-              Text(
-                model.hasSecret
-                  ? String(localized: "e2ee.invite.join.secretAttached", bundle: .lody)
-                  : String(localized: "e2ee.invite.join.noSecret", bundle: .lody)
-              )
-              .font(.footnote)
-              .foregroundStyle(.secondary)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-          } else {
-            VStack(alignment: .leading, spacing: 8) {
-              Text(String(localized: "e2ee.invite.join.pasteLabel", bundle: .lody))
-                .font(.subheadline.weight(.medium))
-              TextField(
-                String(localized: "e2ee.invite.join.pastePlaceholder", bundle: .lody),
-                text: $model.inviteLinkInput
-              )
-              .textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-              .padding(12)
-              .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-              .accessibilityIdentifier("e2ee.invite.join.input")
-            }
-          }
-
-          if let errorMessage = model.errorMessage {
-            Text(errorMessage)
-              .font(.footnote)
-              .foregroundStyle(Color(uiColor: .systemRed))
-          }
-
-          Button {
-            Task { await model.submit() }
-          } label: {
-            HStack {
-              if model.phase == .submitting {
-                ProgressView().padding(.trailing, 4)
-              }
-              Text(String(localized: "e2ee.invite.join.submit", bundle: .lody))
-                .fontWeight(.semibold)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-          }
-          .buttonStyle(LodyProminentButtonStyle())
-          .disabled(model.phase == .submitting)
-          .accessibilityIdentifier("e2ee.invite.join.submit")
-
-        case .waiting(_, _, let safetyNumber):
-          waitingView(
-            title: String(localized: "e2ee.invite.join.waitingTitle", bundle: .lody),
-            bodyText: String(localized: "e2ee.invite.join.waitingBody", bundle: .lody),
-            symbol: "hourglass",
-            safetyNumber: safetyNumber
-          )
-
-        case .awaitingKeys(_, let safetyNumber):
-          waitingView(
-            title: String(localized: "e2ee.invite.join.awaitingKeysTitle", bundle: .lody),
-            bodyText: String(localized: "e2ee.invite.join.awaitingKeysBody", bundle: .lody),
-            symbol: "key.horizontal.fill",
-            safetyNumber: safetyNumber
-          )
-
-        case .approved:
-          VStack(alignment: .leading, spacing: 14) {
-            Label(
-              String(localized: "e2ee.invite.join.approvedTitle", bundle: .lody),
-              systemImage: "checkmark.shield.fill"
-            )
-            .font(.headline)
-            .foregroundStyle(Color(uiColor: .systemGreen))
-
-            Text(String(localized: "e2ee.invite.join.approvedBody", bundle: .lody))
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-
-            if let errorMessage = model.errorMessage {
-              Text(errorMessage)
-                .font(.footnote)
-                .foregroundStyle(Color(uiColor: .systemRed))
-            }
-
-            Button {
-              Task { await model.openApprovedWorkspace() }
-            } label: {
-              HStack {
-                if model.isOpeningWorkspace {
-                  ProgressView().padding(.trailing, 4)
-                }
-                Text(
-                  model.errorMessage != nil
-                    ? String(localized: "e2ee.invite.join.retryOpenWorkspace", bundle: .lody)
-                    : String(localized: "e2ee.invite.join.openWorkspace", bundle: .lody)
-                )
-                .fontWeight(.semibold)
-              }
-              .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(LodyProminentButtonStyle())
-            .disabled(model.isOpeningWorkspace)
-            .accessibilityIdentifier("e2ee.invite.join.openWorkspace")
-          }
-
-        case .rejected(_, let expired):
-          VStack(alignment: .leading, spacing: 14) {
-            Label(
-              expired
-                ? String(localized: "e2ee.invite.join.expiredTitle", bundle: .lody)
-                : String(localized: "e2ee.invite.join.rejectedTitle", bundle: .lody),
-              systemImage: "xmark.shield.fill"
-            )
-            .font(.headline)
-            .foregroundStyle(Color(uiColor: .systemRed))
-            .accessibilityIdentifier("e2ee.invite.join.rejectedTitle")
-
-            Text(
-              expired
-                ? String(localized: "e2ee.invite.join.expiredBody", bundle: .lody)
-                : String(localized: "e2ee.invite.join.rejectedBody", bundle: .lody)
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-
-            Button {
-              model.resetToForm()
-            } label: {
-              Text(String(localized: "e2ee.invite.join.tryAgain", bundle: .lody))
-                .fontWeight(.semibold)
-                .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(LodyProminentButtonStyle())
-            .accessibilityIdentifier("e2ee.invite.join.tryAgain")
-
-            Button {
-              model.leaveWaiting()
-            } label: {
-              Text(String(localized: "e2ee.invite.join.closeButton", bundle: .lody))
-                .fontWeight(.medium)
-                .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("e2ee.invite.join.close")
-          }
-
-        case .revoked:
-          VStack(alignment: .leading, spacing: 14) {
-            Label(
-              String(localized: "e2ee.invite.join.revokedTitle", bundle: .lody),
-              systemImage: "exclamationmark.shield.fill"
-            )
-            .font(.headline)
-            .foregroundStyle(Color(uiColor: .systemRed))
-
-            Text(String(localized: "e2ee.invite.join.revokedBody", bundle: .lody))
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-
-            Button {
-              model.resetToForm()
-            } label: {
-              Text(String(localized: "e2ee.invite.join.tryAgain", bundle: .lody))
-                .fontWeight(.semibold)
-                .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(LodyProminentButtonStyle())
-            .accessibilityIdentifier("e2ee.invite.join.tryAgain")
-          }
+          .padding(20)
+          .frame(maxWidth: 520, alignment: .leading)
+          .frame(maxWidth: .infinity)
         }
       }
-      .padding(20)
+    }
+    .safeAreaInset(edge: .bottom) {
+      VStack(spacing: 4) { actions }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+        .background(Color(uiColor: .lodyGround))
     }
     .background(Color(uiColor: .lodyGround))
     .onAppear { model.resumePollingIfNeeded() }
@@ -501,85 +343,269 @@ private struct E2EEInviteJoinContentView: View {
   }
 
   @ViewBuilder
-  private func waitingView(
-    title: String,
-    bodyText: String,
-    symbol: String,
-    safetyNumber: String?
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Label(title, systemImage: symbol)
-        .font(.headline)
-      Text(bodyText)
+  private var errorText: some View {
+    if let errorMessage = model.errorMessage {
+      Text(errorMessage)
         .font(.subheadline)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color(uiColor: .systemRed))
+    }
+  }
 
-      if let safetyNumber, !safetyNumber.isEmpty {
-        VStack(alignment: .leading, spacing: 6) {
-          Text(String(localized: "e2ee.safetyNumber.title", bundle: .lody))
-            .font(.caption.weight(.semibold))
+  /// Placed from the top, so an error under the title does not move it.
+  private var welcome: some View {
+    GeometryReader { page in
+      ScrollView {
+        VStack(spacing: 20) {
+          Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 76))
+            .foregroundStyle(Color(uiColor: .systemGreen))
+            .accessibilityHidden(true)
+          Text(E2EEGuide.text("e2ee.invite.join.approvedTitle", model.workspace()))
+            .font(.title.weight(.bold))
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("e2ee.invite.join.title")
+          errorText
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 20)
+        .padding(.top, page.size.height * 0.22)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var content: some View {
+    switch model.phase {
+    case .form, .submitting:
+      heading(
+        E2EEGuide.text("e2ee.invite.join.heading", model.workspace()),
+        E2EEGuide.text("e2ee.invite.join.body", model.workspace(startsSentence: true))
+      )
+      if !model.hasPrefilledInvite {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(String(localized: "e2ee.invite.join.pasteLabel", bundle: .lody))
+            .font(.subheadline.weight(.medium))
+          TextField(
+            String(localized: "e2ee.invite.join.pastePlaceholder", bundle: .lody),
+            text: $model.inviteLinkInput
+          )
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .e2eeField()
+          .accessibilityIdentifier("e2ee.invite.join.input")
+        }
+      }
+      if let email = model.email {
+        Label(E2EEGuide.text("e2ee.invite.join.signedInAs", email), systemImage: "person.crop.circle")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+      }
+
+    case .waiting(_, _, let safetyNumber):
+      heading(
+        String(localized: "e2ee.invite.join.waitingTitle", bundle: .lody),
+        E2EEGuide.text("e2ee.invite.join.waitingBody", model.workspace())
+      )
+      VStack(alignment: .leading, spacing: 4) {
+        if let email = model.email {
+          DisclosureGroup {
+            message(E2EEGuide.text("e2ee.invite.join.remindMessage", model.workspace(), email))
+            copyMessageButton(E2EEGuide.text("e2ee.invite.join.remindMessage", model.workspace(), email))
+              .buttonStyle(.bordered)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          } label: {
+            disclosureLabel("e2ee.invite.join.remind")
+          }
+        }
+        safetyCode(safetyNumber)
+      }
+      requestStatus
+
+    case .awaitingKeys(_, let safetyNumber):
+      heading(
+        E2EEGuide.text("e2ee.invite.join.awaitingKeysTitle", model.workspace()),
+        E2EEGuide.text("e2ee.invite.join.awaitingKeysBody", model.workspace())
+      )
+      safetyCode(safetyNumber)
+      requestStatus
+
+    case .approved:
+      EmptyView()
+
+    case .rejected(_, let expired):
+      heading(
+        expired
+          ? String(localized: "e2ee.invite.join.expiredTitle", bundle: .lody)
+          : String(localized: "e2ee.invite.join.rejectedTitle", bundle: .lody),
+        String(localized: "e2ee.invite.join.newLinkBody", bundle: .lody),
+        id: "e2ee.invite.join.rejectedTitle"
+      )
+      message(newLinkMessage)
+
+    case .revoked:
+      heading(
+        String(localized: "e2ee.invite.join.revokedTitle", bundle: .lody),
+        String(localized: "e2ee.invite.join.newLinkBody", bundle: .lody)
+      )
+      message(newLinkMessage)
+    }
+  }
+
+  @ViewBuilder
+  private var actions: some View {
+    switch model.phase {
+    case .form, .submitting:
+      primaryButton(
+        String(localized: "e2ee.invite.join.submit", bundle: .lody), busy: model.phase == .submitting,
+        id: "e2ee.invite.join.submit"
+      ) { await model.submit() }
+      plainButton("e2ee.invite.join.notNow", id: "e2ee.invite.join.notNow", action: model.leaveWaiting)
+        .disabled(model.phase == .submitting)
+
+    case .waiting, .awaitingKeys:
+      primaryButton(
+        model.isCheckingStatus
+          ? String(localized: "e2ee.gate.refreshing", bundle: .lody)
+          : String(localized: "e2ee.gate.refreshButton", bundle: .lody),
+        busy: model.isCheckingStatus, id: "e2ee.invite.join.refresh"
+      ) { await model.refreshStatus() }
+      plainButton("e2ee.invite.join.closeButton", id: "e2ee.invite.join.close", action: model.leaveWaiting)
+
+    case .approved:
+      primaryButton(
+        model.errorMessage != nil
+          ? String(localized: "common.retry", bundle: .lody)
+          : E2EEGuide.text("e2ee.invite.join.openWorkspace", model.workspace()),
+        busy: model.isOpeningWorkspace, id: "e2ee.invite.join.openWorkspace"
+      ) { await model.openApprovedWorkspace() }
+
+    case .rejected, .revoked:
+      copyMessageButton(newLinkMessage)
+        .buttonStyle(LodyProminentButtonStyle())
+      plainButton("e2ee.invite.join.tryAgain", id: "e2ee.invite.join.tryAgain", action: model.resetToForm)
+      plainButton("e2ee.invite.join.closeButton", id: "e2ee.invite.join.close", action: model.leaveWaiting)
+    }
+  }
+
+  private var newLinkMessage: String {
+    E2EEGuide.text("e2ee.invite.join.newLinkMessage", model.workspace())
+  }
+
+  private func heading(_ title: String, _ body: String, id: String = "e2ee.invite.join.title") -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(title)
+        .font(.title2.weight(.bold))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier(id)
+      Text(body).foregroundStyle(.secondary)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func disclosureLabel(_ key: String) -> some View {
+    Text(E2EEGuide.text(key))
+      .fontWeight(.medium)
+      .foregroundStyle(Color(uiColor: .label))
+      .multilineTextAlignment(.leading)
+      .frame(minHeight: 44)
+      .accessibilityIdentifier(key)
+  }
+
+  private func message(_ text: String) -> some View {
+    Text(text)
+      .textSelection(.enabled)
+      .padding(14)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+  }
+
+  private func copyMessageButton(_ text: String) -> some View {
+    Button {
+      UIPasteboard.general.string = text
+      copiedMessage = true
+    } label: {
+      Label(
+        copiedMessage
+          ? String(localized: "e2ee.pairing.copiedButton", bundle: .lody)
+          : String(localized: "e2ee.invite.join.copyMessage", bundle: .lody),
+        systemImage: copiedMessage ? "checkmark" : "doc.on.doc"
+      )
+      .fontWeight(.semibold)
+      .frame(maxWidth: model.phase.asksForNewLink ? CGFloat.infinity : nil, minHeight: 44)
+    }
+    .accessibilityIdentifier("e2ee.invite.join.copyMessage")
+  }
+
+  /// Closed at first: the code is read out only to someone who calls to check the request.
+  @ViewBuilder
+  private func safetyCode(_ code: String?) -> some View {
+    if let code, !code.isEmpty {
+      DisclosureGroup {
+        VStack(alignment: .leading, spacing: 10) {
+          Text(E2EEGuide.text("e2ee.safetyNumber.readOut", model.workspace()))
+            .font(.subheadline)
             .foregroundStyle(.secondary)
-          Text(safetyNumber)
-            .font(.system(.body, design: .monospaced))
-            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+          E2EESafetyCodeView(code: code)
             .accessibilityIdentifier("e2ee.invite.join.safetyNumber")
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-      }
-
-      if let errorMessage = model.errorMessage {
-        Text(errorMessage)
-          .font(.footnote)
-          .foregroundStyle(Color(uiColor: .systemRed))
-      }
-
-      if let lastCheckedAt = model.lastCheckedAt {
-        Text(
-          String.localizedStringWithFormat(
-            String(localized: "e2ee.invite.join.lastChecked", bundle: .lody),
-            lastCheckedAt.formatted(date: .omitted, time: .shortened)
-          )
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      }
-
-      Button {
-        Task { await model.refreshStatus() }
       } label: {
-        HStack {
-          if model.isCheckingStatus {
-            ProgressView().padding(.trailing, 4)
-          }
-          Text(
-            model.isCheckingStatus
-              ? String(localized: "e2ee.gate.refreshing", bundle: .lody)
-              : String(localized: "e2ee.invite.join.refreshButton", bundle: .lody)
-          )
-          .fontWeight(.semibold)
-        }
-        .frame(maxWidth: .infinity, minHeight: 44)
+        disclosureLabel("e2ee.invite.join.showCode")
       }
-      .buttonStyle(LodyProminentButtonStyle())
-      .disabled(model.isCheckingStatus)
-      .accessibilityIdentifier("e2ee.invite.join.refresh")
+    }
+  }
 
-      Button {
-        model.leaveWaiting()
-      } label: {
-        Text(String(localized: "e2ee.invite.join.closeButton", bundle: .lody))
-          .fontWeight(.medium)
-          .frame(maxWidth: .infinity, minHeight: 44)
-      }
-      .buttonStyle(.borderless)
-      .accessibilityIdentifier("e2ee.invite.join.close")
-
+  /// The time line keeps its height before the first check, so the page does not move.
+  private var requestStatus: some View {
+    VStack(alignment: .leading, spacing: 4) {
       Text(String(localized: "e2ee.invite.join.closeHint", bundle: .lody))
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .center)
+      Text(
+        E2EEGuide.text(
+          "e2ee.invite.join.lastChecked", (model.lastCheckedAt ?? Date()).formatted(date: .omitted, time: .shortened)
+        )
+      )
+      .opacity(model.lastCheckedAt == nil ? 0 : 1)
+      .accessibilityHidden(model.lastCheckedAt == nil)
+    }
+    .font(.footnote)
+    .foregroundStyle(.secondary)
+  }
+
+  private func primaryButton(
+    _ title: String, busy: Bool, id: String, action: @escaping @MainActor () async -> Void
+  ) -> some View {
+    Button {
+      Task { await action() }
+    } label: {
+      HStack(spacing: 8) {
+        if busy { ProgressView() }
+        Text(title).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+      }
+      .frame(maxWidth: .infinity, minHeight: 44)
+    }
+    .buttonStyle(LodyProminentButtonStyle())
+    .disabled(busy)
+    .accessibilityIdentifier(id)
+  }
+
+  private func plainButton(_ key: String, id: String, action: @escaping @MainActor () -> Void) -> some View {
+    Button(action: action) {
+      Text(E2EEGuide.text(key))
+        .fontWeight(.medium)
+        .frame(maxWidth: .infinity, minHeight: 44)
+    }
+    .buttonStyle(.borderless)
+    .accessibilityIdentifier(id)
+  }
+}
+
+private extension E2EEInviteJoinViewModel.Phase {
+  var asksForNewLink: Bool {
+    switch self {
+    case .rejected, .revoked: return true
+    case .form, .submitting, .waiting, .awaitingKeys, .approved: return false
     }
   }
 }
@@ -633,5 +659,40 @@ final class E2EEInviteJoinController: UIViewController {
       host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     host.didMove(toParent: self)
+  }
+}
+
+@MainActor
+enum E2EEInviteJoinPreview {
+  /// `paste` starts without a link; every other name is where the request ends up after Accept.
+  static func make(scenario: String) -> UIViewController {
+    let workspaceId = "ws-e2ee-preview"
+    let service = E2EEInviteJoinService(
+      join: { _ in
+        .init(
+          requestId: "preview", workspaceId: workspaceId, status: "pending",
+          safetyNumber: "39382 23797 47255 08153 28098 46495"
+        )
+      },
+      status: { _ in
+        switch scenario {
+        case "keys": return .init(workspaceId: workspaceId, state: .awaitingKeys)
+        case "approved": return .init(workspaceId: workspaceId, state: .unlocked)
+        case "declined": return .init(workspaceId: workspaceId, state: .revoked, reason: "member_join_rejected")
+        case "expired": return .init(workspaceId: workspaceId, state: .revoked, reason: "member_join_expired")
+        default: return .init(workspaceId: workspaceId, state: .awaitingApproval)
+        }
+      }
+    )
+    let invite = E2EEPendingInvite(workspace: workspaceId, inviteId: "preview", offerJson: nil, secret: nil)
+    let page = E2EEInviteJoinController(pendingInvite: scenario == "paste" ? nil : invite, service: service)
+    page.model.preview = ("Acme", "lin@example.test")
+    if !["paste", "accept"].contains(scenario) {
+      Task { @MainActor in
+        await page.model.submit()
+        if scenario != "waiting" { await page.model.refreshStatus() }
+      }
+    }
+    return page
   }
 }

@@ -46,6 +46,9 @@ final class E2EEApprovalViewModel: ObservableObject {
   @Published var errorMessage: String?
 
   let workspaceId: String
+  /// Only the preview names its workspace itself.
+  var previewWorkspaceName: String?
+  var workspaceName: String { previewWorkspaceName ?? E2EEGuide.workspace(workspaceId) }
   private let service: E2EEApprovalService
 
   init(workspaceId: String, service: E2EEApprovalService) {
@@ -262,10 +265,10 @@ private struct E2EEApprovalContentView: View {
 
   private var inviteSection: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(String(localized: "e2ee.approval.createSection", bundle: .lody))
+      Text(E2EEGuide.text("e2ee.approval.createSection", model.workspaceName))
         .font(.headline)
 
-      Text(String(localized: "e2ee.approval.createHint", bundle: .lody))
+      Text(E2EEGuide.text("e2ee.approval.createHint", model.workspaceName))
         .font(.footnote)
         .foregroundStyle(.secondary)
 
@@ -276,8 +279,7 @@ private struct E2EEApprovalContentView: View {
       .keyboardType(.emailAddress)
       .textInputAutocapitalization(.never)
       .autocorrectionDisabled()
-      .padding(12)
-      .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+      .e2eeField()
       .accessibilityIdentifier("e2ee.approval.emailInput")
 
       Button {
@@ -323,7 +325,7 @@ private struct E2EEApprovalContentView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
       }
     }
     .padding(16)
@@ -361,15 +363,6 @@ private struct E2EEApprovalContentView: View {
           .foregroundStyle(.secondary)
           .padding(.vertical, 8)
       } else {
-        if let billingNotice = model.seatBillingNotice {
-          Label(billingNotice, systemImage: "creditcard")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-            .accessibilityIdentifier("e2ee.approval.seatBillingNotice")
-        }
         ForEach(model.requests, id: \.requestId) { request in
           requestCard(request)
         }
@@ -378,38 +371,44 @@ private struct E2EEApprovalContentView: View {
   }
 
   private func requestCard(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(alignment: .top) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(request.memberName ?? request.memberEmail ?? request.accountId)
-            .font(.body.weight(.semibold))
-          if let email = request.memberEmail, !email.isEmpty {
-            Text(email)
-              .font(.footnote)
-              .foregroundStyle(.secondary)
-          }
+    let name = request.memberName ?? request.memberEmail ?? request.accountId
+    return VStack(alignment: .leading, spacing: 14) {
+      fact("e2ee.approval.requester", symbol: "person") {
+        Text(name).font(.headline)
+        if let email = request.memberEmail, !email.isEmpty, email != name {
+          Text(email).font(.subheadline).foregroundStyle(.secondary)
         }
-        Spacer()
-        macStatusBadge(request)
       }
-
-      VStack(alignment: .leading, spacing: 4) {
-        Text(String(localized: "e2ee.safetyNumber.title", bundle: .lody))
-          .font(.caption.weight(.medium))
-          .foregroundStyle(.secondary)
-        Text(request.safetyNumber)
-          .font(.system(.footnote, design: .monospaced))
-      }
-
+      verification(request)
       if request.macStatus == .tampered {
-        Text(String(localized: "e2ee.approval.tamperedWarning", bundle: .lody))
-          .font(.footnote)
+        Text(E2EEGuide.text("e2ee.approval.tamperedWarning", name, request.memberEmail ?? request.accountId))
+          .font(.subheadline)
           .foregroundStyle(Color(uiColor: .systemRed))
           .accessibilityIdentifier("e2ee.approval.tamperedBanner.\(request.requestId)")
-      } else if request.macStatus == .unverified {
-        Text(String(localized: "e2ee.approval.unverifiedHint", bundle: .lody))
-          .font(.footnote)
-          .foregroundStyle(Color(uiColor: .systemOrange))
+      } else {
+        fact("e2ee.approval.access", symbol: "eye") {
+          Text(String(localized: "e2ee.approval.scope", bundle: .lody))
+        }
+        if let billingNotice = model.seatBillingNotice {
+          Label(billingNotice, systemImage: "creditcard")
+            .font(.subheadline)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityIdentifier("e2ee.approval.seatBillingNotice")
+        }
+      }
+      if request.macStatus == .verified {
+        DisclosureGroup {
+          VStack(alignment: .leading, spacing: 10) {
+            compareSteps(request.safetyNumber)
+          }
+        } label: {
+          Text(String(localized: "e2ee.approval.compareCode", bundle: .lody))
+            .foregroundStyle(Color(uiColor: .label))
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("e2ee.approval.compareCode.\(request.requestId)")
+        }
       }
 
       HStack(spacing: 12) {
@@ -419,7 +418,7 @@ private struct E2EEApprovalContentView: View {
           } label: {
             Text(String(localized: "e2ee.approval.approve", bundle: .lody))
               .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, minHeight: 44)
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
           .buttonStyle(LodyProminentButtonStyle())
           .disabled(model.busy)
@@ -428,9 +427,9 @@ private struct E2EEApprovalContentView: View {
           Button {
             model.beginUnverifiedApproval(request)
           } label: {
-            Text(String(localized: "e2ee.approval.verifyAndApprove", bundle: .lody))
+            Text(String(localized: "e2ee.approval.compareCode", bundle: .lody))
               .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, minHeight: 44)
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
           .buttonStyle(LodyProminentButtonStyle())
           .disabled(model.busy)
@@ -438,11 +437,11 @@ private struct E2EEApprovalContentView: View {
         } else {
           // Hard UI block: tampered requests NEVER expose an enabled Approve control.
           Button(action: {}) {
-            Text(String(localized: "e2ee.approval.approveBlocked", bundle: .lody))
+            Text(String(localized: "e2ee.approval.approve", bundle: .lody))
               .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, minHeight: 44)
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
-          .buttonStyle(.bordered)
+          .buttonStyle(LodyProminentButtonStyle())
           .disabled(true)
           .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
         }
@@ -451,77 +450,124 @@ private struct E2EEApprovalContentView: View {
           Task { await model.reject(request) }
         } label: {
           Text(String(localized: "e2ee.approval.reject", bundle: .lody))
-            .frame(minWidth: 80, minHeight: 44)
+            .frame(minWidth: 80, maxHeight: .infinity)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(LodySecondaryButtonStyle())
         .disabled(model.busy)
         .accessibilityIdentifier("e2ee.approval.reject.\(request.requestId)")
       }
+      // Both take the taller height when a long translation wraps.
+      .fixedSize(horizontal: false, vertical: true)
     }
     .padding(14)
     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
   }
 
-  private func macStatusBadge(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+  /// A labelled row; the icon lines up with the label, and the value sits under it.
+  private func fact(_ label: String, symbol: String, @ViewBuilder value: () -> some View) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Image(systemName: symbol)
+        .foregroundStyle(.secondary)
+        .frame(width: 22)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(E2EEGuide.text(label)).font(.footnote).foregroundStyle(.secondary)
+        value()
+      }
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func verification(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
     let title: String
     let symbol: String
     let color: Color
     switch request.macStatus {
     case .verified:
       title = String(localized: "e2ee.approval.badge.verified", bundle: .lody)
-      symbol = "checkmark.shield.fill"
-      color = Color(uiColor: .systemGreen)
+      symbol = "link"
+      color = Color(uiColor: .label)
     case .tampered:
       title = String(localized: "e2ee.approval.badge.tampered", bundle: .lody)
-      symbol = "exclamationmark.shield.fill"
+      symbol = "exclamationmark.shield"
       color = Color(uiColor: .systemRed)
     case .unverified:
       title = String(localized: "e2ee.approval.badge.unverified", bundle: .lody)
-      symbol = "shield.lefthalf.filled"
+      symbol = "exclamationmark.circle"
       color = Color(uiColor: .systemOrange)
     }
-    return Label(title, systemImage: symbol)
-      .font(.caption.weight(.semibold))
-      .foregroundStyle(color)
-      .accessibilityIdentifier("e2ee.approval.badge.\(request.requestId)")
+    return fact("e2ee.approval.verification", symbol: symbol) {
+      Text(title).foregroundStyle(color)
+      if request.macStatus == .verified {
+        Text(String(localized: "e2ee.approval.identityUnverified", bundle: .lody))
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .accessibilityIdentifier("e2ee.approval.badge.\(request.requestId)")
+  }
+
+  @ViewBuilder
+  private func compareSteps(_ code: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(String(localized: "e2ee.approval.callTitle", bundle: .lody)).font(.headline)
+      Text(String(localized: "e2ee.approval.unverifiedConfirmBody", bundle: .lody))
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
+    E2EESafetyCodeView(code: code)
+    VStack(alignment: .leading, spacing: 4) {
+      Text(String(localized: "e2ee.approval.codeMatches", bundle: .lody)).font(.headline)
+      Text(String(localized: "e2ee.approval.otherCode", bundle: .lody))
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
   }
 
   private func unverifiedConfirmationSheet(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
     NavigationStack {
-      VStack(alignment: .leading, spacing: 16) {
-        Text(String(localized: "e2ee.approval.unverifiedConfirmBody", bundle: .lody))
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-        TextField(
-          String(localized: "e2ee.approval.safetyNumberPlaceholder", bundle: .lody),
-          text: $model.safetyNumberInput
-        )
-        .font(.system(.body, design: .monospaced))
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .padding(12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityIdentifier("e2ee.approval.confirmSafetyInput")
-        if let error = model.safetyNumberError {
-          Text(error)
-            .font(.footnote)
-            .foregroundStyle(Color(uiColor: .systemRed))
-            .accessibilityIdentifier("e2ee.approval.safetyNumberError")
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          compareSteps(request.safetyNumber)
+          TextField(
+            String(localized: "e2ee.approval.safetyNumberPlaceholder", bundle: .lody),
+            text: $model.safetyNumberInput
+          )
+          .font(.system(.body, design: .monospaced))
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .e2eeField()
+          .accessibilityIdentifier("e2ee.approval.confirmSafetyInput")
+          if let error = model.safetyNumberError {
+            Text(error)
+              .font(.footnote)
+              .foregroundStyle(Color(uiColor: .systemRed))
+              .accessibilityIdentifier("e2ee.approval.safetyNumberError")
+          }
+          Button {
+            Task { await model.confirmUnverifiedApproval() }
+          } label: {
+            Text(String(localized: "e2ee.approval.approve", bundle: .lody))
+              .fontWeight(.semibold)
+              .frame(maxWidth: .infinity, minHeight: 44)
+          }
+          .buttonStyle(LodyProminentButtonStyle())
+          .disabled(model.busy || model.safetyNumberInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .accessibilityIdentifier("e2ee.approval.confirmApprove")
+          Button(role: .destructive) {
+            model.dismissUnverifiedApproval()
+            Task { await model.reject(request) }
+          } label: {
+            Text(String(localized: "e2ee.approval.reject", bundle: .lody))
+              .frame(maxWidth: .infinity, minHeight: 44)
+          }
+          .disabled(model.busy)
+          .accessibilityIdentifier("e2ee.approval.confirmReject")
         }
-        Button {
-          Task { await model.confirmUnverifiedApproval() }
-        } label: {
-          Text(String(localized: "e2ee.approval.confirmApprove", bundle: .lody))
-            .fontWeight(.semibold)
-            .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(LodyProminentButtonStyle())
-        .disabled(model.busy || model.safetyNumberInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .accessibilityIdentifier("e2ee.approval.confirmApprove")
-        Spacer()
+        .padding(20)
       }
-      .padding(20)
-      .navigationTitle(String(localized: "e2ee.approval.unverifiedConfirmTitle", bundle: .lody))
+      .scrollDismissesKeyboard(.interactively)
+      .navigationTitle(String(localized: "e2ee.approval.compareCode", bundle: .lody))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -541,7 +587,7 @@ private struct UnverifiedPromptItem: Identifiable {
 
 @MainActor
 final class E2EEApprovalController: UIViewController {
-  private let model: E2EEApprovalViewModel
+  fileprivate let model: E2EEApprovalViewModel
 
   init(workspaceId: String, service: E2EEApprovalService = .live) {
     self.model = E2EEApprovalViewModel(workspaceId: workspaceId, service: service)
@@ -584,6 +630,9 @@ final class E2EEApprovalController: UIViewController {
 @MainActor
 enum E2EEApprovalPreview {
   static func make() -> UIViewController {
+    let seat = RuntimeContract.E2eeSeatBillingPreview(
+      status: .billed, interval: .month, unitAmount: 2000, proratedAmount: 973, currency: "usd"
+    )
     let initial: [RuntimeContract.E2eePendingJoinRequest] = [
       .init(
         requestId: "req-verified",
@@ -617,7 +666,7 @@ enum E2EEApprovalPreview {
       ),
     ]
     let service = E2EEApprovalService(
-      listPending: { _ in .init(requests: initial) },
+      listPending: { _ in .init(requests: initial, seatPreview: seat) },
       createInvite: { params in
         let isEmail = !(params.email ?? "").isEmpty
         let secret = isEmail ? "email" : "AbCdEfGhIjKlMnOpQrStUv"
@@ -638,6 +687,8 @@ enum E2EEApprovalPreview {
         return .init(ok: true, status: params.approve ? "approved" : "rejected")
       }
     )
-    return E2EEApprovalController(workspaceId: "ws-e2ee-preview", service: service)
+    let page = E2EEApprovalController(workspaceId: "ws-e2ee-preview", service: service)
+    page.model.previewWorkspaceName = "Acme"
+    return page
   }
 }

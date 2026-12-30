@@ -71,20 +71,24 @@ enum E2EEScannerAccess: Equatable {
 }
 
 /// Camera-backed QR scanner for `lody://pair/<28-char>` pairing payloads. The page underneath has the
-/// code field, so closing the scanner is how to type the code.
+/// code field, so typing the code closes the scanner and opens that field.
 struct E2EEPairingQRScannerView: View {
   let hint: String
   /// Returns false when the QR code is not a Lody pairing code; scanning goes on.
   let onScanned: (String) -> Bool
   let onClose: () -> Void
+  let onTypeCode: () -> Void
   @State private var access = E2EEScannerAccess.current
   @State private var wrongCode = false
   @Environment(\.scenePhase) private var scenePhase
 
-  init(hint: String, onScanned: @escaping (String) -> Bool, onClose: @escaping () -> Void) {
+  init(
+    hint: String, onScanned: @escaping (String) -> Bool, onClose: @escaping () -> Void, onTypeCode: @escaping () -> Void
+  ) {
     self.hint = hint
     self.onScanned = onScanned
     self.onClose = onClose
+    self.onTypeCode = onTypeCode
   }
 
   var body: some View {
@@ -120,11 +124,17 @@ struct E2EEPairingQRScannerView: View {
           .font(.largeTitle)
           .foregroundColor(.secondary)
           .accessibilityHidden(true)
+        if access == .denied {
+          Text(String(localized: "e2ee.pairing.cameraTitle", bundle: .lody))
+            .font(.title3.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
+        }
         Text(message)
           .multilineTextAlignment(.center)
           .foregroundColor(.secondary)
           .accessibilityIdentifier("e2ee-scanner-message")
-        Button(action: onClose) {
+        Button(action: onTypeCode) {
           Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody)).fontWeight(.semibold)
         }
         .buttonStyle(LodyProminentButtonStyle())
@@ -153,7 +163,7 @@ struct E2EEPairingQRScannerView: View {
         .multilineTextAlignment(.center)
         .foregroundColor(.white)
         .accessibilityIdentifier("e2ee-scanner-caption")
-      Button(action: onClose) {
+      Button(action: onTypeCode) {
         Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody))
           .fontWeight(.semibold)
           .foregroundColor(.white)

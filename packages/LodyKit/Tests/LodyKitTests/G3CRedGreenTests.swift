@@ -200,33 +200,24 @@ final class G3CRedGreenTests: XCTestCase {
 
     let combined = allLabels(in: view).compactMap(\.text).joined(separator: "\n")
     let desktopHint = String(localized: "home.onboarding.desktopHint", bundle: .lody)
-    let desktopEncryptedHint = String(localized: "home.onboarding.desktopEncryptedHint", bundle: .lody)
-    let commandEncryptedHint = String(localized: "home.onboarding.commandEncryptedHint", bundle: .lody)
-    XCTAssertNotEqual(desktopEncryptedHint, desktopHint)
+    let steps = [
+      "home.onboarding.desktopEncryptedStep.install", "home.onboarding.desktopEncryptedStep.add",
+      "home.onboarding.desktopEncryptedStep.scan", "home.onboarding.commandEncryptedStep.run",
+      "home.onboarding.commandEncryptedStep.allow",
+    ].map { String(localized: String.LocalizationValue($0), bundle: .lody) }
     XCTAssertFalse(combined.contains(desktopHint))
-    XCTAssertTrue(combined.contains(desktopEncryptedHint))
-    XCTAssertTrue(combined.contains(commandEncryptedHint))
-    XCTAssertTrue(
-      combined.contains("--e2ee-offer"),
-      "Encrypted onboarding must explain CLI --e2ee-offer pairing: \(combined)"
-    )
-
-    if let enPath = Bundle.lody.path(forResource: "en", ofType: "lproj"),
-       let enBundle = Bundle(path: enPath) {
-      let enDesktop = enBundle.localizedString(forKey: "home.onboarding.desktopEncryptedHint", value: nil, table: nil)
-      let enCommand = enBundle.localizedString(forKey: "home.onboarding.commandEncryptedHint", value: nil, table: nil)
-      XCTAssertFalse(enDesktop.localizedCaseInsensitiveContains("connect automatically"))
-      XCTAssertTrue(enDesktop.localizedCaseInsensitiveContains("personal device"))
-      XCTAssertTrue(enDesktop.localizedCaseInsensitiveContains("qr") || enDesktop.localizedCaseInsensitiveContains("pairing code"))
-      XCTAssertTrue(enCommand.contains("--e2ee-offer"))
-    }
+    for step in steps { XCTAssertTrue(combined.contains(step), "Missing step: \(step)") }
+    // The page a step names must keep the name the step uses.
+    let addStep = steps[1]
+    XCTAssertTrue(addStep.contains(String(localized: "e2ee.security.title", bundle: .lody)))
+    XCTAssertTrue(addStep.contains(String(localized: "e2ee.security.addDeviceButton", bundle: .lody)))
 
     let plaintextPairing = HomeMachinePairing(service: nil, encrypted: false)
     let plaintextView = HomeOnboardingView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), pairing: plaintextPairing)
     plaintextView.setNeedsLayout()
     plaintextView.layoutIfNeeded()
     let plaintextText = allLabels(in: plaintextView).compactMap(\.text).joined(separator: "\n")
-    XCTAssertFalse(plaintextText.contains("--e2ee-offer"))
+    for step in steps { XCTAssertFalse(plaintextText.contains(step)) }
     XCTAssertTrue(plaintextText.contains(desktopHint))
   }
 

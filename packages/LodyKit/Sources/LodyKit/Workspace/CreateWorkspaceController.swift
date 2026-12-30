@@ -228,6 +228,7 @@ final class CreateWorkspaceModel: ObservableObject {
 
 struct CreateWorkspaceView: View {
   @ObservedObject var model: CreateWorkspaceModel
+  @State private var showsAbout = false
 
   private var trimmedName: String {
     model.workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -240,10 +241,9 @@ struct CreateWorkspaceView: View {
 
   private var submitTitle: String {
     if model.canResume { return String(localized: "common.retry", bundle: .lody) }
-    if model.allowEncrypted && model.kind == .encrypted {
-      return String(localized: "e2ee.create.submitButton", bundle: .lody)
-    }
-    return String(localized: "workspace.create.submitButton", bundle: .lody)
+    if model.isSubmitting { return E2EEGuide.text("workspace.create.submitting", trimmedName) }
+    if trimmedName.isEmpty { return String(localized: "workspace.create.submitButton", bundle: .lody) }
+    return E2EEGuide.text("workspace.create.submitNamed", trimmedName)
   }
 
   private var recoverySaveButtonTitle: String {
@@ -258,8 +258,8 @@ struct CreateWorkspaceView: View {
       switch model.step {
       case .form:
         formView
-      case .recovery(let result):
-        recoveryView(result)
+      case .recovery:
+        recoveryView
       }
     }
     .background(Color(uiColor: .lodyGround).ignoresSafeArea())
@@ -336,48 +336,7 @@ struct CreateWorkspaceView: View {
         }
 
         if model.allowEncrypted {
-          VStack(alignment: .leading, spacing: 10) {
-            Text(String(localized: "workspace.create.typeSection", bundle: .lody))
-              .font(.system(size: 13, weight: .medium))
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-              .padding(.leading, 2)
-
-            Picker(
-              String(localized: "workspace.create.typeLabel", bundle: .lody),
-              selection: $model.kind
-            ) {
-              Text(String(localized: "workspace.create.typeStandard", bundle: .lody))
-                .tag(WorkspaceCreationKind.standard)
-              Text(String(localized: "workspace.create.typeEncrypted", bundle: .lody))
-                .tag(WorkspaceCreationKind.encrypted)
-            }
-            .pickerStyle(.segmented)
-            .disabled(model.isSubmitting)
-            .accessibilityIdentifier("workspace-create-mode-picker")
-
-            if model.kind == .encrypted {
-              HStack(spacing: 12) {
-                Image(systemName: "lock.shield.fill")
-                  .font(.title2)
-                  .foregroundStyle(Color(uiColor: .lodyAccent))
-                  .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                  Text(String(localized: "e2ee.create.bannerTitle", bundle: .lody))
-                    .font(.headline)
-                    .foregroundStyle(Color(uiColor: .lodyInk))
-                  Text(String(localized: "e2ee.create.bannerBody", bundle: .lody))
-                    .font(.footnote)
-                    .foregroundStyle(Color(uiColor: .lodySecondary))
-                }
-              }
-              .padding(12)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                  .fill(Color(uiColor: .tertiarySystemFill))
-              )
-            }
-          }
+          accessSection
         }
 
         if model.isBlockedByLimit, let availability = model.availability {
@@ -406,11 +365,13 @@ struct CreateWorkspaceView: View {
 
         if model.allowEncrypted && model.kind == .encrypted {
           VStack(alignment: .leading, spacing: 8) {
-            Text(model.requiresRecoveryPassword
-              ? String(localized: "e2ee.create.requiredPassword", bundle: .lody)
-              : String(localized: "e2ee.create.recoverySection", bundle: .lody))
+            Text(String(localized: "e2ee.create.requiredPassword", bundle: .lody))
               .font(.system(size: 13, weight: .medium))
               .foregroundStyle(Color(uiColor: .lodySecondary))
+              .padding(.leading, 2)
+            Text(String(localized: "e2ee.create.passwordWhy", bundle: .lody))
+              .font(.subheadline)
+              .foregroundStyle(Color(uiColor: .lodyInk))
               .padding(.leading, 2)
 
             SecureField(
@@ -443,24 +404,27 @@ struct CreateWorkspaceView: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(uiColor: .separator), lineWidth: 0.5))
             .accessibilityIdentifier("workspace-create-confirm-field")
 
-            if model.passwordTooShort {
-              Text(
-                String.localizedStringWithFormat(
-                  String(localized: "e2ee.create.passwordTooShort", bundle: .lody),
-                  E2EERecoveryDraft.passwordLength
-                )
-              )
-              .font(.footnote)
-              .foregroundStyle(Color.red)
-              .accessibilityIdentifier("workspace-create-password-too-short")
+            // An error takes the place of its hint, so nothing below it moves.
+            VStack(alignment: .leading, spacing: 4) {
+              if model.passwordTooShort {
+                Text(E2EEGuide.text("e2ee.create.passwordTooShort", E2EERecoveryDraft.passwordLength))
+                  .foregroundStyle(Color.red)
+                  .accessibilityIdentifier("workspace-create-password-too-short")
+              } else {
+                Text(String(localized: "e2ee.create.passwordRule", bundle: .lody))
+              }
+              if model.passwordMismatch {
+                Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody))
+                  .foregroundStyle(Color.red)
+              } else {
+                Text(String(localized: "e2ee.create.passwordKeep", bundle: .lody))
+              }
             }
-
-            if model.passwordMismatch {
-              Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody))
-                .font(.footnote)
-                .foregroundStyle(Color.red)
-            }
+            .font(.footnote)
+            .foregroundStyle(Color(uiColor: .lodySecondary))
+            .padding(.leading, 2)
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         if let error = model.errorMessage {
@@ -480,6 +444,9 @@ struct CreateWorkspaceView: View {
             }
             Text(submitTitle)
               .font(.system(size: 16, weight: .semibold))
+              .lineLimit(1)
+              .truncationMode(.middle)
+              .padding(.horizontal, 12)
           }
           .foregroundStyle(model.canSubmit ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
           .frame(maxWidth: .infinity, minHeight: 50)
@@ -499,42 +466,145 @@ struct CreateWorkspaceView: View {
     .task(id: model.pendingSlotToCheck) { await model.checkPendingCreation() }
   }
 
-  private func recoveryView(_ result: RuntimeContract.E2eeCreateWorkspaceResult) -> some View {
+  private var accessSection: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Text(String(localized: "workspace.create.typeSection", bundle: .lody))
+          .font(.system(size: 13, weight: .medium))
+        Button { showsAbout = true } label: {
+          Image(systemName: "info.circle")
+            .font(.system(size: 14))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(-12)
+        .accessibilityLabel(String(localized: "workspace.create.aboutLabel", bundle: .lody))
+        .accessibilityIdentifier("workspace-create-about")
+        .popover(isPresented: $showsAbout) {
+          Text(String(localized: "workspace.create.about", bundle: .lody))
+            .font(.subheadline)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(16)
+            .frame(width: 280)
+            .presentationCompactAdaptation(.popover)
+        }
+        Spacer(minLength: 12)
+        Text(String(localized: "workspace.create.permanent", bundle: .lody))
+          .font(.footnote)
+      }
+      .foregroundStyle(Color(uiColor: .lodySecondary))
+      .padding(.leading, 2)
+
+      VStack(spacing: 0) {
+        kindRow(.standard, symbol: "cloud")
+        kindRow(.encrypted, symbol: "lock")
+      }
+      .background(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(Color(uiColor: .tertiarySystemFill))
+      )
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel(String(localized: "workspace.create.typeSection", bundle: .lody))
+      .accessibilityIdentifier("workspace-create-mode-picker")
+    }
+  }
+
+  private func kindRow(_ kind: WorkspaceCreationKind, symbol: String) -> some View {
+    let selected = model.kind == kind
+    let title = kind == .encrypted
+      ? String(localized: "workspace.create.typeEncrypted", bundle: .lody)
+      : String(localized: "workspace.create.typeStandard", bundle: .lody)
+    let detail = kind == .encrypted
+      ? String(localized: "workspace.create.encryptedDescription", bundle: .lody)
+      : String(localized: "workspace.create.standardDescription", bundle: .lody)
+    return Button { model.kind = kind } label: {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 8) {
+            Image(systemName: symbol).frame(width: 20)
+            Text(title)
+          }
+          .font(.body.weight(.medium))
+          .foregroundStyle(Color(uiColor: .lodyInk))
+          VStack(alignment: .leading, spacing: 2) {
+            Text(detail).foregroundStyle(Color(uiColor: .lodySecondary))
+            if kind == .encrypted {
+              Text(String(localized: "workspace.create.noRecovery", bundle: .lody))
+                .foregroundStyle(Color(uiColor: .lodyInk))
+            }
+          }
+          .font(.subheadline)
+          .multilineTextAlignment(.leading)
+          .padding(.leading, 28)
+        }
+        Spacer(minLength: 0)
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+          .font(.system(size: 22))
+          .foregroundStyle(selected ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiaryLabel))
+      }
+      .padding(14)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(model.isSubmitting)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityIdentifier("workspace-create-kind-\(kind.rawValue)")
+  }
+
+  /// Why a file is needed, before asking for it. The saved state keeps the same height.
+  private var backupNotice: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Image(systemName: model.recoverySaved ? "checkmark.shield" : "exclamationmark.triangle")
+        .foregroundStyle(model.recoverySaved ? Color.green : Color.orange)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(
+          model.recoverySaved
+            ? String(localized: "e2ee.create.recoverySavedButton", bundle: .lody)
+            : E2EEGuide.text("e2ee.create.notBackedUp", trimmedName)
+        )
+        .font(.headline)
+        .foregroundStyle(Color(uiColor: .lodyInk))
+        // Both texts are laid out, so saving does not move what is below.
+        ZStack(alignment: .topLeading) {
+          Text(E2EEGuide.text("e2ee.create.onlyDevice", trimmedName)).opacity(model.recoverySaved ? 0 : 1)
+            .accessibilityHidden(model.recoverySaved)
+          Text(E2EEGuide.text("e2ee.create.backedUp", trimmedName)).opacity(model.recoverySaved ? 1 : 0)
+            .accessibilityHidden(!model.recoverySaved)
+        }
+        .font(.subheadline)
+        .foregroundStyle(Color(uiColor: .lodySecondary))
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill((model.recoverySaved ? Color.green : Color.orange).opacity(0.12))
+    )
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("workspace-create-backup-notice")
+  }
+
+  private var recoveryView: some View {
     ScrollView {
       VStack(spacing: 16) {
+        backupNotice
+
         VStack(alignment: .leading, spacing: 8) {
           Label(
             String(localized: "e2ee.create.recoveryRequiredTitle", bundle: .lody),
-            systemImage: "key.fill"
+            systemImage: "key"
           )
           .font(.headline)
           .foregroundStyle(Color(uiColor: .lodyInk))
-          Text(String(localized: "e2ee.create.recoveryRequiredBody", bundle: .lody))
-            .font(.footnote)
-            .foregroundStyle(Color(uiColor: .lodySecondary))
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-
-        VStack(alignment: .leading, spacing: 10) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "e2ee.create.safetyNumberLabel", bundle: .lody))
-              .font(.caption)
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-            Text(result.safetyNumber)
-              .font(.system(.callout, design: .monospaced))
-              .foregroundStyle(Color(uiColor: .lodyInk))
-              .accessibilityIdentifier("workspace-create-safety-number")
+          VStack(alignment: .leading, spacing: 6) {
+            Text(String(localized: "e2ee.create.recoveryPlace", bundle: .lody))
+            Text(String(localized: "e2ee.create.recoveryNeeds", bundle: .lody))
           }
-          VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "e2ee.create.genesisLabel", bundle: .lody))
-              .font(.caption)
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-            Text(String(result.genesisHash.prefix(24)) + "…")
-              .font(.system(.caption, design: .monospaced))
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-          }
+          .font(.subheadline)
+          .foregroundStyle(Color(uiColor: .lodySecondary))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,13 +613,16 @@ struct CreateWorkspaceView: View {
         Button(action: model.exportRecoveryFile) {
           HStack(spacing: 8) {
             Image(systemName: model.recoverySaved ? "checkmark.circle.fill" : "square.and.arrow.up")
-              .foregroundStyle(model.recoverySaved ? Color.green : Color(uiColor: .lodyAccent))
+              .foregroundStyle(model.recoverySaved ? Color.green : Color(uiColor: .systemBackground))
             Text(recoverySaveButtonTitle)
               .font(.system(size: 16, weight: .semibold))
-              .foregroundStyle(Color(uiColor: .lodyInk))
+              .foregroundStyle(model.recoverySaved ? Color(uiColor: .lodyInk) : Color(uiColor: .systemBackground))
           }
-          .frame(maxWidth: .infinity, minHeight: 48)
-          .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
+          .frame(maxWidth: .infinity, minHeight: 50)
+          .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+              .fill(model.recoverySaved ? Color(uiColor: .tertiarySystemFill) : Color(uiColor: .lodyAccent))
+          )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("workspace-create-save-recovery-button")
@@ -564,8 +637,11 @@ struct CreateWorkspaceView: View {
         }
 
         Button(action: model.finish) {
-          Text(String(localized: "e2ee.create.doneButton", bundle: .lody))
+          Text(E2EEGuide.text("e2ee.create.doneButton", trimmedName))
             .font(.system(size: 16, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 12)
             .foregroundStyle(model.recoverySaved ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
             .frame(maxWidth: .infinity, minHeight: 50)
             .background(
@@ -765,7 +841,7 @@ final class CreateWorkspaceController: UIViewController {
         model.recoveryPassword = "preview-password"
         model.confirmPassword = model.recoveryPassword
       }
-      model.workspaceName = (allowEncrypted && initialKind == .encrypted) ? "Quantum Team" : "Design Studio"
+      model.workspaceName = (allowEncrypted && initialKind == .encrypted) ? "Acme" : "Design Studio"
     }
 
     let hosting = UIHostingController(rootView: CreateWorkspaceView(model: model))
