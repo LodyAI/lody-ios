@@ -364,60 +364,23 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   ) -> OutboxReconcileMutation {
     if deliveryUnknown && result != .settled { return .unchanged }
     if ownedRequest != nil {
-      if awaitingTranscript { return .unchanged }
-      // Neither a generic failure nor absence may remove this request or
-      // rotate its identity. Only the original storage command is repairable.
-      switch result {
-      case .terminal, .notSaved, .queued, .pending: return .unchanged
-      case .accepted where isGuide || typedPhase == .accepted: return .unchanged
-      default: break
-      }
+      // A saved enqueue needs the revision proof above. Generic history
+      // cannot downgrade a Steer or restart an acknowledged request.
+      if awaitingTranscript || result == .queued { return .unchanged }
+      if result == .accepted && (isGuide || typedPhase == .accepted) { return .unchanged }
     }
-    if missingProgress {
-      // Neither a missing lookup nor a generic history hit establishes the
-      // original dispatch or Steer outcome. Never infer permission to retry.
-      switch result {
-      case .pending, .notSaved, .terminal, .accepted, .queued: return .unchanged
-      case .settled, .deliveryUnknown, .steerApplied, .steerConfirming, .steerWaiting, .steerRejected, .steerUnknown:
-        var observed = self
-        observed.send["reasonCode"] = nil
-        return observed.applyingReconcileResult(result)
-      }
+    // An absent body or a generic failure cannot release an unresolved
+    // command, a queue transfer, or a previously observed dispatch.
+    if result == .notSaved || result == .terminal {
+      if missingProgress || ownedRequest != nil || needsHandoffRecovery { return .unchanged }
     }
+    if missingProgress && (result == .accepted || result == .queued) { return .unchanged }
+
+    var verified = verifiedTransfer()
+    if missingProgress { verified.send["reasonCode"] = nil }
     if send["dispatchUnconfirmed"] == .bool(true) {
-      // The body was observed. Never turn an interrupted activation into a
-      // fresh send if a subsequent history window is missing that body.
-      switch result {
-      case .pending, .notSaved, .terminal:
-        return .unchanged
-      default:
-        var verified = self
-        verified.send["dispatchUnconfirmed"] = nil
-        verified.send["handoffBlocked"] = nil
-        return verified.applyingReconcileResult(result)
-      }
-    }
-    if needsQueueRecovery {
-      let verified = verifiedTransfer()
-      switch result {
-      case .pending, .notSaved, .terminal:
-        // This snapshot is never an independently sendable draft.
-        return .unchanged
-      case .queued:
-        var original = verified.markingQueued()
-        original.send["id"] = send["queueSourceId"]
-        original.send["steerTarget"] = nil
-        original.send["awaitingTranscript"] = .bool(true)
-        return .update(original)
-      case .deliveryUnknown:
-        return verified.applyingReconcileResult(result)
-      case .accepted, .settled:
-        return .update(verified.awaitingTranscriptEntry())
-      case .steerConfirming, .steerApplied, .steerWaiting, .steerRejected, .steerUnknown:
-        guard isGuide else { return .unchanged }
-        let verdict = verified.applyingReconcileResult(result)
-        return verdict == .unchanged ? .update(verified) : verdict
-      }
+      verified.send["dispatchUnconfirmed"] = nil
+      verified.send["handoffBlocked"] = nil
     }
     let delivery: SteerDelivery
     switch result {
@@ -426,7 +389,7 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     case .deliveryUnknown:
       // A proven refusal can lead to an ordinary follow-up. Its own
       // submission may be unknown even after the Steer was marked waiting.
-      var unknown = with(phase: .unknown)
+      var unknown = verified.with(phase: .unknown)
       if isGuide { unknown.send["steerDelivery"] = .string(SteerDelivery.unknown.rawValue) }
       unknown.send["reasonCode"] = .string("delivery_unknown")
       unknown.send["handoffBlocked"] = nil
@@ -435,18 +398,21 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     case .steerWaiting: delivery = .waiting
     case .steerRejected: delivery = .rejected
     case .settled:
-      return .update(awaitingTranscriptEntry())
-    case .accepted:
+      return .update(verified.awaitingTranscriptEntry())
+    case .queued where needsQueueRecovery:
+      var original = verified.markingQueued()
+      original.send["id"] = send["queueSourceId"]
+      original.send["steerTarget"] = nil
+      original.send["awaitingTranscript"] = .bool(true)
+      return .update(original)
+    case .accepted where needsQueueRecovery:
+      return .update(verified.awaitingTranscriptEntry())
+    case .accepted, .queued:
       // Older backends can acknowledge history without an ACP verdict.
       if tracksSteer, typedPhase == .uploaded { return .unchanged }
-      var next = accepting(.unconfirmed)
+      var next = result == .queued ? verified.markingQueued() : verified.accepting(.unconfirmed)
       next.send["guide"] = .bool(false)
-      next.send["route"] = .string("direct")
-      if tracksSteer { next.send["dispatchUnconfirmed"] = .bool(true) }
-      return .update(next)
-    case .queued:
-      if tracksSteer, typedPhase == .uploaded { return .unchanged }
-      var next = markingQueued()
+      if result == .accepted { next.send["route"] = .string("direct") }
       if tracksSteer { next.send["dispatchUnconfirmed"] = .bool(true) }
       return .update(next)
     case .notSaved:
@@ -464,7 +430,8 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     case .pending:
       return .unchanged
     }
-    let next = recordingSteer(delivery)
+    if needsQueueRecovery && !isGuide { return .unchanged }
+    let next = verified.recordingSteer(delivery)
     return next == self ? .unchanged : .update(next)
   }
 

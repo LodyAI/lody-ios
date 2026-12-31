@@ -1117,7 +1117,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     a.title == b.title && a.subtitle == b.subtitle && a.wrapSubtitle == b.wrapSubtitle && a.unread == b.unread && a.imageTint == b.imageTint
       && a.value == b.value && a.place == b.place && a.placeIsRepo == b.placeIsRepo && a.placeIsChat == b.placeIsChat && a.repository == b.repository && a.branch == b.branch && a.prStatus == b.prStatus && a.prCI == b.prCI
       && a.collapsedImageTint == b.collapsedImageTint && a.collapsedBadge == b.collapsedBadge
-      && a.collapsedUnread == b.collapsedUnread && a.collapsedSummary == b.collapsedSummary
+      && a.collapsedSummary == b.collapsedSummary
       && a.valueSymbol == b.valueSymbol && a.accessibilityValue == b.accessibilityValue && a.menuActions == b.menuActions
       && a.badge == b.badge && a.pinned == b.pinned && a.parentId == b.parentId && a.lastChild == b.lastChild && a.treeParent == b.treeParent && a.childCount == b.childCount && a.highlight == b.highlight && ea == eb
   }

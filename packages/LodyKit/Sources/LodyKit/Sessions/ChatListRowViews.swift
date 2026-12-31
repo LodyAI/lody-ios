@@ -9,7 +9,6 @@ enum ChatListStyleCache {
   private(set) static var bodyFont: UIFont = LodyTextStyle.body.uiFont
   private(set) static var bodyEmphasisFont: UIFont = LodyTextStyle.bodyEmphasis.uiFont
   private(set) static var calloutFont: UIFont = LodyTextStyle.callout.uiFont
-  private(set) static var calloutSemiboldFont: UIFont = .systemFont(ofSize: LodyTextStyle.callout.size, weight: .semibold)
   private(set) static var footnoteFont: UIFont = LodyTextStyle.footnote.uiFont
   private(set) static var footnoteMonoFont: UIFont = .monospacedDigitSystemFont(ofSize: LodyTextStyle.footnote.size, weight: .regular)
   private(set) static var groupLabelFont: UIFont = LodyTextStyle.groupLabel.uiFont
@@ -53,7 +52,6 @@ enum ChatListStyleCache {
     bodyFont = .systemFont(ofSize: body.size, weight: .regular)
     bodyEmphasisFont = .systemFont(ofSize: body.size, weight: .medium)
     calloutFont = .systemFont(ofSize: callout.size, weight: .regular)
-    calloutSemiboldFont = .systemFont(ofSize: callout.size, weight: .semibold)
     footnoteFont = .systemFont(ofSize: footnote.size, weight: .regular)
     footnoteMonoFont = .monospacedDigitSystemFont(ofSize: footnote.size, weight: .regular)
     groupLabelFont = .systemFont(ofSize: group.size, weight: .medium)
@@ -886,7 +884,7 @@ final class ChatListSessionCell: ChatListBaseCell {
       family.button.isHidden = false
       family.count.font = ChatListStyleCache.footnoteMonoFont
       family.count.text = String.localizedStringWithFormat(ChatListStyleCache.treeCountFormat, row.childCount)
-      family.attention.apply(Attention(tint: row.collapsedImageTint, unread: row.collapsedUnread))
+      family.attention.apply(Attention(tint: row.collapsedImageTint, unread: false))
     } else {
       familyToggleButton?.isHidden = true
       familyAttentionView?.apply(nil)
@@ -951,7 +949,7 @@ final class ChatListSessionCell: ChatListBaseCell {
 
   private func applyFonts() {
     if presentation.nested {
-      titleLabel.font = row.unread ? ChatListStyleCache.calloutSemiboldFont : ChatListStyleCache.calloutFont
+      titleLabel.font = ChatListStyleCache.calloutFont
     } else {
       titleLabel.font = row.unread ? ChatListStyleCache.bodyEmphasisFont : ChatListStyleCache.bodyFont
     }

@@ -1907,6 +1907,44 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     XCTAssertFalse(store.canDispatch(saved))
   }
 
+  func testRetryWriteFailureOrLateSyncErrorPreservesTheSurvivingInputAfterReopen() async throws {
+    for late in [false, true] {
+      let input = record(sendId: "first", startedAt: 1, phase: .waiting)
+      let saved = OSAllocatedUnfairLock(initialState: input)
+      let persistence = OutboxPersistence(
+        generation: { _ in 1 }, read: { _ in [OutboxEntry(position: 1, record: saved.withLock { $0 })] },
+        write: { _, change, _, _ in
+          guard let next = change.next?.record else { return }
+          if next.typedPhase == .waiting { throw CocoaError(.fileWriteOutOfSpace) }
+          saved.withLock { $0 = next }
+        }
+      )
+      let store = OutboxStore(key: "outbox:u1:w1", generation: 1, persistence: persistence, awaitingConfirmation: "")
+      await store.flush()
+      let accepted = input.accepting(.rpcConfirmed(at: 5))
+      var services = makeServices(now: 5, ensureSession: { _ in
+        if late {
+          try await store.put(accepted, replacing: input.with(phase: .sending)).value
+          throw OutboxError.invalidRecord
+        }
+      })
+      services.sendSessionTurn = { _, _ in .notSent(.init(reason: "session_not_ready", id: input.sendId)) }
+      let dispatcher = OutboxDispatcher(services: services, inflight: OutboxInflight(), foreground: "s1") { $0 }
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        dispatcher.settled = {
+          dispatcher.settled = nil
+          done.resume()
+        }
+        dispatcher.update(store: store, inputs: .init(userId: "u1", connected: true, context: .init(live: true)))
+      }
+      await store.flush()
+      let reopened = await memoryStore(initial: [saved.withLock { $0 }])
+      let restored = try XCTUnwrap(reopened.snapshot.record(input.key))
+      XCTAssertEqual(restored, late ? accepted : input.failingLocalSave())
+      XCTAssertFalse(reopened.canDispatch(restored))
+    }
+  }
+
   func testFailedInitialSaveCannotDispatchAndRetryKeepsTheOriginalDraftGuard() async throws {
     actor Journal {
       private(set) var saves: [OutboxDraft?] = []
