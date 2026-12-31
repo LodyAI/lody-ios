@@ -53,6 +53,14 @@ struct CreateSessionFixture {
       params.machineNames = ["studio": "lz's mac studio", "linux-box": "dev-linux"]
       params.machineOs = ["studio": "darwin", "linux-box": "linux"]
       params.pushed = true
+    case "create-first-run":
+      params.workspaceId = "ui-first-run"
+      params.context = "chat"
+      params.machineIds = ["ui"]
+      params.machineNames = ["ui": "Office Mac"]
+      params.machineOs = ["ui": "darwin"]
+      params.pushed = true
+      params.offersPrompts = true
     default:
       params.workspaceId = "ui-project-picker"
       params.projects = [Self.alpha, CreateProject(id: "ui:local:beta", machineId: "ui", name: "Beta", rootPath: "/tmp/beta")]
@@ -110,6 +118,10 @@ struct CreateSessionFixture {
           id: "linux-codex", name: "Codex", machineId: "linux-box", machineName: "dev-linux",
           cliType: "builtin", agentType: "codex"))
         opts.project = project
+        return opts
+      case "create-first-run":
+        var opts = Self.options("ui-create-first-run", project: project)
+        opts.agents = [CreationAgent(id: "agent", name: "Codex", machineId: "ui", machineName: "Office Mac", cliType: "builtin", agentType: "codex")]
         return opts
       default: return Self.options("ui-create-parity", project: project)
       }

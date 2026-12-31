@@ -336,6 +336,9 @@ def launch_real_app(udid, engine, *, session_status=False, require_termination=F
         '(en)',
         '-AppleLocale',
         'en_US',
+        # The one-time notification offer would cover the conversation after the first send.
+        '-lody.notifications.offered',
+        'YES',
     ]
     if behavior:
         args.extend(['-queuedMessageBehavior', behavior])

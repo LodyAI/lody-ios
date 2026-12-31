@@ -159,7 +159,11 @@ final class SessionSender {
     guard !draft.sendId.isEmpty else { return }
     let put = store.put(draft, replacing: current?.creation == nil ? nil : current, submitted: submitted)
     Task { @MainActor [weak self] in
-      guard case .failure = await put.result, let self, store.snapshot.record(draft.key) == nil else { return }
+      if case .success = await put.result {
+        NotificationOfferController.offerAfterSend()
+        return
+      }
+      guard let self, store.snapshot.record(draft.key) == nil else { return }
       // Admission failed before publication. A disk error after publication
       // instead leaves the exact bubble in the store for an explicit retry.
       self.restoreToken += 1

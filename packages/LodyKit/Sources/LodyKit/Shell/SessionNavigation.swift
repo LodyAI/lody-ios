@@ -67,6 +67,7 @@ enum SessionNavigation {
     if !hasInitialDraft, let existing = activeCreatePage, !existing.closed,
        !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
        !existing.isMovingFromParent {
+      request.onFormReady?()
       return existing
     }
     var params = CreateSessionHostParams()
@@ -83,12 +84,14 @@ enum SessionNavigation {
     params.pullRequestRepoKey = request.pullRequestRepoKey
     params.initialSelection = request.initialSelection
     params.relay = true
+    params.offersPrompts = !hasInitialDraft && state.syncedAt != nil && state.catalog.sessions.isEmpty
     let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
     // iPhone: like web, new session is its own full screen, pushed over Home (back returns).
     // The form brings its own navigation bar for its pickers, so the shell page hides its own.
     // Shared content keeps the sheet it is handed off in.
     params.pushed = !regular && !request.sheet
     let content = CreateSessionHostController(params: params)
+    content.onFormReady = request.onFormReady
     content.onSubmitted = request.onSubmitted
     content.onCreated = { created in
       guard source.state.key == state.key else { throw OutboxError.scopeExpired }
@@ -108,6 +111,7 @@ enum SessionNavigation {
     if params.pushed == true,
       let page = LodyShell.shared.pushRootNative(content, title: String(localized: "create.title", bundle: .lody), headerShown: false) {
       activeCreatePage = page
+      if request.onFormReady != nil { page.loadViewIfNeeded() }
       return page
     }
     if !regular, let label = request.zoomSourceLabel { LodySheetZoom.prepare(sourceLabel: label) }

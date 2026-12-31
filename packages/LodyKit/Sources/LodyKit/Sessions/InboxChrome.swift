@@ -271,7 +271,7 @@ final class InboxChrome {
     guard let host else { return }
     let insets = host.view.safeAreaInsets
     let width = host.view.bounds.width - insets.left - insets.right
-    let limit = max(44, width - 192)
+    let limit = max(44, width - 164)
     workspaceSlot.size = CGSize(width: min(naturalWidth, limit), height: 44)
     updatePadBarSafeArea(shown: padBar.superview === host.view)
   }

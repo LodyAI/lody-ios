@@ -480,8 +480,10 @@ extension SessionController {
     let put = store.put(record, submitted: chat.takeSubmittedDraft(record.sendId))
     render()
     Task { @MainActor in
-      guard case .failure = await put.result else { return }
-      store.put(record.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+      switch await put.result {
+      case .success: NotificationOfferController.offerAfterSend()
+      case .failure: store.put(record.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+      }
     }
   }
 
