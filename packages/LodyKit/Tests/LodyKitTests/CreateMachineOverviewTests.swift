@@ -42,6 +42,16 @@ final class CreateMachineOverviewTests: XCTestCase {
     XCTAssertEqual(presence.status(of: "vm"), "offline")
   }
 
+  func testMachineThatReportedNothingYetShowsNoOverview() {
+    for online in [["mac"], []] {
+      let presence = SettingsMachinePresence(state: "live", onlineMachineIds: online)
+      XCTAssertNil(CreateMachineOverview.make(machineId: "mac", machineName: "Office Mac", os: nil,
+        presence: presence, agentUsage: nil, activeAgentConfigId: nil))
+      XCTAssertEqual(CreateMachineOverview.make(machineId: "mac", machineName: "Office Mac", os: "darwin",
+        presence: presence, agentUsage: nil, activeAgentConfigId: nil)?.osLabel, "macOS")
+    }
+  }
+
   func testOfflineMachineOmitsStaleResourcesButKeepsStatusAndUsedQuotas() {
     let presence = SettingsMachinePresence(
       state: "live",

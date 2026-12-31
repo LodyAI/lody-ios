@@ -382,7 +382,8 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
 
   private func renderOverview() {
 #if !LODY_SHARE_EXTENSION
-    guard isViewLoaded, !form.signedOut, !form.deferUnresolved else {
+    // Starter prompts take its place: the panel needs one height to move with the keyboard.
+    guard isViewLoaded, emptyAccessory == nil, !form.signedOut, !form.deferUnresolved else {
       if panelState.overview != nil { panelState.overview = nil }
       return
     }
