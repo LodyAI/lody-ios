@@ -294,7 +294,7 @@ struct CreateWorkspaceView: View {
         // Name input card
         VStack(alignment: .leading, spacing: 8) {
           Text(String(localized: "workspace.create.nameSection", bundle: .lody))
-            .font(.system(size: 13, weight: .medium))
+            .font(.footnote.weight(.medium))
             .foregroundStyle(Color(uiColor: .lodySecondary))
             .padding(.leading, 2)
 
@@ -305,7 +305,7 @@ struct CreateWorkspaceView: View {
               prompt: Text(String(localized: "workspace.create.namePlaceholder", bundle: .lody))
                 .foregroundColor(Color(uiColor: .placeholderText))
             )
-            .font(.system(size: 16))
+            .font(.callout)
             .foregroundStyle(Color(uiColor: .lodyInk))
             .tint(Color(uiColor: .lodyAccent))
             .textInputAutocapitalization(.words)
@@ -322,7 +322,7 @@ struct CreateWorkspaceView: View {
                 model.workspaceName = ""
               } label: {
                 Image(systemName: "xmark.circle.fill")
-                  .font(.system(size: 16))
+                  .font(.callout)
                   .foregroundStyle(Color(uiColor: .tertiaryLabel))
               }
               .buttonStyle(.plain)
@@ -372,7 +372,7 @@ struct CreateWorkspaceView: View {
         if model.allowEncrypted && model.kind == .encrypted {
           VStack(alignment: .leading, spacing: 8) {
             Text(String(localized: "e2ee.create.requiredPassword", bundle: .lody))
-              .font(.system(size: 13, weight: .medium))
+              .font(.footnote.weight(.medium))
               .foregroundStyle(Color(uiColor: .lodySecondary))
               .padding(.leading, 2)
             Text(String(localized: "e2ee.create.passwordWhy", bundle: .lody))
@@ -386,7 +386,7 @@ struct CreateWorkspaceView: View {
               prompt: Text(String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody))
                 .foregroundColor(Color(uiColor: .placeholderText))
             )
-            .font(.system(size: 16))
+            .font(.callout)
             .foregroundStyle(Color(uiColor: .lodyInk))
             .disabled(model.isSubmitting)
             .padding(.horizontal, 14)
@@ -401,7 +401,7 @@ struct CreateWorkspaceView: View {
               prompt: Text(String(localized: "e2ee.create.confirmPasswordPlaceholder", bundle: .lody))
                 .foregroundColor(Color(uiColor: .placeholderText))
             )
-            .font(.system(size: 16))
+            .font(.callout)
             .foregroundStyle(Color(uiColor: .lodyInk))
             .disabled(model.isSubmitting)
             .padding(.horizontal, 14)
@@ -448,7 +448,7 @@ struct CreateWorkspaceView: View {
 
         Button(action: model.submit) {
           E2EEBusyLabel(title: submitTitle, busy: model.isSubmitting)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.callout.weight(.semibold))
             .lineLimit(1)
             .truncationMode(.middle)
             .padding(.horizontal, 12)
@@ -479,10 +479,10 @@ struct CreateWorkspaceView: View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 6) {
         Text(String(localized: "workspace.create.typeSection", bundle: .lody))
-          .font(.system(size: 13, weight: .medium))
+          .font(.footnote.weight(.medium))
         Button { showsAbout = true } label: {
           Image(systemName: "info.circle")
-            .font(.system(size: 14))
+            .font(.footnote)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
@@ -549,7 +549,7 @@ struct CreateWorkspaceView: View {
         }
         Spacer(minLength: 0)
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-          .font(.system(size: 22))
+          .font(.title2)
           .foregroundStyle(selected ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiaryLabel))
           .modifier(E2EESymbolReplace())
           .animation(.smooth(duration: 0.3), value: selected)
@@ -630,7 +630,7 @@ struct CreateWorkspaceView: View {
               .foregroundStyle(model.recoverySaved ? Color.green : Color(uiColor: .systemBackground))
               .modifier(E2EESymbolReplace())
             Text(recoverySaveButtonTitle)
-              .font(.system(size: 16, weight: .semibold))
+              .font(.callout.weight(.semibold))
               .foregroundStyle(model.recoverySaved ? Color(uiColor: .lodyInk) : Color(uiColor: .systemBackground))
               .id(model.recoverySaved)
               .transition(.e2eeSwap)
@@ -656,7 +656,7 @@ struct CreateWorkspaceView: View {
 
         Button(action: model.finish) {
           Text(E2EEGuide.text("e2ee.create.doneButton", trimmedName))
-            .font(.system(size: 16, weight: .semibold))
+            .font(.callout.weight(.semibold))
             .lineLimit(1)
             .truncationMode(.middle)
             .padding(.horizontal, 12)
