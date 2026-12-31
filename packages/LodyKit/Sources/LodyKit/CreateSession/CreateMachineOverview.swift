@@ -96,8 +96,9 @@ struct CreateMachineOverview: Equatable {
   let metrics: [MachineTelemetryMetric]
   let agentQuotas: [MachineAgentQuotaItem]
 
+  /// Status alone is not worth a card: the computer line below already shows the same icon.
   var isEmpty: Bool {
-    metrics.isEmpty && agentQuotas.isEmpty && osLabel == nil && status == .unknown
+    metrics.isEmpty && agentQuotas.isEmpty && osLabel == nil
   }
 
   /// Minimum vertical room required above the collapsed pickers before hiding gracefully.
@@ -515,7 +516,7 @@ struct CreateMachineOverviewView: View {
         )
         .accessibilityIdentifier("create-machine-telemetry")
       }
-    } else {
+    } else if let osLabel = overview.osLabel {
       HStack(spacing: LodySpacing.sm) {
         ZStack(alignment: .bottomTrailing) {
           Image(systemName: overview.symbol)
@@ -524,11 +525,9 @@ struct CreateMachineOverviewView: View {
           MachineStatusDot(status: overview.status, size: 7)
             .offset(x: 3, y: 2)
         }
-        if let osLabel = overview.osLabel {
-          Text(osLabel)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(LodyColor.textSecondary)
-        }
+        Text(osLabel)
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(LodyColor.textSecondary)
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 8)
