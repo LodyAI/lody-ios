@@ -14,8 +14,14 @@ final class FirstRunTests: XCTestCase {
       ("maya@yahoo.co.jp", maya, "Maya’s workspace"),
       ("x7f2@privaterelay.appleid.com", maya, "Maya’s workspace"),
       ("1+maya@users.noreply.github.com", maya, "Maya’s workspace"),
-      ("maya@gmail.com", "maya@gmail.com", "My Workspace"),
-      ("maya@gmail.com", " ", "My Workspace"),
+      ("maya@gmail.com", "maya@gmail.com", "Maya’s workspace"),
+      ("maya.chen+test@gmail.com", " ", "Maya’s workspace"),
+      ("MAYA88@gmail.com", "", "Maya’s workspace"),
+      ("j.smith@gmail.com", "", "Smith’s workspace"),
+      ("lee@gmail.com", maya, "Maya’s workspace"),
+      ("123456@qq.com", "", "My Workspace"),
+      ("qwerty@privaterelay.appleid.com", "", "My Workspace"),
+      ("1+maya@users.noreply.github.com", "", "My Workspace"),
       ("", "", "My Workspace"),
     ] {
       XCTAssertEqual(WorkspaceNameSuggestion.make(email: email, name: name), expected, email)

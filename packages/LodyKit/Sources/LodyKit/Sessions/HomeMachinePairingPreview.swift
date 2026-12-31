@@ -35,10 +35,10 @@ final class HomeMachinePairingPreview {
   private init(scenario: String) {
     let mode: WorkspaceContentMode = scenario == "encrypted" ? .e2ee : .plaintext
     // A fresh workspace each time, so an earlier "Later" does not carry over.
-    let workspace = AuthWorkspace(id: "machine-pairing-\(UUID().uuidString)", name: "Acme", slug: nil, image: nil, contentMode: mode)
+    let workspace = AuthWorkspace(id: "machine-pairing-\(UUID().uuidString)", name: "Maya’s workspace", slug: nil, image: nil, contentMode: mode)
     if mode == .plaintext { _ = try! WorkspaceModePins.shared.observe(workspace.id, mode: mode) }
     state = SessionListState(userId: "machine-pairing-preview", workspaceId: workspace.id, workspaces: [workspace])
-    state.accountEmail = "maya@acme.dev"
+    state.accountEmail = "maya@gmail.com"
     state.syncedAt = 0
   }
 }

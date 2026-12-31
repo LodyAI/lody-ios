@@ -183,7 +183,7 @@ extension FirstRunWorkspaceController {
   /// The Debug scene: creating always reaches the free limit, which shows the working and error states.
   static func preview() -> FirstRunWorkspaceController {
     FirstRunWorkspaceController(
-      email: "maya@acme.dev", name: "Maya Chen",
+      email: "maya@gmail.com", name: "Maya Chen",
       create: { _ in
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         throw AuthFailure(message: "", code: "free_workspace_limit_reached")
