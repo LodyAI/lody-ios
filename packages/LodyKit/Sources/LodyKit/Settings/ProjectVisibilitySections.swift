@@ -231,6 +231,9 @@ enum ProjectVisibilitySections {
       row.disclosure = true
       row.navigates = true
       row.action = true
+      if canViewPath, project != nil {
+        row.menuActions = [LodyListAction(id: "rename", title: String(localized: "session.action.rename", bundle: .lody), symbol: "pencil")]
+      }
       append(row, to: item.machineId)
     }
 

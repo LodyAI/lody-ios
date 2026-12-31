@@ -353,7 +353,10 @@ export function createStreamsBindingProvider(
     readonly writeEpoch?: number | 'current';
   },
 ): PayloadProtectionProvider {
+  // Opening needs no signer, and deriving one costs most of an open. A catalog
+  // replay opens thousands of frames, so only sealing creates it.
   const withBinding = async <T>(
+    purpose: 'seal' | 'open',
     run: (binding: {
       seal: (
         input: PayloadProtectionSealInput,
@@ -366,7 +369,10 @@ export function createStreamsBindingProvider(
     const material = session.requireUnlocked(workspaceId);
     const verifiedLedger = resolveMaterialLedger(material);
     const upstream = await loadUpstreamE2ee();
-    const { bundle } = deriveKeyBundleForMaterial(upstream, material);
+    const bundle =
+      purpose === 'seal'
+        ? deriveKeyBundleForMaterial(upstream, material).bundle
+        : undefined;
     const genesisRes = upstream.e2eeProtocol.Bytes.genesisHash(
       hexToBytes(material.genesisHash),
     );
@@ -376,11 +382,13 @@ export function createStreamsBindingProvider(
     return await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
-            signatureSeed: material.seeds.signatureSeed,
-            encryptionPublicKey: bundle.encryptionPublicKey,
-            transportPublicKey: bundle.transportPublicKey,
-          });
+          const signer = bundle
+            ? yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+                signatureSeed: material.seeds.signatureSeed,
+                encryptionPublicKey: bundle.encryptionPublicKey,
+                transportPublicKey: bundle.transportPublicKey,
+              })
+            : undefined;
           const binding =
             yield* upstream.e2eeLoroStreams.makeStreamsUpdateBinding({
               genesis: genesisRes.success,
@@ -416,7 +424,7 @@ export function createStreamsBindingProvider(
       input: PayloadProtectionSealInput,
     ): Promise<PayloadProtectionSealResult> => {
       try {
-        return await withBinding((binding) => binding.seal(input));
+        return await withBinding('seal', (binding) => binding.seal(input));
       } catch (error) {
         await maybeHaltUpgradeRequired(error);
         throw error;
@@ -424,7 +432,7 @@ export function createStreamsBindingProvider(
     },
     open: async (input: PayloadProtectionOpenInput): Promise<Uint8Array> => {
       try {
-        return await withBinding((binding) => binding.open(input));
+        return await withBinding('open', (binding) => binding.open(input));
       } catch (firstError) {
         await maybeHaltUpgradeRequired(firstError);
         if (
@@ -449,7 +457,7 @@ export function createStreamsBindingProvider(
           throw firstError;
         }
         try {
-          return await withBinding((binding) => binding.open(input));
+          return await withBinding('open', (binding) => binding.open(input));
         } catch (retryError) {
           await maybeHaltUpgradeRequired(retryError);
           throw retryError;

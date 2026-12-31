@@ -174,6 +174,14 @@ function readMachineMcpDefault(
   return normalizeServerIdList(row.ids);
 }
 
+const PROJECT_NAME_MAX_LENGTH = 100;
+
+/** One line, as desktop, Web and the CLI store it; empty or over-long names are refused. */
+function projectDisplayName(value: string): string | undefined {
+  const name = value.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  return name && name.length <= PROJECT_NAME_MAX_LENGTH ? name : undefined;
+}
+
 function canManageLocalProjectMachine(options: {
   userId: string;
   machineOwnerUserId: string;
@@ -688,6 +696,7 @@ export async function runProjectSettings(
       delta?: ExportBundle,
     ) => void;
     onStreamDiscovered?: () => void;
+    onMachineWritten?: (machineId: string, flock: Flock) => void;
   },
 ): Promise<Result> {
   const { meta, machineFlocks, grant, checkScope } = options;
@@ -1141,6 +1150,57 @@ export async function runProjectSettings(
         sessions: reconciled,
       },
     };
+  }
+
+  if (request.action === 'renameLocalProject') {
+    const name = projectDisplayName(request.name);
+    if (!name) throw new Error('invalid_request');
+    if (
+      !canManageLocalProjectMachine({
+        userId: request.userId,
+        machineOwnerUserId: machineOwner(meta, request.machineId),
+        workspaceId: request.workspaceId,
+        workspaceMode: options.workspaceMode,
+      })
+    ) {
+      throw new Error('project_rename_forbidden');
+    }
+    const { machineId, localProjectId } = request;
+    const machineFlock = machineFlocks.get(machineId);
+    if (!machineFlock) throw new Error('machine_unavailable');
+    if (
+      machineFlock.get(['cmd', 'deleteLocalProject', localProjectId]) !==
+      undefined
+    )
+      throw new Error('project_removal_pending');
+    const key = ['localProject', localProjectId];
+    const current = machineFlock.get(key);
+    if (current === undefined) throw new Error('project_unavailable');
+    if (object(current).name === name) return { outcome: 'renamed', name };
+    const client = await clientFor(
+      `${request.workspaceId}:mf:${machineId}`,
+      grant,
+    );
+    checkScope();
+    try {
+      await stageFlockAppend(machineFlock, client, (staged) => {
+        // The row may have changed while this write waited its turn.
+        const row = staged.get(key);
+        if (row === undefined) throw new Error('project_unavailable');
+        staged.set(key, { ...object(row), name } as Parameters<
+          Flock['set']
+        >[1]);
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        if (error.message === 'forbidden')
+          throw new Error('project_rename_forbidden');
+        if (error.message === 'project_unavailable') throw error;
+      }
+      throw new Error('project_rename_unknown');
+    }
+    options.onMachineWritten?.(machineId, machineFlock);
+    return { outcome: 'renamed', name };
   }
 
   // action === 'deleteLocalProject'

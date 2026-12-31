@@ -107,6 +107,53 @@ final class PromptSuggestionsTests: XCTestCase {
     XCTAssertNil(store.suggestion(workspaceId: "ws-a", machineId: "m1", sessionId: "s-\(PromptSuggestionsStore.maxEntries)"))
   }
 
+  func testComposerContentNeverWidensConversationComposer() throws {
+    window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+    let chat = LodyChatView(frame: window.bounds)
+    window.addSubview(chat)
+    window.makeKeyAndVisible()
+    chat.composer.cardStyle = true
+    chat.composer.restsCollapsed = true
+    let suggestion = String(repeating: "Review the protocol design again ", count: 4)
+    chat.setComposerState(#"{"editable":true,"canSend":true,"sending":false,"notice":"","placeholder":"Reply…","promptSuggestion":"\#(suggestion)"}"#)
+    // Two texts at the default resistance tie with or outvote a .defaultHigh width; which one wins
+    // a tie depends on solver history, so demand the width just above it.
+    let content = UIView()
+    content.translatesAutoresizingMaskIntoConstraints = false
+    chat.composer.addSubview(content)
+    let demand = content.widthAnchor.constraint(equalToConstant: 474)
+    demand.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue + 1)
+    NSLayoutConstraint.activate([
+      content.leadingAnchor.constraint(equalTo: chat.composer.leadingAnchor),
+      content.trailingAnchor.constraint(equalTo: chat.composer.trailingAnchor),
+      demand,
+    ])
+    chat.setNeedsLayout()
+    chat.layoutIfNeeded()
+
+    let label = try XCTUnwrap(findView(identifier: "composer-prompt-suggestion-text", in: chat) as? UILabel)
+    XCTAssertGreaterThan(label.intrinsicContentSize.width, 402)
+    XCTAssertEqual(chat.composer.frame.minX, 0, accuracy: 0.5)
+    XCTAssertEqual(chat.composer.frame.width, 402, accuracy: 0.5)
+
+    // Typing hides the suggestion, but its label keeps the text and stays in the layout.
+    let input = try XCTUnwrap(findView(ChatComposerInput.self, in: chat))
+    input.text = "k"
+    chat.composer.textViewDidChange(input)
+    chat.setNeedsLayout()
+    chat.layoutIfNeeded()
+    XCTAssertEqual(chat.composer.frame.minX, 0, accuracy: 0.5)
+    XCTAssertEqual(chat.composer.frame.width, 402, accuracy: 0.5)
+
+    demand.isActive = false
+    // Wide windows still cap the composer at the centred reading column.
+    window.frame.size.width = 1000
+    chat.frame = window.bounds
+    chat.layoutIfNeeded()
+    XCTAssertEqual(chat.composer.frame.width, ChatReadingColumn.maximumWidth, accuracy: 0.5)
+    XCTAssertEqual(chat.composer.frame.midX, 500, accuracy: 0.5)
+  }
+
   func testComposerPromptSuggestionApplyTypingIMEAndPassthrough() {
     let (composer, input) = makeComposer(restsCollapsed: true, focus: true)
     var sendCount = 0

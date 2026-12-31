@@ -55,6 +55,8 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var headerSubtitle: String?
   /// A row pinned under the navigation bar, above the computer and project lines.
   var topAccessory: UIView?
+  /// Shown above the computer and project lines while nothing is typed and no picker is open.
+  var emptyAccessory: UIView?
   private var restoreToken = 0
 
   let composer: ChatComposerView
@@ -62,7 +64,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   /// Computer / project / worktree-or-branch cards with inline lists (SwiftUI), and the
   /// composer chip's run-config sheet, both driven by one state object.
   private let panelState = CreatePanelState()
-  private lazy var context = UIHostingController(rootView: CreateContextPanel(state: panelState))
+  private lazy var context = UIHostingController(rootView: CreateContextPanel(state: panelState, emptyAccessory: emptyAccessory))
   private(set) weak var runConfigSheet: CreateRunConfigSheetController?
   private let signedOutLabel = UILabel()
   private lazy var hostHeight = host.heightAnchor.constraint(equalToConstant: 64)
@@ -205,6 +207,19 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
         topAccessory.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -LodyLayout.screenPaddingX),
         context.view.topAnchor.constraint(equalTo: topAccessory.bottomAnchor),
       ])
+    } else if emptyAccessory != nil {
+      // Move the whole stack with UIKit's keyboard guide. Resizing a full-height
+      // SwiftUI scroll view makes its bottom-aligned rows jump ahead of the input.
+      let top = context.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
+      top.priority = .defaultLow + 1
+      let height = context.view.heightAnchor.constraint(equalToConstant: 0)
+      height.priority = .defaultHigh - 1
+      NSLayoutConstraint.activate([top, context.view.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor)])
+      panelState.onStarterHeight = { measured in
+        if let measured { height.constant = measured }
+        height.isActive = measured != nil
+      }
+      composer.onUpdate = { [weak self] in self?.updateEmptyAccessory() }
     } else {
       context.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor).isActive = true
     }
@@ -252,6 +267,13 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     composer.fitPageRoom()
+    updateEmptyAccessory()
+  }
+
+  private func updateEmptyAccessory() {
+    guard emptyAccessory != nil else { return }
+    let show = !sending && composer.draftText.isEmpty
+    if panelState.showsEmptyAccessory != show { panelState.showsEmptyAccessory = show }
   }
 
   @objc private func searchFocusChanged(_ notification: Notification) {
@@ -267,6 +289,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
     guard !composer.isFullScreenActive else { return false }
     guard let target = touch.view, !target.isDescendant(of: host) else { return false }
+    if let emptyAccessory, target.isDescendant(of: emptyAccessory) { return false }
     // Search fields in expanded pickers must still be able to take focus.
     var ancestor: UIView? = target
     while let current = ancestor {

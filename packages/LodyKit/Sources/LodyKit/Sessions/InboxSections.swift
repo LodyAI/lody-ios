@@ -175,7 +175,7 @@ enum InboxSections {
     }
 
     for id in scopedIds {
-      guard let session = indexed[id], !session.archived, !SessionRows.isTab(session), !session.pending else { continue }
+      guard let session = indexed[id], !session.archived, !session.isAttachedConversation, !SessionRows.isTab(session), !session.pending else { continue }
       var conversationUnread = false
 
       if let tabs = tabsByOwner[id] {
@@ -383,7 +383,7 @@ enum InboxSections {
     guard catalog.sessions.contains(where: { !$0.archived && $0.pending && !pinnedIds.contains($0.id) && home.index[$0.id] == nil }) else {
       return []
     }
-    var visible = catalog.sessions.filter { !$0.archived }.sorted { $0.activityAt > $1.activityAt }
+    var visible = catalog.sessions.filter { !$0.archived }.sorted { SessionRows.isMoreRecent($0.activityAt, than: $1.activityAt) }
     if !filter.isEmpty {
       visible = visible.filter { filter.matches($0) }
     }
@@ -429,12 +429,13 @@ enum InboxSections {
     // `row.unread` arrives with the conversation's own and its internal Tabs' unread output
     // (`SessionRows.treeRows`); the layout adds a woken snooze. Either keeps the dot.
     let tabsOrOwn = row.unread
+    let layoutUnread = !session.isAttachedConversation && source.unread
     if source.activityAt.isFinite {
       (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(source.activityAt, now: now)
       // The local viewed watermark clears emphasis before the read receipt syncs, as elsewhere.
-      row.unread = tabsOrOwn || (source.unread && (session.lastViewedMessageAt.map { $0 < source.activityAt } ?? true))
+      row.unread = tabsOrOwn || (layoutUnread && (session.lastViewedMessageAt.map { $0 < source.activityAt } ?? true))
     } else {
-      row.unread = tabsOrOwn || source.unread
+      row.unread = tabsOrOwn || layoutUnread
     }
     if source.tier == .later, let until = source.snoozedUntil, let countdown = StatusViewFormat.countdown(until: until, now: now) {
       row.value = countdown
@@ -508,7 +509,10 @@ enum InboxSections {
     let todayStart = todayStartMs(now: home.now)
     var buckets: [String: [SessionRows.Family]] = [:]
     for family in home.families {
-      buckets[activityBucket(family.session.activityAt, todayStart: todayStart), default: []].append(family)
+      let bucket = home.isLiveRecent(family.session)
+        ? "today"
+        : activityBucket(home.activityAt(family.session), todayStart: todayStart)
+      buckets[bucket, default: []].append(family)
     }
     return ["today", "yesterday", "week", "month", "older"].compactMap { id in
       guard let sessions = buckets[id], !sessions.isEmpty else { return nil }
@@ -566,7 +570,7 @@ enum InboxSections {
           if let attention { tint.include(attention.state.tint, unread: attention.emphasis) }
           guard !folded else { return }
           let source = home.index[session.id]
-          let elapsed = home.now - session.activityAt
+          let elapsed = home.now - home.activityAt(session)
           members.append(Member(
             session: session, isRoot: root, attention: attention, name: home.names[session.projectId],
             repository: home.repositories[session.projectId], canManage: source?.canManage, canPin: source?.canPin,
@@ -598,10 +602,14 @@ enum InboxSections {
   fileprivate struct HomeRows {
     let index: [String: StatusViewRow]
     let now: Double
+    let archived: Bool
+    let recentActiveCutoff: Double
     let names: [String: String]
     let repositories: [String: String]
     var families: [SessionRows.Family]
     let attention: [String: SessionRows.ListAttention]
+    let activity: [String: Double]
+    let active: Set<String>
     /// Every catalog session by id, archived included.
     let sessions: IndexedSessions
 
@@ -612,8 +620,16 @@ enum InboxSections {
       let catalog = input.catalog, filter = input.filter
       index = input.statusRows
       sessions = input.sessions
+      self.archived = archived
+      recentActiveCutoff = InboxSections.todayStartMs(now: now) - InboxSections.day
       // Tab attention uses the unfiltered catalog, even under owner and machine filters.
       attention = SessionRows.conversationAttention(catalog.sessions, indexed: input.sessions, tabs: input.tabs, tabsOnly: !buildFamilies)
+      activity = buildFamilies && !archived
+        ? SessionRows.conversationActivity(catalog.sessions, indexed: input.sessions, tabs: input.tabs)
+        : [:]
+      active = buildFamilies && !archived
+        ? SessionRows.conversationActive(catalog.sessions, indexed: input.sessions, tabs: input.tabs)
+        : []
       self.now = now
       names = InboxSections.projectNames(catalog)
       repositories = Dictionary(catalog.projects.compactMap { project in project.repoFullName.map { (project.id, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -621,7 +637,23 @@ enum InboxSections {
         families = []
         return
       }
-      var visible = catalog.sessions.filter { $0.archived == archived }.sorted { $0.activityAt > $1.activityAt }
+      let activityById = activity
+      let activeIds = active
+      let cutoff = recentActiveCutoff
+      func resolvedActivity(_ session: SessionItem) -> Double {
+        activityById[session.id] ?? session.activityAt
+      }
+      func liveRecent(_ session: SessionItem) -> Bool {
+        guard !archived, activeIds.contains(session.id) else { return false }
+        let stamp = resolvedActivity(session)
+        return !stamp.isFinite || stamp >= cutoff
+      }
+      var visible = catalog.sessions.filter { $0.archived == archived }.sorted { left, right in
+        let leftLive = liveRecent(left)
+        let rightLive = liveRecent(right)
+        if leftLive != rightLive { return leftLive }
+        return SessionRows.isMoreRecent(resolvedActivity(left), than: resolvedActivity(right))
+      }
       if !filter.isEmpty {
         // Per-session filtering: cross-machine / cross-owner matching children promote standalone if their opener is filtered out.
         visible = visible.filter { filter.matches($0) }
@@ -638,6 +670,18 @@ enum InboxSections {
       if let owner, filter.ownerIds.isEmpty {
         families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }
       }
+    }
+
+    func activityAt(_ session: SessionItem) -> Double {
+      activity[session.id] ?? session.activityAt
+    }
+
+    /// True while a non-archived conversation is actively running/waiting within the recent window
+    /// (today or yesterday, avoiding stale durable statuses from days ago).
+    func isLiveRecent(_ session: SessionItem) -> Bool {
+      guard !archived, active.contains(session.id) else { return false }
+      let stamp = activityAt(session)
+      return !stamp.isFinite || stamp >= recentActiveCutoff
     }
 
     func projectKey(_ session: SessionItem) -> String {
@@ -665,7 +709,7 @@ enum InboxSections {
         let place = InboxSections.place(session, names)
         // decorate supplies both labels when the runtime provided a timestamp.
         let includeTime = !usingLayoutTime || index[session.id]?.activityAt.isFinite != true
-        var row = SessionRows.row(session, projectName: place, now: now, includeTime: includeTime)
+        var row = SessionRows.row(session, projectName: place, now: now, includeTime: includeTime, activityAt: activityAt(session))
         if projectKey(session) != hidingProject {
           row.place = place
           row.placeIsChat = SessionRows.isChat(session.projectId)
@@ -739,7 +783,10 @@ enum InboxSections {
     var urgency: [String: Int] = [:]
     if sort != .name {
       for session in sessions where !session.archived {
-        latest[session.projectId] = max(latest[session.projectId] ?? 0, session.activityAt)
+        let activity = session.activityAt
+        if activity.isFinite {
+          latest[session.projectId] = max(latest[session.projectId] ?? 0, activity)
+        }
         if sort == .urgency {
           let state = SessionState(session)
           let rank: Int

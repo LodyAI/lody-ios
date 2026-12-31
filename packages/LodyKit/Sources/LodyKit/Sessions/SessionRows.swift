@@ -58,7 +58,29 @@ enum SessionRows {
 
   static func byActivity(_ left: SessionItem, _ right: SessionItem) -> Bool {
     if left.pinned != right.pinned { return left.pinned }
-    return left.activityAt > right.activityAt
+    return isMoreRecent(left.activityAt, than: right.activityAt)
+  }
+
+  /// Strict weak ordering descending by timestamp, placing finite values ahead of NaN.
+  static func isMoreRecent(_ left: Double, than right: Double) -> Bool {
+    switch (left.isFinite, right.isFinite) {
+    case (true, true): return left > right
+    case (true, false): return true
+    case (false, true), (false, false): return false
+    }
+  }
+
+  /// True while a non-archived session is actively executing or waiting on a user reply/permission.
+  /// Excludes stalled auto-delivery so PR delivery stalls do not masquerade as live execution.
+  static func isActiveExecution(_ session: SessionItem) -> Bool {
+    guard !session.archived else { return false }
+    if session.awaitingUserSince != nil { return true }
+    switch session.status {
+    case "running", "initializing", "processing", "in_progress", "queued", "requestPermission", "waiting":
+      return true
+    default:
+      return false
+    }
   }
 
   static func projectId(ofRow id: String) -> String? {
@@ -70,7 +92,8 @@ enum SessionRows {
   }
 
   static func row(
-    _ session: SessionItem, projectName: String = "", now: Double = LodyRelativeTime.now(), includeTime: Bool = true
+    _ session: SessionItem, projectName: String = "", now: Double = LodyRelativeTime.now(), includeTime: Bool = true,
+    activityAt: Double? = nil
   ) -> LodyListRow {
     let state = SessionState(session)
     var row = LodyListRow()
@@ -81,7 +104,7 @@ enum SessionRows {
     row.modelName = session.modelNeverRan ? String(localized: "session.notRun", bundle: .lody) : session.modelName ?? ""
     row.diff = session.diff
     if includeTime {
-      (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(session.activityAt, now: now)
+      (row.value, row.accessibilityValue) = LodyRelativeTime.rowLabels(activityAt ?? session.activityAt, now: now)
     }
     row.unread = needsEmphasis(session)
     row.pinned = session.pinned
@@ -139,9 +162,46 @@ enum SessionRows {
       if let rank = priority.firstIndex(of: state), rank < (priority.firstIndex(of: summary.state) ?? priority.count) {
         summary.state = state
       }
-      summary.unread = summary.unread || isUnread(tab)
-      summary.emphasis = summary.emphasis || needsEmphasis(tab)
+      if !owner.isAttachedConversation {
+        summary.unread = summary.unread || isUnread(tab)
+        summary.emphasis = summary.emphasis || needsEmphasis(tab)
+      }
       result[id] = summary
+    }
+    return result
+  }
+
+  /// Effective activity timestamp per open conversation, rolling up non-archived internal Tabs on
+  /// the same machine (matching `conversationAttention`).
+  static func conversationActivity(
+    _ sessions: [SessionItem], indexed: some SessionLookup, tabs: [SessionItem]? = nil
+  ) -> [String: Double] {
+    var result: [String: Double] = [:]
+    for tab in tabs ?? sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
+      let tabActivity = tab.activityAt
+      guard tabActivity.isFinite else { continue }
+      let id = DirectoryTabs.root(tab, indexed: indexed)
+      guard let owner = indexed[id], !isTab(owner), !owner.archived, owner.machineId == tab.machineId else { continue }
+      let baseline = result[id] ?? (owner.activityAt.isFinite ? owner.activityAt : tabActivity)
+      result[id] = max(baseline, tabActivity)
+    }
+    return result
+  }
+
+  /// Conversations whose own session or a non-archived internal Tab on the same machine is actively
+  /// running or waiting on user approval.
+  static func conversationActive(
+    _ sessions: [SessionItem], indexed: some SessionLookup, tabs: [SessionItem]? = nil
+  ) -> Set<String> {
+    var result: Set<String> = []
+    for session in sessions where !isTab(session) && isActiveExecution(session) {
+      result.insert(session.id)
+    }
+    for tab in tabs ?? sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
+      guard isActiveExecution(tab) else { continue }
+      let id = DirectoryTabs.root(tab, indexed: indexed)
+      guard let owner = indexed[id], !isTab(owner), !owner.archived, owner.machineId == tab.machineId else { continue }
+      result.insert(id)
     }
     return result
   }
@@ -176,7 +236,6 @@ enum SessionRows {
       // Archived families retain their archive badge without contributing to live attention.
       parent.collapsedBadge = summary.top?.badge ?? (group.session.archived ? parent.badge : "")
       parent.collapsedImageTint = summary.top?.tint ?? ""
-      parent.collapsedUnread = summary.top == nil && summary.unread > 0
       parent.collapsedSummary = summary.label
       return [parent] + group.children.enumerated().map { index, child in
         var item = displayRow(child)
@@ -193,25 +252,22 @@ enum SessionRows {
   }
 
   /// What a folded family's line shows for its hidden children (desktop's collapsed opener mark):
-  /// the highest status among them, Waiting > Working > Failed > Unread, and every count for
+  /// the highest status among them, Waiting > Working > Failed, and every count for
   /// VoiceOver. Archived children do not count.
   static func familySummary(
     _ children: [SessionItem], attention: [String: ListAttention]
-  ) -> (top: SessionState?, unread: Int, label: String) {
+  ) -> (top: SessionState?, label: String) {
     var counts: [SessionState: Int] = [:]
-    var unread = 0
     for child in children where !child.archived {
       let state = attention[child.id]?.state ?? SessionState(child)
       if [.attention, .live, .failed].contains(state) { counts[state, default: 0] += 1 }
-      if attention[child.id]?.emphasis ?? needsEmphasis(child) { unread += 1 }
     }
     let order: [(SessionState, String)] = [(.attention, "home.tree.waiting"), (.live, "home.tree.working"), (.failed, "home.tree.failed")]
     let top = order.first { (counts[$0.0] ?? 0) > 0 }?.0
-    var parts = order.compactMap { state, key in
+    let parts = order.compactMap { state, key in
       counts[state].map { String.localizedStringWithFormat(String(localized: String.LocalizationValue(key), bundle: .lody), $0) }
     }
-    if unread > 0 { parts.append(String.localizedStringWithFormat(String(localized: "home.tree.unread", bundle: .lody), unread)) }
-    return (top, unread, parts.joined(separator: ", "))
+    return (top, parts.joined(separator: ", "))
   }
 
   /// A Tab or side chat (`parentSessionId`) belongs to its parent conversation, not the list
@@ -219,7 +275,7 @@ enum SessionRows {
   static func isTab(_ session: SessionItem) -> Bool { !(session.parentSessionId ?? "").isEmpty }
 
   // Input order is the list's ranking; a group takes its freshest member's place.
-  // Only opened chats nest under their opener (web `buildOpenedBySessionTree`); Tabs never list.
+  // Related chats nest under their logical parent; Tabs never list.
   static func tree(_ sessions: [SessionItem], all: [SessionItem]) -> [Family] {
     tree(sessions, indexed: Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
   }

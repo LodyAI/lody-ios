@@ -59,6 +59,17 @@ final class LogicalParentTests: XCTestCase {
     return try XCTUnwrap(SessionCatalog.decode(saved: Data(saved.utf8)))
   }
 
+  func testTabWithOpenerOnlyRollsUpUnreadWhenConversationIsDetached() throws {
+    let catalog = try catalog()
+    for id in ["legacy", "alone", "moved"] {
+      let owner = try XCTUnwrap(catalog.session(id))
+      let tab = SessionItem(id: "internal", openedBySessionId: "old", parentSessionId: id, lastMessageAt: 30)
+      XCTAssertTrue(SessionRows.isUnread(tab))
+      let attention = try XCTUnwrap(SessionRows.conversationAttention([owner, tab])[id])
+      XCTAssertEqual(attention.emphasis, id == "alone", id)
+    }
+  }
+
   func testDetachInCatalogDeltaSurvivesCacheRestore() throws {
     var delta = CatalogDelta()
     let baseline: [(RuntimeContract.CatalogDeltaEventTable, [String])] = [
@@ -112,6 +123,10 @@ final class LogicalParentTests: XCTestCase {
       XCTAssertEqual(ArchiveHold(sessionId: "old", archived: true, catalog: catalog).ids,
                      legacy == "old" ? ["old", "legacy", "rootOnly"] : ["old", "rootOnly"])
     }
+    // An omitted entry in a current layout outranks the immutable opener, but not in Archived.
+    catalog.statusView?.parents?["legacy"] = nil
+    check(InboxSections.inbox(catalog).flatMap(\.rows), legacy: "")
+    check(InboxSections.search(catalog, hits: hits).flatMap(\.rows), legacy: "")
     for index in catalog.sessions.indices { catalog.sessions[index].archived = true }
     check(InboxSections.archived(catalog).flatMap(\.rows))
     check(InboxSections.search(catalog, hits: hits).flatMap(\.rows))

@@ -395,6 +395,13 @@ export const ProjectSettingsParams = z
       projectName: z.string().optional(),
       originalRootPath: z.string().optional(),
     }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('renameLocalProject'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+      name: z.string().min(1),
+    }),
   ])
   .meta({ id: 'ProjectSettingsParams' });
 
@@ -434,6 +441,10 @@ export const ProjectSettingsResult = z
     }),
     z.object({
       outcome: z.literal('deleted'),
+    }),
+    z.object({
+      outcome: z.literal('renamed'),
+      name: z.string(),
     }),
   ])
   .meta({ id: 'ProjectSettingsResult' });
