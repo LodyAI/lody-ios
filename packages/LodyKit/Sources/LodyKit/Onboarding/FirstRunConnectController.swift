@@ -197,7 +197,11 @@ final class FirstRunConnectController: UIViewController {
   private func shareLink() {
     guard let url = URL(string: String(localized: "home.onboarding.downloadUrl", bundle: .lody)) else { return }
     let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    sheet.popoverPresentationController?.sourceView = shareButton
+    // An iPad needs the anchor, also in a narrow window that may widen while the sheet is open.
+    // On an iPhone it would grow the sheet out of the button instead of the bottom edge.
+    if traitCollection.userInterfaceIdiom == .pad || view.window?.traitCollection.horizontalSizeClass == .regular {
+      sheet.popoverPresentationController?.sourceView = shareButton
+    }
     onScreen = false
     playback.visible = false
     sheet.completionWithItemsHandler = { [weak self] _, completed, _, _ in

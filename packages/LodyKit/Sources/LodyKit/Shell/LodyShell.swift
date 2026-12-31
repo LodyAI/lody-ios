@@ -60,7 +60,11 @@ final class LodyShell {
       if backward {
         container.setViewControllers([page, previous], animated: false)
         container.popViewController(animated: UIView.areAnimationsEnabled)
-      } else { container.setViewControllers([page], animated: UIView.areAnimationsEnabled) }
+      } else {
+        container.setViewControllers([page], animated: UIView.areAnimationsEnabled)
+        // UIKit does not report a replaced page as leaving its parent. Wait for the caller to keep the new one.
+        DispatchQueue.main.async { previous.markClosed() }
+      }
     } else { presentModal(page) }
     return page
   }

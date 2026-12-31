@@ -1081,7 +1081,6 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
 /// Regular-width empty detail state ("Select a session"). Compact layouts never rest on this controller.
 @MainActor
 private final class DetailPlaceholderController: UIViewController {
-  private var guide: FirstRunGuideView?
   weak var firstRun: FirstRunConnectFlow? {
     didSet { if oldValue !== firstRun, isViewLoaded { render() } }
   }
@@ -1093,25 +1092,9 @@ private final class DetailPlaceholderController: UIViewController {
     render()
   }
 
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    guard let guide else { return }
-    let room = view.safeAreaLayoutGuide.layoutFrame
-    let width = min(440, room.width)
-    let height = min(640, room.height)
-    guide.frame = CGRect(x: room.midX - width / 2, y: room.midY - height / 2, width: width, height: height)
-  }
-
   private func render() {
-    guide?.removeFromSuperview()
-    guide = nil
     if let firstRun {
-      lodyContentUnavailable = nil
-      let guide = FirstRunGuideView(frame: view.bounds) { [weak firstRun] in firstRun?.present() }
-      guide.visible = true
-      view.addSubview(guide)
-      self.guide = guide
-      view.setNeedsLayout()
+      lodyContentUnavailable = firstRunEmptyChats { [weak firstRun] in firstRun?.present() }
       return
     }
     var configuration = LodyEmptyConfiguration()

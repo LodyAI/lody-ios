@@ -71,6 +71,11 @@ final class FirstRunTests: XCTestCase {
         state.catalog.sessions = sessions
         flow.update()
         XCTAssertEqual(container.viewControllers.first !== page, after)
+        // The app shows sign-in again only once it knows the replaced page is gone.
+        let nextTurn = expectation(description: "next main-queue turn")
+        DispatchQueue.main.async { nextTurn.fulfill() }
+        wait(for: [nextTurn], timeout: 5)
+        if after { XCTAssertTrue(page.closed) }
       }
     }
   }

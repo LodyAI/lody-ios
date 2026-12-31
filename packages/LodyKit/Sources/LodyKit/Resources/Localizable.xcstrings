@@ -81210,7 +81210,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "By continuing, you agree to our %1$@\nand %2$@."
+            "value": "By continuing, you agree to our\n%1$@ and %2$@."
           }
         },
         "zh-Hans": {
@@ -81228,7 +81228,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "続行することで、%1$@および%2$@に同意したものとみなされます。"
+            "value": "続行すると、%1$@および\n%2$@に同意したことになります。"
           }
         },
         "ko": {
@@ -81240,19 +81240,19 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Al continuar, aceptas nuestros %1$@\ny nuestra %2$@."
+            "value": "Al continuar, aceptas nuestros\n%1$@ y %2$@."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "En continuant, vous acceptez nos %1$@\net notre %2$@."
+            "value": "En continuant, vous acceptez nos\n%1$@\net notre %2$@."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Продолжая, вы принимаете следующие документы: %1$@\nи %2$@."
+            "value": "Продолжая, вы принимаете\n%1$@\nи %2$@."
           }
         }
       }
@@ -81356,7 +81356,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Политика конфиденциальности"
+            "value": "Политику конфиденциальности"
           }
         }
       }

@@ -8,7 +8,7 @@ final class SessionListView: UIView {
   private let retry = UIButton(type: .system)
   private var retryAction: (() -> Void)?
   private var onboarding: HomeOnboardingView?
-  private var firstRunGuide: FirstRunGuideView?
+  private var firstRunGuide: LodyEmptyStateView?
   private var onboardingVisible = false
   private var appActive = UIApplication.shared.applicationState == .active
   /// Presents the first-run guide's share sheet.
@@ -48,7 +48,6 @@ final class SessionListView: UIView {
 
   func setOnboardingVisible(_ visible: Bool) {
     onboardingVisible = visible
-    firstRunGuide?.visible = visible
     onboarding?.pairing.setVisible(visible && appActive)
   }
 
@@ -78,13 +77,15 @@ final class SessionListView: UIView {
     return true
   }
 
-  /// Replaces the empty Chats list of a plaintext workspace with the first-run pictures.
+  /// Replaces the empty Chats list of a plaintext workspace with a way to connect a computer.
   func setFirstRunGuide(_ connect: (@MainActor () -> Void)?) {
     guard (connect != nil) != (firstRunGuide != nil) else { return }
     firstRunGuide?.removeFromSuperview()
-    firstRunGuide = connect.map { FirstRunGuideView(frame: bounds, connect: $0) }
-    firstRunGuide?.visible = onboardingVisible
-    if let firstRunGuide { addSubview(firstRunGuide) }
+    firstRunGuide = connect.map { LodyEmptyStateView(configuration: firstRunEmptyChats(connect: $0)) }
+    if let firstRunGuide {
+      firstRunGuide.frame = bounds
+      addSubview(firstRunGuide)
+    }
     chats.isHidden = firstRunGuide != nil || onboarding != nil
   }
   func setRetry(_ action: (() -> Void)?) {
