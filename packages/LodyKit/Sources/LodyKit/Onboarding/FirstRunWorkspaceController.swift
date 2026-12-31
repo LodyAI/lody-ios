@@ -2,7 +2,7 @@ import LodyDesignSystem
 import UIKit
 
 /// The step after sign-in for an account with no workspace: name one, or take
-/// the name suggested by the account. `LodyApplication` closes it once the
+/// the name suggested by the account. `LodyApplication` moves on once the
 /// account has a workspace, however that happened.
 @MainActor
 final class FirstRunWorkspaceController: UIViewController {
@@ -15,6 +15,8 @@ final class FirstRunWorkspaceController: UIViewController {
   private let errorLabel = UILabel()
   private lazy var submit = firstRunPrimaryButton(String(localized: "workspace.create.submitButton", bundle: .lody)) { [weak self] in self?.create() }
   private var signOutButton: UIButton!
+  /// `created` follows, even if the account already lists the new workspace.
+  var isCreating: Bool { model.isSubmitting }
 
   init(
     email: String, name: String,
@@ -43,7 +45,10 @@ final class FirstRunWorkspaceController: UIViewController {
     view.backgroundColor = LodyUIColor.bgBase
     view.accessibilityIdentifier = "first-run-workspace"
     buildLayout()
-    model.onSubmittingChanged = { [weak self] _ in self?.render() }
+    model.onSubmittingChanged = { [weak self] submitting in
+      // After a success the page is leaving, so it stays busy.
+      if submitting || self?.model.errorMessage != nil { self?.render() }
+    }
     model.onStandardFailed = { [weak self] message in
       guard self?.viewIfLoaded?.window == nil else { return }
       LodyToastOverlay.shared.show(message: message, kind: .error)

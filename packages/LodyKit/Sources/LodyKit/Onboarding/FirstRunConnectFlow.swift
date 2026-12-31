@@ -12,6 +12,9 @@ final class FirstRunConnectFlow {
   private var page: LodyPageController?
   /// Account and workspace last seen waiting for a first computer.
   private var waitingKey: String?
+  /// Sign-in or naming, kept up until the first sync says what comes next.
+  private var leaving: LodyPageController?
+  private var leavingLimit: Task<Void, Never>?
 
   private(set) var showsGuide = false {
     didSet { if oldValue != showsGuide { home?.viewIfLoaded?.setNeedsLayout() } }
@@ -23,10 +26,42 @@ final class FirstRunConnectFlow {
     self.chats = chats
   }
 
+  /// The workspace is known to be empty, even while it syncs again.
+  func isWaiting(_ key: String) -> Bool { waitingKey == key }
+
+  /// Moves on from sign-in or naming without showing Chats in between. A workspace created
+  /// just now is empty, so its connect page needs no sync; any other waits for one, briefly.
+  func leave(_ previous: LodyPageController, created: Bool) {
+    let state = source.state
+    leaving = previous
+    if created, state.workspace?.resolvedMode == .plaintext {
+      waitingKey = state.key
+      chats?.render()
+      moveOn(connect: true)
+      return
+    }
+    leavingLimit = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(3)) } catch { return }
+      self?.moveOn(connect: false)
+    }
+    update()
+  }
+
+  private func moveOn(connect: Bool) {
+    guard let previous = leaving else { return }
+    leaving = nil
+    leavingLimit?.cancel()
+    if connect { present(replacing: previous) } else { LodyShell.shared.close(from: previous) }
+  }
+
   /// Opens the page by itself until "Later", then only from the button on Chats.
   /// Call again when the catalog changes, Chats appears or a page closes.
   func update() {
     let state = source.state
+    if leaving != nil {
+      guard !state.loading || state.workspace?.resolvedMode == .e2ee else { return }
+      moveOn(connect: needsFirstComputer(state) && !UserDefaults.standard.bool(forKey: Self.laterKey(state.key)))
+    }
     guard !state.key.isEmpty, state.workspace?.resolvedMode == .plaintext else {
       waitingKey = nil
       showsGuide = false
@@ -44,17 +79,25 @@ final class FirstRunConnectFlow {
     }
   }
 
-  func present() {
-    guard page == nil, let home, home.viewIfLoaded?.window != nil,
-          let top = LodyShell.shared.presenter, home.view.isDescendant(of: top.view) else { return }
+  private func needsFirstComputer(_ state: SessionListState) -> Bool {
+    state.workspace?.resolvedMode == .plaintext && !state.loading && state.connected
+      && state.catalog.machineIds.isEmpty && state.catalog.sessions.isEmpty
+  }
+
+  func present(replacing previous: LodyPageController? = nil) {
+    guard page == nil, let home else { return }
     let regular = home.traitCollection.horizontalSizeClass == .regular
-    // On a phone another tab or a pushed page may cover Chats.
-    guard regular || chats?.viewIfLoaded?.window != nil else { return }
+    if previous == nil {
+      guard home.viewIfLoaded?.window != nil,
+            let top = LodyShell.shared.presenter, home.view.isDescendant(of: top.view) else { return }
+      // On a phone another tab or a pushed page may cover Chats.
+      guard regular || chats?.viewIfLoaded?.window != nil else { return }
+    }
     let key = source.state.key
     let controller = FirstRunConnectController(source: source)
     // Keep the root navigation view attached so the first session can lay out before dismissal.
     let page = LodyShell.shared.presentNative(controller, title: "", dismissible: false,
-      style: regular ? "formSheet" : "overFullScreen", headerShown: false)
+      style: regular ? "formSheet" : "overFullScreen", headerShown: false, replacing: previous)
     self.page = page
     var connectedId: String?
     var prepared = false

@@ -4,6 +4,7 @@ import UIKit
 /// Native sign-in: the dithered jellyfish drawn on the page itself, then a
 /// bottom-anchored column with the title, one row of equal method squares and
 /// the legal notice. The email form stays at the top as the keyboard rises.
+/// Once signed in it stays busy until `LodyApplication` moves on from it.
 @MainActor
 class OnboardingController: UIViewController, UITextFieldDelegate {
   private enum Screen { case providers, email }
@@ -684,8 +685,6 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
       guard !finished else { return }
       finished = true
       password.text = nil
-      LodyShell.shared.finish(from: self, value: nil)
-      LodyShell.shared.close(from: self)
       return
     }
     if !state.busy { started = nil }

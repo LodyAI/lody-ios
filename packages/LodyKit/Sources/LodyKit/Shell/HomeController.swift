@@ -14,6 +14,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   private lazy var detailColumn = PinnedTodayColumnNavigation(host: detailHost)
   private let inspector = UINavigationController()
   private let inbox: InboxController
+  var firstRun: FirstRunConnectFlow? { inbox.firstRun }
   /// iPhone tabs: each root page is built on first use and kept, so lists keep their scroll and state.
   private var selectedTab: HomeTab = .chats
   private var tabPages: [HomeTab: LodyPageController] = [:]

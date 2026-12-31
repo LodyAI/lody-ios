@@ -684,7 +684,7 @@ final class InboxController: UIViewController {
     let empty = state.catalog.machineIds.isEmpty && state.catalog.sessions.isEmpty
     if !empty || state.key.isEmpty {
       onboardingSettledKey = nil
-    } else if !state.loading, state.connected {
+    } else if !state.loading && state.connected || firstRun?.isWaiting(state.key) == true {
       onboardingSettledKey = state.key
     }
     guard let scope, !HomeArchive.shown else { return false }
@@ -705,7 +705,7 @@ final class InboxController: UIViewController {
       case .plaintext: break
       }
     }
-    if state.loading { return String(localized: "sessions.placeholder.loading", bundle: .lody) }
+    if state.loading, firstRun?.isWaiting(state.key) != true { return String(localized: "sessions.placeholder.loading", bundle: .lody) }
     if !state.connected { return String(localized: "sessions.placeholder.offline", bundle: .lody) }
     if !filter.isEmpty && !state.catalog.sessions.isEmpty {
       return String(localized: "home.filter.empty", bundle: .lody)

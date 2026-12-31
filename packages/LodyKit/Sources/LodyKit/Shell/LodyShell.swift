@@ -47,7 +47,7 @@ final class LodyShell {
   }
 
   @discardableResult
-  func presentNative(_ content: UIViewController, title: String, detents: [Double] = [1], grabber: Bool = false, dismissible: Bool = true, style: String = "formSheet", headerShown: Bool = true, size: CGSize? = nil) -> LodyPageController {
+  func presentNative(_ content: UIViewController, title: String, detents: [Double] = [1], grabber: Bool = false, dismissible: Bool = true, style: String = "formSheet", headerShown: Bool = true, size: CGSize? = nil, replacing previous: LodyPageController? = nil) -> LodyPageController {
     let spec = ShellPageSpec(
       title: title, style: style, animation: "slide", dismissible: dismissible, headerShown: headerShown,
       headerVariant: "transparent", detents: detents, grabber: grabber
@@ -55,7 +55,10 @@ final class LodyShell {
     let page = LodyPageController(spec: spec, inSheet: true, content: content)
     // A regular-width form sheet takes this size (UIKit ignores it where sheets fill the width).
     if let size { page.preferredContentSize = size }
-    presentModal(page)
+    // The next step of a flow slides in where the last one was, so what is beneath never shows.
+    if let previous, let container = previous.navigationController, container.viewControllers.first === previous {
+      container.setViewControllers([page], animated: UIView.areAnimationsEnabled)
+    } else { presentModal(page) }
     return page
   }
 
@@ -266,6 +269,8 @@ final class LodyShell {
       name: Notification.Name("LodyWillPresent"), object: container, userInfo: ["presenter": presenter]
     )
     presenter.present(container, animated: spec.animation != "none")
+    // The page beneath stays attached, where VoiceOver would still reach it.
+    if spec.style == "overFullScreen" { container.presentationController?.containerView?.accessibilityViewIsModal = true }
   }
 
   private func topController() -> UIViewController? {

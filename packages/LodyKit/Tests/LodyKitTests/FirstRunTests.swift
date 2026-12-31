@@ -45,6 +45,36 @@ final class FirstRunTests: XCTestCase {
     XCTAssertEqual(FirstRunConnectController.connectedMachineId(state), "awake")
   }
 
+  func testSignInAndNamingHandOverWithoutShowingChats() {
+    UIView.setAnimationsEnabled(false)
+    defer { UIView.setAnimationsEnabled(true) }
+    // created, conversations found by the first sync, replaced before it, replaced after it
+    let cases: [(Bool, [SessionItem], Bool, Bool)] = [
+      (true, [], true, true), (false, [], false, true), (false, [SessionItem(id: "sent")], false, false),
+    ]
+    for (created, sessions, before, after) in cases {
+      let workspace = AuthWorkspace(id: "first-run-\(UUID().uuidString)", name: "Maya", slug: nil, image: nil, contentMode: .plaintext)
+      _ = try? WorkspaceModePins.shared.observe(workspace.id, mode: .plaintext)
+      var state = SessionListState(userId: "user", workspaceId: workspace.id, loading: true, workspaces: [workspace])
+      let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+      let home = UIViewController()
+      let chats = InboxController(source: source)
+      let flow = FirstRunConnectFlow(source: source, home: home, chats: chats)
+      let spec = ShellPageSpec(title: "", style: "overFullScreen", animation: "slide", dismissible: false, headerShown: false, headerVariant: "transparent")
+      let page = LodyPageController(spec: spec, inSheet: true, content: UIViewController())
+      let container = UINavigationController(rootViewController: page)
+      // The flow holds both weakly.
+      withExtendedLifetime((home, chats)) {
+        flow.leave(page, created: created)
+        XCTAssertEqual(container.viewControllers.first !== page, before)
+        state.loading = false
+        state.catalog.sessions = sessions
+        flow.update()
+        XCTAssertEqual(container.viewControllers.first !== page, after)
+      }
+    }
+  }
+
   func testAnExistingConversationKeepsTheConnectPageFromOpeningANewSession() {
     for (sessions, expected) in [([], "awake"), ([SessionItem(id: "sent")], nil)] as [([SessionItem], String?)] {
       var state = SessionListState(userId: "user", workspaceId: "workspace", workspaces: [])
