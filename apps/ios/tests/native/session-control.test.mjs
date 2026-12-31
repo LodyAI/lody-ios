@@ -2,7 +2,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { LoroDoc } from 'loro-crdt/base64';
-import { prepareDispatch } from '../../../../packages/cloud-runtime/src/runtime/queue-operations.ts';
+import { prepareInput } from '../../../../packages/cloud-runtime/src/runtime/queue-operations.ts';
 import assert from 'node:assert/strict';
 import {
   createMockRoostStreamsServer,
@@ -38,10 +38,13 @@ for (const backend of ['loro', 'roost']) {
         } = vectors;
         const { operationId, inputId, revisionId } = base;
         const { command, operationId: _, ...scope } = request;
-        const { ownedRevision } = prepareDispatch(scope, {
-          ...command,
-          historyBackend: backend,
-        });
+        const { ownedRevision } = prepareInput(
+          { ...scope, historyBackend: backend },
+          {
+            ...command,
+            historyBackend: backend,
+          },
+        );
         assert.equal(
           ownedRevision,
           backend === 'loro' ? revisionId : vectors.roostRevision,
@@ -1188,8 +1191,8 @@ test('host queue saves only the leased revision and a stale Steer never edits th
           v1 = 'qr1:' + queueDigest(req);
           assert.equal(operationId, 'enqueue:' + queueId);
           assert.equal(
-            fixture.server.getMap('inputQueueOffers').get(queueId).machineId,
-            'm1',
+            fixture.server.getMap('inputQueueOffers').get(queueId),
+            undefined,
           );
           list.push({
             sessionId: 's1',
@@ -1235,12 +1238,16 @@ test('host queue saves only the leased revision and a stale Steer never edits th
     });
     fixture.server.commit();
     await fixture.pushUpdate();
+    const request = { ...send, id: queueId, queue: true, queueHost };
+    const prepared = await fixture.runtime.sendTurn(request);
+    assert.equal(prepared.state, 'prepared');
+    assert.equal(fixture.server.getList('inputQueue').length, 0);
     const sent = await fixture.runtime.sendTurn({
-      ...send,
-      id: queueId,
-      queue: true,
-      queueHost,
+      ...request,
+      ownedRequest: prepared.ownedRequest,
+      ownedRevision: prepared.ownedRevision,
     });
+    assert.equal(prepared.ownedRevision, v1);
     assert.deepEqual(sent, { id: queueId, state: 'queued', revisionId: v1 });
     const project = () =>
       fixture.runtime.projectSession(fixture.server, 'live').queuedMessages;
@@ -1436,11 +1443,9 @@ test('host queue keeps a save unconfirmed for a mismatched receipt or missing at
   }
 });
 
-test('host queue recovery never treats stream absence as proof of a lost RPC or retries on mq', async () => {
+test('an older marker-only enqueue requires an owner fence and never retries on mq', async () => {
   const fixture = await openTestSession({
     onRpc: async (req) => {
-      if (req.params.command.action === 'enqueue')
-        return { error: { message: 'lost' } };
       assert.deepEqual(req.params.command, {
         action: 'resolveEnqueue',
         inputId: queueId,
@@ -1454,16 +1459,15 @@ test('host queue recovery never treats stream absence as proof of a lost RPC or 
   });
   try {
     const request = { ...send, id: queueId, queue: true, queueHost };
-    const sent = await fixture.runtime.sendTurn(request);
-    assert.equal(sent.state, 'unknown');
-    const offer = fixture.server.getMap('inputQueueOffers').get(queueId);
-    assert.deepEqual(offer, {
+    fixture.server.getMap('inputQueueOffers').set(queueId, {
       workspaceId: 'w1',
       sessionId: 's1',
       machineId: 'm1',
       userId: 'u1',
       backend: 'loro',
     });
+    fixture.server.commit();
+    await fixture.pushUpdate();
     const recover = (host, readOnly) =>
       fixture.runtime.actOnPendingInput(
         's1',
@@ -1502,13 +1506,62 @@ for (const historyBackend of ['loro', 'roost']) {
           ? { backend: 'roost', machineId: 'm1', protocolSupported: true }
           : { backend: 'loro' },
         roostServer,
-        onRpc: async () => ({ error: { message: 'lost' } }),
+        onRpc: async (req) => {
+          const fp = queueDigest(req, roost);
+          assert.equal(req.params.command.action, 'enqueue');
+          assert.equal(
+            req.params.command.body.acpSessionConfig.prompt,
+            send.text,
+          );
+          if (!stored) {
+            stored = fp;
+            return { error: { message: 'lost' } };
+          }
+          assert.equal(fp, stored);
+          return queueReply(req, {
+            state: 'accepted',
+            inputId: queueId,
+            fingerprint: fp,
+            revisionId: 'qr1:' + fp,
+          });
+        },
       });
+      let stored;
       try {
         const request = { ...send, id: queueId, queue: true, queueHost };
+        const prepared = await fixture.runtime.sendTurn(request);
+        assert.equal(prepared.state, 'prepared');
+        const { ownedRequest, ownedRevision: v1 } = prepared;
+        assert.equal(stored, undefined);
+        const frozen = { ownedRequest, ownedRevision: v1 };
         assert.equal(
-          (await fixture.runtime.sendTurn(request)).state,
+          (
+            await fixture.runtime.sendTurn({
+              ...request,
+              ...frozen,
+              text: 'changed',
+            })
+          ).state,
           'unknown',
+        );
+        assert.equal(
+          fixture.server.getMap('inputQueueOffers').get(queueId),
+          undefined,
+        );
+        assert.deepEqual(
+          await fixture.runtime.actOnPendingInput(
+            's1',
+            queueId,
+            'retry',
+            () => ({
+              userId: 'u1',
+              machineId: 'm1',
+              queueHost,
+              historyBackend,
+            }),
+            frozen,
+          ),
+          { state: 'queued', revisionId: v1 },
         );
         const inspect = async (source) => {
           fixture.server.commit();
@@ -1523,7 +1576,7 @@ for (const historyBackend of ['loro', 'roost']) {
               historyBackend,
               queueHost,
             }),
-            { readOnly: true, ...source },
+            { readOnly: true, ...(source ?? frozen) },
           );
         };
         const list = fixture.server.getList('inputQueue');

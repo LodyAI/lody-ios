@@ -101,6 +101,14 @@ struct OutboxRecord: Codable, Sendable, Equatable {
     return nil
   }
 
+  var projectedSend: [String: OutboxValue] {
+    var value = send
+    value["ownedRequest"] = nil
+    value["ownedRevision"] = nil
+    value["inputRevision"] = inputRevision.map(OutboxValue.string)
+    return value
+  }
+
   var deliveryUnknown: Bool { send["reasonCode"] == .string("delivery_unknown") }
   var needsOwnerReceipt: Bool { ownedRequest != nil && typedPhase == .unknown && !deliveryUnknown }
 
@@ -331,10 +339,18 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   func applyingReconcileReceipt(_ receipt: RuntimeContract.RetryPendingInputResult) -> OutboxReconcileMutation {
     guard let revision = receipt.revisionId else { return applyingReconcileResult(receipt.state) }
     guard revision.hasPrefix("qr1:"), inputRevision == nil || inputRevision == revision,
-          ownedRequest == nil, !needsQueueRecovery, !deliveryUnknown, !missingProgress,
+          !needsQueueRecovery, !deliveryUnknown, !missingProgress, !awaitingTranscript,
           receipt.state == .queued || receipt.state == .settled else { return .unchanged }
     var queued = markingQueued()
-    queued.send["inputRevision"] = .string(revision)
+    if let raw = ownedRequest {
+      // A dispatch receipt cannot change routes. Keep the saved body intact
+      // so a cache write that won the race can still prove this exact input.
+      guard ownedRevision == revision, !isGuide,
+            let saved = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+            saved["operationId"] as? String == "enqueue:" + sendId else { return .unchanged }
+    } else {
+      queued.send["inputRevision"] = .string(revision)
+    }
     queued.send["dispatchUnconfirmed"] = nil
     queued.send["handoffBlocked"] = nil
     return .update(receipt.state == .queued ? queued : queued.awaitingTranscriptEntry())

@@ -542,9 +542,8 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
         "guide": .bool(guide), "text": .string("queued"), "attachments": .array([]), "choice": .object([:]),
       ]).awaitingTranscriptEntry()
       if guide { staged.send["steerTarget"] = .string("target") }
-      let finish = try store.beginQueueMove(staged.key)
+      let finish = try await store.beginQueueMove(staged)
       defer { finish() }
-      try await store.put(staged).value
       let send = #"{"action":"send","sessionId":"s","machineId":"m","itemId":"c","queueSourceCid":"c"}"#
       let steer = #"{"action":"steer","sessionId":"s","machineId":"m","messageId":"item","turnId":"target","queueSourceCid":"c"}"#
       if guide {

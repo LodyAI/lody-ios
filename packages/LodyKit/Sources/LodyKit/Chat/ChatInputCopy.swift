@@ -35,6 +35,10 @@ struct SessionInputEvidence: Equatable, Sendable {
 }
 
 extension ChatEntry {
+  var canReplaceLocalInput: Bool {
+    status != "delivery_unknown" && SessionTranscriptFacts.settledUserStatuses.contains(status)
+  }
+
   var inputEvidence: SessionInputEvidence? {
     SessionInputEvidence(revision: inputRevision, user: userId, target: inputTarget, result: inputResult)
   }
@@ -191,8 +195,8 @@ struct ChatInputCopy {
     }
   }
 
-  init(_ turn: ChatPendingSend, sourceId: String? = nil) {
-    id = sourceId ?? turn.inputId
+  init(_ turn: ChatPendingSend) {
+    id = turn.inputId
     revision = turn.inputRevision
     userId = turn.inputUserId
     target = turn.guide == true ? turn.steerTarget : nil
@@ -230,16 +234,16 @@ struct ChatInputCopy {
     valid && body.validReferences && (!body.text.isEmpty || !attachments.isEmpty) && attachments.allSatisfy { !$0.id.isEmpty }
   }
 
-  func conflicts(with other: Self) -> Bool {
-    if id != other.id { return true }
+  func conflicts(with other: Self, as source: String? = nil) -> Bool {
+    if (source ?? id) != other.id { return true }
     if let revision, let peer = other.revision, revision != peer { return true }
     if let userId, let peer = other.userId, userId != peer { return true }
     if let target, let peer = other.target, target != peer { return true }
     return false
   }
 
-  func matches(_ other: Self) -> Bool {
-    !conflicts(with: other) && revision == other.revision && (userId == nil || userId == other.userId)
+  func matches(_ other: Self, as source: String? = nil) -> Bool {
+    !conflicts(with: other, as: source) && revision == other.revision && (userId == nil || userId == other.userId)
       && displayable && other.displayable && attachments == other.attachments && body.matches(other.body)
   }
 }

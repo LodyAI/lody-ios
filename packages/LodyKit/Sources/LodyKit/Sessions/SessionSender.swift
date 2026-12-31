@@ -96,10 +96,7 @@ final class SessionSender {
     let projected = movingEdit ? record.markingQueued() :
       ((phase == .accepted && record.isRpcAccepted && !record.isOptimisticallyWorking(now: now()))
         ? record.accepting(.unconfirmed) : record)
-    var send = projected.send
-    send["ownedRequest"] = nil
-    send["ownedRevision"] = nil
-    send["inputRevision"] = record.inputRevision.map(OutboxValue.string)
+    var send = projected.projectedSend
     send["primary"] = .bool(primary)
     if primary && phase == .sending { send["uploadProgress"] = .object(progress) }
     let queued = phase == .queued || (phase != .accepted && phase != .uploaded && phase != .failed)
@@ -234,21 +231,13 @@ final class SessionSender {
         throw OutboxError.invalidRecord
       }
     }
-    let encoder = JSONEncoder(), decoder = JSONDecoder()
-    let attachments = try item.attachments.map { attachment -> OutboxValue in
-      let stored = try decoder.decode(OutboxValue.self, from: encoder.encode(attachment))
-      return .object([
-        "id": .string(attachment.imageId ?? attachment.fileId ?? attachment.editId),
-        "name": .string(attachment.displayName), "kind": .string(attachment.type),
-        "queued": stored, "uri": .string(""),
-      ])
-    }
+    let attachments = try item.attachments.map { try $0.outboxAttachment() }
     let main = ChatInputText(queuedMain: item)
     var send: [String: OutboxValue] = [
       "id": .string(id), "queueSourceId": .string(item.id), "queueSourceCid": .string(item.cid),
       "text": .string(main.copyText), "displayText": .string(main.text),
-      "references": try decoder.decode(OutboxValue.self, from: encoder.encode(main.references)),
-      "quotes": try decoder.decode(OutboxValue.self, from: encoder.encode(item.quotes)),
+      "references": try .encoded(main.references),
+      "quotes": try .encoded(item.quotes),
       "attachments": .array(attachments), "choice": previous?.send["choice"] ?? .object([:]),
       "guide": .bool(steerTarget != nil), "intent": .string(steerTarget == nil ? "queue_send" : "queue_guide"),
       "startedAt": previous?.send["startedAt"] ?? .number(now()),
@@ -265,18 +254,8 @@ final class SessionSender {
     let handoff = operationId != nil && steerTarget != nil
       ? copy.with(phase: .unknown)
       : copy.awaitingTranscriptEntry()
-    let finish = try store.beginQueueMove(handoff.key)
-    do {
-      try await store.put(handoff, replacing: previous).value
-      guard store.admitted, store.snapshot.record(handoff.key) == handoff else { throw OutboxError.scopeExpired }
-      return QueueMove(cid: item.cid, revision: item.revision, operationId: operationId, finish: finish)
-    } catch {
-      if store.snapshot.record(handoff.key) == handoff {
-        if let previous { store.put(previous, replacing: handoff) } else { store.remove(handoff) }
-      }
-      finish()
-      throw error
-    }
+    let finish = try await store.beginQueueMove(handoff, replacing: previous)
+    return QueueMove(cid: item.cid, revision: item.revision, operationId: operationId, finish: finish)
   }
 
   /// An edit can outlive its target or lose its acknowledgement. It has no
@@ -288,16 +267,11 @@ final class SessionSender {
           let text = payload["text"]?.string, case let .array(ids)? = payload["retainedIds"] else {
       throw OutboxError.scopeExpired
     }
-    let encoder = JSONEncoder(), decoder = JSONDecoder()
     var attachments = try ids.map { id -> OutboxValue in
       guard let attachment = draft.keptAttachments.first(where: { $0.editId == id.string }) else {
         throw OutboxError.missingAttachment
       }
-      let stored = try decoder.decode(OutboxValue.self, from: encoder.encode(attachment))
-      return .object([
-        "id": id, "name": .string(attachment.displayName), "kind": .string(attachment.type),
-        "queued": stored, "uri": .string(""),
-      ])
+      return try attachment.outboxAttachment(id: id)
     }
     if case let .array(added)? = payload["attachments"] { attachments.append(contentsOf: added) }
     var send: [String: OutboxValue] = [
@@ -310,15 +284,7 @@ final class SessionSender {
     for key in ["displayText", "copyText", "references", "quotes"] { send[key] = payload[key] }
     send["agentRoleId"] = role
     let copy = OutboxRecord(session: session.outboxValue, send: send)
-    let finish = try store.beginQueueMove(copy.key)
-    do {
-      try await store.put(copy).value
-      guard store.admitted, store.snapshot.record(copy.key) == copy else { throw OutboxError.scopeExpired }
-      return (copy, finish)
-    } catch {
-      finish()
-      throw error
-    }
+    return (copy, try await store.beginQueueMove(copy))
   }
 
   func recordEditUploads(_ blocks: [[String: OutboxValue]], for draft: OutboxRecord) async throws -> OutboxRecord {
@@ -521,4 +487,20 @@ extension Notification.Name {
   static let lodyOutboxDidChange = Notification.Name("LodyOutboxDidChange")
   static let lodyOutboxInflightReleased = Notification.Name("LodyOutboxInflightReleased")
   static let lodyAttachmentUploadProgress = Notification.Name("LodyAttachmentUploadProgress")
+}
+
+private extension QueuedMessageAttachment {
+  func outboxAttachment(id: OutboxValue? = nil) throws -> OutboxValue {
+    .object([
+      "id": id ?? .string(imageId ?? fileId ?? editId),
+      "name": .string(displayName), "kind": .string(type),
+      "queued": try .encoded(self), "uri": .string(""),
+    ])
+  }
+}
+
+private extension OutboxValue {
+  static func encoded(_ value: some Encodable) throws -> Self {
+    try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(value))
+  }
 }

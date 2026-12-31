@@ -167,11 +167,12 @@ unstarted input.
 
 ### Direct input recovery
 
-In a plaintext Session with `sessionInputOwnership: 1`, either runtime prepares
-the complete `dispatch` command after resolving references and attachments.
-Native code saves that command, its revision and the original Steer target
-in the encrypted Outbox before contacting the host. Use the same request
-after reconnect. A changed account, owner, backend or target blocks delivery.
+In a plaintext Session, the runtime prepares the complete storage command after
+resolving references and attachments. Direct input and targeted Steer use
+`dispatch` with `sessionInputOwnership: 1`. New queue items use `enqueue` with
+`sessionQueueOperations: 1` when the legacy queue is empty. Native code saves
+the command, its revision and any Steer target in the encrypted Outbox before
+contacting the host. A changed account, owner, backend or target blocks delivery.
 The WebView and a compatible Rust SDK both validate `ownedRequest` against
 `ownedRevision`, including the resolved body. The Rust bridge checks local
 `sessionInputProtocol: 1` separately from the machine capability. Older SDKs
@@ -199,10 +200,9 @@ Only a matching terminal result and cached user content release the local copy.
 
 ### Queue recovery
 
-An owner advertising `sessionQueueOperations: 1` can accept new plaintext drafts
-when the legacy queue is empty. The iOS WebView writes a content-free route
-marker and sends the frozen input to `session/queue-operation`. After a lost
-reply, only the same owner can fence a late enqueue and confirm absence.
+Older clients wrote a content-free marker in `inputQueueOffers`. It has no
+body to replay. Only the same owner can fence a late enqueue and confirm
+absence with `resolveEnqueue`. New requests leave this map untouched.
 Recover the original revision from the accepted `enqueue:<inputId>` receipt.
 Require its current head and row for a queued result. After consumption,
 require matching history and delivery evidence for the current claim. A later

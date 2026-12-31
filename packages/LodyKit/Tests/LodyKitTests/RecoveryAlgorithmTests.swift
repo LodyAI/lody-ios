@@ -1028,17 +1028,30 @@ final class StuckLocalWorkingStateTests: XCTestCase {
   func testQueueReceiptAndCacheMustAgreeInEitherOrder() async throws {
     let v1 = "qr1:" + String(repeating: "1", count: 64), v2 = "qr1:" + String(repeating: "2", count: 64)
     let page = #"{"v":1,"entries":[],"queuedMessages":[{"id":"turn","cid":"\#(v1)","task":"合入吧"}]}"#
-    for revision in [v1, v2] {
+    for (revision, prepared) in [(v1, false), (v2, false), (v1, true), (v2, true)] {
       for cacheFirst in [false, true] {
         var sending = record(sendId: "turn", startedAt: 1, phase: .sending)
         sending.send["queue"] = .bool(true)
+        if prepared {
+          sending.send["ownedRequest"] = .string(#"{"operationId":"enqueue:turn","command":{"action":"enqueue","inputId":"turn"}}"#)
+          sending.send["ownedRevision"] = .string(revision)
+          let other = revision == v1 ? v2 : v1
+          XCTAssertEqual(sending.applyingReconcileReceipt(.init(revisionId: other, state: .queued)), .unchanged)
+          XCTAssertEqual(sending.applyingReconcileResult(.queued), .unchanged)
+          var direct = sending
+          direct.send["ownedRequest"] = .string(#"{"operationId":"dispatch:turn"}"#)
+          XCTAssertEqual(direct.applyingReconcileReceipt(.init(revisionId: revision, state: .queued)), .unchanged)
+        }
         let store = await memoryStore(initial: [])
         try await store.put(sending).value
         let copy = OutboxCacheCoverage(page, turns: store.snapshot.records)
         if cacheFirst { store.cacheCommitted(sessionId: "s1", copies: copy.copies) }
         XCTAssertEqual(store.snapshot.record(sending.key), sending)
-        var confirmed = sending.markingQueued()
-        confirmed.send["inputRevision"] = .string(revision)
+        guard case .update(let confirmed) = sending.applyingReconcileReceipt(.init(revisionId: revision, state: .queued)) else {
+          return XCTFail("Missing queue receipt")
+        }
+        XCTAssertEqual(confirmed.inputRevision, revision)
+        XCTAssertEqual(confirmed.typedPhase, .queued)
         try await store.put(confirmed, replacing: sending).value
         if !cacheFirst { store.cacheCommitted(sessionId: "s1", copies: copy.copies) }
         XCTAssertEqual(store.snapshot.record(sending.key), revision == v1 ? nil : confirmed)
@@ -1332,12 +1345,16 @@ final class StuckLocalWorkingStateTests: XCTestCase {
   }
 
   func testPreparedInputRequiresEncryptedSaveAndKeepsTheOriginalTargetAfterReplyLoss() async throws {
-    for (full, switching) in [(true, false), (false, false), (false, true)] {
-      var input = guide("first")
+    for (full, switching, queue) in [(true, false, false), (false, false, false), (false, true, false),
+                                     (true, false, true), (false, false, true)] {
+      var input = queue ? record(sendId: "first", startedAt: 10, phase: .waiting) : guide("first")
+      if queue { input.send["queue"] = .bool(true) }
       if switching { input.send["switchAgentConfigId"] = .string("other") }
       let original = input
-      let target = switching ? nil : "assistant-1"
-      let frozen = switching
+      let target = switching || queue ? nil : "assistant-1"
+      let frozen = queue
+        ? #"{"operationId":"enqueue:first","command":{"action":"enqueue","inputId":"first","body":{"prompt":"resolved"}}}"#
+        : switching
         ? #"{"command":{"inputId":"first","body":{"agentConfigId":"other","prompt":"resolved"}}}"#
         : #"{"command":{"expectedTurnId":"assistant-1","inputId":"first","body":{"prompt":"resolved"}}}"#
       let saved = OSAllocatedUnfairLock(initialState: original)
@@ -1396,6 +1413,14 @@ final class StuckLocalWorkingStateTests: XCTestCase {
         reopened.receiveSteer(.init(inputId: "first", targetId: "assistant-1", delivery: .accepted), sessionId: "s1")
         reopened.cacheCommitted(sessionId: "s1", users: ["first"], queued: [])
         XCTAssertEqual(reopened.snapshot.record(original.key), retained)
+        if queue {
+          guard case .update(let observed) = retained.applyingReconcileReceipt(.init(revisionId: "qr1:test", state: .settled)) else {
+            return XCTFail("A consumed enqueue keeps its exact input until history commits")
+          }
+          XCTAssertTrue(observed.awaitingTranscript)
+          XCTAssertEqual(observed.recoveryRequest(readOnly: false).readOnly, true)
+          continue
+        }
         if switching {
           XCTAssertNil(retained.recoveryRequest(readOnly: false).steerTarget)
           guard case .update(let confirmed) = retained.applyingReconcileResult(.accepted) else {

@@ -189,14 +189,27 @@ final class OutboxStore {
 
   /// Only a live move owns this guard. Its durable source remains inspectable
   /// even if the application is terminated before the request returns.
-  func beginQueueMove(_ key: OutboxRecord.Key) throws -> @MainActor () -> Void {
+  func beginQueueMove(_ record: OutboxRecord, replacing previous: OutboxRecord? = nil) async throws -> @MainActor () -> Void {
+    let key = record.key
     guard moving.insert(key).inserted else { throw OutboxError.invalidRecord }
-    return { [weak self] in
+    let finish: @MainActor () -> Void = { [weak self] in
       guard let self, self.moving.remove(key) != nil else { return }
       if let record = self.snapshot.record(key), record.needsQueueRecovery || record.isQueueEdit {
         self.revision += 1
         self.onChange?()
       }
+    }
+    do {
+      try await put(record, replacing: previous).value
+      guard admitted, snapshot.record(key) == record else { throw OutboxError.scopeExpired }
+      return finish
+    } catch {
+      // Keep an unsaved edit retryable. A failed transfer still belongs to its source.
+      if !record.isQueueEdit, snapshot.record(key) == record {
+        if let previous { put(previous, replacing: record) } else { remove(record) }
+      }
+      finish()
+      throw error
     }
   }
 
@@ -241,10 +254,9 @@ final class OutboxStore {
 
   private func covered(_ record: OutboxRecord) -> Bool {
     guard let copy = cached[record.key], OutboxRows.sameInput(copy.input, record),
-          !record.needsHandoffRecovery, !record.deliveryUnknown,
-          record.ownedRequest == nil || record.awaitingTranscript else { return false }
+          !record.needsHandoffRecovery, !record.deliveryUnknown else { return false }
     if record.typedPhase == .queued { return true }
-    return !copy.queued && (record.awaitingTranscript || record.tracksSteer)
+    return !copy.queued && (record.awaitingTranscript || (record.ownedRequest == nil && record.tracksSteer))
   }
 
   func canDispatch(_ record: OutboxRecord) -> Bool {

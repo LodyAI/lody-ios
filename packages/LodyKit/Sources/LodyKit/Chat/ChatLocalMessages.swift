@@ -1,5 +1,39 @@
 import Foundation
 
+private struct QueueKey: Hashable {
+  let id: String
+  let cid: String
+}
+
+/// Both the live view and a committed page compare the same history and queue bodies.
+/// Only the view uses reply links. They never prove that a local copy can be removed.
+private struct ChatInputPage {
+  var history: [String: (entry: ChatEntry, copy: ChatInputCopy)] = [:]
+  var queued: [String: [(key: QueueKey, copy: ChatInputCopy, revision: String?)]] = [:]
+  var replies: [(String, String, Bool)] = []
+
+  init(entries: [ChatEntry], queue: [QueuedMessageItem]?, pending: Set<String>) {
+    for item in queue ?? [] {
+      queued[item.id, default: []].append((QueueKey(id: item.id, cid: item.cid), ChatInputCopy(item), item.revision))
+    }
+    if queue == nil {
+      for entry in entries where entry.isQueued {
+        queued[entry.id, default: []].append((QueueKey(id: entry.id, cid: entry.id), ChatInputCopy(entry), nil))
+      }
+    }
+    guard !pending.isEmpty || !queued.isEmpty else { return }
+    var preceding: String?
+    for entry in entries where !entry.isQueued {
+      if entry.role == "user" {
+        preceding = entry.id
+        if pending.contains(entry.id) || queued[entry.id] != nil { history[entry.id] = (entry, ChatInputCopy(entry)) }
+      } else if entry.role == "assistant", let target = entry.userTurnId ?? preceding, pending.contains(target) {
+        replies.append((entry.id, target, entry.userTurnId != nil))
+      }
+    }
+  }
+}
+
 /// Decode the page that actually committed. Bind each proof to the
 /// immutable input at write time, even when its receipt arrives later.
 struct OutboxCacheCoverage: Sendable {
@@ -20,32 +54,25 @@ struct OutboxCacheCoverage: Sendable {
     let decoder = JSONDecoder()
     guard !turns.isEmpty, let page = try? decoder.decode(Page.self, from: Data(json.utf8)),
           page.v == 1, page.overflow != true else { return }
-    let pending = Dictionary(grouping: turns, by: \.inputId)
-    for entry in page.entries where entry.role == "user" && !entry.isQueued {
-      guard let inputs = pending[entry.id], entry.status != "delivery_unknown",
-            SessionTranscriptFacts.settledUserStatuses.contains(entry.status) else { continue }
-      let history = ChatInputCopy(entry)
-      for input in inputs {
+    let index = ChatInputPage(entries: page.entries, queue: (page.queuedMessages ?? []).map(\.item), pending: Set(turns.map(\.inputId)))
+    for input in turns {
+      let id = input.inputId
+      if let (entry, history) = index.history[id], entry.canReplaceLocalInput {
         let record = input.bindingQueueRevision(history.revision)
-        guard let local = record.inputCopy, local.matches(history) else { continue }
-        if record.ownedRequest != nil || record.inputRevision != nil {
-          guard let evidence = entry.inputEvidence, evidence.result == .settled else { continue }
-          if record.isGuide || record.ownedRequest != nil {
-            guard evidence.verdict(for: record) == .settled else { continue }
-          }
+        let evidence = entry.inputEvidence
+        let result = record.isGuide || record.ownedRequest != nil ? evidence?.verdict(for: record) : evidence?.result
+        if (result == .settled || (record.inputRevision == nil && record.ownedRequest == nil)),
+           record.inputCopy?.matches(history) == true {
+          copies[record.key] = Copy(input: record, queued: false)
+          continue
         }
-        copies[record.key] = Copy(input: record, queued: false)
       }
-    }
-    for row in page.queuedMessages ?? [] where !row.cid.isEmpty {
-      let item = row.item
-      guard let inputs = pending[item.id] else { continue }
-      let queued = ChatInputCopy(item)
-      for input in inputs where copies[input.key] == nil {
+      for (key, queued, revision) in index.queued[id] ?? [] where !key.cid.isEmpty {
+        if let source = input.send["queueSourceRevision"]?.string, source != revision { continue }
         let record = input.bindingQueueRevision(queued.revision)
-        guard let local = record.inputCopy, local.matches(queued) else { continue }
-        if let source = record.send["queueSourceRevision"]?.string, source != item.revision { continue }
+        guard record.inputCopy?.matches(queued) == true else { continue }
         copies[record.key] = Copy(input: record, queued: true)
+        break
       }
     }
   }
@@ -64,10 +91,8 @@ extension OutboxRecord {
   }
 
   var inputCopy: ChatInputCopy? {
-    var value = send
+    var value = projectedSend
     value["status"] = .string("")
-    value["ownedRequest"] = nil
-    value["inputRevision"] = inputRevision.map(OutboxValue.string)
     guard let data = try? JSONEncoder().encode(OutboxValue.object(value)),
           let turn = try? JSONDecoder().decode(ChatPendingSend.self, from: data) else { return nil }
     return ChatInputCopy(turn)
@@ -91,60 +116,29 @@ struct ChatLocalMessages {
   private(set) var localQueue: [ChatPendingSend] = []
   private(set) var coveredByQueue = Set<String>()
 
-  private struct QueueKey: Hashable {
-    let id: String
-    let cid: String
-  }
-
   func hidesQueueItem(id: String, cid: String) -> Bool {
     hidden.contains(QueueKey(id: id, cid: cid))
   }
 
   init(pending: [ChatPendingSend], entries: [ChatEntry], queue: [QueuedMessageItem]? = nil) {
-    var queued: [QueueKey: ChatInputCopy] = [:]
-    var revisions: [QueueKey: String] = [:]
-    for item in queue ?? [] {
-      let key = QueueKey(id: item.id, cid: item.cid)
-      queued[key] = ChatInputCopy(item)
-      revisions[key] = item.revision
+    let page = ChatInputPage(entries: entries, queue: queue, pending: Set(pending.map(\.inputId)))
+    for (id, rows) in page.queued {
+      guard let history = page.history[id]?.copy else { continue }
+      for row in rows where history.matches(row.copy) { hidden.insert(row.key) }
     }
-    if queue == nil {
-      for entry in entries where entry.isQueued {
-        queued[QueueKey(id: entry.id, cid: entry.id)] = ChatInputCopy(entry)
-      }
-    }
-    guard !pending.isEmpty || !queued.isEmpty else { return }
-    let bySource = Dictionary(grouping: queued.keys, by: \.id)
-    let relevant = Set(pending.map(\.inputId)).union(bySource.keys)
-    var history: [String: (entry: ChatEntry, copy: ChatInputCopy)] = [:]
-    var preceding: String?
-    var replies: [(String, String, Bool)] = []
-    for entry in entries where !entry.isQueued {
-      if entry.role == "user" {
-        preceding = entry.id
-        if relevant.contains(entry.id) { history[entry.id] = (entry, ChatInputCopy(entry)) }
-      } else if entry.role == "assistant", let target = entry.userTurnId ?? preceding, relevant.contains(target) {
-        replies.append((entry.id, target, entry.userTurnId != nil))
-      }
-    }
-    for (key, copy) in queued where history[key.id]?.copy.matches(copy) == true {
-      hidden.insert(key)
-    }
-
     var seen = Set<String>()
     for turn in pending where seen.insert(turn.id).inserted {
       let id = turn.inputId
       let local = ChatInputCopy(turn)
       let source = turn.queueSourceId ?? id
-      let sourceCopy = source == id ? local : ChatInputCopy(turn, sourceId: source)
       var matches: [QueueKey] = []
-      for key in bySource[source] ?? [] {
+      for (key, copy, revision) in page.queued[source] ?? [] {
         guard turn.queueSourceCid == nil || turn.queueSourceCid == key.cid,
-              turn.queueSourceRevision == nil || turn.queueSourceRevision == revisions[key],
-              let copy = queued[key], !sourceCopy.conflicts(with: copy) else { continue }
-        if sourceCopy.matches(copy) {
+              turn.queueSourceRevision == nil || turn.queueSourceRevision == revision,
+              !local.conflicts(with: copy, as: source) else { continue }
+        if local.matches(copy, as: source) {
           matches.append(key)
-        } else if let revision = sourceCopy.revision, copy.revision == revision {
+        } else if let revision = local.revision, copy.revision == revision {
           // A partial projection of this version cannot displace the
           // original or create an extra actionable queue row.
           hidden.insert(key)
@@ -153,7 +147,7 @@ struct ChatLocalMessages {
       if let prior = turn.editRevision, let edited = turn.editInputId, turn.queue == true, prior != turn.inputRevision {
         hidden.insert(QueueKey(id: edited, cid: prior))
       }
-      if let (entry, copy) = history[id] {
+      if let (entry, copy) = page.history[id] {
         if local.conflicts(with: copy) || (local.revision == nil && copy.revision != nil) {
           // A reply can be lost before we learn our revision. A host row
           // with that message ID may already belong to someone else's edit.
@@ -171,7 +165,7 @@ struct ChatLocalMessages {
             || (turn.isRecoverable && (turn.guide != true || (turn.inputRevision != nil && verdict == nil))) {
             localVerdicts.insert(id)
           } else if turn.guide == true, turn.phase == "uploaded" || turn.phase == "unknown" {
-            if entry.delivery == "accepted" || SessionTranscriptFacts.settledUserStatuses.contains(entry.status) && entry.status != "delivery_unknown" {
+            if entry.delivery == "accepted" || entry.canReplaceLocalInput {
               delivery.insert(turn.id)
             } else if entry.status == "pending_apply" || entry.status == "delivery_unknown" {
               localVerdicts.insert(id)
@@ -193,7 +187,7 @@ struct ChatLocalMessages {
     }
 
     let local = Dictionary(timeline.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-    for (reply, target, explicit) in replies where !conflicts.contains(target) {
+    for (reply, target, explicit) in page.replies where !conflicts.contains(target) {
       guard let turn = local[target] else { continue }
       if explicit || turn.guide != true { replied.insert(target) }
       replyTargets[reply] = target

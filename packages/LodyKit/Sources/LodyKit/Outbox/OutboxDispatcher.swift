@@ -1095,9 +1095,11 @@ final class OutboxDispatcher {
         next.send["route"] = .string("direct")
       }
     case .queued(let receipt):
-      next = record.markingQueued()
-      if let revision = receipt.revisionId {
-        next.send["inputRevision"] = .string(revision)
+      let acknowledgement = RuntimeContract.RetryPendingInputResult(revisionId: receipt.revisionId, state: .queued)
+      if case .update(let queued) = record.applyingReconcileReceipt(acknowledgement) {
+        next = queued
+      } else {
+        next = record.with(phase: .unknown)
       }
     case .unknown:
       next = record.with(phase: .unknown)
