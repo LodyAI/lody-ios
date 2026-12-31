@@ -320,8 +320,12 @@ public final class LodyApplication {
       shares.stop()
       guard onboarding == nil else { return }
       let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
+      // A sheet left open would be waiting behind the next account's first page.
+      if firstRunWorkspace == nil { LodyShell.shared.popToRoot() }
       let signIn = OnboardingController()
       signIn.appeared = { [weak self] in
+        // The next account starts on Chats, where its first computer is offered.
+        HomeController.current?.selectTab(.chats)
         guard let cover = self?.launchCover else { return }
         // Around the iPad sheet this fades the dimmed Home in.
         UIView.animate(withDuration: LodyMotion.base) { cover.alpha = 0 } completion: { _ in cover.removeFromSuperview() }

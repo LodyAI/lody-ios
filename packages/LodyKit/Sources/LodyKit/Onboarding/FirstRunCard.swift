@@ -84,7 +84,7 @@ final class FirstRunCard: UIView {
     let still = UIAccessibility.isReduceMotionEnabled
     return parts.enumerated().map { index, part in
       let spring = UISpringTimingParameters(dampingRatio: 1, initialVelocity: CGVector(dx: velocity, dy: velocity))
-      let animator = UIViewPropertyAnimator(duration: still ? LodyMotion.base : 0.62 + 0.1 * Double(index), timingParameters: spring)
+      let animator = UIViewPropertyAnimator(duration: still ? LodyMotion.base : 0.31 + 0.05 * Double(index), timingParameters: spring)
       animator.addAnimations { self.apply(part) }
       animator.startAnimation()
       return animator
