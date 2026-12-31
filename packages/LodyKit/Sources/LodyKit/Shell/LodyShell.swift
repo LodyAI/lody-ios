@@ -47,7 +47,7 @@ final class LodyShell {
   }
 
   @discardableResult
-  func presentNative(_ content: UIViewController, title: String, detents: [Double] = [1], grabber: Bool = false, dismissible: Bool = true, style: String = "formSheet", headerShown: Bool = true, size: CGSize? = nil, replacing previous: LodyPageController? = nil) -> LodyPageController {
+  func presentNative(_ content: UIViewController, title: String, detents: [Double] = [1], grabber: Bool = false, dismissible: Bool = true, style: String = "formSheet", headerShown: Bool = true, size: CGSize? = nil, replacing previous: LodyPageController? = nil, backward: Bool = false) -> LodyPageController {
     let spec = ShellPageSpec(
       title: title, style: style, animation: "slide", dismissible: dismissible, headerShown: headerShown,
       headerVariant: "transparent", detents: detents, grabber: grabber
@@ -56,8 +56,11 @@ final class LodyShell {
     // A regular-width form sheet takes this size (UIKit ignores it where sheets fill the width).
     if let size { page.preferredContentSize = size }
     // The next step of a flow slides in where the last one was, so what is beneath never shows.
-    if let previous, let container = previous.navigationController, container.viewControllers.first === previous {
-      container.setViewControllers([page], animated: UIView.areAnimationsEnabled)
+    if let previous, let container = previous.navigationController, container.viewControllers.first === previous, !container.isBeingDismissed {
+      if backward {
+        container.setViewControllers([page, previous], animated: false)
+        container.popViewController(animated: UIView.areAnimationsEnabled)
+      } else { container.setViewControllers([page], animated: UIView.areAnimationsEnabled) }
     } else { presentModal(page) }
     return page
   }

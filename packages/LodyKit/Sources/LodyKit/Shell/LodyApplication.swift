@@ -308,11 +308,11 @@ public final class LodyApplication {
       LodyImagePipeline.clearAuthenticatedMemoryCache()
       MobileTelemetry.shared.reconcile(accountId: nil)
       shares.stop()
-      if let page = firstRunWorkspace { LodyShell.shared.close(from: page); return }
       guard onboarding == nil else { return }
       let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
       let page = LodyShell.shared.presentNative(OnboardingController(), title: "", dismissible: false,
-        style: regular ? "formSheet" : "overFullScreen", headerShown: false)
+        style: regular ? "formSheet" : "overFullScreen", headerShown: false, replacing: firstRunWorkspace, backward: true)
+      firstRunWorkspace = nil
       onboarding = page
       page.onClose = { [weak self] in self?.onboarding = nil; self?.reconcile() }
       return

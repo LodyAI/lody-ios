@@ -101,6 +101,8 @@ final class FirstRunWorkspaceController: UIViewController {
     signOutButton = firstRunGlassButton(String(localized: "account.signOut", bundle: .lody)) { [weak self] in
       guard let self else { return }
       signOutButton.isEnabled = false
+      // Sign-in slides in next and must not lay out around a leaving keyboard.
+      view.endEditing(true)
       // A creation still running belongs to the account being left.
       model.onSubmittingChanged = nil
       model.onStandardFailed = nil
