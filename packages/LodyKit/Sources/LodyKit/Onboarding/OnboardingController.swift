@@ -1,7 +1,7 @@
 import LodyDesignSystem
 import UIKit
 
-/// Native sign-in: the dithered jellyfish drawn on the page itself, then a
+/// Native sign-in: the jellyfish set in characters on the page itself, then a
 /// bottom-anchored column with the title, one row of equal method squares and
 /// the legal notice. The email form stays at the top as the keyboard rises.
 /// Once signed in it stays busy until `LodyApplication` moves on from it.
@@ -20,7 +20,8 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private var validation: String?
   private var observers: [NSObjectProtocol] = []
   private var finished = false
-  private let visual = LoginDitherView()
+  var appeared: (() -> Void)?
+  private let visual = LoginJellyfishView()
   private var visualHeight: NSLayoutConstraint?
   private var visualMinimumHeight: NSLayoutConstraint?
   private var visualTop: NSLayoutConstraint?
@@ -94,6 +95,12 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     LodyScrollEdges.bind(scroll, to: self)
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    visual.start()
+    appeared?()
   }
 
   override func viewDidDisappear(_ animated: Bool) {

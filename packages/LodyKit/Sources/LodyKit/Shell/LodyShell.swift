@@ -47,9 +47,9 @@ final class LodyShell {
   }
 
   @discardableResult
-  func presentNative(_ content: UIViewController, title: String, detents: [Double] = [1], grabber: Bool = false, dismissible: Bool = true, style: String = "formSheet", headerShown: Bool = true, size: CGSize? = nil, replacing previous: LodyPageController? = nil, backward: Bool = false) -> LodyPageController {
+  func presentNative(_ content: UIViewController, title: String, detents: [Double] = [1], grabber: Bool = false, dismissible: Bool = true, style: String = "formSheet", headerShown: Bool = true, size: CGSize? = nil, animated: Bool = true, replacing previous: LodyPageController? = nil, backward: Bool = false) -> LodyPageController {
     let spec = ShellPageSpec(
-      title: title, style: style, animation: "slide", dismissible: dismissible, headerShown: headerShown,
+      title: title, style: style, animation: animated ? "slide" : "none", dismissible: dismissible, headerShown: headerShown,
       headerVariant: "transparent", detents: detents, grabber: grabber
     )
     let page = LodyPageController(spec: spec, inSheet: true, content: content)

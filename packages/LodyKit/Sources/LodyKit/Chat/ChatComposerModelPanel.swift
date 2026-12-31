@@ -82,7 +82,7 @@ private struct ChatEffortHeatUniforms {
   var thumb: SIMD4<Float>
 }
 
-private extension UIColor {
+extension UIColor {
   func shaderColor(_ traits: UITraitCollection) -> SIMD4<Float> {
     var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
     resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
