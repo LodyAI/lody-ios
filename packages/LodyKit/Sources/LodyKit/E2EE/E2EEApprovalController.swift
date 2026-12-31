@@ -46,6 +46,8 @@ final class E2EEApprovalViewModel: ObservableObject {
   @Published var errorMessage: String?
   /// Count people let in and codes that did not match, so the page gives feedback once for each.
   @Published private(set) var approvals = 0
+  /// Counts new links, which appear at the top of the page, so the page scrolls there.
+  @Published private(set) var linksMade = 0
   @Published private(set) var refusedCodes = 0
 
   let workspaceId: String
@@ -124,23 +126,36 @@ final class E2EEApprovalViewModel: ObservableObject {
   }
 
   func createInvite() async {
-    guard !busy else { return }
+    let email = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    if await makeLink(email: email.isEmpty ? nil : email) { emailInput = "" }
+  }
+
+  /// Whoever sent a request that failed the check has to ask again, through the new link.
+  func replaceWithNewLink(_ request: RuntimeContract.E2eePendingJoinRequest) async {
+    guard await makeLink(email: nil) else { return }
+    if await performDecision(request, approve: false, confirmedSafetyNumber: nil) {
+      statusBanner = String(localized: "e2ee.approval.inviteCreated", bundle: .lody)
+    }
+  }
+
+  private func makeLink(email: String?) async -> Bool {
+    guard !busy else { return false }
     busy = true
+    defer { busy = false }
     errorMessage = nil
-    let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    let email: String? = trimmedEmail.isEmpty ? nil : trimmedEmail
     do {
       let created = try await service.createInvite(
         .init(workspaceId: workspaceId, email: email, role: .member)
       )
       generatedInviteURL = created.inviteUrl
       generatedIsEmail = email != nil
-      emailInput = ""
       statusBanner = String(localized: "e2ee.approval.inviteCreated", bundle: .lody)
+      linksMade += 1
+      return true
     } catch {
       errorMessage = String(localized: "e2ee.approval.inviteFailed", bundle: .lody)
+      return false
     }
-    busy = false
   }
 
   func approveVerified(_ request: RuntimeContract.E2eePendingJoinRequest) async {
@@ -255,6 +270,18 @@ private struct E2EEApprovalContentView: View {
   }
 
   var body: some View {
+    ScrollViewReader { proxy in
+      page
+        .onChange(of: model.linksMade) { _ in showTop(proxy) }
+        .onChange(of: model.errorMessage) { if $0 != nil { showTop(proxy) } }
+    }
+  }
+
+  private func showTop(_ proxy: ScrollViewProxy) {
+    withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { proxy.scrollTo("top", anchor: .top) }
+  }
+
+  private var page: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
         if let statusBanner = model.statusBanner {
@@ -280,6 +307,7 @@ private struct E2EEApprovalContentView: View {
         pendingSection
       }
       .padding(16)
+      .id("top")
       // New blocks push the others down, so Reduce Motion changes them at once.
       .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: blocks)
     }
@@ -292,7 +320,7 @@ private struct E2EEApprovalContentView: View {
     .refreshable {
       await model.load()
     }
-    .background(Color(uiColor: .lodyGround))
+    .background(Color(uiColor: .lodyGroupedBackground))
     .sheet(item: Binding(
       get: { model.unverifiedPromptRequest.map(UnverifiedPromptItem.init) },
       set: { if $0 == nil { model.dismissUnverifiedApproval() } }
@@ -377,6 +405,7 @@ private struct E2EEApprovalContentView: View {
     VStack(alignment: .leading, spacing: 12) {
       Text(String(localized: "e2ee.approval.pendingSection", bundle: .lody))
         .font(.headline)
+        .padding(.horizontal, 16)
 
       if model.loading {
         ProgressView()
@@ -415,32 +444,12 @@ private struct E2EEApprovalContentView: View {
   }
 
   private func requestCard(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
-    let name = request.memberName ?? request.memberEmail ?? request.accountId
-    return VStack(alignment: .leading, spacing: 14) {
-      fact("e2ee.approval.requester", symbol: "person") {
-        Text(name).font(.headline)
-        if let email = request.memberEmail, !email.isEmpty, email != name {
-          Text(email).font(.subheadline).foregroundStyle(.secondary)
-        }
-      }
-      verification(request)
+    VStack(alignment: .leading, spacing: 16) {
       if request.macStatus == .tampered {
-        Text(E2EEGuide.text("e2ee.approval.tamperedWarning", name, request.memberEmail ?? request.accountId))
-          .font(.subheadline)
-          .foregroundStyle(Color(uiColor: .systemRed))
-          .accessibilityIdentifier("e2ee.approval.tamperedBanner.\(request.requestId)")
+        warning(request)
       } else {
-        fact("e2ee.approval.access", symbol: "eye") {
-          Text(String(localized: "e2ee.approval.scope", bundle: .lody))
-        }
-        if let billingNotice = model.seatBillingNotice {
-          Label(billingNotice, systemImage: "creditcard")
-            .font(.subheadline)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-            .accessibilityIdentifier("e2ee.approval.seatBillingNotice")
-        }
+        requester(request)
+        facts(request)
       }
       if request.macStatus == .verified {
         DisclosureGroup {
@@ -454,101 +463,120 @@ private struct E2EEApprovalContentView: View {
             .accessibilityIdentifier("e2ee.approval.compareCode.\(request.requestId)")
         }
       }
-
-      HStack(spacing: 12) {
-        if request.macStatus == .verified {
-          Button {
-            Task { await model.approveVerified(request) }
-          } label: {
-            Text(String(localized: "e2ee.approval.approve", bundle: .lody))
-              .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-          }
-          .buttonStyle(LodyProminentButtonStyle())
-          .disabled(model.busy)
-          .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
-        } else if request.macStatus == .unverified {
-          Button {
-            model.beginUnverifiedApproval(request)
-          } label: {
-            Text(String(localized: "e2ee.approval.compareCode", bundle: .lody))
-              .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-          }
-          .buttonStyle(LodyProminentButtonStyle())
-          .disabled(model.busy)
-          .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
-        } else {
-          // Hard UI block: tampered requests NEVER expose an enabled Approve control.
-          Button(action: {}) {
-            Text(String(localized: "e2ee.approval.approve", bundle: .lody))
-              .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-          }
-          .buttonStyle(LodyProminentButtonStyle())
-          .disabled(true)
-          .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
-        }
-
-        Button(role: .destructive) {
-          Task { await model.reject(request) }
-        } label: {
-          Text(String(localized: "e2ee.approval.reject", bundle: .lody))
-            .frame(minWidth: 80, maxHeight: .infinity)
-        }
-        .buttonStyle(LodySecondaryButtonStyle())
-        .disabled(model.busy)
-        .accessibilityIdentifier("e2ee.approval.reject.\(request.requestId)")
-      }
-      // Both take the taller height when a long translation wraps.
-      .fixedSize(horizontal: false, vertical: true)
+      answers(request)
     }
-    .padding(14)
+    .padding(16)
     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
   }
 
-  /// A labelled row; the icon lines up with the label, and the value sits under it.
-  private func fact(_ label: String, symbol: String, @ViewBuilder value: () -> some View) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Image(systemName: symbol)
+  /// Nobody confirmed who sent this, so the name appears only inside the warning.
+  private func warning(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    row("exclamationmark.shield.fill", tint: .systemRed) {
+      Text(String(localized: "e2ee.approval.badge.tampered", bundle: .lody)).font(.headline)
+      Text(E2EEGuide.text("e2ee.approval.tamperedWarning", name(request), request.memberEmail ?? request.accountId))
+        .font(.subheadline)
         .foregroundStyle(.secondary)
-        .frame(width: 22)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(E2EEGuide.text(label)).font(.footnote).foregroundStyle(.secondary)
-        value()
+        .accessibilityIdentifier("e2ee.approval.tamperedBanner.\(request.requestId)")
+    }
+  }
+
+  private func name(_ request: RuntimeContract.E2eePendingJoinRequest) -> String {
+    request.memberName ?? request.memberEmail ?? request.accountId
+  }
+
+  private func requester(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(name(request)).font(.headline)
+      if let email = request.memberEmail, !email.isEmpty, email != name(request) {
+        Text(email).font(.subheadline).foregroundStyle(.secondary)
       }
     }
     .accessibilityElement(children: .combine)
   }
 
-  private func verification(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
-    let title: String
-    let symbol: String
-    let color: Color
-    switch request.macStatus {
-    case .verified:
-      title = String(localized: "e2ee.approval.badge.verified", bundle: .lody)
-      symbol = "link"
-      color = Color(uiColor: .label)
-    case .tampered:
-      title = String(localized: "e2ee.approval.badge.tampered", bundle: .lody)
-      symbol = "exclamationmark.shield"
-      color = Color(uiColor: .systemRed)
-    case .unverified:
-      title = String(localized: "e2ee.approval.badge.unverified", bundle: .lody)
-      symbol = "exclamationmark.circle"
-      color = Color(uiColor: .systemOrange)
-    }
-    return fact("e2ee.approval.verification", symbol: symbol) {
-      Text(title).foregroundStyle(color)
+  private func facts(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
       if request.macStatus == .verified {
-        Text(String(localized: "e2ee.approval.identityUnverified", bundle: .lody))
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
+        row("link") {
+          Text(String(localized: "e2ee.approval.badge.verified", bundle: .lody))
+          Text(String(localized: "e2ee.approval.identityUnverified", bundle: .lody)).foregroundStyle(.secondary)
+        }
+      } else {
+        row("exclamationmark.circle", tint: .systemOrange) {
+          Text(String(localized: "e2ee.approval.badge.unverified", bundle: .lody))
+        }
+      }
+      row("eye") { Text(String(localized: "e2ee.approval.scope", bundle: .lody)) }
+      if let billingNotice = model.seatBillingNotice {
+        row("creditcard") { Text(billingNotice) }
+          .accessibilityIdentifier("e2ee.approval.seatBillingNotice")
       }
     }
-    .accessibilityIdentifier("e2ee.approval.badge.\(request.requestId)")
+    .font(.subheadline)
+  }
+
+  /// An icon beside text; every row's text starts on the same line.
+  private func row(
+    _ symbol: String,
+    tint: UIColor = .secondaryLabel,
+    @ViewBuilder text: () -> some View
+  ) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Image(systemName: symbol)
+        .foregroundStyle(Color(uiColor: tint))
+        .frame(width: 22)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4, content: text)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func answers(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    HStack(spacing: 12) {
+      switch request.macStatus {
+      case .verified:
+        primary("e2ee.approval.approve", id: "approve", request) { await model.approveVerified(request) }
+      case .unverified:
+        primary("e2ee.approval.compareCode", id: "approve", request) { model.beginUnverifiedApproval(request) }
+      case .tampered:
+        // A request that failed the check never offers Allow.
+        primary("e2ee.approval.createButton", id: "newLink", request) { await model.replaceWithNewLink(request) }
+      }
+
+      Button {
+        Task { await model.reject(request) }
+      } label: {
+        Text(String(localized: "e2ee.approval.reject", bundle: .lody))
+          .multilineTextAlignment(.center)
+          .padding(.vertical, 8)
+          .frame(minWidth: 80, maxHeight: .infinity)
+      }
+      .buttonStyle(LodySecondaryButtonStyle())
+      .disabled(model.busy)
+      .accessibilityIdentifier("e2ee.approval.reject.\(request.requestId)")
+    }
+    // Both take the taller height when a long translation wraps.
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func primary(
+    _ title: String,
+    id: String,
+    _ request: RuntimeContract.E2eePendingJoinRequest,
+    action: @escaping @MainActor () async -> Void
+  ) -> some View {
+    Button {
+      Task { await action() }
+    } label: {
+      Text(E2EEGuide.text(title))
+        .fontWeight(.semibold)
+        .multilineTextAlignment(.center)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .buttonStyle(LodyProminentButtonStyle())
+    .disabled(model.busy)
+    .accessibilityIdentifier("e2ee.approval.\(id).\(request.requestId)")
   }
 
   @ViewBuilder
@@ -646,7 +674,7 @@ final class E2EEApprovalController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .lodyGround
+    view.backgroundColor = .lodyGroupedBackground
     let host = UIHostingController(
       rootView: E2EEApprovalContentView(model: model) { [weak self] url in
         self?.presentShare(url)

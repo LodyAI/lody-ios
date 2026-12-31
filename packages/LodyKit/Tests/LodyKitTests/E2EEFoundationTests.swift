@@ -860,6 +860,48 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNotNil(model.seatBillingNotice)
   }
 
+  @MainActor
+  func testANewLinkRefusesTheFailedRequestOnlyOnceItExists() async {
+    let request = RuntimeContract.E2eePendingJoinRequest(
+      requestId: "req-tampered",
+      accountId: "acc-1",
+      macStatus: .tampered,
+      safetyNumber: "11111 22222",
+      createdAt: 1_700_000_000_000,
+      expiresAt: 1_700_600_000_000
+    )
+    var online = false
+    var invited: [String?] = []
+    var approvals: [Bool] = []
+    let model = E2EEApprovalViewModel(workspaceId: "ws", service: E2EEApprovalService(
+      listPending: { _ in .init(requests: [request], seatPreview: .init(status: .notBilled)) },
+      createInvite: { params in
+        guard online else { throw URLError(.notConnectedToInternet) }
+        invited.append(params.email)
+        return .init(invitationId: "inv", inviteUrl: "https://lody.ai/join/inv", shareSecret: "s", expiresAt: 1)
+      },
+      decide: { params in
+        approvals.append(params.approve)
+        return .init(ok: true, status: "rejected")
+      }
+    ))
+    await model.load()
+    model.emailInput = "someone-else@example.test"
+
+    await model.replaceWithNewLink(request)
+    XCTAssertEqual(model.requests.map(\.requestId), ["req-tampered"])
+    XCTAssertEqual(approvals, [])
+    XCTAssertNotNil(model.errorMessage)
+
+    online = true
+    await model.replaceWithNewLink(request)
+    XCTAssertEqual(model.generatedInviteURL, "https://lody.ai/join/inv")
+    XCTAssertEqual(invited, [nil])
+    XCTAssertEqual(approvals, [false])
+    XCTAssertTrue(model.requests.isEmpty)
+    XCTAssertEqual(model.emailInput, "someone-else@example.test")
+  }
+
   func testLedgerHistorySparseRowsAndToggleCount() {
     let genesisHash = String(repeating: "a", count: 64)
     let headHash = String(repeating: "f", count: 64)
