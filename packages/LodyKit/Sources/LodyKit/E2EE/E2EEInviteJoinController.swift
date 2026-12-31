@@ -308,7 +308,7 @@ final class E2EEInviteJoinViewModel: ObservableObject {
 
 private struct E2EEInviteJoinContentView: View {
   @ObservedObject var model: E2EEInviteJoinViewModel
-  @State private var copiedMessage = false
+  @State private var copiedMessage: String?
 
   var body: some View {
     ZStack {
@@ -532,9 +532,9 @@ private struct E2EEInviteJoinContentView: View {
   private func copyMessageButton(_ text: String) -> some View {
     Button {
       UIPasteboard.general.string = text
-      copiedMessage = true
+      copiedMessage = text
     } label: {
-      E2EECopyLabel(title: String(localized: "e2ee.invite.join.copyMessage", bundle: .lody), copied: copiedMessage)
+      E2EECopyLabel(title: String(localized: "e2ee.invite.join.copyMessage", bundle: .lody), copied: copiedMessage == text)
         .fontWeight(.semibold)
         .frame(maxWidth: model.phase.asksForNewLink ? CGFloat.infinity : nil, minHeight: 44)
     }

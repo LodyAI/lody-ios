@@ -871,6 +871,9 @@ private struct E2EEPairingView: View {
     .onChange(of: model.codeInput) { code in
       if !code.isEmpty { codeOpen = true }
     }
+    .onChange(of: model.approverCodeInput) { code in
+      if !code.isEmpty { approverCodeOpen = true }
+    }
     .sheet(isPresented: $model.showScanner) {
       E2EEPairingQRScannerView(
         hint: model.scannerTarget == .approver

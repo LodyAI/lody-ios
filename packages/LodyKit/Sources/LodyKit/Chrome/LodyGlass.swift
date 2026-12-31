@@ -155,16 +155,11 @@ struct LodySecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     let configuration: Configuration
 
-    private var ink: UIColor {
-      guard isEnabled else { return .secondaryLabel }
-      return configuration.role == .destructive ? .systemRed : .label
-    }
-
     var body: some View {
       configuration.label
         .padding(.horizontal, 14)
         .frame(minHeight: 44)
-        .foregroundStyle(Color(uiColor: ink))
+        .foregroundStyle(Color(uiColor: isEnabled ? .label : .secondaryLabel))
         .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(Rectangle())
         .opacity(configuration.isPressed ? 0.7 : 1)

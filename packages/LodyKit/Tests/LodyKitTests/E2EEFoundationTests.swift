@@ -871,6 +871,7 @@ final class E2EEFoundationTests: XCTestCase {
       expiresAt: 1_700_600_000_000
     )
     var online = false
+    var answers = false
     var invited: [String?] = []
     var approvals: [Bool] = []
     let model = E2EEApprovalViewModel(workspaceId: "ws", service: E2EEApprovalService(
@@ -881,6 +882,7 @@ final class E2EEFoundationTests: XCTestCase {
         return .init(invitationId: "inv", inviteUrl: "https://lody.ai/join/inv", shareSecret: "s", expiresAt: 1)
       },
       decide: { params in
+        guard answers else { throw URLError(.networkConnectionLost) }
         approvals.append(params.approve)
         return .init(ok: true, status: "rejected")
       }
@@ -894,6 +896,13 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNotNil(model.errorMessage)
 
     online = true
+    await model.replaceWithNewLink(request)
+    XCTAssertEqual(invited, [nil])
+    XCTAssertEqual(model.requests.map(\.requestId), ["req-tampered"])
+    XCTAssertNotNil(model.errorMessage)
+
+    // Only the refusal is missing now, so trying again makes no second link.
+    answers = true
     await model.replaceWithNewLink(request)
     XCTAssertEqual(model.generatedInviteURL, "https://lody.ai/join/inv")
     XCTAssertEqual(invited, [nil])

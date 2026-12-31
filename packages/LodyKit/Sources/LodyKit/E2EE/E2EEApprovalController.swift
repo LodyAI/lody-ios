@@ -49,6 +49,8 @@ final class E2EEApprovalViewModel: ObservableObject {
   /// Counts new links, which appear at the top of the page, so the page scrolls there.
   @Published private(set) var linksMade = 0
   @Published private(set) var refusedCodes = 0
+  /// Requests whose new link exists already, so trying the refusal again makes no second one.
+  private var replacedRequests: Set<String> = []
 
   let workspaceId: String
   /// Only the preview names its workspace itself.
@@ -132,7 +134,10 @@ final class E2EEApprovalViewModel: ObservableObject {
 
   /// Whoever sent a request that failed the check has to ask again, through the new link.
   func replaceWithNewLink(_ request: RuntimeContract.E2eePendingJoinRequest) async {
-    guard await makeLink(email: nil) else { return }
+    if !replacedRequests.contains(request.requestId) {
+      guard await makeLink(email: nil) else { return }
+      replacedRequests.insert(request.requestId)
+    }
     if await performDecision(request, approve: false, confirmedSafetyNumber: nil) {
       statusBanner = String(localized: "e2ee.approval.inviteCreated", bundle: .lody)
     }
