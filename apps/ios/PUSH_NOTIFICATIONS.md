@@ -32,8 +32,10 @@ The same WidgetKit extension hosts the [Home Screen widgets](../../README.md#hom
 Their snapshots come from the foreground app and work independently of push
 registration and Live Activities.
 
-The app requests system notification permission at launch, independently of the
-provider. Login never prompts. Auth restoration supplies the raw account ID and
+Neither launch nor login requests system notification permission. After the first
+message sent while permission is undetermined (a new session, a reply, a new Tab
+or a direct share), `NotificationOfferController` explains session alerts once; only its Turn On button (or the one in Settings)
+opens the system dialog, independently of the provider. Auth restoration supplies the raw account ID and
 its native login credential to the process-owned registration lifecycle.
 
 `pushSubscriptions:configuration` currently returns **`selfHostedEnabled`**, not

@@ -1089,6 +1089,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var onDraftChange: ((String) -> Void)?
   var onDraftSubmit: ((_ id: String, _ text: String) -> Void)?
   private var submittedDraftID: String?
+  /// Any change of the composer, immediately; `onDraftChange` is debounced for storage.
+  var onUpdate: (() -> Void)?
   var onHeightChange: ((CGFloat) -> Void)?
   private var lastReportedHeight: CGFloat?
   private struct AgentMarkKey: Hashable {
@@ -2288,6 +2290,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     updateComposer()
   }
   private func updateComposer() {
+    defer { onUpdate?() }
     if dictator.isActive && !state.editable {
       dictator.cancel()
       return

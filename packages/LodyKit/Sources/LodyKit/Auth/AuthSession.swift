@@ -223,15 +223,17 @@ final class AuthSession {
       guard !Task.isCancelled else { return }
       await modeRefresh?.value
       guard refresh.isCurrent(membershipRefresh, fence: fence), let previous = account else { return }
-      guard let rows = try? await api.joinedWorkspaces(token: expected.credential, previous: previous.workspaces)
+      guard let read = try? await api.joinedWorkspaces(token: expected.credential, previous: previous.workspaces)
       else { continue }
       guard refresh.isCurrent(membershipRefresh, fence: fence) else { return }
       if account != previous { continue }
-      guard rows != previous.workspaces else { return }
-      let fresh = AuthAccount(user: previous.user, workspaces: rows)
-      suspendMissingWorkspaces(previous: previous, fresh: fresh)
-      await commitWorkspaceChange(expected) { $0 = rows }
-      return
+      let fresh = previous.refreshed(read.rows, complete: read.complete)
+      if fresh != previous {
+        suspendMissingWorkspaces(previous: previous, fresh: fresh)
+        await commitWorkspaceChange(expected) { $0 = fresh }
+      }
+      // An empty list that was not read in full may still be missing an encrypted workspace.
+      guard fresh.workspaces.isEmpty, fresh.workspacesComplete != true else { return }
     }
   }
 
@@ -241,7 +243,7 @@ final class AuthSession {
     let beforeModes = account.workspaces.map { api.modePins.mode($0.id) }
     let beforeIDs = account.workspaces.map(\.id)
     let task = Task { [self] in
-      guard let rows = try? await api.workspaceModes(token: fence.credential, workspaces: account.workspaces),
+      guard let rows = try? await api.workspaceModes(token: fence.credential, workspaces: account.workspaces).rows,
         !Task.isCancelled, self.fence == fence, var current = self.account else { return }
       let modes = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
       current.workspaces = current.workspaces.map { row in
@@ -278,16 +280,16 @@ final class AuthSession {
     return fence
   }
 
-  /// Single authoritative mutation boundary for `account.workspaces`: fences by credential and
+  /// Single authoritative mutation boundary for the account's workspaces: fences by credential and
   /// account id so late completions after sign-out or account switch never corrupt the next account.
   private func commitWorkspaceChange(
     _ fence: SessionFence,
     clearStreamsGrant: Bool = false,
-    _ mutate: (inout [AuthWorkspace]) -> Void
+    _ mutate: (inout AuthAccount) -> Void
   ) async {
     guard self.fence == fence, var current = account else { return }
     if clearStreamsGrant { StreamsGrantKeychain.clear() }
-    mutate(&current.workspaces)
+    mutate(&current)
     state.replace(Session(account: current, credential: fence.credential))
     publish(force: true)
     await save(current, generation: fence.generation)
@@ -330,15 +332,15 @@ final class AuthSession {
     let fence = try requireSignedIn()
     var created = try await api.createWorkspace(token: fence.credential, name: name)
     guard self.fence == fence else { throw CancellationError() }
-    if let classified = try? await api.workspaceModes(token: fence.credential, workspaces: [created]),
+    if let classified = try? await api.workspaceModes(token: fence.credential, workspaces: [created]).rows,
        let matched = classified.first(where: { $0.id == created.id }) {
       created = matched
     }
-    await commitWorkspaceChange(fence) { workspaces in
-      if let existingIndex = workspaces.firstIndex(where: { $0.id == created.id }) {
-        workspaces[existingIndex] = created
+    await commitWorkspaceChange(fence) { account in
+      if let existingIndex = account.workspaces.firstIndex(where: { $0.id == created.id }) {
+        account.workspaces[existingIndex] = created
       } else {
-        workspaces.append(created)
+        account.workspaces.append(created)
       }
     }
     return created
@@ -347,8 +349,8 @@ final class AuthSession {
   func updateWorkspace(id: String, name: String) async throws {
     let fence = try requireSignedIn()
     let updated = try await api.updateWorkspace(token: fence.credential, id: id, name: name)
-    await commitWorkspaceChange(fence) { workspaces in
-      workspaces = workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
+    await commitWorkspaceChange(fence) { account in
+      account.workspaces = account.workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
     }
   }
 
@@ -357,8 +359,8 @@ final class AuthSession {
     let image = try await api.uploadWorkspaceIcon(token: fence.credential, id: id, file: file)
     guard self.fence == fence else { throw CancellationError() }
     let updated = try await api.updateWorkspaceIcon(token: fence.credential, id: id, image: image)
-    await commitWorkspaceChange(fence) { workspaces in
-      workspaces = workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
+    await commitWorkspaceChange(fence) { account in
+      account.workspaces = account.workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
     }
     return image
   }
@@ -395,7 +397,7 @@ final class AuthSession {
       )
     } catch { DiagnosticsStore.shared.record("e2ee", "workspace_rust_custody_remove_failed") }
     await commitWorkspaceChange(fence, clearStreamsGrant: true) {
-      $0.removeAll { $0.id == id }
+      $0.workspaces.removeAll { $0.id == id }
     }
     guard self.fence == fence else { return }
     await removeWorkspaceStorage?(accountId, id)

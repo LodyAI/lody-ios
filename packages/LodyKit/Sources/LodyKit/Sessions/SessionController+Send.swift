@@ -531,7 +531,7 @@ extension SessionController {
     send["creation"] = .string(Self.json(creationFields))
     send["phase"] = .string("waiting")
     let record = OutboxRecord(session: sessionValue, send: send)
-    store.put(record, submitted: chat.takeSubmittedDraft(record.sendId))
+    let put = store.put(record, submitted: chat.takeSubmittedDraft(record.sendId))
     guard store.snapshot.record(record.key) != nil else {
       draftRestoreToken += 1
       chat.restoreDraft(token: draftRestoreToken)
@@ -539,6 +539,9 @@ extension SessionController {
     }
     draftTabSubmitted = true
     render()
+    Task { @MainActor in
+      if case .success = await put.result { NotificationOfferController.offerAfterSend() }
+    }
   }
 
   func renderComposer(_ session: SessionItem, _ feed: SessionFeedState) {
