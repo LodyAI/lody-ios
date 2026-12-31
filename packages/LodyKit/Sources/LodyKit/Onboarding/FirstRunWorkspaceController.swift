@@ -44,6 +44,10 @@ final class FirstRunWorkspaceController: UIViewController {
     view.accessibilityIdentifier = "first-run-workspace"
     buildLayout()
     model.onSubmittingChanged = { [weak self] _ in self?.render() }
+    model.onStandardFailed = { [weak self] message in
+      guard self?.viewIfLoaded?.window == nil else { return }
+      LodyToastOverlay.shared.show(message: message, kind: .error)
+    }
     render()
   }
 
@@ -54,9 +58,9 @@ final class FirstRunWorkspaceController: UIViewController {
   }
 
   private func buildLayout() {
-    let title = Self.label(String(localized: "firstRun.workspace.title", bundle: .lody), .largeTitle, LodyUIColor.textPrimary)
+    let title = firstRunLabel(String(localized: "firstRun.workspace.title", bundle: .lody), .largeTitle, LodyUIColor.textPrimary, alignment: .natural)
     title.accessibilityTraits = .header
-    let body = Self.label(String(localized: "firstRun.workspace.body", bundle: .lody), .body, LodyUIColor.textSecondary)
+    let body = firstRunLabel(String(localized: "firstRun.workspace.body", bundle: .lody), .body, LodyUIColor.textSecondary, alignment: .natural)
 
     field.field.placeholder = String(localized: "firstRun.workspace.defaultName", bundle: .lody)
     field.field.accessibilityIdentifier = "first-run-workspace-name"
@@ -90,7 +94,12 @@ final class FirstRunWorkspaceController: UIViewController {
 
     // The page cannot be dismissed, so a wrong account needs a way back.
     signOutButton = firstRunGlassButton(String(localized: "account.signOut", bundle: .lody)) { [weak self] in
-      self?.signOut()
+      guard let self else { return }
+      signOutButton.isEnabled = false
+      // A creation still running belongs to the account being left.
+      model.onSubmittingChanged = nil
+      model.onStandardFailed = nil
+      signOut()
     }
     signOutButton.accessibilityIdentifier = "first-run-workspace-sign-out"
 
@@ -161,23 +170,12 @@ final class FirstRunWorkspaceController: UIViewController {
     submit.configuration?.showsActivityIndicator = working
     suggestionButton.isHidden = !model.workspaceName.isEmpty
     field.field.isEnabled = !working
-    signOutButton.isEnabled = !working
-    if let message = model.errorMessage, errorLabel.text != message {
+    if view.window != nil, let message = model.errorMessage, errorLabel.text != message {
       UINotificationFeedbackGenerator().notificationOccurred(.error)
       UIAccessibility.post(notification: .announcement, argument: message)
     }
     errorLabel.text = model.errorMessage
     errorLabel.isHidden = model.errorMessage == nil
-  }
-
-  private static func label(_ text: String, _ style: LodyTextStyle, _ color: UIColor) -> UILabel {
-    let label = UILabel()
-    label.font = style.uiFont
-    label.textColor = color
-    label.attributedText = firstRunText(text, style, alignment: .natural)
-    label.numberOfLines = 0
-    label.adjustsFontForContentSizeCategory = true
-    return label
   }
 }
 

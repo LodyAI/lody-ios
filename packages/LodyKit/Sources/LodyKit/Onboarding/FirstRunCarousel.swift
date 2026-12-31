@@ -38,6 +38,9 @@ final class FirstRunCarousel: UIView, UIGestureRecognizerDelegate {
     super.init(frame: .zero)
     clipsToBounds = true
     accessibilityIdentifier = "first-run-carousel"
+    // The pictures take whatever height the controls around them leave.
+    setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
+    setContentCompressionResistancePriority(.defaultLow, for: .vertical)
     dots.numberOfPages = cards.count
     dots.pageIndicatorTintColor = LodyUIColor.borderStrong
     dots.currentPageIndicatorTintColor = LodyUIColor.textPrimary

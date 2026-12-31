@@ -1107,7 +1107,7 @@ private final class DetailPlaceholderController: UIViewController {
     if let firstRun {
       lodyContentUnavailable = nil
       let guide = FirstRunGuideView(frame: view.bounds) { [weak firstRun] in firstRun?.present() }
-      firstRun.detailPlayback = guide.playback
+      guide.visible = true
       view.addSubview(guide)
       self.guide = guide
       view.setNeedsLayout()

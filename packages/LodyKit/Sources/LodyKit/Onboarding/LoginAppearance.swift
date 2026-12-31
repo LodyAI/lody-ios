@@ -44,7 +44,7 @@ final class LoginButton: UIButton {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let row = UIStackView()
 
-  init(_ variant: Variant, title text: String, image: UIImage? = nil, centered: Bool = false) {
+  init(_ variant: Variant, title text: String, image: UIImage? = nil) {
     self.variant = variant
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
@@ -63,7 +63,7 @@ final class LoginButton: UIButton {
     title.font = LoginType.control
     title.adjustsFontForContentSizeCategory = true
     title.lineBreakMode = .byTruncatingTail
-    title.textAlignment = centered ? .center : .natural
+    title.textAlignment = .center
     trailing.axis = .horizontal
     trailing.spacing = 6
     trailing.alignment = .center
@@ -73,35 +73,19 @@ final class LoginButton: UIButton {
     spinner.hidesWhenStopped = true
     row.axis = .horizontal
     row.alignment = .center
-    row.spacing = 10
+    row.spacing = 8
     row.isUserInteractionEnabled = false
     row.translatesAutoresizingMaskIntoConstraints = false
-    if centered {
-      // Spinner, label and trailing mark sit together in the middle.
-      row.spacing = 8
-      [spinner, mark, title, trailing].forEach(row.addArrangedSubview)
-    } else {
-      [mark, title, trailing].forEach(row.addArrangedSubview)
-      title.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    }
+    // Spinner, label and trailing mark sit together in the middle.
+    [spinner, mark, title, trailing].forEach(row.addArrangedSubview)
     addSubview(row)
-    var constraints = [
+    NSLayoutConstraint.activate([
       row.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
       row.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
       row.centerYAnchor.constraint(equalTo: centerYAnchor),
-    ]
-    if centered {
-      constraints += [
-        row.centerXAnchor.constraint(equalTo: centerXAnchor),
-        row.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
-      ]
-    } else {
-      constraints += [
-        row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-        row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-      ]
-    }
-    NSLayoutConstraint.activate(constraints)
+      row.centerXAnchor.constraint(equalTo: centerXAnchor),
+      row.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
+    ])
     accessibilityLabel = text
     lodyObserveTraitChanges([.userInterfaceStyle]) { (view: LoginButton, _: UITraitCollection) in view.paint() }
     paint()
@@ -118,7 +102,6 @@ final class LoginButton: UIButton {
     }
   }
 
-  /// A trailing view after the label: an arrow.
   func setTrailing(_ view: UIView?) {
     trailing.arrangedSubviews.forEach { $0.removeFromSuperview() }
     if let view { trailing.addArrangedSubview(view) }

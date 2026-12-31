@@ -223,15 +223,20 @@ final class AuthSession {
       guard !Task.isCancelled else { return }
       await modeRefresh?.value
       guard refresh.isCurrent(membershipRefresh, fence: fence), let previous = account else { return }
-      guard let rows = try? await api.joinedWorkspaces(token: expected.credential, previous: previous.workspaces)
+      guard let read = try? await api.joinedWorkspaces(token: expected.credential, previous: previous.workspaces)
       else { continue }
       guard refresh.isCurrent(membershipRefresh, fence: fence) else { return }
       if account != previous { continue }
-      guard rows != previous.workspaces else { return }
-      let fresh = AuthAccount(user: previous.user, workspaces: rows)
-      suspendMissingWorkspaces(previous: previous, fresh: fresh)
-      await commitWorkspaceChange(expected) { $0 = rows }
-      return
+      var fresh = previous
+      fresh.workspaces = read.rows
+      // A later failed read keeps encrypted rows, so it cannot undo a confirmation.
+      if read.complete { fresh.workspacesComplete = true }
+      if fresh != previous {
+        suspendMissingWorkspaces(previous: previous, fresh: fresh)
+        await commitWorkspaceChange(expected, complete: read.complete) { $0 = read.rows }
+      }
+      // An empty list that was not read in full may still be missing an encrypted workspace.
+      guard fresh.workspaces.isEmpty, fresh.workspacesComplete != true else { return }
     }
   }
 
@@ -241,7 +246,7 @@ final class AuthSession {
     let beforeModes = account.workspaces.map { api.modePins.mode($0.id) }
     let beforeIDs = account.workspaces.map(\.id)
     let task = Task { [self] in
-      guard let rows = try? await api.workspaceModes(token: fence.credential, workspaces: account.workspaces),
+      guard let rows = try? await api.workspaceModes(token: fence.credential, workspaces: account.workspaces).rows,
         !Task.isCancelled, self.fence == fence, var current = self.account else { return }
       let modes = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
       current.workspaces = current.workspaces.map { row in
@@ -283,11 +288,13 @@ final class AuthSession {
   private func commitWorkspaceChange(
     _ fence: SessionFence,
     clearStreamsGrant: Bool = false,
+    complete: Bool = false,
     _ mutate: (inout [AuthWorkspace]) -> Void
   ) async {
     guard self.fence == fence, var current = account else { return }
     if clearStreamsGrant { StreamsGrantKeychain.clear() }
     mutate(&current.workspaces)
+    if complete { current.workspacesComplete = true }
     state.replace(Session(account: current, credential: fence.credential))
     publish(force: true)
     await save(current, generation: fence.generation)
@@ -330,7 +337,7 @@ final class AuthSession {
     let fence = try requireSignedIn()
     var created = try await api.createWorkspace(token: fence.credential, name: name)
     guard self.fence == fence else { throw CancellationError() }
-    if let classified = try? await api.workspaceModes(token: fence.credential, workspaces: [created]),
+    if let classified = try? await api.workspaceModes(token: fence.credential, workspaces: [created]).rows,
        let matched = classified.first(where: { $0.id == created.id }) {
       created = matched
     }

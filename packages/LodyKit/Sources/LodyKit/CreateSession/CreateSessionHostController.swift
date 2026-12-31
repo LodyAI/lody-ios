@@ -500,7 +500,8 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     clearStoredDraft()
     onSubmitted?()
     Task { [service] in
-      guard (try? await task.value) == nil, let failed else { return }
+      if (try? await task.value) != nil { NotificationOfferController.offerAfterSend(); return }
+      guard let failed else { return }
       _ = try? await service.submit(user: userId, workspace: workspaceId, json: String(decoding: (try? JSONEncoder().encode(failed)) ?? Data(), as: UTF8.self)).value
     }
     created = built.created

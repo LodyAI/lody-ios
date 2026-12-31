@@ -32,7 +32,6 @@ final class FirstRunTests: XCTestCase {
   func testOnlyARegisteredOnlineComputerCountsAsConnected() {
     var state = SessionListState(userId: "user", workspaceId: "workspace", workspaces: [])
     state.catalog.machineIds = ["asleep", "awake"]
-    state.catalog.machineNames = ["asleep": "Home PC", "awake": "Office Mac"]
     XCTAssertNil(FirstRunConnectController.connectedMachineId(state))
     state.presence = SettingsMachinePresence(state: "live", onlineMachineIds: ["elsewhere"])
     XCTAssertNil(FirstRunConnectController.connectedMachineId(state))

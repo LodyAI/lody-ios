@@ -39,5 +39,6 @@ final class HomeMachinePairingPreview {
     if mode == .plaintext { _ = try! WorkspaceModePins.shared.observe(workspace.id, mode: mode) }
     state = SessionListState(userId: "machine-pairing-preview", workspaceId: workspace.id, workspaces: [workspace])
     state.accountEmail = "maya@acme.dev"
+    state.syncedAt = 0
   }
 }

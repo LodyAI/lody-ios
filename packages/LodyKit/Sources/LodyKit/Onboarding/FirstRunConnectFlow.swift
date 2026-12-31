@@ -7,16 +7,9 @@ import UIKit
 @MainActor
 final class FirstRunConnectFlow {
   private let source: SessionSource
-  private let defaults: UserDefaults
   private weak var home: UIViewController?
   private weak var chats: InboxController?
-  private var page: LodyPageController? {
-    didSet { detailPlayback?.visible = page == nil }
-  }
-  // Keep the idle detail in place behind an iPad sheet without running both illustrations.
-  weak var detailPlayback: FirstRunPlayback? {
-    didSet { detailPlayback?.visible = page == nil }
-  }
+  private var page: LodyPageController?
   /// Account and workspace last seen waiting for a first computer.
   private var waitingKey: String?
 
@@ -24,11 +17,10 @@ final class FirstRunConnectFlow {
     didSet { if oldValue != showsGuide { home?.viewIfLoaded?.setNeedsLayout() } }
   }
 
-  init(source: SessionSource, home: UIViewController, chats: InboxController, defaults: UserDefaults = .standard) {
+  init(source: SessionSource, home: UIViewController, chats: InboxController) {
     self.source = source
     self.home = home
     self.chats = chats
-    self.defaults = defaults
   }
 
   /// Opens the page by itself until "Later", then only from the button on Chats.
@@ -43,7 +35,7 @@ final class FirstRunConnectFlow {
     if waitingKey != state.key { waitingKey = nil }
     if state.catalog.machineIds.isEmpty, state.catalog.sessions.isEmpty {
       if !state.loading, state.connected { waitingKey = state.key }
-      let later = defaults.bool(forKey: Self.laterKey(state.key))
+      let later = UserDefaults.standard.bool(forKey: Self.laterKey(state.key))
       showsGuide = waitingKey != nil && later
       if !state.loading, state.connected, !later { present() }
     } else {
@@ -64,12 +56,11 @@ final class FirstRunConnectFlow {
     let page = LodyShell.shared.presentNative(controller, title: "", dismissible: false,
       style: regular ? "formSheet" : "overFullScreen", headerShown: false)
     self.page = page
-    if !regular { chats?.list.setOnboardingVisible(false) }
     var connectedId: String?
     var prepared = false
     controller.finished = { [weak self, weak controller] id in
       if let self, self.source.state.key == key {
-        self.defaults.set(true, forKey: Self.laterKey(key))
+        UserDefaults.standard.set(true, forKey: Self.laterKey(key))
         connectedId = id
         if let id { self.announce(id, on: controller) }
         else { self.update() }
@@ -77,27 +68,31 @@ final class FirstRunConnectFlow {
         // An iPad sheet must wait until the previous sheet has closed.
         if let id, !regular, self.home?.traitCollection.horizontalSizeClass == .compact {
           UIView.performWithoutAnimation {
-            prepared = self.openSession(on: id) { [weak controller] in
-              LodyShell.shared.close(from: controller)
-            }
+            prepared = self.openSession(on: id) { Self.closeConnected(controller) }
           }
           if prepared { return }
         }
+        if id != nil { Self.closeConnected(controller); return }
       }
       LodyShell.shared.close(from: controller)
     }
     page.onClose = { [weak self] in
       guard let self else { return }
       self.page = nil
-      if let chats = self.chats, chats.viewIfLoaded?.window != nil {
-        chats.list.setOnboardingVisible(true)
-      }
-      // A computer might have come online while Later was dismissing the page.
-      guard let connectedId else { self.update(); return }
+      // Home calls `update` after every closed page, which covers Later.
+      guard let connectedId else { return }
       let state = self.source.state
       guard state.key == key, state.catalog.machineIds.contains(connectedId),
             state.presence.onlineMachineIds.contains(connectedId) else { return }
       if !prepared { _ = self.openSession(on: connectedId) }
+    }
+  }
+
+  /// Leaves the confirmation on screen long enough to read, and longer if a page opened above it.
+  private static func closeConnected(_ controller: FirstRunConnectController?) {
+    Task { [weak controller] in
+      repeat { try? await Task.sleep(for: .seconds(0.8)) } while controller?.presentedViewController != nil
+      LodyShell.shared.close(from: controller)
     }
   }
 
@@ -117,7 +112,7 @@ final class FirstRunConnectFlow {
     let machine = state.catalog.machineNames[machineId] ?? machineId
     let message = String.localizedStringWithFormat(String(localized: "firstRun.connect.connected", bundle: .lody), machine)
     if let controller { controller.showConnected(message) }
-    else { LodyToastOverlay.shared.show(message: message, kind: .success, topInset: LodySize.touchTarget) }
+    else { LodyToastOverlay.shared.show(message: message, kind: .success) }
   }
 
   private static func laterKey(_ key: String) -> String { "lody.firstRun.connectLater.\(key)" }

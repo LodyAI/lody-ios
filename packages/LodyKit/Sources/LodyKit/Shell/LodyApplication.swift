@@ -323,7 +323,7 @@ public final class LodyApplication {
     shares.reconcile()
   }
 
-  /// An account without a workspace names one before anything else. An encryption
+  /// An account confirmed to have no workspace names one before anything else. An encryption
   /// link goes first: it may be the invitation that gives the account a workspace.
   private func reconcileFirstRunWorkspace(_ account: AuthAccount) {
     guard onboarding == nil, encryptionPage == nil, pendingEncryptionLink == nil else { return }
@@ -331,11 +331,15 @@ public final class LodyApplication {
       if !account.workspaces.isEmpty { LodyShell.shared.close(from: page) }
       return
     }
-    guard account.workspaces.isEmpty else { return }
+    guard account.workspaces.isEmpty, account.workspacesComplete == true else { return }
+    let userId = account.user.id
     let controller = FirstRunWorkspaceController(
       email: account.user.email, name: account.user.name,
       create: { try await AuthSession.shared.createWorkspace(name: $0) },
-      created: { CatalogSession.shared.selectWorkspace($0.id) },
+      created: {
+        guard AuthSession.shared.snapshot.account?.user.id == userId else { return }
+        CatalogSession.shared.selectWorkspace($0.id)
+      },
       signOut: { Task { await AuthSession.shared.logout() } }
     )
     let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular

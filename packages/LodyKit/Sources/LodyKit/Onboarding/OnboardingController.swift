@@ -49,7 +49,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private let passwordField = LoginField(label: String(localized: "auth.login.passwordLabel", bundle: .lody))
   private let revealButton = UIButton(type: .system)
   private let forgotRow = UIView()
-  private let submit = LoginButton(.primary, title: String(localized: "auth.login.signIn", bundle: .lody), centered: true)
+  private let submit = LoginButton(.primary, title: String(localized: "auth.login.signIn", bundle: .lody))
   private let submitArrow = UIImageView(image: UIImage(systemName: "arrow.right",
                                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
   private var resendInline: UIButton!
@@ -261,7 +261,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
        mailMark, { [weak self] in self?.enterEmail() }),
     ]
     for (kind, label, identifier, image, action) in marks {
-      let button = LoginButton(.secondary, title: "", image: image?.withRenderingMode(.alwaysTemplate), centered: true)
+      let button = LoginButton(.secondary, title: "", image: image?.withRenderingMode(.alwaysTemplate))
       button.accessibilityIdentifier = identifier
       button.isLastUsed = kind == lastUsed
       button.accessibilityLabel = kind == lastUsed

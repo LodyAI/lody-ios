@@ -153,7 +153,6 @@ final class OutboxSession {
     guard Self.allowsSend(workspace) else { return Task { throw WorkspaceContentError.blocked } }
     guard let store = store(user: user, workspace: workspace) else { return Task { throw OutboxError.scopeExpired } }
     guard let record = OutboxRecord.decode(json), !record.sessionId.isEmpty else { return Task { throw OutboxError.invalidRecord } }
-    NotificationOfferController.offerAfterSend()
     return store.put(record)
   }
 

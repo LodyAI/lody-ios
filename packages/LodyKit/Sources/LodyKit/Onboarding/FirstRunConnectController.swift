@@ -12,7 +12,6 @@ final class FirstRunConnectController: UIViewController {
   var finished: ((String?) -> Void)?
   private let source: SessionSource
   private let scope: String
-  private let lastLogin: NativeLastLoginMethod?
   private var observers: [NSObjectProtocol] = []
   private var done = false
 
@@ -25,9 +24,8 @@ final class FirstRunConnectController: UIViewController {
   private let check = UIImageView(image: LodyIcon.stateDone.uiImage?
     .preparingThumbnail(of: CGSize(width: LodyIconSize.sm, height: LodyIconSize.sm))?.withRenderingMode(.alwaysTemplate))
 
-  init(source: SessionSource, lastLogin: NativeLastLoginMethod? = .read()) {
+  init(source: SessionSource) {
     self.source = source
-    self.lastLogin = lastLogin
     scope = source.state.key
     super.init(nibName: nil, bundle: nil)
   }
@@ -49,6 +47,10 @@ final class FirstRunConnectController: UIViewController {
         MainActor.assumeIsolated { self?.reconcile() }
       }
     }
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyPageDidClose, object: nil, queue: .main) { [weak self] _ in
+      // The closing page is still leaving; look again once it has gone.
+      DispatchQueue.main.async { self?.reconcile() }
+    })
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -84,7 +86,12 @@ final class FirstRunConnectController: UIViewController {
     guard !done else { return }
     let state = source.state
     if state.key != scope { finish(nil) }
-    else if playback.visible, let id = Self.connectedMachineId(state) { finish(id) }
+    else if playback.visible, !covered, let id = Self.connectedMachineId(state) { finish(id) }
+  }
+
+  /// Closing this page also closes what is above it, such as a shared draft being edited.
+  private var covered: Bool {
+    presentedViewController.map { !($0 is UIActivityViewController) } ?? false
   }
 
   private func finish(_ machineId: String?) {
@@ -134,7 +141,7 @@ final class FirstRunConnectController: UIViewController {
     bar.alignment = .center
     bar.spacing = LodySpacing.sm
 
-    let carousel = firstRunCarouselView(playback)
+    let carousel = FirstRunCarousel(playback: playback)
 
     let link = UIHostingConfiguration {
       FirstRunCopyLink { [weak self] in self?.showSignIn() }
@@ -197,7 +204,7 @@ final class FirstRunConnectController: UIViewController {
 
   /// Replace the waiting message, never the action someone might need to repeat.
   private func showSignIn() {
-    let hint = Self.signInHint(email: source.state.accountEmail, method: lastLogin)
+    let hint = Self.signInHint(email: source.state.accountEmail, method: .read())
     guard !done, waiting.text != hint else { return }
     // The same swap as the copied link: the old line leaves before the new one arrives.
     let shift: CGFloat = UIAccessibility.isReduceMotionEnabled ? 0 : 4

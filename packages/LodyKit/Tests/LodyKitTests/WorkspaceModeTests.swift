@@ -117,7 +117,7 @@ final class WorkspaceModeTests: XCTestCase {
         return (Data("[]".utf8), failure == "organizations" ? 503 : 200)
       }
       do {
-        let rows = try await api.joinedWorkspaces(token: "synthetic", previous: [secret])
+        let rows = try await api.joinedWorkspaces(token: "synthetic", previous: [secret]).rows
         XCTAssertNotEqual(failure, "organizations")
         XCTAssertEqual(rows, failure == "none" ? [] : [secret])
       } catch {
@@ -175,7 +175,7 @@ final class WorkspaceModeTests: XCTestCase {
         return (Data(#"{"status":"success","value":{"workspaceId":"joined","admission":"legacy-unclassified"}}"#.utf8), 200)
       }
     }
-    let rows = try await api.joinedWorkspaces(token: "test", previous: previous)
+    let rows = try await api.joinedWorkspaces(token: "test", previous: previous).rows
     XCTAssertEqual(rows.map(\.id), ["known", "joined", "encrypted"])
     XCTAssertEqual(rows.first?.name, "Renamed")
     XCTAssertEqual(rows.first?.slug, "new")
@@ -192,8 +192,16 @@ final class WorkspaceModeTests: XCTestCase {
         return (Data(#"{"status":"success","value":[]}"#.utf8), status)
       }
       let result = try await api.workspaceModes(token: "test", workspaces: [], previous: [prior])
-      XCTAssertEqual(result, status == 200 ? [] : [prior])
+      XCTAssertEqual(result.rows, status == 200 ? [] : [prior])
+      XCTAssertEqual(result.complete, status == 200)
+      // Without a known encrypted workspace, only `complete` tells a failed read from having none.
+      let fresh = try await api.workspaceModes(token: "test", workspaces: [])
+      XCTAssertEqual(fresh.rows, [])
+      XCTAssertEqual(fresh.complete, status == 200)
     }
+    let saved = AuthAccount.decode(#"{"user":{"id":"u","name":"User","email":""},"workspaces":[]}"#)
+    XCTAssertNotNil(saved)
+    XCTAssertNil(saved?.workspacesComplete, "An account saved by an older version is not a confirmation")
   }
 
   func testLegacyAdmissionAndPartialDescriptors() async throws {
@@ -220,7 +228,7 @@ final class WorkspaceModeTests: XCTestCase {
       }
       return (try JSONSerialization.data(withJSONObject: ["status": "success", "value": value]), 200)
     }
-    let rows = try await api.workspaceModes(token: "fixture", workspaces: ["legacy", "genesis", "crypto", "mode", "version", "secret"].map { AuthWorkspace(id: $0, name: $0, slug: nil, image: nil) })
+    let rows = try await api.workspaceModes(token: "fixture", workspaces: ["legacy", "genesis", "crypto", "mode", "version", "secret"].map { AuthWorkspace(id: $0, name: $0, slug: nil, image: nil) }).rows
     XCTAssertEqual(rows.map(\.contentMode), [.plaintext, .unknown, .unknown, .unknown, .unknown, .e2ee])
   }
 
@@ -261,7 +269,7 @@ final class WorkspaceModeTests: XCTestCase {
     let work = Task { try await snapshot.workspaceModes(token: "fixture", workspaces: (1...8).map { AuthWorkspace(id: "w\($0)", name: "Work", slug: nil, image: nil) }) }
     await gate.full()
     await gate.release()
-    let rows = try await work.value
+    let rows = try await work.value.rows
     XCTAssertTrue(rows.allSatisfy { $0.contentMode == .plaintext })
     let counts = await gate.counts()
     XCTAssertEqual(counts.0, 4); XCTAssertEqual(counts.1, 1)

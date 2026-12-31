@@ -45,7 +45,6 @@ enum LodyToastOverlay {
     func show(
       message: String,
       kind: LodyToastKind,
-      topInset: CGFloat = 0,
       actionTitle: String? = nil,
       action: (() -> Void)? = nil
     ) {
@@ -53,7 +52,7 @@ enum LodyToastOverlay {
       attachIfNeeded()
       window?.isHidden = false
       window?.layoutIfNeeded()
-      canvas.enqueue(message, kind: kind, topInset: topInset, actionTitle: actionTitle, action: action)
+      canvas.enqueue(message, kind: kind, actionTitle: actionTitle, action: action)
     }
 
     func dismiss() {
@@ -95,7 +94,6 @@ enum LodyToastOverlay {
     private var bannerTimer: Timer?
     private var banner: LodySessionBannerView?
     private var dragOffset: CGFloat = 0
-    private var topInset: CGFloat = 0
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -117,11 +115,9 @@ enum LodyToastOverlay {
     func enqueue(
       _ message: String,
       kind: LodyToastKind,
-      topInset: CGFloat,
       actionTitle: String? = nil,
       action: (() -> Void)? = nil
     ) {
-      self.topInset = topInset
       if let front = pills.last, front.message == message, front.kind == kind, front.actionTitle == actionTitle {
         if actionTitle != nil {
           front.onAction = { [weak self] in
@@ -232,7 +228,7 @@ enum LodyToastOverlay {
         let scale = 1 - depth * 0.05
         let center = CGPoint(
           x: band.midX,
-          y: safeAreaInsets.top + topInset + 8 + size.height / 2 + depth * 6 + dragOffset
+          y: safeAreaInsets.top + 8 + size.height / 2 + depth * 6 + dragOffset
         )
         pill.isUserInteractionEnabled = index == 0
         pill.showsContent = index == 0

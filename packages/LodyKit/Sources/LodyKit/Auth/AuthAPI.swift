@@ -49,6 +49,8 @@ struct AuthWorkspace: Codable, Equatable, Sendable {
 struct AuthAccount: Codable, Equatable, Sendable {
   let user: AuthUser
   var workspaces: [AuthWorkspace]
+  /// The organization and encrypted lists were both read, so an empty `workspaces` means there are none.
+  var workspacesComplete: Bool?
 
   static func decode(_ json: String?) -> AuthAccount? {
     guard let json, let account = try? JSONDecoder().decode(AuthAccount.self, from: Data(json.utf8)),
@@ -233,7 +235,7 @@ struct AuthAPI: Sendable {
     let email = try Self.requiredString(user["email"])
     let userId = try Self.requiredString(user["id"])
     let retained = previous?.user.id == userId ? previous?.workspaces ?? [] : []
-    let workspaces = try await workspaceModes(token: token, workspaces: list, previous: retained)
+    let read = try await workspaceModes(token: token, workspaces: list, previous: retained)
     return AuthAccount(
       user: AuthUser(
         id: userId,
@@ -241,7 +243,8 @@ struct AuthAPI: Sendable {
         email: email,
         image: Self.optionalHTTPS(user["image"])
       ),
-      workspaces: workspaces
+      workspaces: read.rows,
+      workspacesComplete: read.complete
     )
   }
 
@@ -269,7 +272,7 @@ struct AuthAPI: Sendable {
     return try Self.requiredString(response["token"])
   }
 
-  func joinedWorkspaces(token: String, previous: [AuthWorkspace]) async throws -> [AuthWorkspace] {
+  func joinedWorkspaces(token: String, previous: [AuthWorkspace]) async throws -> (rows: [AuthWorkspace], complete: Bool) {
     let rows = try await organizations(token: token)
     try Task.checkCancellation()
     // Reuse verified modes only within this session. New and unknown rows still need admission.
@@ -279,7 +282,7 @@ struct AuthAPI: Sendable {
   /// Refresh mode evidence without replacing credentials or account/catalog ownership.
   var modeTimeout: TimeInterval { 6 }
 
-  func workspaceModes(token: String, workspaces: [AuthWorkspace], previous: [AuthWorkspace] = [], refreshingList: Bool = false) async throws -> [AuthWorkspace] {
+  func workspaceModes(token: String, workspaces: [AuthWorkspace], previous: [AuthWorkspace] = [], refreshingList: Bool = false) async throws -> (rows: [AuthWorkspace], complete: Bool) {
     let known = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     func observeMode(_ row: AuthWorkspace) -> WorkspaceContentMode {
       let encrypted = row.contentMode == .e2ee || row.genesisHash != nil
@@ -308,16 +311,17 @@ struct AuthAPI: Sendable {
       auth = try Self.record(await request("/convex/token", token: token, timeout: modeTimeout))
     } catch {
       try Task.checkCancellation()
-      return rows + unconfirmed
+      return (rows + unconfirmed, false)
     }
     try Task.checkCancellation()
-    guard let bearer = auth["token"] as? String, !bearer.isEmpty else { return rows + unconfirmed }
+    guard let bearer = auth["token"] as? String, !bearer.isEmpty else { return (rows + unconfirmed, false) }
 
     // Fetch invited/member E2EE workspaces from Convex (`e2eeMembers:workspaces`) so
     // E2EE-only members (not in BetterAuth's `member` table) see their workspaces.
     let e2eeMemberWorkspaces = await listEncryptedWorkspaces(token: bearer, started: started)
     try Task.checkCancellation()
-    if e2eeMemberWorkspaces == nil { rows += unconfirmed }
+    let complete = e2eeMemberWorkspaces != nil
+    if !complete { rows += unconfirmed }
     for item in e2eeMemberWorkspaces ?? [] {
       let mode = observeMode(item)
       SealedNotificationWorkspaces.markEncrypted(workspaceId: item.id, slug: item.slug)
@@ -343,7 +347,7 @@ struct AuthAPI: Sendable {
       let row = rows[$0]
       return row.contentMode != .e2ee && !(refreshingList && row.contentMode == .plaintext && known[row.id]?.contentMode == .plaintext)
     }
-    guard !indices.isEmpty else { return rows }
+    guard !indices.isEmpty else { return (rows, complete) }
     let inputs = rows
     await withTaskGroup(of: (Int, AuthWorkspace).self) { group in
       var offset = 0
@@ -357,7 +361,7 @@ struct AuthAPI: Sendable {
       }
     }
     try Task.checkCancellation()
-    return rows
+    return (rows, complete)
   }
 
   private func listEncryptedWorkspaces(token: String, started: TimeInterval) async -> [AuthWorkspace]? {

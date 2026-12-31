@@ -137,7 +137,9 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       self.collapsedContextHeight = height
       self.updateComposerReservedHeight()
     }
-    panelState.onOpenChange = { [weak self] _ in self?.updateComposerReservedHeight() }
+    panelState.onOpenChange = { [weak self] _ in
+      self?.updateComposerReservedHeight()
+    }
 #if !LODY_SHARE_EXTENSION
     panelState.onInspectQuota = { [weak self] item in
       self?.presentQuotaDetail(item)

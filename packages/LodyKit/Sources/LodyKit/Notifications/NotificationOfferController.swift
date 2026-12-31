@@ -8,8 +8,9 @@ final class NotificationOfferController: UIViewController {
   private static let offeredKey = "lody.notifications.offered"
   private static var scheduled = false
 
-  static func offerAfterSend(_ defaults: UserDefaults = .standard) {
-    guard PushNotifications.hasAppBundle, !LodyUIVerify.enabled, !LodyUIVerify.offline, !scheduled, !defaults.bool(forKey: offeredKey) else { return }
+  static func offerAfterSend() {
+    let defaults = UserDefaults.standard
+    guard PushNotifications.hasAppBundle, !LodyUIVerify.offline, !scheduled, !defaults.bool(forKey: offeredKey) else { return }
     scheduled = true
     PushNotifications.shared.status { status in
       guard status["permission"] as? String == "notDetermined" else { scheduled = false; return }
@@ -53,15 +54,15 @@ final class NotificationOfferController: UIViewController {
     view.accessibilityIdentifier = "notification-offer"
     let badge = UIView()
     badge.backgroundColor = LodyUIColor.fillTertiary
-    badge.layer.cornerRadius = 26
+    badge.lodySetCorners(.capsule())
     let bell = UIImageView(image: LodyIcon.bell.uiImage?.withRenderingMode(.alwaysTemplate))
     bell.tintColor = LodyUIColor.iconPrimary
     bell.contentMode = .scaleAspectFit
     bell.translatesAutoresizingMaskIntoConstraints = false
     badge.addSubview(bell)
-    let title = label(String(localized: "firstRun.notifications.title", bundle: .lody), .title, LodyUIColor.textPrimary)
+    let title = firstRunLabel(String(localized: "firstRun.notifications.title", bundle: .lody), .title, LodyUIColor.textPrimary, alignment: .center)
     title.accessibilityTraits = .header
-    let body = label(String(localized: "firstRun.notifications.body", bundle: .lody), .body, LodyUIColor.textSecondary)
+    let body = firstRunLabel(String(localized: "firstRun.notifications.body", bundle: .lody), .body, LodyUIColor.textSecondary, alignment: .center)
     let turnOn = firstRunPrimaryButton(String(localized: "notifications.permission.turnOn", bundle: .lody)) { [weak self] in
       PushNotifications.shared.request { _ in self.map { LodyShell.shared.close(from: $0) } }
     }
@@ -97,15 +98,5 @@ final class NotificationOfferController: UIViewController {
       column.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: edge),
       column.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -edge),
     ])
-  }
-
-  private func label(_ text: String, _ style: LodyTextStyle, _ color: UIColor) -> UILabel {
-    let label = UILabel()
-    label.font = style.uiFont
-    label.textColor = color
-    label.attributedText = firstRunText(text, style, alignment: .center)
-    label.numberOfLines = 0
-    label.adjustsFontForContentSizeCategory = true
-    return label
   }
 }

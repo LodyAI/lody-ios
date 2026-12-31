@@ -8,8 +8,8 @@ final class PasswordResetController: UIViewController {
   private let api: AuthAPI
   private let emailField = LoginField(label: String(localized: "auth.login.emailLabel", bundle: .lody))
   private let message = UILabel()
-  private let submit = LoginButton(.primary, title: String(localized: "auth.reset.send", bundle: .lody), centered: true)
-  private let cancelButton = LoginButton(.ghost, title: String(localized: "common.cancel", bundle: .lody), centered: true)
+  private let submit = LoginButton(.primary, title: String(localized: "auth.reset.send", bundle: .lody))
+  private let cancelButton = LoginButton(.ghost, title: String(localized: "common.cancel", bundle: .lody))
   private let scroll = UIScrollView()
   private(set) var task: Task<Void, Never>?
   private var generation = 0

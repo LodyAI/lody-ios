@@ -48,7 +48,7 @@ final class SessionListView: UIView {
 
   func setOnboardingVisible(_ visible: Bool) {
     onboardingVisible = visible
-    firstRunGuide?.playback.visible = visible
+    firstRunGuide?.visible = visible
     onboarding?.pairing.setVisible(visible && appActive)
   }
 
@@ -83,7 +83,7 @@ final class SessionListView: UIView {
     guard (connect != nil) != (firstRunGuide != nil) else { return }
     firstRunGuide?.removeFromSuperview()
     firstRunGuide = connect.map { FirstRunGuideView(frame: bounds, connect: $0) }
-    firstRunGuide?.playback.visible = onboardingVisible
+    firstRunGuide?.visible = onboardingVisible
     if let firstRunGuide { addSubview(firstRunGuide) }
     chats.isHidden = firstRunGuide != nil || onboarding != nil
   }

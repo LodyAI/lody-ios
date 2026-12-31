@@ -84,7 +84,7 @@ enum SessionNavigation {
     params.pullRequestRepoKey = request.pullRequestRepoKey
     params.initialSelection = request.initialSelection
     params.relay = true
-    params.offersPrompts = !hasInitialDraft && state.catalog.sessions.isEmpty
+    params.offersPrompts = !hasInitialDraft && state.syncedAt != nil && state.catalog.sessions.isEmpty
     let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
     // iPhone: like web, new session is its own full screen, pushed over Home (back returns).
     // The form brings its own navigation bar for its pickers, so the shell page hides its own.

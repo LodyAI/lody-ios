@@ -33,8 +33,8 @@ Their snapshots come from the foreground app and work independently of push
 registration and Live Activities.
 
 Neither launch nor login requests system notification permission. After the first
-message sent while permission is undetermined, `NotificationOfferController`
-explains session alerts once; only its Turn On button (or the one in Settings)
+message sent while permission is undetermined (a new session, a reply, a new Tab
+or a direct share), `NotificationOfferController` explains session alerts once; only its Turn On button (or the one in Settings)
 opens the system dialog, independently of the provider. Auth restoration supplies the raw account ID and
 its native login credential to the process-owned registration lifecycle.
 
