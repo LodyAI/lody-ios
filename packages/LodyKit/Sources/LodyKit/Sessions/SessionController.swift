@@ -488,7 +488,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     if !draft {
       if !capturedEntryUnread {
         capturedEntryUnread = true
-        let rowUnread = !session.isTabClosed && !session.archived && statusActions.row(sessionId)?.unread == true
+        let rowUnread = !session.isAttachedConversation && !session.isTabClosed && !session.archived && statusActions.row(sessionId)?.unread == true
         if findQuery.isEmpty, SessionRows.needsEmphasis(session) || rowUnread {
           chat.anchorUnreadLastUser = true
         }

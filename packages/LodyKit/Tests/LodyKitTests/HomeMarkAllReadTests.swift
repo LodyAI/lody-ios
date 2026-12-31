@@ -5,6 +5,27 @@ import XCTest
 
 @MainActor
 final class HomeMarkAllReadTests: XCTestCase {
+  func testAttachedConversationStaysQuietAcrossLayoutAndTabUpdates() throws {
+    func decode(_ fields: String) throws -> SessionItem {
+      let data = Data(#"{"id":"child","lastMessageAt":30,"lastReadAt":10,\#(fields)}"#.utf8)
+      return try JSONDecoder().decode(SessionItem.self, from: data)
+    }
+    let child = try decode(#""openedBySessionId":"parent","unreadMessageAt":20"#)
+    let standalone = try decode(#""openedBySessionId":"parent","parentConversationId":null"#)
+    let reparented = try decode(#""parentConversationId":"new-parent""#)
+    let tab = SessionItem(id: "tab", parentSessionId: child.id, lastMessageAt: 40)
+    XCTAssertTrue(SessionRows.isUnread(standalone))
+    XCTAssertFalse(SessionRows.isUnread(reparented))
+    XCTAssertFalse(SessionRows.isUnread(child))
+    XCTAssertTrue(SessionRows.isUnread(tab))
+    XCTAssertEqual(SessionRows.conversationAttention([child, tab])[child.id]?.emphasis, false)
+    let source = StatusViewRow(id: child.id, tier: .focus, activityAt: 30, unread: true)
+    XCTAssertFalse(InboxSections.decorate(SessionRows.row(child), source, child, now: 50).unread)
+    let catalog = SessionCatalog(sessions: [child, tab])
+    let input = InboxSections.HomeInput(catalog, layout: StatusViewLayout(focus: [source]), filter: HomeChatFilter())
+    XCTAssertTrue(InboxSections.markAllReadPlan(input, owner: nil).receipts.isEmpty)
+  }
+
   func testPlanCoversOwnUnreadChildTabsBeforeParentAndExcludesClosedAndSidePanel() {
     let catalog = SessionCatalog(
       sessions: [

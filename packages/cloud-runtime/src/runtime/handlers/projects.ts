@@ -328,6 +328,8 @@ export function registerProjects(ctx: RuntimeContext) {
         throw new Error('workspace_changed');
     };
     checkScope();
+    if (args.action === 'renameLocalProject' && state.workspaceReadOnly)
+      throw new Error('workspace_read_only');
     const machines = new Map(
       [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),
     );
@@ -339,6 +341,14 @@ export function registerProjects(ctx: RuntimeContext) {
       grant: scopedWorkspaceGrant(ctx, args.workspaceId, args.userId),
       checkScope,
       onStreamDiscovered: () => ctx.refreshWorkspace(),
+      onMachineWritten: (machineId, flock) => {
+        if (state.machineReplicas.get(machineId) !== flock) return;
+        state.catalogs.set(
+          machineId,
+          projectRows(flock.scan({ includeRaw: false }), machineId),
+        );
+        ctx.publish();
+      },
       onWorkspaceWritten: (written, created, delta) => {
         const live = state.workspaceReplica;
         if (created || live?.missing) {

@@ -255,6 +255,8 @@ private final class ProjectVisibilityFixture {
       return .historyConflictResolved(RuntimeContract.ProjectSettingsResultHistoryConflictResolved(provider: providers[0]))
     case .deleteLocalProject:
       return .deleted(RuntimeContract.ProjectSettingsResultDeleted())
+    case .renameLocalProject(let input):
+      return .renamed(RuntimeContract.ProjectSettingsResultRenamed(name: input.name))
     }
   }
 }
