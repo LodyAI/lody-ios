@@ -2133,9 +2133,14 @@ function pendingHistoryEntry(
   task: string,
   guide: boolean,
   e2eeIntent?: string,
+  source?: Record<string, unknown>,
 ) {
+  // Roost compares the whole primary, including the original sender's label.
+  const userName =
+    source?.userId === userId && !source.paused ? source.userName : undefined;
   const prepared = buildPendingUserHistoryEntry({
     userId,
+    ...(typeof userName === 'string' ? { userName } : {}),
     timestamp,
     inputConfig,
     inputBlocks: inputConfig.inputBlocks ?? [
@@ -6265,6 +6270,7 @@ export async function controlTurn(
           item.task,
           true,
           nativeSteerIntent,
+          item,
         );
         if (!input) throw new Error('invalid_message');
         const verifyQueue = () => {
@@ -8693,10 +8699,10 @@ export async function manageMessageQueue(
     if (!paused && typeof item.userId === 'string' && item.userId) {
       promotedUserId = item.userId;
     }
-    let promotedTimestamp = new Date().toISOString();
-    if (!paused && typeof item.timestamp === 'string' && item.timestamp) {
-      promotedTimestamp = item.timestamp;
-    }
+    const promotedTimestamp =
+      typeof item.timestamp === 'string' && item.timestamp
+        ? item.timestamp
+        : new Date().toISOString();
     let taskText = '';
     if (typeof inputConfig.prompt === 'string') {
       taskText = inputConfig.prompt;
@@ -8730,6 +8736,7 @@ export async function manageMessageQueue(
         taskText,
         false,
         promotedIntent,
+        item,
       );
       if (!input) return { state: 'rejected', reason: 'invalid_message' };
       const canPromote = () => {

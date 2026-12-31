@@ -3408,6 +3408,7 @@ async function interruptedQueueMove(
           userId: 'u1',
           timestamp: '2026-11-01T00:00:00.000Z',
           paused: true,
+          userName: 'Former label',
           task: 'Resume this',
         }))
           item.set(key, val);
@@ -3654,6 +3655,7 @@ for (const guide of [true, false]) {
       const { list, retry, inputId, reopen, requests, dispatches, fixture } =
         await interruptedQueueMove(t, { paused: true, guide });
       assert.equal(list.length, 1);
+      const timestamp = list.get(0).get('timestamp');
       await reopen();
       assert.deepEqual(await retry({ queueSourceCid: 'foreign' }), {
         state: 'pending',
@@ -3663,13 +3665,15 @@ for (const guide of [true, false]) {
         state: guide ? 'steer_unknown' : 'accepted',
       });
       assert.equal(list.length, 0);
+      const rows = fixture.runtime
+        .sessionHistory('s1')
+        .filter((row) => row.id === inputId);
       assert.deepEqual(
-        fixture.runtime
-          .sessionHistory('s1')
-          .filter((row) => row.id === inputId)
-          .map((t) => t.status),
+        rows.map((t) => t.status),
         [guide ? 'pending_apply' : 'pending'],
       );
+      assert.equal(rows[0].timestamp, timestamp);
+      assert.equal(rows[0].author?.name, undefined);
       assert.deepEqual(requests, []);
       assert.deepEqual(dispatches, guide ? [] : [inputId]);
     },
@@ -6401,7 +6405,13 @@ test('Roost guide, queued send, and queue-to-steer controlTurn use direct :sh: w
       true,
     );
 
-    // controlTurn queue-to-steer removes from mq, writes directly to Roost CRDT, and sends session/steer.
+    // A desktop-created row carries the sender's display name. Both devices
+    // must write the same Roost primary for the same Steer.
+    const source = fixture.server.getMovableList('mq').get(0);
+    const timestamp = source.get('timestamp');
+    source.set('userName', 'Desk Author');
+    fixture.server.commit();
+    await fixture.pushUpdate();
     const steered = await fixture.runtime.controlTurn({
       action: 'steer',
       sessionId: 's1',
@@ -6425,6 +6435,25 @@ test('Roost guide, queued send, and queue-to-steer controlTurn use direct :sh: w
       ),
       true,
     );
+    const snapshot = await fixture.runtime.readMobileRoostSnapshot({
+      accountId: 'u1',
+      workspaceId: 'w1',
+      sessionId: 's1',
+      getGrant: async () => ({
+        token: 'synthetic',
+        gatewayBaseUrl: 'https://x.invalid',
+      }),
+      signal: new AbortController().signal,
+      webSocketEnabled: false,
+    });
+    const turn = snapshot.find((entry) => entry.id === queued.id);
+    assert.equal(turn.timestamp, timestamp);
+    assert.deepEqual(turn.author, {
+      v: 1,
+      kind: 'human',
+      userId: 'u1',
+      name: 'Desk Author',
+    });
   } finally {
     await fixture.close();
     await producer.close();

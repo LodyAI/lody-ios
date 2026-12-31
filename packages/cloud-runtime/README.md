@@ -242,8 +242,12 @@ Legacy queue Send and native Steer bind the projected queue revision and Loro
 container ID to the request. On restart the host passes those values and
 the original queue ID to `RetryPendingInput` alongside the destination input.
 Loro commits the move atomically. On Roost a confirmed history upload can
-precede queue removal. Recovery rechecks the source, owner, control receipt,
-target and persisted content before removing only the matching row. An
+precede queue removal. Send and Steer reuse the queue timestamp. An unpaused
+row keeps the original human sender’s display name. A paused row uses the
+resend ID without copying a previous sender’s name. Desktop uses the same
+fields for replay.
+Recovery rechecks the source, owner, control receipt, target and persisted
+content before removing only the matching row. An
 unconfirmed upload or conflicting edit leaves the row intact. If only the
 queue survived, the host restores its original ID.
 
