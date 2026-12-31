@@ -245,6 +245,16 @@ final class E2EEGatePageView: UIView {
     content.addArrangedSubview(box)
   }
 
+  /// Brings new content in once the gate has faded out what was there. The buttons stay.
+  func enterContent() {
+    content.alpha = 0
+    if !UIAccessibility.isReduceMotionEnabled { content.transform = CGAffineTransform(translationX: 0, y: 8) }
+    UIView.animate(withDuration: 0.22, delay: 0.07, options: [.curveEaseOut, .allowUserInteraction]) {
+      self.content.alpha = 1
+      self.content.transform = .identity
+    }
+  }
+
   /// False when the page already shows this, so a refresh only touches the buttons.
   private func replaceContent(_ next: [String]) -> Bool {
     guard next != shown else { return false }
@@ -273,7 +283,7 @@ final class E2EEGatePageView: UIView {
         return attributes
       }
     }
-    primary.configuration = filled
+    set(filled, on: primary)
     primary.isEnabled = configuration.buttonEnabled
     primary.accessibilityIdentifier = primaryId
     primaryAction = configuration.buttonAction
@@ -283,12 +293,24 @@ final class E2EEGatePageView: UIView {
     var plain = Self.quiet(title.isEmpty ? " " : title)
     plain.showsActivityIndicator = configuration.secondaryButton.showsActivityIndicator
     plain.imagePadding = 8
-    secondary.configuration = plain
+    set(plain, on: secondary)
     secondary.alpha = title.isEmpty ? 0 : 1
     secondary.isEnabled = !title.isEmpty && configuration.secondaryButtonEnabled
     secondary.accessibilityElementsHidden = title.isEmpty
     secondary.accessibilityIdentifier = secondaryId
     secondaryAction = configuration.secondaryButtonAction
+  }
+
+  /// Fades a button into and out of its busy state; the stack keeps its size.
+  private func set(_ configuration: UIButton.Configuration, on button: UIButton) {
+    let wasBusy = button.configuration?.showsActivityIndicator ?? false
+    guard wasBusy != configuration.showsActivityIndicator, button.window != nil else {
+      button.configuration = configuration
+      return
+    }
+    UIView.transition(with: button, duration: 0.3, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+      button.configuration = configuration
+    }
   }
 
   private static func quiet(_ title: String) -> UIButton.Configuration {

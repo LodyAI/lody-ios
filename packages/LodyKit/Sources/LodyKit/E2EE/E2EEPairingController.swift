@@ -37,6 +37,19 @@ enum E2EEPairingMessage {
     text(code: (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String)
   }
 
+  /// The code itself was turned down, unlike a lost connection or a device that may not approve.
+  static func refusesCode(_ code: String?) -> Bool {
+    switch code {
+    case "e2ee_account_pairing_conflict", "e2ee_pairing_tampered", "e2ee_pairing_expired", "e2ee_pairing_session_missing",
+         "e2ee_pairing_workspace_not_in_request", "e2ee_account_mismatch":
+      return true
+    case let code?:
+      return code.hasPrefix("e2ee_pairing_code_")
+    case nil:
+      return false
+    }
+  }
+
   static func text(code: String?) -> String {
     switch code {
     case "e2ee_pairing_expired", "e2ee_pairing_session_missing":
@@ -98,6 +111,8 @@ final class E2EEPairingModel: ObservableObject {
   @Published var peerDeviceLabel: String?
   @Published var isBusy = false
   @Published var errorMessage: String?
+  /// Counts codes that were refused, so the page gives feedback once for each.
+  @Published private(set) var refusedCodes = 0
   @Published var showScanner = false {
     didSet {
       if !showScanner { pendingAutoPairId = nil }
@@ -393,6 +408,7 @@ final class E2EEPairingModel: ObservableObject {
   func attemptFailed(_ error: Error) {
     let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
     let text = E2EEPairingMessage.text(code: code)
+    if E2EEPairingMessage.refusesCode(code) { refusedCodes += 1 }
     switch code {
     case "e2ee_account_pairing_conflict", "e2ee_pairing_tampered", "e2ee_pairing_expired", "e2ee_pairing_session_missing":
       activeAttempt = nil
@@ -775,13 +791,102 @@ private struct E2EEPairingView: View {
   @State private var approverCodeOpen = false
   @State private var ownCodeOpen = false
   @FocusState private var codeFocused: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var isReviewing: Bool {
     model.mode == .approver && model.sessionMode == .approver && model.outcome == nil
       && model.status == "request_received"
   }
 
+  /// What replaces the whole page. Rows of a list would fade through each other for half a second.
+  private enum Page {
+    case form, waiting, reviewing, joined
+  }
+
+  private var page: Page {
+    if isReviewing { return .reviewing }
+    guard model.mode == .requester, model.sessionMode == .requester else { return .form }
+    if model.outcome == .joined { return .joined }
+    return model.outcome == nil && model.isJoining ? .waiting : .form
+  }
+
+  /// Everything that adds or removes a row within a page. Typed text is not part of it, so typing
+  /// and polls that change nothing never animate. Neither is the mode: a segmented control answers
+  /// at once.
+  private struct Rows: Equatable {
+    var outcome: E2EEPairingOutcome?
+    var error: String?
+    var revoked: Bool
+    var busy: Bool
+    var awaitsAnswer: Bool
+    var showsCode: Bool
+    var showsSafetyCode: Bool
+    var requests: [String]
+  }
+
+  private var rows: Rows {
+    let shownCode = model.mode == .approver ? model.generatedCode : model.requesterGeneratedCode
+    let requests = model.pendingAutoPairRequests.map(\.id) + model.pendingManualPairRequests.map(\.requestId)
+    return Rows(
+      outcome: model.outcome,
+      error: model.errorMessage,
+      revoked: model.isRevoked,
+      busy: model.isBusy,
+      awaitsAnswer: awaitsAnswer,
+      showsCode: shownCode != nil,
+      showsSafetyCode: model.safetyNumber != nil,
+      requests: requests
+    )
+  }
+
   var body: some View {
+    ZStack {
+      form
+        // A list moves its other rows to make room, so Reduce Motion changes them at once.
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: rows)
+        .id(page)
+        .modifier(E2EEStateTransition())
+    }
+    .animation(.smooth(duration: 0.3), value: page)
+    .onChange(of: page) { _ in
+      // Asked to while its field is still here, the keyboard slides away. Later it just vanishes.
+      UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+    .onChange(of: model.outcome) { outcome in
+      switch outcome {
+      case .approved?, .partlyJoined?:
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+      case .joined?, .declined?, .failed?, nil:
+        // Joining opens the workspace, and the toast shown with it already gives this feedback.
+        break
+      }
+    }
+    .onChange(of: model.refusedCodes) { _ in
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
+    .onAppear {
+      if !model.codeInput.isEmpty { codeOpen = true }
+      if typesCode { codeFocused = true }
+    }
+    .onChange(of: model.codeInput) { code in
+      if !code.isEmpty { codeOpen = true }
+    }
+    .sheet(isPresented: $model.showScanner) {
+      E2EEPairingQRScannerView(
+        hint: model.scannerTarget == .approver
+          ? String(localized: "e2ee.pairing.scannerHintNewDevice", bundle: .lody)
+          : String(localized: "e2ee.pairing.scannerHint", bundle: .lody),
+        onScanned: model.scanned,
+        onClose: closeScanner,
+        onTypeCode: {
+          if model.scannerTarget == .approver { approverCodeOpen = true } else { codeOpen = true }
+          closeScanner()
+        }
+      )
+    }
+  }
+
+  private var form: some View {
     Form {
       Group {
         if offersAddDevice, !isReviewing {
@@ -812,26 +917,6 @@ private struct E2EEPairingView: View {
         }
       }
       .listRowSeparator(.hidden)
-    }
-    .onAppear {
-      if !model.codeInput.isEmpty { codeOpen = true }
-      if typesCode { codeFocused = true }
-    }
-    .onChange(of: model.codeInput) { code in
-      if !code.isEmpty { codeOpen = true }
-    }
-    .sheet(isPresented: $model.showScanner) {
-      E2EEPairingQRScannerView(
-        hint: model.scannerTarget == .approver
-          ? String(localized: "e2ee.pairing.scannerHintNewDevice", bundle: .lody)
-          : String(localized: "e2ee.pairing.scannerHint", bundle: .lody),
-        onScanned: model.scanned,
-        onClose: closeScanner,
-        onTypeCode: {
-          if model.scannerTarget == .approver { approverCodeOpen = true } else { codeOpen = true }
-          closeScanner()
-        }
-      )
     }
   }
 
@@ -940,8 +1025,11 @@ private struct E2EEPairingView: View {
               Text(waitingDetail).font(.subheadline).foregroundColor(.secondary)
             }
           }
+          .id(waitingTitle)
+          .transition(.e2eeSwap)
         }
         .frame(minHeight: 44)
+        .animation(.smooth(duration: 0.3), value: waitingTitle)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("e2ee-pairing-waiting")
         if model.requesterGeneratedCode != nil, let safety = model.safetyNumber {
@@ -1117,14 +1205,13 @@ private struct E2EEPairingView: View {
       .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
       .accessibilityIdentifier(fieldId)
     Button(action: submit) {
-      HStack(spacing: 6) {
-        if model.isBusy { ProgressView() }
-        Text(String(localized: "e2ee.pairing.continueButton", bundle: .lody)).fontWeight(.semibold)
-      }
-      .frame(maxWidth: .infinity)
+      E2EEBusyLabel(title: String(localized: "e2ee.pairing.continueButton", bundle: .lody), busy: model.isBusy)
+        .fontWeight(.semibold)
+        .frame(maxWidth: .infinity)
     }
     .buttonStyle(LodyProminentButtonStyle(minHeight: 50, cornerRadius: 12))
     .disabled(code.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
+    .animation(.smooth(duration: 0.3), value: model.isBusy)
     .accessibilityIdentifier(submitId)
   }
 
@@ -1184,13 +1271,12 @@ private struct E2EEPairingView: View {
 
   private func showCodeButton(id: String, action: @escaping @MainActor () -> Void) -> some View {
     Button(action: action) {
-      HStack(spacing: 6) {
-        if model.isBusy { ProgressView() }
-        Text(String(localized: "e2ee.pairing.generateButton", bundle: .lody)).fontWeight(.semibold)
-      }
-      .frame(maxWidth: .infinity, minHeight: 44)
+      E2EEBusyLabel(title: String(localized: "e2ee.pairing.generateButton", bundle: .lody), busy: model.isBusy)
+        .fontWeight(.semibold)
+        .frame(maxWidth: .infinity, minHeight: 44)
     }
     .disabled(model.isBusy)
+    .animation(.smooth(duration: 0.3), value: model.isBusy)
     .accessibilityIdentifier(id)
   }
 
@@ -1216,13 +1302,8 @@ private struct E2EEPairingView: View {
       .frame(maxWidth: .infinity)
       .accessibilityIdentifier(codeId)
     Button(action: copy) {
-      Label(
-        copied
-          ? String(localized: "e2ee.pairing.copiedButton", bundle: .lody)
-          : String(localized: "e2ee.pairing.copyCodeButton", bundle: .lody),
-        systemImage: copied ? "checkmark" : "doc.on.doc"
-      )
-      .frame(maxWidth: .infinity, minHeight: 44)
+      E2EECopyLabel(title: String(localized: "e2ee.pairing.copyCodeButton", bundle: .lody), copied: copied)
+        .frame(maxWidth: .infinity, minHeight: 44)
     }
     .accessibilityIdentifier(copyId)
   }

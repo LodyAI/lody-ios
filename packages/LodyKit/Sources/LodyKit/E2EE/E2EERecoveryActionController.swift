@@ -10,6 +10,9 @@ final class E2EERecoveryActionModel: ObservableObject {
   @Published var draft: E2EERecoveryDraft
   @Published private(set) var isBusy = false
   @Published private(set) var error: String?
+  /// Counts passwords, files and passkeys that did not open the backup, so the page gives feedback
+  /// once for each.
+  @Published private(set) var refusals = 0
   @Published private(set) var passkeys: [RuntimeContract.E2eeRecoveryPasskeySummary]?
 
   var chooseFile: (@MainActor (@escaping @MainActor (E2EERecoveryDraft.File) -> Void) -> Void)?
@@ -122,6 +125,7 @@ final class E2EERecoveryActionModel: ObservableObject {
   /// Once the file of a new backup is saved, that backup may exist, and only the page behind can
   /// offer to open it with the file.
   private func fail(code: String?, message: String?) {
+    if code == "e2ee_recovery_authentication" || code == "e2ee_recovery_decrypt_failed" { refusals += 1 }
     if draft.settingUp == .file, code?.hasPrefix("e2ee_recovery_file_") != true {
       finish(message.map { E2EERecoveryModel.Notice(text: $0, style: .error) })
     } else {
@@ -186,6 +190,28 @@ extension E2EERecoveryDraft.Action {
 private struct E2EERecoveryActionView: View {
   @ObservedObject var model: E2EERecoveryActionModel
   @State private var removing: RuntimeContract.E2eeRecoveryPasskeySummary?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  /// Everything that adds or removes a row. Typed text is not part of it, so typing never animates.
+  private struct Rows: Equatable {
+    var listsPasskeys: Bool
+    var openMethod: RecoveryAuthMethod?
+    var newMethod: RecoveryAuthMethod
+    var asksForPassword: Bool
+    var savesFile: Bool
+    var error: String?
+  }
+
+  private var rows: Rows {
+    Rows(
+      listsPasskeys: model.passkeys != nil,
+      openMethod: model.draft.openMethod,
+      newMethod: model.draft.newMethod,
+      asksForPassword: model.draft.asksForPassword,
+      savesFile: model.hasPendingSaveFile,
+      error: model.error
+    )
+  }
 
   var body: some View {
     Form {
@@ -194,6 +220,11 @@ private struct E2EERecoveryActionView: View {
       } else {
         fields
       }
+    }
+    // A list moves its other rows to make room, so Reduce Motion changes them at once.
+    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: rows)
+    .onChange(of: model.refusals) { _ in
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
     .disabled(model.isBusy)
     .alert(
@@ -317,10 +348,16 @@ private struct E2EERecoveryActionView: View {
     } header: {
       Text(String(localized: "e2ee.recovery.setUpHeader", bundle: .lody))
     } footer: {
-      if model.draft.passwordMismatch {
-        Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody)).foregroundColor(.red)
-      } else if model.draft.settingUp == .password {
-        Text(String(localized: "e2ee.recovery.passwordHint", bundle: .lody))
+      if model.draft.settingUp == .password {
+        // The error fades in where its hint was.
+        ZStack(alignment: .topLeading) {
+          if model.draft.passwordMismatch {
+            Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody)).foregroundColor(.red)
+          } else {
+            Text(String(localized: "e2ee.recovery.passwordHint", bundle: .lody))
+          }
+        }
+        .animation(.smooth(duration: 0.3), value: model.draft.passwordMismatch)
       } else if model.draft.settingUp == .file {
         Text(String(localized: "e2ee.recovery.fileBody", bundle: .lody))
       } else if let count = model.draft.passkeyConfirmations {
@@ -359,14 +396,13 @@ private struct E2EERecoveryActionView: View {
 
   private func primaryButton(_ title: String, id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      HStack(spacing: 8) {
-        if model.isBusy { ProgressView() }
-        Text(title).fontWeight(.semibold)
-      }
-      .frame(maxWidth: .infinity)
+      E2EEBusyLabel(title: title, busy: model.isBusy)
+        .fontWeight(.semibold)
+        .frame(maxWidth: .infinity)
     }
     .buttonStyle(LodyProminentButtonStyle())
     .disabled(!enabled || model.isBusy)
+    .animation(.smooth(duration: 0.3), value: model.isBusy)
     .listRowInsets(EdgeInsets())
     .listRowBackground(Color.clear)
     .accessibilityIdentifier(id)

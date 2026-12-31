@@ -229,6 +229,10 @@ final class CreateWorkspaceModel: ObservableObject {
 struct CreateWorkspaceView: View {
   @ObservedObject var model: CreateWorkspaceModel
   @State private var showsAbout = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  /// For blocks that push the ones below them down, so Reduce Motion changes them at once.
+  private var pushing: Animation? { reduceMotion ? nil : .smooth(duration: 0.3) }
 
   private var trimmedName: String {
     model.workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -254,14 +258,15 @@ struct CreateWorkspaceView: View {
   }
 
   var body: some View {
-    Group {
+    ZStack {
       switch model.step {
       case .form:
-        formView
+        formView.transition(.e2eeSwap)
       case .recovery:
-        recoveryView
+        recoveryView.modifier(E2EEStateTransition())
       }
     }
+    .animation(.smooth(duration: 0.3), value: model.step)
     .background(Color(uiColor: .lodyGround).ignoresSafeArea())
   }
 
@@ -361,6 +366,7 @@ struct CreateWorkspaceView: View {
               .fill(Color.orange.opacity(0.14))
           )
           .accessibilityIdentifier("workspace-create-limit-notice")
+          .transition(.opacity)
         }
 
         if model.allowEncrypted && model.kind == .encrypted {
@@ -423,8 +429,11 @@ struct CreateWorkspaceView: View {
             .font(.footnote)
             .foregroundStyle(Color(uiColor: .lodySecondary))
             .padding(.leading, 2)
+            .animation(.smooth(duration: 0.3), value: model.passwordTooShort)
+            .animation(.smooth(duration: 0.3), value: model.passwordMismatch)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
+          .modifier(E2EEStateTransition())
         }
 
         if let error = model.errorMessage {
@@ -434,34 +443,34 @@ struct CreateWorkspaceView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .accessibilityIdentifier("workspace-create-error")
+            .transition(.opacity)
         }
 
         Button(action: model.submit) {
-          HStack(spacing: 8) {
-            if model.isSubmitting {
-              ProgressView()
-                .tint(Color(uiColor: .systemBackground))
-            }
-            Text(submitTitle)
-              .font(.system(size: 16, weight: .semibold))
-              .lineLimit(1)
-              .truncationMode(.middle)
-              .padding(.horizontal, 12)
-          }
-          .foregroundStyle(model.canSubmit ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
-          .frame(maxWidth: .infinity, minHeight: 50)
-          .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-              .fill(model.canSubmit ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiarySystemFill))
-          )
+          E2EEBusyLabel(title: submitTitle, busy: model.isSubmitting)
+            .font(.system(size: 16, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 12)
+            .foregroundStyle(model.canSubmit ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(
+              RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(model.canSubmit ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiarySystemFill))
+            )
         }
         .buttonStyle(.plain)
         .disabled(!model.canSubmit)
+        .animation(.smooth(duration: 0.3), value: model.isSubmitting)
         .accessibilityIdentifier("workspace-create-submit-button")
       }
       .padding(.horizontal, 20)
       .padding(.bottom, 28)
+      .animation(pushing, value: model.kind)
+      .animation(pushing, value: model.isBlockedByLimit)
+      .animation(pushing, value: model.errorMessage)
     }
+    .onChange(of: model.kind) { _ in UISelectionFeedbackGenerator().selectionChanged() }
     .scrollDismissesKeyboard(.interactively)
     .task(id: model.pendingSlotToCheck) { await model.checkPendingCreation() }
   }
@@ -542,6 +551,8 @@ struct CreateWorkspaceView: View {
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
           .font(.system(size: 22))
           .foregroundStyle(selected ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiaryLabel))
+          .modifier(E2EESymbolReplace())
+          .animation(.smooth(duration: 0.3), value: selected)
       }
       .padding(14)
       .contentShape(Rectangle())
@@ -557,6 +568,7 @@ struct CreateWorkspaceView: View {
     HStack(alignment: .firstTextBaseline, spacing: 10) {
       Image(systemName: model.recoverySaved ? "checkmark.shield" : "exclamationmark.triangle")
         .foregroundStyle(model.recoverySaved ? Color.green : Color.orange)
+        .modifier(E2EESymbolReplace())
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         Text(
@@ -566,6 +578,8 @@ struct CreateWorkspaceView: View {
         )
         .font(.headline)
         .foregroundStyle(Color(uiColor: .lodyInk))
+        .id(model.recoverySaved)
+        .transition(.e2eeSwap)
         // Both texts are laid out, so saving does not move what is below.
         ZStack(alignment: .topLeading) {
           Text(E2EEGuide.text("e2ee.create.onlyDevice", trimmedName)).opacity(model.recoverySaved ? 0 : 1)
@@ -614,9 +628,12 @@ struct CreateWorkspaceView: View {
           HStack(spacing: 8) {
             Image(systemName: model.recoverySaved ? "checkmark.circle.fill" : "square.and.arrow.up")
               .foregroundStyle(model.recoverySaved ? Color.green : Color(uiColor: .systemBackground))
+              .modifier(E2EESymbolReplace())
             Text(recoverySaveButtonTitle)
               .font(.system(size: 16, weight: .semibold))
               .foregroundStyle(model.recoverySaved ? Color(uiColor: .lodyInk) : Color(uiColor: .systemBackground))
+              .id(model.recoverySaved)
+              .transition(.e2eeSwap)
           }
           .frame(maxWidth: .infinity, minHeight: 50)
           .background(
@@ -634,6 +651,7 @@ struct CreateWorkspaceView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .accessibilityIdentifier("workspace-create-recovery-error")
+            .transition(.opacity)
         }
 
         Button(action: model.finish) {
@@ -655,6 +673,8 @@ struct CreateWorkspaceView: View {
       }
       .padding(.horizontal, 20)
       .padding(.vertical, 16)
+      .animation(.smooth(duration: 0.3), value: model.recoverySaved)
+      .animation(pushing, value: model.errorMessage)
     }
   }
 }

@@ -44,6 +44,9 @@ final class E2EEApprovalViewModel: ObservableObject {
   @Published var safetyNumberError: String?
   @Published var statusBanner: String?
   @Published var errorMessage: String?
+  /// Count people let in and codes that did not match, so the page gives feedback once for each.
+  @Published private(set) var approvals = 0
+  @Published private(set) var refusedCodes = 0
 
   let workspaceId: String
   /// Only the preview names its workspace itself.
@@ -167,6 +170,7 @@ final class E2EEApprovalViewModel: ObservableObject {
       return
     }
     guard Self.normalizedSafetyNumber(trimmed) == Self.normalizedSafetyNumber(request.safetyNumber) else {
+      refusedCodes += 1
       safetyNumberError = String(localized: "e2ee.approval.safetyNumberMismatch", bundle: .lody)
       return
     }
@@ -211,6 +215,7 @@ final class E2EEApprovalViewModel: ObservableObject {
       statusBanner = approve
         ? String(localized: "e2ee.approval.approvedToast", bundle: .lody)
         : String(localized: "e2ee.approval.rejectedToast", bundle: .lody)
+      if approve { approvals += 1 }
       if approve, let refreshed = try? await service.listPending(workspaceId) {
         requests = refreshed.requests.filter { $0.requestId != request.requestId }
         seatPreview = refreshed.seatPreview
@@ -226,6 +231,30 @@ final class E2EEApprovalViewModel: ObservableObject {
 private struct E2EEApprovalContentView: View {
   @ObservedObject var model: E2EEApprovalViewModel
   let onShareURL: (String) -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  /// Everything that adds or removes a block. Typed text is not part of it, so typing never animates.
+  private struct Blocks: Equatable {
+    var banner: String?
+    var error: String?
+    var inviteURL: String?
+    var loading: Bool
+    var loadFailed: Bool
+    var busy: Bool
+    var requests: [String]
+  }
+
+  private var blocks: Blocks {
+    Blocks(
+      banner: model.statusBanner,
+      error: model.errorMessage,
+      inviteURL: model.generatedInviteURL,
+      loading: model.loading,
+      loadFailed: model.loadFailed,
+      busy: model.busy,
+      requests: model.requests.map(\.requestId)
+    )
+  }
 
   var body: some View {
     ScrollView {
@@ -237,6 +266,8 @@ private struct E2EEApprovalContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
             .accessibilityIdentifier("e2ee.approval.statusBanner")
+            .id(statusBanner)
+            .modifier(E2EEStateTransition())
         }
 
         if let errorMessage = model.errorMessage {
@@ -244,12 +275,21 @@ private struct E2EEApprovalContentView: View {
             .font(.footnote)
             .foregroundStyle(Color(uiColor: .systemRed))
             .accessibilityIdentifier("e2ee.approval.errorBanner")
+            .transition(.opacity)
         }
 
         inviteSection
         pendingSection
       }
       .padding(16)
+      // New blocks push the others down, so Reduce Motion changes them at once.
+      .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: blocks)
+    }
+    .onChange(of: model.approvals) { _ in
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+    .onChange(of: model.refusedCodes) { _ in
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
     .refreshable {
       await model.load()
@@ -326,6 +366,7 @@ private struct E2EEApprovalContentView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .modifier(E2EEStateTransition())
       }
     }
     .padding(16)
@@ -538,12 +579,14 @@ private struct E2EEApprovalContentView: View {
           .autocorrectionDisabled()
           .e2eeField()
           .accessibilityIdentifier("e2ee.approval.confirmSafetyInput")
-          if let error = model.safetyNumberError {
-            Text(error)
-              .font(.footnote)
-              .foregroundStyle(Color(uiColor: .systemRed))
-              .accessibilityIdentifier("e2ee.approval.safetyNumberError")
-          }
+          // The line keeps its height without an error, so Approve does not move under the finger.
+          Text(model.safetyNumberError ?? String(localized: "e2ee.approval.safetyNumberMismatch", bundle: .lody))
+            .font(.footnote)
+            .foregroundStyle(Color(uiColor: .systemRed))
+            .opacity(model.safetyNumberError == nil ? 0 : 1)
+            .animation(.smooth(duration: 0.3), value: model.safetyNumberError == nil)
+            .accessibilityHidden(model.safetyNumberError == nil)
+            .accessibilityIdentifier("e2ee.approval.safetyNumberError")
           Button {
             Task { await model.confirmUnverifiedApproval() }
           } label: {

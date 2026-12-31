@@ -11,6 +11,7 @@ final class E2EEGateStateView: UIView {
   private let page = E2EEGatePageView()
   private let observers = NotificationObservers()
   private var state: E2EEWorkspaceState?
+  private var shown: (workspaceId: String, content: [String])?
 
   var store = E2EESessionStore.shared
   /// Only the preview names its workspace itself.
@@ -67,6 +68,37 @@ final class E2EEGateStateView: UIView {
       for: state, handlers: self,
       refreshing: store.refreshingWorkspaceIds.contains(state.workspaceId)
     )
+    // Only what the page shows: the safety code is on it while the request waits for approval.
+    let safetyNumber = state.kind == .awaitingApproval ? state.safetyNumber : nil
+    let content = [configuration.text ?? "", configuration.secondaryText ?? "", safetyNumber ?? ""]
+    show(content, workspaceId: state.workspaceId) { self.render(state, configuration) }
+  }
+
+  /// Fades to other content for the same workspace while the gate is on screen. The owner
+  /// applies the state on every render, so the same content updates in place.
+  private func show(_ content: [String], workspaceId: String, update: @escaping () -> Void) {
+    let changes = shown?.workspaceId == workspaceId && shown?.content != content
+    shown = (workspaceId, content)
+    guard changes, window != nil, !isHidden, let old = snapshotView(afterScreenUpdates: false) else {
+      update()
+      return
+    }
+    UIView.performWithoutAnimation {
+      update()
+      layoutIfNeeded()
+    }
+    old.isUserInteractionEnabled = false
+    old.accessibilityElementsHidden = true
+    addSubview(old)
+    UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+      old.alpha = 0
+    } completion: { _ in
+      old.removeFromSuperview()
+    }
+    page.enterContent()
+  }
+
+  private func render(_ state: E2EEWorkspaceState, _ configuration: LodyEmptyConfiguration) {
     emptyView.isHidden = true
     page.isHidden = configuration.text == nil
     guard configuration.text != nil else { return }
@@ -97,11 +129,13 @@ final class E2EEGateStateView: UIView {
       return
     }
     state = nil
-    page.isHidden = true
-    emptyView.isHidden = false
     accessibilityIdentifier = "e2ee-gate-unlocking"
     emptyView.accessibilityIdentifier = "e2ee-gate-empty-unlocking"
-    emptyView.configuration = Self.unlockingConfiguration()
+    show(["unlocking"], workspaceId: workspaceId) {
+      self.page.isHidden = true
+      self.emptyView.isHidden = false
+      self.emptyView.configuration = Self.unlockingConfiguration()
+    }
   }
 
   static func unlockingConfiguration() -> LodyEmptyConfiguration {

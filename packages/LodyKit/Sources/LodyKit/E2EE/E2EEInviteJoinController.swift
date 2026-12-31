@@ -313,11 +313,13 @@ private struct E2EEInviteJoinContentView: View {
   var body: some View {
     ZStack {
       if case .approved = model.phase {
-        welcome
+        welcome.modifier(E2EEStateTransition())
       } else {
         ScrollView {
           VStack(alignment: .leading, spacing: 20) {
-            content
+            VStack(alignment: .leading, spacing: 20) { content }
+              .id(model.phase.stage)
+              .modifier(E2EEStateTransition())
             errorText
           }
           .padding(20)
@@ -335,6 +337,11 @@ private struct E2EEInviteJoinContentView: View {
         .background(Color(uiColor: .lodyGround))
     }
     .background(Color(uiColor: .lodyGround))
+    .animation(.smooth(duration: 0.3), value: model.phase.stage)
+    .animation(.smooth(duration: 0.3), value: model.errorMessage)
+    .onChange(of: model.phase.stage) { stage in
+      if stage == .approved { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    }
     .onAppear { model.resumePollingIfNeeded() }
     .onDisappear { model.stopPolling() }
     .onReceive(NotificationCenter.default.publisher(for: .lodyE2EESessionStoreDidChange).receive(on: RunLoop.main)) { _ in
@@ -348,6 +355,7 @@ private struct E2EEInviteJoinContentView: View {
       Text(errorMessage)
         .font(.subheadline)
         .foregroundStyle(Color(uiColor: .systemRed))
+        .transition(.opacity)
     }
   }
 
@@ -526,14 +534,9 @@ private struct E2EEInviteJoinContentView: View {
       UIPasteboard.general.string = text
       copiedMessage = true
     } label: {
-      Label(
-        copiedMessage
-          ? String(localized: "e2ee.pairing.copiedButton", bundle: .lody)
-          : String(localized: "e2ee.invite.join.copyMessage", bundle: .lody),
-        systemImage: copiedMessage ? "checkmark" : "doc.on.doc"
-      )
-      .fontWeight(.semibold)
-      .frame(maxWidth: model.phase.asksForNewLink ? CGFloat.infinity : nil, minHeight: 44)
+      E2EECopyLabel(title: String(localized: "e2ee.invite.join.copyMessage", bundle: .lody), copied: copiedMessage)
+        .fontWeight(.semibold)
+        .frame(maxWidth: model.phase.asksForNewLink ? CGFloat.infinity : nil, minHeight: 44)
     }
     .accessibilityIdentifier("e2ee.invite.join.copyMessage")
   }
@@ -579,14 +582,15 @@ private struct E2EEInviteJoinContentView: View {
     Button {
       Task { await action() }
     } label: {
-      HStack(spacing: 8) {
-        if busy { ProgressView() }
-        Text(title).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-      }
-      .frame(maxWidth: .infinity, minHeight: 44)
+      E2EEBusyLabel(title: title, busy: busy)
+        .fontWeight(.semibold)
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .frame(maxWidth: .infinity, minHeight: 44)
     }
     .buttonStyle(LodyProminentButtonStyle())
     .disabled(busy)
+    .animation(.smooth(duration: 0.3), value: busy)
     .accessibilityIdentifier(id)
   }
 
@@ -597,11 +601,29 @@ private struct E2EEInviteJoinContentView: View {
         .frame(maxWidth: .infinity, minHeight: 44)
     }
     .buttonStyle(.borderless)
+    .transition(.e2eeSwap)
     .accessibilityIdentifier(id)
   }
 }
 
 private extension E2EEInviteJoinViewModel.Phase {
+  /// The page a phase shows. Sending keeps the form, and a poll that only brings a new safety code
+  /// keeps the page, so neither animates.
+  enum Stage {
+    case form, waiting, awaitingKeys, approved, rejected, revoked
+  }
+
+  var stage: Stage {
+    switch self {
+    case .form, .submitting: return .form
+    case .waiting: return .waiting
+    case .awaitingKeys: return .awaitingKeys
+    case .approved: return .approved
+    case .rejected: return .rejected
+    case .revoked: return .revoked
+    }
+  }
+
   var asksForNewLink: Bool {
     switch self {
     case .rejected, .revoked: return true
