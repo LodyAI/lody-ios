@@ -19,6 +19,8 @@ struct CreateSessionHostParams: Decodable {
   var relay: Bool?
   /// Pushed full screen (iPhone Home) rather than presented: the form leads with a back button.
   var pushed: Bool?
+  /// The workspace has no conversation yet: offer prompts for the first one.
+  var offersPrompts = false
 
   init() {}
 
@@ -58,6 +60,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   private var mentions: MentionCatalogStore?
   private var created: Any?
   private var opening = false
+  private var prompts: FirstRunPromptsView?
   private let optionsObservers = NotificationObservers()
   private var optionsRefresh: Task<Void, Never>?
   private var pendingOptionsRefresh = false
@@ -72,6 +75,8 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   /// the page dismisses does not write it back as the next new-chat draft.
   private var draftSubmitted = false
   var onCreated: (@MainActor ([String: Any]) async throws -> Void)?
+  /// The covering page can leave once the local form is in place, before agent options arrive.
+  var onFormReady: (@MainActor () -> Void)?
   /// Invoked after the Outbox accepts a new submission (e.g. to retire a replaced failed creation).
   var onSubmitted: (@MainActor () -> Void)?
   /// The form and its composer, for a page built on this one (Today's Convert to Task).
@@ -86,6 +91,14 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     controller.pushed = params.pushed == true
     super.init(nibName: nil, bundle: nil)
     title = String(localized: "create.title", bundle: .lody)
+    if params.offersPrompts {
+      let prompts = FirstRunPromptsView { [weak self] text in
+        self?.composer.replaceSeededDraft(text)
+        self?.composer.focusDraft()
+      }
+      controller.emptyAccessory = prompts
+      self.prompts = prompts
+    }
   }
 
   @available(*, unavailable)
@@ -176,6 +189,11 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     Task {
       await configure()
       embedForm()
+      if let ready = onFormReady {
+        onFormReady = nil
+        navigation.view.layoutIfNeeded()
+        ready()
+      }
       flushPendingRefreshes()
     }
   }
@@ -413,6 +431,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
 
   private func selectionChanged(_ form: CreateSessionForm) {
     let page = form.current
+    prompts?.show(project: !page.chat && !page.projectId.isEmpty)
     if page.options?.availability == "online", let agent = page.agent,
        capabilityConfig != agent.id {
       capabilityConfig = agent.id
@@ -481,7 +500,8 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     clearStoredDraft()
     onSubmitted?()
     Task { [service] in
-      guard (try? await task.value) == nil, let failed else { return }
+      if (try? await task.value) != nil { NotificationOfferController.offerAfterSend(); return }
+      guard let failed else { return }
       _ = try? await service.submit(user: userId, workspace: workspaceId, json: String(decoding: (try? JSONEncoder().encode(failed)) ?? Data(), as: UTF8.self)).value
     }
     created = built.created

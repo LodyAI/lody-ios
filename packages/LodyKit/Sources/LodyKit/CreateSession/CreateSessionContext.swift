@@ -519,6 +519,7 @@ enum CreateSessionContext {
 final class CreatePanelState: ObservableObject {
   @Published var panel = CreatePanel()
   @Published var overview: CreateMachineOverview?
+  @Published var showsEmptyAccessory = true
   @Published var runConfig: [CreatePicker] = []
   /// Recently used configurations atop the run-config sheet; empty hides the group.
   @Published var recents: [CreateOption] = []
@@ -534,13 +535,31 @@ final class CreatePanelState: ObservableObject {
   var onWorktree: (Bool) -> Void = { _ in }
   var onInspectQuota: (MachineAgentQuotaItem) -> Void = { _ in }
   var onCollapsedHeight: ((CGFloat) -> Void)?
+  var onStarterHeight: ((CGFloat?) -> Void)?
   var onOpenChange: ((Bool) -> Void)?
 }
 
 // MARK: - Page panel
 
+// Keep the starter buttons and picker faces in one stack as the keyboard moves.
+private struct CreateContextAccessory: UIViewRepresentable {
+  let view: UIView
+
+  func makeUIView(context: Context) -> UIView { view }
+  func updateUIView(_ uiView: UIView, context: Context) {}
+
+  func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+    guard let width = proposal.width else { return nil }
+    return uiView.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+      withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+  }
+}
+
 struct CreateContextPanel: View {
   @ObservedObject var state: CreatePanelState
+  let emptyAccessory: UIView?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var accessoryHeight: CGFloat = 0
   @State private var cardHeights: [String: CGFloat] = [:]
   @State private var branchRowHeight: CGFloat = 0
   @State private var noteHeight: CGFloat = 0
@@ -560,9 +579,16 @@ struct CreateContextPanel: View {
     return heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * LodySpacing.sm + LodySpacing.md
   }
 
+  private var starterHeight: CGFloat? {
+    guard accessoryHeight > 0, collapsedHeight > 0, state.open == nil, state.overview?.isEmpty != false else { return nil }
+    return ceil(collapsedHeight + accessoryHeight)
+  }
+
   var body: some View {
     GeometryReader { geometry in
-      let availableForOverview = geometry.size.height - collapsedHeight
+      let room = geometry.size.height - collapsedHeight
+      let fits = collapsedHeight > 0 && accessoryHeight > 0 && room >= accessoryHeight
+      let availableForOverview = fits ? room - accessoryHeight : room
       let showOverview = state.open == nil
         && state.overview != nil
         && !(state.overview?.isEmpty ?? true)
@@ -577,6 +603,21 @@ struct CreateContextPanel: View {
             Spacer(minLength: LodySpacing.lg)
           } else {
             Spacer(minLength: 0)
+          }
+          if let emptyAccessory, state.open == nil {
+            CreateContextAccessory(view: emptyAccessory)
+              .opacity(state.showsEmptyAccessory ? 1 : 0)
+              .animation(reduceMotion ? nil : LodyMotion.decelerate(duration: state.showsEmptyAccessory ? LodyMotion.base : LodyMotion.fast),
+                         value: state.showsEmptyAccessory)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, LodyLayout.screenPaddingX)
+              .padding(.bottom, LodySpacing.md)
+              .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { accessoryHeight = $0 }
+              .frame(height: fits ? nil : 0)
+              .clipped()
+              .allowsHitTesting(fits && state.showsEmptyAccessory)
+              .accessibilityHidden(!fits || !state.showsEmptyAccessory)
           }
           VStack(alignment: .leading, spacing: LodySpacing.sm) {
             ForEach(state.panel.cards) { picker in
@@ -607,6 +648,7 @@ struct CreateContextPanel: View {
       .scrollBounceBehavior(.basedOnSize)
       .lodyScrollAnchor(.bottom)
     }
+    .onChange(of: starterHeight) { height in state.onStarterHeight?(height) }
     .onChange(of: collapsedHeight) { height in state.onCollapsedHeight?(height) }
     .onAppear { if collapsedHeight > 0 { state.onCollapsedHeight?(collapsedHeight) } }
   }

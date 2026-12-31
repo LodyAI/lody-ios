@@ -85,11 +85,7 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
     if LodyUIVerify.enabled || LodyUIVerify.offline { return }
     launchOptions = options
     UNUserNotificationCenter.current().delegate = self
-    PushPermissionLaunchRequest.perform {
-      UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
-        Task { @MainActor in self.refresh() }
-      }
-    }
+    refresh()
   }
 
   private func startSDK() {
@@ -347,7 +343,7 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
 
   /// True only when running inside an `.app` host bundle; `UNUserNotificationCenter.current()`
   /// throws `NSInternalInconsistencyException` in SwiftPM `xctest` executables without one.
-  private static var hasAppBundle: Bool {
+  static var hasAppBundle: Bool {
     Bundle.main.bundleURL.pathExtension == "app"
   }
 

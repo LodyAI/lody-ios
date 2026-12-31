@@ -173,6 +173,7 @@ struct CreateNavigationRequest {
   var initialSelection: ShareSelectionSnapshot?
   var sheet: Bool = false
   var zoomSourceLabel: String?
+  var onFormReady: (@MainActor () -> Void)?
   var onSubmitted: (@MainActor () -> Void)?
 }
 
