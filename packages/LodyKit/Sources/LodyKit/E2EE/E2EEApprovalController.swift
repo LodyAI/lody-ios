@@ -156,10 +156,9 @@ final class E2EEApprovalViewModel: ObservableObject {
     unverifiedPromptRequest = request
   }
 
+  /// What was typed stays until the next request opens, so the field does not empty while the sheet closes.
   func dismissUnverifiedApproval() {
     unverifiedPromptRequest = nil
-    safetyNumberInput = ""
-    safetyNumberError = nil
   }
 
   func confirmUnverifiedApproval() async {
@@ -177,8 +176,7 @@ final class E2EEApprovalViewModel: ObservableObject {
     safetyNumberError = nil
     let succeeded = await performDecision(request, approve: true, confirmedSafetyNumber: trimmed)
     if succeeded {
-      unverifiedPromptRequest = nil
-      safetyNumberInput = ""
+      dismissUnverifiedApproval()
     } else {
       safetyNumberError = errorMessage ?? String(localized: "e2ee.approval.decideFailed", bundle: .lody)
     }
@@ -275,7 +273,7 @@ private struct E2EEApprovalContentView: View {
             .font(.footnote)
             .foregroundStyle(Color(uiColor: .systemRed))
             .accessibilityIdentifier("e2ee.approval.errorBanner")
-            .transition(.opacity)
+            .transition(.e2eeSwap)
         }
 
         inviteSection
@@ -371,6 +369,8 @@ private struct E2EEApprovalContentView: View {
     }
     .padding(16)
     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    // The link fades in while the card grows, so it must not show over the section below.
+    .clipShape(RoundedRectangle(cornerRadius: 14))
   }
 
   private var pendingSection: some View {
@@ -382,6 +382,7 @@ private struct E2EEApprovalContentView: View {
         ProgressView()
           .frame(maxWidth: .infinity, alignment: .center)
           .padding(.vertical, 24)
+          .transition(.e2eeSwap)
       } else if model.loadFailed {
         VStack(alignment: .leading, spacing: 10) {
           Text(String(localized: "e2ee.approval.loadFailed", bundle: .lody))
@@ -403,9 +404,11 @@ private struct E2EEApprovalContentView: View {
           .font(.subheadline)
           .foregroundStyle(.secondary)
           .padding(.vertical, 8)
+          .modifier(E2EEStateTransition())
       } else {
         ForEach(model.requests, id: \.requestId) { request in
-          requestCard(request)
+          // Gone before the next card moves up into its place.
+          requestCard(request).transition(.e2eeSwap)
         }
       }
     }
@@ -575,8 +578,8 @@ private struct E2EEApprovalContentView: View {
             text: $model.safetyNumberInput
           )
           .font(.system(.body, design: .monospaced))
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled()
+          .keyboardType(.numberPad)
+          .onChange(of: model.safetyNumberInput) { _ in model.safetyNumberError = nil }
           .e2eeField()
           .accessibilityIdentifier("e2ee.approval.confirmSafetyInput")
           // The line keeps its height without an error, so Approve does not move under the finger.
