@@ -38,4 +38,22 @@ final class FirstRunTests: XCTestCase {
     state.presence = SettingsMachinePresence(state: "live", onlineMachineIds: ["elsewhere", "awake"])
     XCTAssertEqual(FirstRunConnectController.connectedMachineId(state), "awake")
   }
+
+  func testAnExistingConversationKeepsTheConnectPageFromOpeningANewSession() {
+    for (sessions, expected) in [([], "awake"), ([SessionItem(id: "sent")], nil)] as [([SessionItem], String?)] {
+      var state = SessionListState(userId: "user", workspaceId: "workspace", workspaces: [])
+      let changed = Notification.Name("FirstRunTests.\(UUID().uuidString)")
+      let controller = FirstRunConnectController(source: SessionSource(changes: [changed], read: { state }, write: { _, _, _ in }))
+      var results: [String?] = []
+      controller.finished = { results.append($0) }
+      controller.loadViewIfNeeded()
+      controller.viewDidAppear(false)
+      XCTAssertTrue(results.isEmpty)
+      state.catalog.machineIds = ["awake"]
+      state.presence = SettingsMachinePresence(state: "live", onlineMachineIds: ["awake"])
+      state.catalog.sessions = sessions
+      NotificationCenter.default.post(name: changed, object: nil)
+      XCTAssertEqual(results, [expected])
+    }
+  }
 }

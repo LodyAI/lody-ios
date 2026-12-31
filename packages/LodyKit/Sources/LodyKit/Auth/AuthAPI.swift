@@ -52,6 +52,17 @@ struct AuthAccount: Codable, Equatable, Sendable {
   /// The organization and encrypted lists were both read, so an empty `workspaces` means there are none.
   var workspacesComplete: Bool?
 
+  /// The account after a membership read.
+  func refreshed(_ rows: [AuthWorkspace], complete: Bool) -> AuthAccount {
+    var next = self
+    next.workspaces = rows
+    // A failed read keeps known encrypted rows, so an earlier confirmation stands. It cannot
+    // confirm a list that just became empty: an encrypted invitation may be what it missed.
+    if complete { next.workspacesComplete = true }
+    else if rows.isEmpty, !workspaces.isEmpty { next.workspacesComplete = false }
+    return next
+  }
+
   static func decode(_ json: String?) -> AuthAccount? {
     guard let json, let account = try? JSONDecoder().decode(AuthAccount.self, from: Data(json.utf8)),
           !account.user.id.isEmpty else { return nil }

@@ -127,10 +127,7 @@ final class InboxController: UIViewController {
     self.runSearch = runSearch
     self.pairingService = pairingService ?? { state in
       guard source === SessionSource.live, !LodyUIVerify.enabled else { return nil }
-      if state.workspace?.resolvedMode == .e2ee {
-        return EncryptedMachinePairing.live(userId: state.userId, workspaceId: state.workspaceId)
-      }
-      return nil
+      return EncryptedMachinePairing.live(userId: state.userId, workspaceId: state.workspaceId)
     }
     super.init(nibName: nil, bundle: nil)
   }

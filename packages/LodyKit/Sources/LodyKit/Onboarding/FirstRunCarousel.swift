@@ -32,7 +32,7 @@ final class FirstRunCarousel: UIView, UIGestureRecognizerDelegate {
   private var slides: [UIViewPropertyAnimator] = []
   private var autoplay: Task<Void, Never>?
   private var subscription: AnyCancellable?
-  private var observers: [NSObjectProtocol] = []
+  private let observers = NotificationObservers()
 
   init(playback: FirstRunPlayback) {
     super.init(frame: .zero)
@@ -75,10 +75,7 @@ final class FirstRunCarousel: UIView, UIGestureRecognizerDelegate {
     }
     for name in [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification,
                  UIAccessibility.reduceMotionStatusDidChangeNotification, UIAccessibility.voiceOverStatusDidChangeNotification] {
-      observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-        let resigning = note.name == UIApplication.willResignActiveNotification
-        MainActor.assumeIsolated { self?.update(foreground: !resigning) }
-      })
+      observers.observe(name) { [weak self] in self?.update(foreground: name != UIApplication.willResignActiveNotification) }
     }
     arrange(past: 0)
   }
@@ -88,7 +85,6 @@ final class FirstRunCarousel: UIView, UIGestureRecognizerDelegate {
 
   isolated deinit {
     autoplay?.cancel()
-    observers.forEach(NotificationCenter.default.removeObserver)
   }
 
   override func layoutSubviews() {

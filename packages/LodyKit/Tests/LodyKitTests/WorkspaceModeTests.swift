@@ -204,6 +204,18 @@ final class WorkspaceModeTests: XCTestCase {
     XCTAssertNil(saved?.workspacesComplete, "An account saved by an older version is not a confirmation")
   }
 
+  func testFailedReadCannotConfirmAListItJustEmptied() {
+    let plain = AuthWorkspace(id: "plain", name: "Plain", slug: nil, image: nil, contentMode: .plaintext)
+    let user = AuthUser(id: "u", name: "User", email: "", image: nil)
+    let joined = AuthAccount(user: user, workspaces: [plain], workspacesComplete: true)
+    XCTAssertEqual(joined.refreshed([], complete: false).workspacesComplete, false)
+    XCTAssertEqual(joined.refreshed([], complete: true).workspacesComplete, true)
+    let empty = AuthAccount(user: user, workspaces: [], workspacesComplete: true)
+    XCTAssertEqual(empty.refreshed([], complete: false).workspacesComplete, true, "Already confirmed empty")
+    let unread = AuthAccount(user: user, workspaces: [], workspacesComplete: false)
+    XCTAssertEqual(unread.refreshed([], complete: false).workspacesComplete, false)
+  }
+
   func testLegacyAdmissionAndPartialDescriptors() async throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("pins.json")
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }

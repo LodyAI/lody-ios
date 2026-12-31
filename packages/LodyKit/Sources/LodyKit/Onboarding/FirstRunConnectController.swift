@@ -12,7 +12,8 @@ final class FirstRunConnectController: UIViewController {
   var finished: ((String?) -> Void)?
   private let source: SessionSource
   private let scope: String
-  private var observers: [NSObjectProtocol] = []
+  private let observers = NotificationObservers()
+  private var onScreen = false
   private var done = false
 
   private let playback = FirstRunPlayback()
@@ -33,34 +34,34 @@ final class FirstRunConnectController: UIViewController {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  isolated deinit {
-    observers.forEach(NotificationCenter.default.removeObserver)
-  }
-
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = LodyUIColor.bgBase
     view.accessibilityIdentifier = "first-run-connect"
     buildLayout()
-    observers = source.changes.map { name in
-      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.reconcile() }
+    for name in source.changes { observers.observe(name) { [weak self] in self?.reconcile() } }
+    observers.add(NotificationCenter.default.addObserver(forName: Notification.Name("LodyWillPresent"), object: nil, queue: .main) { [weak self] note in
+      let container = note.object as? UINavigationController
+      // Only a shell page reports closing, which is what lets the pictures go on.
+      MainActor.assumeIsolated {
+        if container?.viewControllers.first is LodyPageController { self?.playback.visible = false }
       }
-    }
-    observers.append(NotificationCenter.default.addObserver(forName: .lodyPageDidClose, object: nil, queue: .main) { [weak self] _ in
+    })
+    observers.observe(.lodyPageDidClose) { [weak self] in
       // The closing page is still leaving; look again once it has gone.
       DispatchQueue.main.async { self?.reconcile() }
-    })
+    }
   }
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    playback.visible = true
+    onScreen = true
     reconcile()
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
+    onScreen = false
     playback.visible = false
   }
 
@@ -85,8 +86,12 @@ final class FirstRunConnectController: UIViewController {
   private func reconcile() {
     guard !done else { return }
     let state = source.state
-    if state.key != scope { finish(nil) }
-    else if playback.visible, !covered, let id = Self.connectedMachineId(state) { finish(id) }
+    guard state.key == scope else { finish(nil); return }
+    guard onScreen, !covered else { return }
+    if !playback.visible { playback.visible = true }
+    // A shared draft sent from above this page already started the first session.
+    if !state.catalog.sessions.isEmpty { finish(nil) }
+    else if let id = Self.connectedMachineId(state) { finish(id) }
   }
 
   /// Closing this page also closes what is above it, such as a shared draft being edited.
@@ -193,9 +198,10 @@ final class FirstRunConnectController: UIViewController {
     guard let url = URL(string: String(localized: "home.onboarding.downloadUrl", bundle: .lody)) else { return }
     let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
     sheet.popoverPresentationController?.sourceView = shareButton
+    onScreen = false
     playback.visible = false
     sheet.completionWithItemsHandler = { [weak self] _, completed, _, _ in
-      self?.playback.visible = true
+      self?.onScreen = true
       self?.reconcile()
       if completed { self?.showSignIn() }
     }

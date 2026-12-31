@@ -82,8 +82,8 @@ final class FirstRunConnectFlow {
       // Home calls `update` after every closed page, which covers Later.
       guard let connectedId else { return }
       let state = self.source.state
-      guard state.key == key, state.catalog.machineIds.contains(connectedId),
-            state.presence.onlineMachineIds.contains(connectedId) else { return }
+      // The computer may have gone offline since; the form handles that, as it does on a phone.
+      guard state.key == key, state.catalog.machineIds.contains(connectedId), state.catalog.sessions.isEmpty else { return }
       if !prepared { _ = self.openSession(on: connectedId) }
     }
   }
