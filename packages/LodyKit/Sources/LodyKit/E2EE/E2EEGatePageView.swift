@@ -7,7 +7,12 @@ import UIKit
 /// the icon at one height, so a change of state moves neither.
 @MainActor
 final class E2EEGatePageView: UIView {
+  private let scroll = UIScrollView()
   private let content = UIStackView()
+  private let actions = UIStackView()
+  private let others = UIStackView()
+  /// Ink glass under the main button on iOS 26. It stays put while the title above it fades.
+  private let glass = UIVisualEffectView()
   private let primary = UIButton(type: .system)
   private let typeCode = UIButton(type: .system)
   private let secondary = UIButton(type: .system)
@@ -21,18 +26,23 @@ final class E2EEGatePageView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let scroll = UIScrollView()
     content.axis = .vertical
-    let others = UIStackView(arrangedSubviews: [typeCode, secondary])
-    others.distribution = .fillProportionally
+    for view in [typeCode, secondary] { others.addArrangedSubview(view) }
     others.spacing = 8
-    let actions = UIStackView(arrangedSubviews: [primary, others])
+    arrangeOthers()
+    glass.contentView.addSubview(primary)
+    if #available(iOS 26.0, *) { glass.lodySetCorners(.capsule()) }
+    for view in [glass, others] { actions.addArrangedSubview(view) }
     actions.axis = .vertical
     actions.spacing = 4
+    actions.isLayoutMarginsRelativeArrangement = true
+    actions.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0)
     addSubview(scroll)
     scroll.addSubview(content)
     addSubview(actions)
-    for view in [scroll, content, actions] { view.translatesAutoresizingMaskIntoConstraints = false }
+    for view in [scroll, content, actions, primary] { view.translatesAutoresizingMaskIntoConstraints = false }
+    LodyScrollEdges.plainControls(scroll)
+    LodyScrollEdges.shape(actions, around: scroll, edge: .bottom)
 
     typeCode.configuration = Self.quiet(E2EEGuide.text("e2ee.open.typeCode"))
     typeCode.accessibilityIdentifier = "e2ee-gate-type-code-button"
@@ -43,21 +53,27 @@ final class E2EEGatePageView: UIView {
     // Notices start a fixed share of the page down, whatever their length.
     let lead = UILayoutGuide()
     scroll.addLayoutGuide(lead)
+    // What the actions leave free. The page itself scrolls on beneath them.
+    let free = UILayoutGuide()
+    addLayoutGuide(free)
     stepsTop = content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24)
     noticeTop = content.topAnchor.constraint(equalTo: lead.bottomAnchor)
 
     let safe = safeAreaLayoutGuide
     let width = actions.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -40)
-    width.priority = .defaultHigh
+    // Above the buttons' own widths, which would otherwise set the width of the whole page.
+    width.priority = .required - 1
     NSLayoutConstraint.activate([
       scroll.topAnchor.constraint(equalTo: safe.topAnchor),
       scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-      scroll.bottomAnchor.constraint(equalTo: actions.topAnchor, constant: -12),
+      scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+      free.topAnchor.constraint(equalTo: safe.topAnchor),
+      free.bottomAnchor.constraint(equalTo: actions.topAnchor),
       lead.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
       lead.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
       lead.widthAnchor.constraint(equalToConstant: 0),
-      lead.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor, multiplier: 0.18),
+      lead.heightAnchor.constraint(equalTo: free.heightAnchor, multiplier: 0.18),
       stepsTop,
       content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12),
       scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
@@ -68,6 +84,10 @@ final class E2EEGatePageView: UIView {
       width,
       actions.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12),
       primary.heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
+      primary.topAnchor.constraint(equalTo: glass.topAnchor),
+      primary.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+      primary.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
+      primary.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
       typeCode.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       secondary.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
@@ -75,6 +95,31 @@ final class E2EEGatePageView: UIView {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
+  override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+    super.traitCollectionDidChange(previous)
+    if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory { arrangeOthers() }
+  }
+
+  /// Side by side, or one above the other when large text would break their words.
+  private func arrangeOthers() {
+    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    others.axis = large ? .vertical : .horizontal
+    others.distribution = large ? .fill : .fillProportionally
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // The safe area is already part of the scroll view's own inset.
+    let covered = bounds.maxY - safeAreaInsets.bottom - actions.frame.minY
+    if scroll.contentInset.bottom != covered {
+      scroll.contentInset.bottom = covered
+      scroll.verticalScrollIndicatorInsets.bottom = covered
+    }
+    // The edge draws a line, which a page that never passes under the actions does not need.
+    scroll.layoutIfNeeded()
+    LodyScrollEdges.setEdgesHidden(scroll, bottom: scroll.contentSize.height <= actions.frame.minY - scroll.frame.minY)
+  }
 
   /// `configuration` supplies the body and both actions.
   func showSteps(title: String, steps: [E2EEGuide.Step], configuration: LodyEmptyConfiguration) {
@@ -147,6 +192,7 @@ final class E2EEGatePageView: UIView {
     guard next != shown else { return false }
     shown = next
     content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    setNeedsLayout()
     return true
   }
 
@@ -170,6 +216,10 @@ final class E2EEGatePageView: UIView {
         return attributes
       }
     }
+    if #available(iOS 26.0, *) {
+      filled.background.backgroundColor = .clear
+      showGlass(enabled: configuration.buttonEnabled)
+    }
     set(filled, on: primary)
     primary.isEnabled = configuration.buttonEnabled
     primary.accessibilityIdentifier = primaryId
@@ -188,6 +238,12 @@ final class E2EEGatePageView: UIView {
     secondaryAction = configuration.secondaryButtonAction
   }
 
+  private func showGlass(enabled: Bool) {
+    guard glass.effect == nil || enabled != primary.isEnabled else { return }
+    let effect = LodyGlass.effect(interactive: enabled, tint: enabled ? LodyAccent.color : nil)
+    UIView.animate(withDuration: glass.effect == nil ? 0 : 0.3) { self.glass.effect = effect }
+  }
+
   /// Fades a button into and out of its busy state; the stack keeps its size.
   private func set(_ configuration: UIButton.Configuration, on button: UIButton) {
     let wasBusy = button.configuration?.showsActivityIndicator ?? false
@@ -195,8 +251,16 @@ final class E2EEGatePageView: UIView {
       button.configuration = configuration
       return
     }
-    UIView.transition(with: button, duration: 0.3, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+    let fade = CATransition()
+    fade.duration = 0.3
+    button.layer.add(fade, forKey: "busy")
+    // Cleared first, because a reused title label adds its own transition, which shows the old title
+    // in a corner of the button.
+    UIView.performWithoutAnimation {
+      button.configuration = nil
+      button.layoutIfNeeded()
       button.configuration = configuration
+      button.layoutIfNeeded()
     }
   }
 

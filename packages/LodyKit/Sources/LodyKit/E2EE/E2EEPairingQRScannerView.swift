@@ -161,19 +161,22 @@ struct E2EEPairingQRScannerView: View {
       Text(wrongCode ? String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody) : hint)
         .font(.subheadline)
         .multilineTextAlignment(.center)
-        .foregroundColor(.white)
+        .foregroundStyle(.primary)
         .accessibilityIdentifier("e2ee-scanner-caption")
       Button(action: onTypeCode) {
         Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody))
           .fontWeight(.semibold)
-          .foregroundColor(.white)
+          .foregroundStyle(Color.primary)
           .frame(minHeight: 44)
+          .contentShape(Rectangle())
       }
       .accessibilityIdentifier("e2ee-scanner-type-code")
     }
     .padding(.horizontal, 16)
     .padding(.top, 12)
-    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .lodyGlass(tint: .black.opacity(0.45), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    // The camera stays dark in either theme, and so does what floats on it.
+    .environment(\.colorScheme, .dark)
     .padding(.horizontal, 24)
     .padding(.bottom, 36)
   }

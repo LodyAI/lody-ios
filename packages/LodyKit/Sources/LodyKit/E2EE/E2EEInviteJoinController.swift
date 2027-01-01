@@ -328,13 +328,12 @@ private struct E2EEInviteJoinContentView: View {
         }
       }
     }
-    .safeAreaInset(edge: .bottom) {
+    .lodyBottomBar(ground: Color(uiColor: .lodyGround)) {
       VStack(spacing: 4) { actions }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity)
-        .background(Color(uiColor: .lodyGround))
     }
     .background(Color(uiColor: .lodyGround))
     .animation(.smooth(duration: 0.3), value: model.phase.stage)
@@ -491,7 +490,7 @@ private struct E2EEInviteJoinContentView: View {
 
     case .rejected, .revoked:
       copyMessageButton(newLinkMessage)
-        .buttonStyle(LodyProminentButtonStyle())
+        .buttonStyle(LodyFloatingProminentButtonStyle())
       plainButton("e2ee.invite.join.tryAgain", id: "e2ee.invite.join.tryAgain", action: model.resetToForm)
       plainButton("e2ee.invite.join.closeButton", id: "e2ee.invite.join.close", action: model.leaveWaiting)
     }
@@ -588,7 +587,7 @@ private struct E2EEInviteJoinContentView: View {
         .truncationMode(.middle)
         .frame(maxWidth: .infinity, minHeight: 44)
     }
-    .buttonStyle(LodyProminentButtonStyle())
+    .buttonStyle(LodyFloatingProminentButtonStyle())
     .disabled(busy)
     .animation(.smooth(duration: 0.3), value: busy)
     .accessibilityIdentifier(id)
