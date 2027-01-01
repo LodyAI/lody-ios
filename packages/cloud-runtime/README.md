@@ -93,6 +93,23 @@ confirmed. A dropped socket or error finishes that read over HTTP long-poll from
 that offset and keeps WebSocket reads off for 30 seconds, doubling to 10 minutes
 while it keeps failing.
 
+## Session memory limits
+
+The standalone session reader renews its 32 MiB input budget only after an
+up-to-date checkpoint. The snapshot, imported or pending updates and incoming
+batch must also fit within 32 MiB together. After import, a fully replayed
+frame counts only against the current read. Hitting either limit stops the
+session until it reopens with a readable replica.
+
+Loro and Roost share an 8 MiB transcript budget. Before serializing a session,
+the runtime accounts for the queue and control fields, then keeps the newest
+complete turns that fit. A very long assistant answer or thought can show its
+beginning and end with an ellipsis. The full history remains available to the
+replica. Clipping stops older paging for that window. The visible first turn
+sets the resume position. The final turn can use up to 12 MiB to preserve
+user input, queue items and permissions. Above that limit the host keeps its
+previous cache and position until a readable live update arrives.
+
 ## Roost sessions
 
 The Developer Mode / Roost History beta preference selects Roost for new sessions

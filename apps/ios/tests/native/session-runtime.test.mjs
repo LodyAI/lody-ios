@@ -134,6 +134,288 @@ test(
   },
 );
 
+test('live checkpoints renew the read budget without removing the replica or catch-up limits', async () => {
+  for (const mode of ['replay', 'growing', 'pending', 'catchup']) {
+    let duplicate;
+    let fresh;
+    let remaining = 33;
+    const source = new LoroDoc();
+    // Updates after this missing dependency stay pending in the receiver.
+    if (mode === 'pending') source.getMap('metadata').set('missing', true);
+    const fixture = await openTestSession({
+      seedServer(doc) {
+        doc.getMap('metadata').set('value', 'x'.repeat(1024 * 1024));
+        duplicate = frame(doc.export({ mode: 'update' }));
+        const next = new LoroDoc();
+        next.getList('history').push({ id: 'fresh', role: 'user', items: [] });
+        fresh = frame(next.export({ mode: 'update' }));
+        next.free();
+      },
+      readSession({ offset, signal }) {
+        if (remaining < 0)
+          return new Promise((_, reject) =>
+            signal.addEventListener('abort', () => reject(signal.reason), {
+              once: true,
+            }),
+          );
+        const repeated = remaining-- > 0;
+        let body = repeated ? duplicate : fresh;
+        if (repeated && (mode === 'growing' || mode === 'pending')) {
+          const from = source.version();
+          source
+            .getMap('metadata')
+            .set(String(remaining), 'x'.repeat(1024 * 1024));
+          body = frame(source.export({ mode: 'update', from }));
+          from.free();
+        }
+        return {
+          ok: true,
+          result: {
+            nextOffset: String(Number(offset) + 1),
+            upToDate: !repeated || mode !== 'catchup',
+            payload: { body },
+          },
+        };
+      },
+      readyWhen: (s) => s.overflow || s.entries?.at(-1)?.id === 'fresh',
+    });
+    try {
+      const result = fixture.events.at(-1);
+      if (mode === 'replay') {
+        assert.equal(result.status, 'live');
+        assert.equal(result.entries.at(-1).id, 'fresh');
+      } else {
+        assert.deepEqual(result, { v: 1, overflow: true });
+        // A catalog refresh cannot make a partially imported document readable.
+        fixture.runtime.setSessionUsageReader(() => ({
+          context: null,
+          quota: null,
+          quotaEligible: true,
+        }));
+        fixture.runtime.refreshSessionUsage();
+        assert.deepEqual(fixture.events.at(-1), { v: 1, overflow: true });
+        if (mode === 'growing') {
+          // A fresh bootstrap may already have compacted the large document.
+          remaining = 0;
+          const reopened = fixture.nextEmit(
+            (s) => s.overflow || s.entries?.at(-1)?.id === 'fresh',
+          );
+          await fixture.reopen();
+          assert.equal((await reopened).status, 'live');
+        }
+      }
+    } finally {
+      source.free();
+      await fixture.close();
+    }
+  }
+});
+
+test('one oversized assistant response stays readable and live without rewriting history', async () => {
+  const text = 'Start ' + '🙂'.repeat(3300000) + ' End';
+  const sizes = [];
+  const fixture = await openTestSession({
+    seedServer(doc) {
+      const history = doc.getList('history');
+      history.push({
+        id: 'u',
+        role: 'user',
+        items: [{ type: 'text', text: 'Question' }],
+      });
+      history.push({
+        id: 'a',
+        role: 'assistant',
+        userTurnId: 'u',
+        finished: true,
+        items: [{ type: 'text', text }],
+      });
+    },
+    onEvent({ session }) {
+      if (session) sizes.push(Buffer.byteLength(session));
+    },
+  });
+  try {
+    const snapshot = fixture.events.at(-1);
+    assert.ok(Math.max(...sizes) <= 8 * 1024 * 1024);
+    assert.equal(snapshot.status, 'live');
+    assert.equal(snapshot.entries[0].items[0].text, 'Question');
+    const preview = snapshot.entries[1].items[0].text;
+    assert.ok(
+      preview.startsWith('Start ') &&
+        preview.includes('…') &&
+        preview.endsWith(' End'),
+    );
+    assert.ok(preview.isWellFormed());
+    assert.equal(
+      (await fixture.runtime.readyHistory('s1'))[1].items[0].text.length,
+      text.length,
+    );
+
+    fixture.server
+      .getList('history')
+      .push({ id: 'next', role: 'user', items: [] });
+    const latest = await fixture.pushUpdate();
+    assert.equal(latest.entries.at(-1).id, 'next');
+    assert.ok(Math.max(...sizes) <= 8 * 1024 * 1024);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('multiple long output blocks retain their permission request and the next edit', async () => {
+  const body = '\u0001'.repeat(1100000);
+  let reply;
+  const fixture = await openTestSession({
+    seedServer(doc) {
+      const history = doc.getList('history');
+      history.push({ id: 'u', role: 'user', items: [] });
+      const turn = history.pushContainer(new LoroMap());
+      turn.set('id', 'a');
+      turn.set('role', 'assistant');
+      const items = turn.setContainer('items', new LoroList());
+      for (const type of ['thought', 'text']) {
+        const item = items.pushContainer(new LoroMap());
+        item.set('type', type);
+        reply = item.setContainer('text', new LoroText());
+        reply.insert(0, body);
+      }
+      items.push({
+        type: 'tool_call',
+        toolCallId: 'tool',
+        status: 'pending',
+        permissionRequest: {
+          requestId: 'approve',
+          options: [{ optionId: 'yes', name: 'Approve', kind: 'allow_once' }],
+        },
+      });
+    },
+  });
+  try {
+    const first = fixture.events.at(-1);
+    assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 8 * 1024 * 1024);
+    const items = first.entries.at(-1).items;
+    assert.equal(items[2].permission.requestId, 'approve');
+    assert.ok(items[1].text.includes('…'));
+    reply.delete(0, reply.length);
+    reply.insert(0, 'Final answer');
+    const next = await fixture.pushUpdate();
+    assert.equal(next.entries.at(-1).items[1].text, 'Final answer');
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('a user input over the host cap fails closed and a later small live window recovers', async () => {
+  const text = '\u0001'.repeat(2200000);
+  const events = [];
+  const fixture = await openTestSession({
+    seedServer(doc) {
+      doc
+        .getList('history')
+        .push({ id: 'large', role: 'user', items: [{ type: 'text', text }] });
+    },
+    onEvent(event) {
+      if (event.session) events.push(event);
+    },
+    readyWhen: (s) => s.overflow || s.status === 'live',
+  });
+  try {
+    assert.deepEqual(fixture.events.at(-1), { v: 1, overflow: true });
+    assert.equal(events.at(-1).synced, false);
+    assert.equal(events.at(-1).historyStart, undefined);
+    assert.equal(
+      (await fixture.runtime.readyHistory('s1'))[0].items[0].text.length,
+      text.length,
+    );
+    fixture.server
+      .getList('history')
+      .push({ id: 'small', role: 'user', items: [] });
+    const recovered = await fixture.pushUpdate();
+    assert.deepEqual(
+      recovered.entries.map((entry) => entry.id),
+      ['small'],
+    );
+    assert.equal(events.at(-1).synced, true);
+    assert.equal(events.at(-1).historyStart, 1);
+    assert.equal(fixture.appends.length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('Roost clips an oversized older page and resumes from the visible live window', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 37);
+  let fixture;
+  const sizes = [];
+  let anchor;
+  try {
+    // Escaped control characters cross the wire budget with a smaller fixture.
+    for (let i = 0; i < 64; i++) {
+      const items = await producer.acceptTurn({
+        id: 't-' + i,
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+        status: 'completed',
+        finished: true,
+        items: [
+          { type: 'text', text: '\u0001'.repeat((i < 16 ? 40 : 30) * 1024) },
+        ],
+      });
+      roostServer.appendItems(items, { broadcast: false });
+    }
+    fixture = await openTestSession({
+      target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+      roostServer,
+      readyWhen: (s) =>
+        s.status === 'offline' || (s.status === 'live' && s.sendReady),
+      onEvent(event) {
+        if (event.session) sizes.push(Buffer.byteLength(event.session));
+        if (event.historyAnchorId) anchor = event.historyAnchorId;
+      },
+    });
+    const initial = fixture.events.at(-1);
+    assert.equal(initial.historyHasMore, true);
+    const loaded = fixture.nextEmit(
+      (s) => !s.historyLoading && !s.historyHasMore,
+    );
+    await fixture.runtime.loadOlderSession('s1');
+    const clipped = await loaded;
+    assert.ok(Math.max(...sizes) <= 8 * 1024 * 1024);
+    assert.ok(clipped.entries.length > initial.entries.length);
+    assert.equal(clipped.entries.at(-1).id, 't-63');
+    assert.equal(clipped.entries[0].role, 'user');
+    assert.equal(anchor, clipped.entries[0].id);
+    assert.equal(clipped.sendReady, true);
+    assert.equal(clipped.controlReady, true);
+    assert.equal(clipped.billableTurnCount, initial.billableTurnCount);
+    assert.equal((await fixture.runtime.readyHistory('s1')).length, 64);
+
+    fixture.runtime.closeSession();
+    const reopened = fixture.nextEmit((s) => s.sendReady);
+    await fixture.reopen(undefined, anchor);
+    const restored = await reopened;
+    assert.equal(restored.entries[0].id, clipped.entries[0].id);
+    assert.equal(restored.entries.at(-1).id, 't-63');
+    const live = fixture.nextEmit((s) => s.entries.at(-1)?.id === 'new');
+    roostServer.appendItems(
+      await producer.acceptTurn({
+        id: 'new',
+        role: 'user',
+        timestamp: '2026-01-01T00:01:00.000Z',
+        items: [{ type: 'text', text: 'new message' }],
+      }),
+    );
+    const updated = await live;
+    assert.equal(updated.entries[0].id, clipped.entries[0].id);
+    assert.equal(updated.entries.at(-1).items[0].text, 'new message');
+    assert.ok(Math.max(...sizes) <= 8 * 1024 * 1024);
+  } finally {
+    await fixture?.close();
+    await producer.close();
+  }
+});
+
 test('an existing legacy Loro history opens while session metadata is unavailable', async () => {
   const resolveTarget = () => undefined;
   resolveTarget.isCurrent = () => true;
@@ -9143,7 +9425,10 @@ test('an oversized transcript keeps its accepted window and receives tool-only e
     const first = fixture.events.at(-1);
     assert.equal(first.status, 'live');
     assert.equal(first.billableTurnCount, 6);
-    assert.equal(first.entries[0].id, 'u3');
+    // Five complete turns fit. Keep them through edits, even after the last
+    // reply gets small enough that the discarded turn would fit again.
+    assert.equal(first.entries[0].id, 'u1');
+    assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 8 * 1024 * 1024);
     assert.equal(first.entries.at(-1).items[0].text, large);
     assert.equal(first.historyHasMore, false);
     const rows = fixture.server.getList('history');
@@ -9151,7 +9436,7 @@ test('an oversized transcript keeps its accepted window and receives tool-only e
     items.get(1).get('content').get(0).set('output', 'after');
     fixture.server.commit();
     const next = await fixture.pushUpdate();
-    assert.equal(next.entries[0].id, 'u3');
+    assert.equal(next.entries[0].id, 'u1');
     assert.ok(
       next.entries.at(-1).items[1].rev > first.entries.at(-1).items[1].rev,
     );
@@ -9164,7 +9449,7 @@ test('an oversized transcript keeps its accepted window and receives tool-only e
     items.get(0).set('text', 'done');
     fixture.server.commit();
     const final = await fixture.pushUpdate();
-    assert.equal(final.entries[0].id, 'u3');
+    assert.equal(final.entries[0].id, 'u1');
     assert.equal(final.entries.at(-1).items[0].text, 'done');
     assert.equal(final.billableTurnCount, 6);
   } finally {
