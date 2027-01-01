@@ -98,6 +98,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
     queuedItems = items
     updateComposerQueue(suppressedHandoffIDs: suppressed)
+    if !pendingSends.isEmpty { applyRows() }
   }
 
   func setSuppressedQueueKeys(_ keys: Set<String>) {
@@ -462,6 +463,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var composerRetired = false
   let edgeFade = LodyEdgeFade()
   let overlay = ChatOverlay()
+  var connectionSpaceRowID: String?
   var liveStatusLabel: String?
   var hasLivePrompt = true
   var shareSelection: ChatShareSelectionSession?
@@ -470,7 +472,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var onPreviewShareImage: ((ChatShareSelectionSession, [RuntimeContract.ConversationShareMessage]) -> Void)?
   var overlayBottomToComposer: NSLayoutConstraint!
   var overlayBottomToSelectionToolbar: NSLayoutConstraint!
-  var localAttachments: [String: [ChatMessageAttachment]] = [:]
   var expandedPlans = Set<String>()
   /// Plans already opened in full for a pending approval, so a reader's fold sticks.
   var awaitingPlansOpened = Set<String>()
@@ -601,10 +602,13 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var streamPerformanceProbe: ChatStreamPerformanceProbe?
   private var laidOutHeight: CGFloat = 0
   private var hasInitialDraft = false
+  // The primary turn owns composer handoff and scrolling only. All turns render.
   var pendingSend: ChatPendingSend?
+  var pendingSends: [ChatPendingSend] = []
+  var retiringSendIDs = Set<String>()
+  var renderedHandoffIDs = Set<String>()
   var turnStartedAt: [String: Double] = [:]
   var publishedPendingID: String?
-  var pendingSendCleared = false
   var handoffID: String?
   var sendScroll: (started: CFTimeInterval, offset: CGFloat)?
   var hasAppeared = false
@@ -612,6 +616,13 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   private var lastAcknowledgedDraftToken = 0
   private var lastRestoredDraftToken = 0
   private var storedDraft: StoredDraft?
+  private var submittedDraft: (id: String, value: OutboxDraft?)?
+
+  func takeSubmittedDraft(_ id: String?) -> OutboxDraft? {
+    guard let submittedDraft, submittedDraft.id == id else { return nil }
+    self.submittedDraft = nil
+    return submittedDraft.value
+  }
   /// One row of the turn's output card. Tasks and changed files share it, so the card reads as
   /// one component: a leading glyph (a spinner while tasks run), the title, an optional second
   /// line, an optional trailing detail, and the system disclosure — each row opens its own sheet.
@@ -1509,35 +1520,67 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
   func setDraftKey(_ key: String) {
     storedDraft = nil
+    submittedDraft = nil
+    composer.onDraftSubmit = nil
     guard !key.isEmpty else { composer.onDraftChange = nil; return }
     let draft = StoredDraft(key: key)
     storedDraft = draft
     composer.onDraftChange = { draft.save($0) }
+    composer.onDraftSubmit = { [weak self] id, text in
+      self?.submittedDraft = (id, draft.submitting(text))
+    }
     draft.restore { [weak self] text in
       guard let self, self.storedDraft === draft else { return }
       self.composer.prependStoredDraft(text)
     }
   }
 
+  func discardRetiredSend(_ id: String) {
+    guard retiringSendIDs.remove(id) != nil else { return }
+    renderedHandoffIDs.remove(id)
+    pendingSends.removeAll { $0.id == id }
+    applyRows()
+  }
+
+  func retainUntilRendered(_ id: String, queued: Bool = false, revision: String? = nil) {
+    guard let index = pendingSends.firstIndex(where: { $0.id == id }) else { return }
+    if let revision { pendingSends[index].inputRevision = revision }
+    pendingSends[index].queue = queued
+    retiringSendIDs.insert(id)
+  }
+
   func setPendingSendJSON(_ json: String) {
-    guard !json.isEmpty else {
-      // A stale initial empty prop must not erase a send handled in this native frame.
-      if let publishedPendingID, let pendingSend, pendingSend.id == publishedPendingID {
-        if LodyComposerView.relays[pendingSend.id] != nil {
-          composerHasAcknowledgedSend = true
-          self.publishedPendingID = nil
-          return
-        }
-        composer.clearPendingSend(id: publishedPendingID)
-        composerHasAcknowledgedSend = true
-        self.publishedPendingID = nil
-        // entriesJSON is decoded off-main; applyRows() clears pendingSend once no decode is in flight.
-        self.pendingSendCleared = true
-        applyRows()
-      }
+    guard let values = try? ChatPendingSend.decodeList(json), values.allSatisfy({ !$0.id.isEmpty }) else { return }
+    // Don't let a stale initial empty prop erase a send handled in this native frame.
+    guard !values.isEmpty || publishedPendingID != nil else { return }
+    let previous = Dictionary(pendingSends.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    var next = values.map { preparedPending($0, previous: previous[$0.id]) }
+    let ids = Set(next.map(\.id))
+    retiringSendIDs.subtract(ids)
+    renderedHandoffIDs.subtract(ids)
+    for (index, turn) in pendingSends.enumerated() where retiringSendIDs.contains(turn.id) {
+      var retained = turn
+      retained.phase = "accepted"
+      retained.status = String(localized: "home.status.syncing", bundle: .lody)
+      retained.awaitingTranscript = true
+      retained.handoffBlocked = nil
+      retained.failed = false
+      retained.rpcAccepted = false
+      next.insert(retained, at: min(index, next.count))
+    }
+    pendingSends = next
+    if let old = publishedPendingID, !ids.contains(old) {
+      composerHasAcknowledgedSend = true
+      publishedPendingID = nil
+      if LodyComposerView.relays[old] != nil { return }
+      composer.clearPendingSend(id: old)
+    }
+    guard let primary = values.first(where: { $0.primary == true }) ?? values.last,
+          let value = next.first(where: { $0.id == primary.id }) else {
+      pendingSend = nil
+      applyRows()
       return
     }
-    guard let value = try? JSONDecoder().decode(ChatPendingSend.self, from: Data(json.utf8)), !value.id.isEmpty else { return }
     publishedPendingID = value.id
     if LodyComposerView.relays[value.id] != nil {
       pendingSend = value
@@ -1545,18 +1588,23 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       return
     }
     composer.setPendingSend(value)
-    setPendingSend(value)
+    // A restored primary can be new to this view without being a new
+    // submission. Only the composer or its live relay may pin a turn.
+    if previous[value.id] == nil && value.awaitingTranscript != true { composerHasAcknowledgedSend = false }
+    pendingSend = value
+    applyRows()
   }
 
-  func setPendingSend(_ pending: ChatPendingSend) {
+  private func preparedPending(_ pending: ChatPendingSend, previous: ChatPendingSend?) -> ChatPendingSend {
     var value = pending
-    if value.displayText == nil, pendingSend?.id == value.id {
-      value.displayText = pendingSend?.displayText
-      value.references = pendingSend?.references
+    let previous = previous.flatMap { prior in
+      prior.inputRevision == pending.inputRevision && prior.text == pending.text ? prior : nil
     }
-    if value.copyText == nil, pendingSend?.id == value.id {
-      value.copyText = pendingSend?.copyText
+    if value.displayText == nil {
+      value.displayText = previous?.displayText
+      value.references = previous?.references
     }
+    if value.copyText == nil { value.copyText = previous?.copyText }
     var start = turnStartedAt[value.id]
     if start == nil, let supplied = value.startedAt, supplied.isFinite {
       start = supplied
@@ -1566,11 +1614,17 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
     value.startedAt = start
     turnStartedAt[value.id] = start
-    let changed = pendingSend?.id != value.id
+    return value
+  }
+
+  func setPendingSend(_ pending: ChatPendingSend) {
+    let index = pendingSends.firstIndex { $0.id == pending.id }
+    let value = preparedPending(pending, previous: index.map { pendingSends[$0] })
+    if let index { pendingSends[index] = value } else { pendingSends.append(value) }
+    let newSend = pendingSend?.id != value.id
     pendingSend = value
-    pendingSendCleared = false
-    if changed { composerHasAcknowledgedSend = false }
-    if changed && value.queue != true {
+    if newSend { composerHasAcknowledgedSend = false }
+    if newSend && value.queue != true {
       cancelUnreadEntryAnchor()
       handoffID = value.id
       anchoredUserID = value.guide == true ? nil : value.id + ":user"
@@ -1594,11 +1648,11 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     awaitingUserAnchor = !text.isEmpty
   }
   func setInitialAttachments(_ json: String) { composer.setInitialAttachments(json) }
-  func clearDraft(token: Int) {
+  func clearDraft(token: Int, id: String) {
     guard token > lastAcknowledgedDraftToken else { return }
     lastAcknowledgedDraftToken = token
-    composerHasAcknowledgedSend = true
-    composer.clearDraft(token: token)
+    if pendingSend?.id == id { composerHasAcknowledgedSend = true }
+    composer.clearPendingSend(id: id)
     applyRows()
   }
   func restoreDraft(token: Int) {
@@ -1607,8 +1661,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     if let pendingSend {
       ChatSendHandoff.cancel(id: pendingSend.id)
       turnStartedAt[pendingSend.id] = nil
+      pendingSends.removeAll { $0.id == pendingSend.id }
+      retiringSendIDs.remove(pendingSend.id)
+      renderedHandoffIDs.remove(pendingSend.id)
       self.pendingSend = nil
-      self.pendingSendCleared = false
       applyRows()
     }
     composer.restoreDraft(token: token)
@@ -1690,6 +1746,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     incoming.onMentionBrowse = old.onMentionBrowse
     incoming.onComposerOptionChange = old.onComposerOptionChange
     incoming.onDraftChange = old.onDraftChange
+    incoming.onDraftSubmit = old.onDraftSubmit
     incoming.allowsFullScreen = old.allowsFullScreen
     incoming.fullScreenContainer = old.fullScreenContainer
     incoming.fullScreenTopInset = old.fullScreenTopInset
@@ -1729,7 +1786,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         try? data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("lody-production-composer-relay.json"))
       }
     }
-    incoming.commitSend(payload)
+    incoming.commitSend(payload, alreadySubmitted: true)
     incoming.adoptConfiguration(from: old)
     incoming.setPendingSend(pendingSend)
     self.pendingSend = nil

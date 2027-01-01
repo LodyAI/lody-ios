@@ -21,9 +21,12 @@ struct OutboxForeground: Equatable, Sendable {
   func plan(_ send: [String: OutboxValue]) -> (queue: Bool, guide: Bool) {
     let busy = send["queue"] == .bool(true) || promptBusy
     let route = Self.route(promptBusy: busy, unfinishedTurn: transcript.unfinishedTurnId != nil, behavior: queuedMessageBehavior)
-    var requested = route == .guide
-    if case .bool(let value)? = send["guide"] { requested = value }
+    // An older persisted guide without a bound target must not latch onto
+    // whichever assistant happens to be active on relaunch.
+    let requested = send["guide"] == .bool(true)
+    let observed = send["steerTarget"]?.string
     let guide = requested && steerable && promptBusy && transcript.unfinishedTurnId != nil
+      && observed == transcript.unfinishedTurnId
     return (!guide && route != .direct, guide)
   }
 
@@ -31,6 +34,11 @@ struct OutboxForeground: Equatable, Sendable {
     var attachments = false
     if case .array(let items)? = send["attachments"] { attachments = !items.isEmpty }
     let guide = send["guide"]?.truthy == true
+    if guide, send["steerDelivery"]?.string == "accepted" { return "send.status.waiting" }
+    if guide, let delivery = send["steerDelivery"]?.string {
+      return "native.chat.message.guide." + delivery
+    }
+    if guide && send["phase"]?.string == "unknown" { return "native.chat.message.guide.unknown" }
     switch send["phase"]?.string ?? "" {
     case "failed": return "native.chat.message.retry"
     case "queued": return "native.chat.row.queued"

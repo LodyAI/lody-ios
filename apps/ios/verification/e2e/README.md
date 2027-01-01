@@ -136,3 +136,81 @@ LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
   --engine webview --scenario plaintext-files --session-access-mode matrix \
   --lody-root "$LODY_ROOT"
 ```
+
+### Message recovery
+
+Use a fresh single-origin test server and two disposable, automatically leased
+iPhone Simulators. Choose the same mobile engine on both devices. The default
+WKWebView runtime and the linked Rust runtime each exercise a connected Rust
+execution daemon in a plaintext workspace.
+
+Use the server command above with `--ios-webview --ios-peer-port 18445`
+in place of `--split-origins`. Pick an unused loopback port for the peer relay.
+For custom binary paths, the server reads `LODY_PARITY_RUST_BIN` for the
+connected CLI and `LODY_SCRIPTED_ACP_BIN` for the scripted Agent.
+The fixture accepts the app's WebView origin only on the HTTPS Streams routes.
+The relay forwards TLS bytes and can cut every connection for the peer, including
+the advertised Streams endpoint. The control client stays on the original port.
+
+```sh
+LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
+  --engine webview --scenario chat-roundtrip --message-recovery loro \
+  --ready-file "$RUN/ready.json" --access-log "$RUN/http.jsonl" \
+  --reply-timeout 95 --login-timeout 75
+```
+
+Repeat with `--message-recovery roost` on another fresh fixture. To check the
+linked Rust engine, use `--engine rust` with a compatible [mobile SDK](../../../../README.md)
+and repeat both runs. The fixture still needs the peer relay. Both ports must
+see successful HTTPS Streams traffic. WebView requires an allowed preflight
+on each port. Rust forbids WebView traffic and checks the linked runtime,
+zero WebViews and synchronized Session for each process. An offline restart
+can report `request_catalog` as `upstream_unavailable` before reconnect.
+The report counts those failures and requires fresh online presence and
+Session sync after the relay opens.
+
+Each run builds the app for both origins, signs in twice and verifies the
+selected history stream. The independent turn and its reply must also be
+visible on the returning client after its history syncs. The driver checks
+an offline send across navigation and forced process loss. When the owner
+confirms the input was never saved, the reopened message must expose an
+enabled retry button. On the Rust path the relay first drops traffic without
+closing established connections. Once the app records the outcome, the relay
+closes the sockets.
+
+- Loro can prepare a dispatch locally. The driver uses Check and continue
+  while offline and terminates the app. When the target returns, the
+  operation must recover with the same revision in both caches and a
+  single Agent invocation.
+- Roost checks fresh metadata before preparing a dispatch. A failed check
+  must leave an enabled retry across navigation and an offline restart.
+  A second partition begins on the Chats list. On opening the session
+  offline, a new input must say it is waiting for a connection and stay
+  local without a dispatch. Leave the chat while the other client saves
+  an independent turn, then reopen it. The original input must still be
+  waiting and resume once after restart and reconnect without manual retry.
+
+It then pauses the scripted Agent, checks the queued Steer request and cuts
+the sender's link before the Agent can reply. It restarts that app offline,
+checks the same bubble for an enabled inspection action and reconnects during
+the next turn. The retained Steer must still target the original turn and
+preserve its queue source, revision and operation ID. Expect Check and
+continue only when the stored queue move is blocked after bounded checks.
+Otherwise the action must report unconfirmed Steer delivery.
+On a versioned queue the first device edits
+the second queued input. Both caches must agree on the new revision before
+the other device converts that input to a Steer. Open the queue menu once
+and wait for its enabled action by role and exact label. A previous reply
+may itself contain “Steered”. The transfer and ten direct Steers must
+retain their IDs, arrive at the intended Agent in order and settle
+in both local caches without pending Outbox rows. The driver compares native
+user bubbles, SQLite rows, exact queue revisions, RPC receipts and ACP events.
+When a pending action and connection status appear in the same accessibility
+snapshot their frames must be disjoint.
+For owned dispatch it checks each operation, target and revision against the
+storage receipt. It matches the same revision in the connected device's cache
+before releasing the prompt and in both caches after settlement. During the
+burst, each applied Steer must still have one local copy on the sender with
+its original text, target and revision. A pending edit counts under the
+original message ID even when stored under its own operation ID.
+Keep captures and reports local. They contain the synthetic test conversation.

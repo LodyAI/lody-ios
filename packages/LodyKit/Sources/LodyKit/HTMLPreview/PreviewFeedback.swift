@@ -23,7 +23,7 @@ struct PreviewFeedback {
       send: { text in
         let snapshot = store.snapshot
         guard snapshot.ready, !session.archived else { throw PreviewFeedbackError.unavailable }
-        guard !snapshot.records.contains(where: { $0.sessionId == session.id }) else { throw PreviewFeedbackError.pendingSend }
+        guard !snapshot.records.contains(where: { $0.sessionId == session.id && !$0.awaitingTranscript }) else { throw PreviewFeedbackError.pendingSend }
         let id = UUID().uuidString.lowercased()
         let send: [String: OutboxValue] = [
           "id": .string(id), "text": .string(text), "startedAt": .number(Date().timeIntervalSince1970 * 1000),

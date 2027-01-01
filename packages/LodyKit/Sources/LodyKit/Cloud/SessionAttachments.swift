@@ -67,7 +67,7 @@ enum SessionAttachments {
     ]
     return components.url!
   }
-  private static let maxAttachmentBytes = 100 * 1024 * 1024
+  static let maxAttachmentBytes = 100 * 1024 * 1024
 
   private struct PreparedAttachmentItem {
     let id: String

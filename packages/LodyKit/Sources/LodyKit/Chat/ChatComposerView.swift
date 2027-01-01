@@ -1087,6 +1087,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private var mentionNeedsFocus = false
   var onComposerOptionChange: (([String: Any]) -> Void)?
   var onDraftChange: ((String) -> Void)?
+  var onDraftSubmit: ((_ id: String, _ text: String) -> Void)?
+  private var submittedDraftID: String?
   /// Any change of the composer, immediately; `onDraftChange` is debounced for storage.
   var onUpdate: (() -> Void)?
   var onHeightChange: ((CGFloat) -> Void)?
@@ -1580,7 +1582,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   /// Puts a draft that could not be read earlier before what was typed meanwhile.
   func prependStoredDraft(_ stored: String) {
-    guard pendingDraft == nil, queueEdit == nil else { return }
+    // On reopen the Outbox can restore an older turn before the next
+    // draft has been read. Its pending payload lives outside the editor.
+    guard queueEdit == nil, pendingDraft == nil || sendHandoff else { return }
     let draft = ChatDraftEnvelope.joined([stored, draftValue])
     guard !draft.isEmpty else { return }
     // One replacement, never an empty composer in between that a save could store over the draft.
@@ -1625,7 +1629,14 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     guard queueEdit == nil else { return }
     draftSave?.cancel()
     draftSave = nil
-    onDraftChange?(draftValue)
+    let value = draftValue
+    if submittedDraftID != nil {
+      // Only the Outbox transaction may erase the submitted draft. A fresh
+      // edit can still be saved immediately, even during that transaction.
+      guard !value.isEmpty else { return }
+      submittedDraftID = nil
+    }
+    onDraftChange?(value)
   }
   /// Typing persists shortly after it pauses, so a draft survives the app being killed
   /// while the page is open, not only leaving the page or the app.
@@ -2218,6 +2229,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     input.becomeFirstResponder()
     let end = (input.text as NSString).length
     input.selectedRange = NSRange(location: end, length: 0)
+  }
+
+  var currentQueueEditPayload: [String: Any]? {
+    guard let edit = queueEdit else { return nil }
+    var payload = messageDraftPayload()
+    payload["cid"] = edit.cid
+    payload["id"] = edit.id
+    payload["retainedIds"] = edit.keptAttachments.map(\.editId)
+    return payload
   }
 
   func setQueueEditSaving(_ saving: Bool) {
@@ -3032,21 +3052,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     case .idle:
       break
     }
-    if let edit = queueEdit {
+    if let payload = currentQueueEditPayload {
       if !quotes.isEmpty && quotesSupported?() != true {
         LodyToastOverlay.shared.show(message: ChatMessageQuote.upgradeMessage, kind: .warning)
         return
       }
       sendFeedback.impactOccurred(intensity: 0.85)
       if fullScreen { UIView.performWithoutAnimation { setFullScreen(false, animated: false) } }
-      var payload: [String: Any] = [
-        "cid": edit.cid,
-        "id": edit.id,
-        "text": input.markdown,
-        "retainedIds": edit.keptAttachments.map(\.editId),
-        "attachments": serializedAttachments,
-      ]
-      if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
       onQueueEditSave?(payload)
       return
     }
@@ -3073,8 +3085,16 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     onSend?(payload)
   }
 
+  func submitDraft(id: String) {
+    guard let onDraftSubmit, submittedDraftID != id else { return }
+    draftSave?.cancel()
+    draftSave = nil
+    submittedDraftID = id
+    onDraftSubmit(id, draftValue)
+  }
+
   /// The creation host publishes once; the adopted composer starts the visual send later.
-  func commitSend(_ payload: [String: Any]) {
+  func commitSend(_ payload: [String: Any], alreadySubmitted: Bool = false) {
     guard let id = payload["id"] as? String else { return }
     let queued = payload["queue"] as? Bool == true
     let guiding = payload["guide"] as? Bool == true
@@ -3086,8 +3106,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     LodyToastOverlay.shared.dismiss()
     input.serializedState.map { sentStates[id] = $0 }
+    if !alreadySubmitted { submitDraft(id: id) }
     takeDraft()
-    saveDraft()
+    if !alreadySubmitted && onDraftSubmit == nil { saveDraft() }
     pendingSendID = id
     // A pushed creation page disappears with its keyboard. Ending editing earlier
     // lowers the form before its destination can receive the flying message.
@@ -3095,7 +3116,14 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     updateComposer()
   }
   @objc private func restoreFailedDraft() {
-    guard let failed = failedDraft else { return }
+    guard let failed = failedDraft, queueEdit == nil, pendingDraft == nil else { return }
+    failedDraft = nil
+    editFailedInput(failed)
+  }
+
+  /// A user-initiated edit may append to a newer draft, never replace it.
+  func editFailedInput(_ failed: ChatPendingSend) {
+    guard queueEdit == nil, pendingDraft == nil else { return }
     let restored = input.text.isEmpty && sentStates[failed.id].map { input.restore(state: $0) } == true
     if !restored { input.appendParagraphs(failed.text) }
     for item in failed.attachments where !attachments.contains(where: { $0.id == item.id }) {
@@ -3104,7 +3132,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     for quote in failed.quotes ?? [] where !quotes.contains(where: { $0.id == quote.id }) { quotes.append(quote) }
     restoredSendID = failed.id
-    failedDraft = nil
     updateComposer()
     saveDraft()
   }

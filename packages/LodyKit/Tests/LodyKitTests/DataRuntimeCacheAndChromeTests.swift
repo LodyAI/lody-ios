@@ -1,6 +1,7 @@
 import Foundation
 import LodyCore
 import LodyDesignSystem
+import SQLite3
 import UIKit
 import XCTest
 @testable import LodyKit
@@ -39,11 +40,30 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     }
   }
 
-  /// The debounce shares the main thread with WebKit, whose cold launch in an earlier test can block it for seconds.
-  private func waitForDispatches(_ count: Int, _ runtime: DataRuntime) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while runtime.sessionWriteDispatchCount < count, ContinuousClock.now < deadline {
-      try await Task.sleep(nanoseconds: 10_000_000)
+  @MainActor
+  private final class CacheWindows {
+    private var windows: [() async -> Void] = []
+
+    func schedule(_ flush: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+      let (ticks, signal) = AsyncStream<Void>.makeStream()
+      let timer = Task { @MainActor in
+        for await _ in ticks where !Task.isCancelled { flush() }
+      }
+      windows.append {
+        signal.yield()
+        signal.finish()
+        await timer.value
+      }
+      return timer
+    }
+
+    func advanceFirst() async {
+      guard !windows.isEmpty else { return XCTFail("Missing session cache timer") }
+      await windows.removeFirst()()
+    }
+
+    func advanceAll() async {
+      while !windows.isEmpty { await advanceFirst() }
     }
   }
 
@@ -53,6 +73,146 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     return String(decoding: data, as: UTF8.self)
   }
 
+  func testOffscreenReceiptNeedsTheOriginalAccountWorkspaceSessionAndTurn() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let ws = "receipt-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+    let key = OutboxStores.key(user: "owner", workspace: ws)
+    let box = OutboxStore(key: key, generation: store.generation, persistence: .stored(in: store), awaitingConfirmation: "")
+    _ = await box.existingRecord(sessionId: "s1", sendId: "one")
+    let pending = OutboxRecord(session: ["id": .string("s1")], send: [
+      "id": .string("one"), "text": .string("message"), "choice": .object([:]), "attachments": .array([]),
+      "guide": .bool(true), "steerTarget": .string("open"),
+    ]).recordingSteer(.confirming)
+    try await box.put(pending).value
+    let runtime = DataRuntime(localStore: store, cacheOutbox: { _, _, _ in box })
+    runtime.workspace = ws
+    runtime.userId = "other"
+    let json = #"{"sessionId":"s1","steerReceipt":{"inputId":"one","targetId":"open","delivery":"accepted"}}"#
+    let event = try JSONDecoder().decode(RuntimeContract.SessionCacheEvent.self, from: Data(json.utf8))
+    runtime.receiveSessionCache(event)
+    runtime.userId = "owner"
+    runtime.workspace = "other"
+    runtime.receiveSessionCache(event)
+    runtime.workspace = ws
+    runtime.receiveSessionCache(.init(sessionId: "s2", steerReceipt: event.steerReceipt))
+    XCTAssertEqual(box.snapshot.records, [pending])
+    runtime.receiveSessionCache(event)
+    await box.flush()
+    XCTAssertEqual(try store.readOutbox(key).map(\.record), [pending.recordingSteer(.accepted)])
+  }
+
+  func testOnlyCommittedMatchingSessionBodyRetiresTheLocalTurn() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let ws = "handoff-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+    let key = OutboxStores.key(user: "user-1", workspace: ws)
+    let outbox = OutboxStore(key: key, generation: store.generation,
+                             persistence: .stored(in: store), awaitingConfirmation: "checking")
+    _ = await outbox.existingRecord(sessionId: "s1", sendId: "guide")
+    let turn = OutboxRecord(session: ["id": .string("s1")], send: [
+      "id": .string("guide"), "text": .string("send me"), "choice": .object([:]), "attachments": .array([]),
+    ]).awaitingTranscriptEntry()
+    try await outbox.put(turn).value
+    let windows = CacheWindows()
+    let runtime = DataRuntime(localStore: store, cacheOutbox: { _, user, workspace in
+      OutboxStores.key(user: user, workspace: workspace) == key ? outbox : nil
+    }, scheduleSessionWrite: windows.schedule)
+    runtime.workspace = ws
+    runtime.userId = "user-1"
+    runtime.generation = 1
+
+    let response = try makeEnvelope(entries: [
+      ["id": "reply", "role": "assistant", "status": "done", "finished": true, "userTurnId": "guide", "items": []],
+    ])
+    let body = try makeEnvelope(entries: [
+      ["id": "guide", "role": "user", "status": "handled", "finished": true,
+       "items": [["type": "text", "itemId": "item", "text": "send me"]]],
+    ])
+    func drainCache() async {
+      await withCheckedContinuation { done in
+        LocalStore.queue.async { DispatchQueue.main.async { done.resume() } }
+      }
+    }
+    func flush() async {
+      runtime.flushPendingSessionWrites()
+      await drainCache()
+    }
+    runtime.receiveSession("s1", session: response, synced: true, work: nil, active: false)
+    await flush()
+    XCTAssertEqual(outbox.snapshot.records, [turn])
+    runtime.receiveSession("s1", session: body, synced: true, work: nil, active: false)
+    runtime.generation += 1
+    let cachedKey = try sessionKey(workspace: ws, id: "s1")
+    let before = await store.readWhenUnlocked(cachedKey)
+    XCTAssertEqual(before, response)
+    XCTAssertEqual(outbox.snapshot.records, [turn], "A pending envelope cannot replace the only durable copy")
+    await flush()
+    XCTAssertEqual(outbox.snapshot.records, [turn], "A stale generation never takes ownership")
+
+    // Reject the cache transaction, then present exactly the same history again.
+    // A failed write must neither retire the body nor deduplicate the retry.
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(dir.appendingPathComponent("catalog.sqlite").path, &db), SQLITE_OK)
+    defer { sqlite3_close(db) }
+    XCTAssertEqual(sqlite3_exec(db, """
+      CREATE TRIGGER reject_history BEFORE INSERT ON cache WHEN NEW.key LIKE 'session:%'
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+      """, nil, nil, nil), SQLITE_OK)
+    runtime.receiveSession("s1", session: body, synced: true, work: nil, active: false)
+    await flush()
+    await outbox.flush()
+    let unchanged = await store.readWhenUnlocked(cachedKey)
+    let retained = try await store.loadOutbox(key).map(\.record)
+    XCTAssertEqual(unchanged, response)
+    XCTAssertEqual(retained, [turn])
+    XCTAssertEqual(outbox.snapshot.records, [turn])
+    XCTAssertEqual(sqlite3_exec(db, "DROP TRIGGER reject_history", nil, nil, nil), SQLITE_OK)
+
+    // A -> B -> A before the main actor receives any completions. Reject
+    // only the last A, leaving the reply-only B on disk. Comparing JSON
+    // alone would let the first completion discard the local message.
+    XCTAssertEqual(sqlite3_exec(db, """
+      CREATE TABLE history_writes (n INTEGER);
+      CREATE TRIGGER reject_last_history BEFORE INSERT ON cache WHEN NEW.key LIKE 'session:%'
+      BEGIN
+        INSERT INTO history_writes VALUES (1);
+        SELECT CASE WHEN (SELECT COUNT(*) FROM history_writes) = 3 THEN RAISE(ABORT, 'disk full') END;
+      END;
+      """, nil, nil, nil), SQLITE_OK)
+    let beforeBurst = runtime.sessionWriteDispatchCount
+    for page in [body, response, body] {
+      runtime.receiveSession("s1", session: page, synced: true, work: nil, active: false)
+      runtime.flushPendingSessionWrites()
+    }
+    XCTAssertEqual(runtime.sessionWriteDispatchCount, beforeBurst + 3)
+    await flush()
+    await outbox.flush()
+    let lastPage = await store.readWhenUnlocked(cachedKey)
+    let stillLocal = try await store.loadOutbox(key).map(\.record)
+    XCTAssertEqual(lastPage, response)
+    XCTAssertEqual(outbox.snapshot.records, [turn])
+    XCTAssertEqual(stillLocal, [turn])
+    XCTAssertEqual(sqlite3_exec(db, "DROP TRIGGER reject_last_history", nil, nil, nil), SQLITE_OK)
+
+    // Rust can publish the same synchronized page on every refresh, even
+    // without a terminal work event after an offline launch.
+    await windows.advanceAll()
+    for _ in 0..<4 {
+      runtime.receiveSession("s1", session: body, synced: true, work: nil, active: false)
+    }
+    await windows.advanceFirst()
+    await drainCache()
+    await outbox.flush()
+    let after = await store.readWhenUnlocked(cachedKey)
+    let journal = try await store.loadOutbox(key)
+    XCTAssertEqual(after, body)
+    XCTAssertTrue(outbox.snapshot.records.isEmpty)
+    XCTAssertTrue(journal.isEmpty)
+  }
+
   func testPerSessionWriteCoalescingAndImmediateFlushes() async throws {
     let (store, dir) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -60,19 +220,20 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let ws = "ws-coalesce-\(UUID().uuidString)"
     try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
 
-    let runtime = DataRuntime(localStore: store, sessionCacheDebounceNanoseconds: 80_000_000)
+    let windows = CacheWindows()
+    let runtime = DataRuntime(localStore: store, scheduleSessionWrite: windows.schedule)
     runtime.workspace = ws
     runtime.userId = "user-1"
     runtime.generation = 1
 
-    // 1. First initial sync of a session caches immediately without waiting for debounce.
+    // 1. First initial sync of a session caches immediately without waiting for the timer.
     runtime.receiveSession("s1", session: #"{"v":1,"rev":0}"#, synced: true, work: nil, active: true)
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 1)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
     XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), #"{"v":1,"rev":0}"#)
 
-    // 2. Burst of 20 streaming updates collapses into one debounced write with the latest payload.
+    // 2. A busy stream must persist its latest payload when the first window expires.
     for idx in 1...20 {
       runtime.receiveSession(
         "s1",
@@ -85,7 +246,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 1)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
 
-    try await waitForDispatches(2, runtime)
+    await windows.advanceFirst()
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 2)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
@@ -137,7 +298,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
     runtime.stop()
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
-    try await Task.sleep(nanoseconds: 120_000_000)
+    await windows.advanceAll()
     await drainLocalStoreQueue()
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 8)
     XCTAssertEqual(try store.read(sessionKey(userId: "user-1", workspace: ws, id: "s1")), #"{"v":1,"rev":23}"#)
@@ -152,22 +313,36 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     try WorkspaceModePins.shared.observe(ws1, mode: .plaintext)
     try WorkspaceModePins.shared.observe(ws2, mode: .plaintext)
 
-    let runtime = DataRuntime(localStore: store, sessionCacheDebounceNanoseconds: 80_000_000)
+    let windows = CacheWindows()
+    let runtime = DataRuntime(localStore: store, scheduleSessionWrite: windows.schedule)
     runtime.backgroundProbe = true
     runtime.start(workspace: ws1, owner: "owner-1", userId: "user-1")
     runtime.receiveSession("s1", session: #"{"v":1,"rev":1}"#, synced: true, work: nil, active: true)
     await drainLocalStoreQueue()
     XCTAssertEqual(try store.read(sessionKey(userId: "user-1", workspace: ws1, id: "s1")), #"{"v":1,"rev":1}"#)
 
-    runtime.receiveSession("s1", session: #"{"v":1,"rev":2}"#, synced: true, work: ("w1", "receiving"), active: true)
+    runtime.receiveSession("s1", session: #"{"v":1,"rev":2}"#, synced: true, work: nil, active: true)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
 
+    // A runtime restart on the same key must get a new window. The old
+    // timer cannot flush the new page early or drop it as a stale write.
+    runtime.generation += 1
+    runtime.receiveSession("s1", session: #"{"v":1,"rev":3}"#, synced: true, work: nil, active: true)
+    await windows.advanceFirst()
+    await drainLocalStoreQueue()
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws1, id: "s1")), #"{"v":1,"rev":1}"#)
+    await windows.advanceFirst()
+    await drainLocalStoreQueue()
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws1, id: "s1")), #"{"v":1,"rev":3}"#)
+
     // Switching workspace cancels and drops the pending write for ws1.
+    runtime.receiveSession("s1", session: #"{"v":1,"rev":4}"#, synced: true, work: nil, active: true)
+    XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
     runtime.start(workspace: ws2, owner: "owner-2", userId: "user-1")
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
-    try await Task.sleep(nanoseconds: 120_000_000)
+    await windows.advanceAll()
     await drainLocalStoreQueue()
-    XCTAssertEqual(try store.read(sessionKey(userId: "user-1", workspace: ws1, id: "s1")), #"{"v":1,"rev":1}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws1, id: "s1")), #"{"v":1,"rev":3}"#)
 
     // LocalStore generation fence drops stale writes after clear().
     let staleGen = store.generation
@@ -242,7 +417,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
           {"id": "p2", "name": "LocalOnly"}
         ],
         "sessions": [
-          {"id": "s1", "title": "First", "latestUserMsgId": "msg-42"},
+          {"id": "s1", "title": "First", "latestUserMsgId": "msg-42", "machineId": "host"},
           {"id": "s2", "title": "Second", "archived": true}
         ],
         "machineIds": ["m1", "m2"]
@@ -254,7 +429,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(decoded.machineIds, ["m1", "m2"])
     XCTAssertEqual(decoded.repos, ["p1": "LodyAI/Lody"])
     XCTAssertEqual(decoded.sessionWatermarks, [
-      "s1": CatalogSessionWatermarks(latestUserMsgId: "msg-42"),
+      "s1": CatalogSessionWatermarks(latestUserMsgId: "msg-42", machineId: "host"),
       "s2": CatalogSessionWatermarks(archived: true),
     ])
   }
@@ -571,7 +746,8 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let ws = "ws-dedup-\(UUID().uuidString)"
     try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
 
-    let runtime = DataRuntime(localStore: store, sessionCacheDebounceNanoseconds: 60_000_000)
+    let windows = CacheWindows()
+    let runtime = DataRuntime(localStore: store, scheduleSessionWrite: windows.schedule)
     runtime.workspace = ws
     runtime.userId = "user-1"
     runtime.generation = 1
@@ -591,8 +767,17 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let payloadB = #"{"v":1,"rev":11,"entries":[]}"#
     runtime.receiveSession("s1", session: payloadB, synced: true, work: ("w2", "receiving"), active: true)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
-    try await waitForDispatches(2, runtime)
+    await windows.advanceFirst()
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 2)
+    await drainLocalStoreQueue()
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), payloadB)
+
+    // After a cache clear, only a fresh page in the new store generation
+    // can restore the exact same content for offline use.
+    try store.clear()
+    XCTAssertNil(try store.read(sessionKey(workspace: ws, id: "s1")))
+    runtime.receiveSession("s1", session: payloadB, synced: true, work: nil, active: true)
+    await windows.advanceAll()
     await drainLocalStoreQueue()
     XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), payloadB)
     runtime.stop()

@@ -4,16 +4,22 @@ import LodyCore
 struct OutboxServices {
   var createSession: @MainActor (String) async throws -> RuntimeContract.CreateSessionResult
   var ensureSession: @MainActor (String) async throws -> Void
-  var sendSessionTurn: @MainActor (String) async throws -> RuntimeContract.SendTurnResult
-  var reconcilePendingInput: (@MainActor (_ sessionId: String, _ inputId: String, _ readOnly: Bool) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil
+  var sendSessionTurn: @MainActor (String, OutboxUpload) async throws -> RuntimeContract.SendTurnResult
+  typealias Reconcile = @MainActor (RuntimeContract.RetryPendingInputParams) async throws -> RuntimeContract.RetryPendingInputResult
+  var reconcilePendingInput: Reconcile? = nil
   // Only a backend without one-shot reads returns nil. A failed read must
   // never fall through to opening the transcript.
-  var probeBackgroundInput: @MainActor (String, String) async throws -> RuntimeContract.RetryPendingInputResultState? = { _, _ in nil }
+  var probeBackgroundInput: @MainActor (RuntimeContract.RetryPendingInputParams) async throws -> RuntimeContract.RetryPendingInputResult? = { _ in nil }
   var sleep: @MainActor (_ milliseconds: Int) async throws -> Void = { milliseconds in
     try await Task.sleep(for: .milliseconds(milliseconds))
   }
+  var scheduleScan: @MainActor (@escaping @MainActor () -> Void) -> Void = { work in
+    Task { @MainActor in work() }
+  }
   var now: @MainActor () -> Double = { Date().timeIntervalSince1970 * 1000 }
+  var canAccess: @MainActor (OutboxStore) -> Bool = { _ in true }
   var releaseReserve: @MainActor (String) -> Void
+  var releaseIdleReserve: @MainActor (String) -> Void = { _ in }
   var alert: @MainActor (_ title: String, _ message: String) -> Void
 }
 
@@ -25,6 +31,9 @@ final class OutboxInflight: @unchecked Sendable {
 
   /// True while a blocking dispatch or uncertain-record recovery is in flight for `id`.
   func contains(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
+  func count(excluding foreground: String) -> Int {
+    lock.withLock { ids.count - (ids.contains(foreground) ? 1 : 0) }
+  }
   func set(_ id: String, _ active: Bool) {
     lock.withLock {
       if active { ids.insert(id) } else { ids.remove(id) }
@@ -45,18 +54,17 @@ final class OutboxInflight: @unchecked Sendable {
   }
 }
 
-/// Manages bounded per-session retry budgets, sleep timers, `sendId` scoping, and readiness-edge
+/// Manages bounded per-input retry budgets, sleep timers, and readiness-edge
 /// resets for a single retry domain (reconcile, session creation, or transient send sync).
 ///
 /// Invariants:
 /// - `reserveRetry` marks a session waiting *before* any async store write so synchronous store
 ///   change notifications cannot re-dispatch early; `armTimer` is fenced by `epoch` so teardown or
 ///   reconnect during the write cannot resurrect a stale timer.
-/// - Changing `record.sendId` automatically discards prior state for that session.
+/// - A later send cannot cancel an earlier turn’s inspection timer or reset its retry budget.
 @MainActor
 private final class SessionRetryTracker {
   private struct Entry {
-    let sendId: String
     var retriesUsed = 0
     var waiting = false
     var exhausted = false
@@ -64,7 +72,7 @@ private final class SessionRetryTracker {
   }
 
   let backoffMs: [Int]
-  private var entries: [String: Entry] = [:]
+  private var entries: [OutboxRecord.Key: Entry] = [:]
   private var wasReady = false
   private var epoch = 0
 
@@ -89,19 +97,18 @@ private final class SessionRetryTracker {
     return reset
   }
 
-  func prune(keeping activeSessions: Set<String>) {
-    for sessionId in Array(entries.keys) where !activeSessions.contains(sessionId) {
-      clear(sessionId)
+  func prune(keeping active: Set<OutboxRecord.Key>) {
+    for key in Array(entries.keys) where !active.contains(key) {
+      clear(key)
     }
   }
 
   func clear(_ sessionId: String) {
-    entries.removeValue(forKey: sessionId)?.task?.cancel()
+    for key in Array(entries.keys) where key.sessionId == sessionId { clear(key) }
   }
 
-  func clear(_ sessionId: String, sendId: String) {
-    guard entries[sessionId]?.sendId == sendId else { return }
-    clear(sessionId)
+  func clear(_ key: OutboxRecord.Key) {
+    entries.removeValue(forKey: key)?.task?.cancel()
   }
 
   func resetAll() {
@@ -111,23 +118,17 @@ private final class SessionRetryTracker {
   }
 
   func canAttempt(_ record: OutboxRecord) -> Bool {
-    let id = record.sessionId
-    guard let entry = entries[id] else { return true }
-    if entry.sendId != record.sendId {
-      clear(id)
-      return true
-    }
+    guard let entry = entries[record.key] else { return true }
     return !entry.waiting && !entry.exhausted
   }
 
   func isExhausted(_ record: OutboxRecord) -> Bool {
-    guard let entry = entries[record.sessionId], entry.sendId == record.sendId else { return false }
-    return entry.exhausted
+    entries[record.key]?.exhausted == true
   }
 
   func beginInflight(_ record: OutboxRecord) -> Int {
-    let id = record.sessionId
-    var entry = entries[id]?.sendId == record.sendId ? entries[id]! : Entry(sendId: record.sendId)
+    let id = record.key
+    var entry = entries[id] ?? Entry()
     entry.task?.cancel()
     entry.task = nil
     entry.waiting = true
@@ -143,17 +144,9 @@ private final class SessionRetryTracker {
     expectedEpoch: Int? = nil
   ) -> (delayMs: Int, epoch: Int)? {
     if let expectedEpoch, epoch != expectedEpoch { return nil }
-    let id = record.sessionId
-    let sendId = record.sendId
-    var entry: Entry
-    if let existing = entries[id], existing.sendId == sendId {
-      entry = existing
-    } else if requireExisting {
-      return nil
-    } else {
-      clear(id)
-      entry = Entry(sendId: sendId)
-    }
+    let id = record.key
+    if requireExisting, entries[id] == nil { return nil }
+    var entry = entries[id] ?? Entry()
     guard entry.retriesUsed < backoffMs.count else {
       if keepExhausted {
         entry.task?.cancel()
@@ -183,13 +176,12 @@ private final class SessionRetryTracker {
     sleep: @escaping @MainActor (Int) async throws -> Void,
     onWake: @escaping @MainActor () -> Void
   ) {
-    let id = record.sessionId
-    let sendId = record.sendId
-    guard self.epoch == epoch, entries[id]?.sendId == sendId else { return }
+    let id = record.key
+    guard self.epoch == epoch, entries[id] != nil else { return }
     entries[id]?.task?.cancel()
     entries[id]?.task = Task { @MainActor [weak self] in
       do { try await sleep(delayMs) } catch { return }
-      guard let self, !Task.isCancelled, self.epoch == epoch, self.entries[id]?.sendId == sendId else { return }
+      guard let self, !Task.isCancelled, self.epoch == epoch, self.entries[id] != nil else { return }
       self.entries[id]?.task = nil
       self.entries[id]?.waiting = false
       onWake()
@@ -218,6 +210,8 @@ final class OutboxDispatcher {
     var foregroundSessionId = ""
     var sessionWatermarks: [String: CatalogSessionWatermarks] = [:]
     var catalogRevision = 0
+    var presenceLive = false
+    var onlineMachines: Set<String> = []
     var context = OutboxForeground()
   }
 
@@ -292,12 +286,12 @@ final class OutboxDispatcher {
   private enum HandedOffAction: Equatable {
     case reconcile(downgradeIfUnavailable: Bool)
     case wake(deadlineMs: Double)
+    case expireSteer
     case idle
   }
 
-  private var holding = Set<String>()
   private var inspecting = Set<String>()
-  private var reconciledHandedOffSendId: String?
+  private var inspected = Set<String>()
   private var handedOffWakeTask: Task<Void, Never>?
   private var handedOffWakeKey = ""
   private let reconcileRetries = SessionRetryTracker(backoffMs: reconcileBackoffMs)
@@ -340,11 +334,38 @@ final class OutboxDispatcher {
   }
 
   func update(store: OutboxStore?, inputs: Inputs) {
+    if self.store !== store {
+      reconcileRetries.resetAll()
+      creationRetries.resetAll()
+      sendSyncRetries.resetAll()
+      inspected.removeAll()
+      released.removeAll()
+      clearHandedOffWake()
+    } else if let store, inputs.onlineMachines != self.inputs.onlineMachines {
+      // A locally live session can exhaust its checks before the host has
+      // reconnected. Only a transition for the original machine grants a
+      // new bounded check of that input. Never reset the send retry budget.
+      let returned = inputs.onlineMachines.subtracting(self.inputs.onlineMachines)
+      if !returned.isEmpty {
+        for turn in store.snapshot.records where turn.needsHandoffRecovery || turn.needsSteerInspection {
+          guard let machine = turn.session["machineId"]?.string, returned.contains(machine) else { continue }
+          reconcileRetries.clear(turn.key)
+          inspected.remove(turn.sendId)
+          trigger = nil
+        }
+      }
+    }
+    if foreground == nil, inputs.presenceLive, !self.inputs.presenceLive, let store {
+      for turn in store.snapshot.records where sendSyncRetries.isExhausted(turn) {
+        sendSyncRetries.clear(turn.key)
+        trigger = nil
+      }
+    }
     self.store = store
     self.inputs = inputs
     let active = store != nil
     if reconcileRetries.updateReadiness(isSendReady, active: active) {
-      reconciledHandedOffSendId = nil
+      inspected.removeAll()
       clearHandedOffWake()
     }
     sendSyncRetries.updateReadiness(isSendReady, active: active)
@@ -379,7 +400,7 @@ final class OutboxDispatcher {
   func schedule() {
     guard !scheduled else { return }
     scheduled = true
-    Task { @MainActor [weak self] in
+    services.scheduleScan { [weak self] in
       guard let self else { return }
       self.scheduled = false
       self.run()
@@ -387,107 +408,181 @@ final class OutboxDispatcher {
   }
 
   private func run() {
-    let next = Trigger(store: store.map(ObjectIdentifier.init), revision: store?.revision ?? 0, inputs: inputs)
+    guard let store, store.admitted, services.canAccess(store) else {
+      trigger = nil
+      return
+    }
+    let next = Trigger(store: ObjectIdentifier(store), revision: store.revision, inputs: inputs)
     guard next != trigger else { return }
     trigger = next
-    guard let store, store.snapshot.ready else { return }
+    guard store.snapshot.ready else { return }
     let records = store.snapshot.records
     let activeSessions = Set(records.map(\.sessionId))
-    reconcileRetries.prune(keeping: activeSessions)
-    creationRetries.prune(keeping: activeSessions)
-    sendSyncRetries.prune(keeping: activeSessions)
+    let activeTurns = Set(records.lazy.filter { (!$0.awaitingTranscript || $0.needsHandoffRecovery) && $0.typedPhase != .failed }.map(\.key))
+    reconcileRetries.prune(keeping: activeTurns)
+    creationRetries.prune(keeping: activeTurns)
+    sendSyncRetries.prune(keeping: activeTurns)
+    let sessions = Dictionary(grouping: records, by: \.sessionId)
     if let foreground {
-      if let record = records.first(where: { $0.sessionId == foreground }) {
-        considerForeground(record, store: store)
+      let turns = sessions[foreground] ?? []
+      inspected.formIntersection(turns.map(\.sendId))
+      guard !inflight.contains(foreground) else { return }
+      let context = inputs.context
+      let remaining = turns.filter { turn in
+        let id = turn.sendId
+        if turn.localSaveFailed { return false }
+        if turn.typedPhase == .waiting, !store.canDispatch(turn) { return true }
+        let owner = context.transcript.ownedOutcomes[turn.inputId]
+        if turn.ownedRequest != nil || turn.inputRevision != nil || owner != nil {
+          // The queue source still needs its own dequeue/transfer proof.
+          if turn.needsQueueRecovery { return !store.isMoving(turn.key) }
+          if turn.awaitingTranscript || turn.typedPhase == .queued { return false }
+          if let result = owner?.verdict(for: turn),
+             case .update(let next) = turn.applyingReconcileResult(result), next != turn {
+            store.put(next, replacing: turn)
+            return false
+          }
+          return !turn.deliveryUnknown && !store.isMoving(turn.key)
+        }
+        if turn.awaitingTranscript || turn.needsHandoffRecovery {
+          // The application may have closed between the history write and the
+          // first receipt. Presentation can advance while the source is checked.
+          if turn.isGuide, turn.send["queueSourceId"] != nil, turn.steerDelivery == nil,
+             context.transcript.pendingSteers[id] != nil || context.transcript.steerUnknown.contains(id) {
+            var delivery = context.transcript.pendingSteers[id] ?? .unknown
+            if !context.live && delivery == .confirming { delivery = .unknown }
+            store.put(turn.recordingSteer(delivery, at: services.now()), replacing: turn)
+            return false
+          }
+          return turn.needsHandoffRecovery && !store.isMoving(turn.key)
+        }
+        if turn.tracksSteer {
+          // A later turn, a generic watermark or a still-open assistant
+          // cannot prove which Steer was applied.
+          if context.transcript.steerUnknown.contains(id) {
+            let next = turn.withUnknownSteerOutcome()
+            if next != turn { store.put(next, replacing: turn) }
+            return false
+          }
+          if context.transcript.settled.contains(id) {
+            store.put(turn.awaitingTranscriptEntry(), replacing: turn)
+            return false
+          }
+          return true
+        }
+        let handedOff = turn.typedPhase?.isHandedOff == true
+        if turn.creation == nil, context.transcript.settled.contains(id) || context.watermarks.isSettled(id)
+          || (handedOff && (context.transcript.replied.contains(id) || context.transcript.answered.contains(id))) {
+          store.put(turn.awaitingTranscriptEntry(), replacing: turn)
+          return false
+        }
+        return true
+      }
+      // Serialize dispatch, not presentation. Released turns must not consume a
+      // retry budget, a timer or a dispatch slot belonging to a newer input.
+      if let owner = remaining.first(where: { $0.holdsComposer || $0.creation != nil }) {
+        consider(owner, store: store)
       } else {
-        reconciledHandedOffSendId = nil
-        clearHandedOffWake()
+        inspectHandoffs(remaining, store: store, sessionId: foreground)
       }
       return
     }
     guard !inputs.userId.isEmpty else { return }
-    var slots = records.filter {
-      $0.sessionId != inputs.foregroundSessionId && $0.typedPhase?.isOccupying == true
-        && !isArchivedRecovery($0)
-    }.count
-    for record in records { consider(record, store: store, slots: &slots) }
-  }
-
-  private func isArchivedRecovery(_ record: OutboxRecord) -> Bool {
-    foreground == nil && record.creation == nil && record.typedPhase?.isUncertain == true
-      && inputs.sessionWatermarks[record.sessionId]?.archived == true
-  }
-
-  private func consider(_ record: OutboxRecord, store: OutboxStore, slots: inout Int) {
-    let id = record.sessionId
-    guard let phase = record.typedPhase else { return }
-    if record.creation == nil { creationRetries.clear(id) }
-    else { sendSyncRetries.clear(id) }
-
-    let watermarks = inputs.sessionWatermarks[id]
-    let settledByWatermark = record.creation == nil
-      && (phase.isHandedOff || phase.isUncertain)
-      && watermarks?.isSettled(record.sendId) == true
-    let confirmedLatest = phase.isUncertain && watermarks?.matchesLatest(record.sendId) == true
-    if settledByWatermark || confirmedLatest {
-      reconcileRetries.clear(id)
-      sendSyncRetries.clear(id)
-      released[id] = nil
-      let removal = store.remove(id)
-      let services = services
-      Task { @MainActor in
-        _ = await removal.result
-        services.releaseReserve(id)
+    released = released.filter { activeSessions.contains($0.key) }
+    var visited = Set<String>()
+    for record in records where visited.insert(record.sessionId).inserted {
+      let id = record.sessionId
+      guard let turns = sessions[id], !inflight.contains(id) else { continue }
+      let marks = inputs.sessionWatermarks[id]
+      var owner: OutboxRecord?
+      for turn in turns where !turn.awaitingTranscript {
+        guard let phase = turn.typedPhase else { continue }
+        if turn.needsOwnerReceipt {
+          if owner == nil { owner = turn }
+          continue
+        }
+        // A guide receipt may still arrive after the latest catalog watermark.
+        if turn.ownedRequest != nil || turn.inputRevision != nil || turn.tracksSteer || turn.needsHandoffRecovery
+          || turn.localSaveFailed || turn.deliveryUnknown { continue }
+        if turn.creation == nil,
+           ((phase.isHandedOff || phase.isUncertain || phase == .failed) && marks?.isSettled(turn.sendId) == true)
+           || (phase.isUncertain && marks?.matchesLatest(turn.sendId) == true) {
+          store.put(turn.awaitingTranscriptEntry(), replacing: turn)
+        } else if owner == nil && (turn.holdsComposer || turn.creation != nil && phase != .failed) {
+          owner = turn
+        }
       }
-      return
-    }
-
-    if phase.isSettled {
-      reconcileRetries.clear(id)
-      creationRetries.clear(id)
-      sendSyncRetries.clear(id)
-      let key = "\(id):\(record.sendId):\(record.phase)"
-      guard released[id] != key else { return }
-      released[id] = key
-      services.releaseReserve(id)
-      return
-    }
-    released[id] = nil
-
-    if record.creation != nil, watermarks != nil, phase == .unknown {
-      creationRetries.clear(id)
-      store.put(record.with(phase: .waiting, dropCreation: true))
-      return
-    }
-    if id == inputs.foregroundSessionId {
-      creationRetries.clear(id)
-      sendSyncRetries.clear(id)
-      return
-    }
-
-    switch phase {
-    case .creating, .sending:
-      // In-flight transitions must preserve retry budgets until dispatch completes.
-      return
-    case .unknown, .uploaded:
-      sendSyncRetries.clear(id)
-      // Keep the original ID actionable. Only positive watermarks above may retire it.
-      if isArchivedRecovery(record) {
+      guard let owner else {
         reconcileRetries.clear(id)
+        creationRetries.clear(id)
+        sendSyncRetries.clear(id)
+        if let last = turns.last, released[id] != last.sendId {
+          released[id] = last.sendId
+          services.releaseIdleReserve(id)
+        }
+        continue
+      }
+      consider(owner, store: store)
+    }
+  }
+
+  // A durable phase can outlive the task by days. Only work holding the
+  // shared dispatch slot competes with other sessions for background sync.
+  private var hasBackgroundReserve: Bool {
+    inflight.count(excluding: inputs.foregroundSessionId) < Self.maxSessionReserves
+  }
+
+  // Foreground and background choose an owner from different evidence.
+  // Once selected, an input has a single dispatch and retry policy.
+  private func consider(_ record: OutboxRecord, store: OutboxStore) {
+    let id = record.sessionId, context = inputs.context
+    guard let phase = record.typedPhase, !inflight.contains(id) else { return }
+    let background = foreground == nil
+    let creating = record.creation != nil
+    if background { released[id] = nil } else { clearHandedOffWake() }
+    if creating { sendSyncRetries.clear(record.key) } else { creationRetries.clear(record.key) }
+
+    let created = background ? inputs.sessionWatermarks[id] != nil : context.serverCreated
+    if creating, created, phase == .unknown, !record.missingProgress, targetMatches(record) {
+      creationRetries.clear(record.key)
+      store.put(record.with(phase: .waiting, dropCreation: true), replacing: record)
+      return
+    }
+    if background && id == inputs.foregroundSessionId {
+      creationRetries.clear(id)
+      sendSyncRetries.clear(id)
+      return
+    }
+
+    // A waiting input already in the live transcript needs inspection before any write.
+    let landed = !background && phase == .waiting && context.transcript.entryIds.contains(record.sendId)
+    if !creating && (phase == .unknown || (phase == .uploaded && !record.isGuide) || landed) {
+      if landed && !store.canDispatch(record) { return }
+      sendSyncRetries.clear(record.key)
+      guard targetMatches(record) else {
+        reconcileRetries.clear(record.key)
         return
       }
-      guard record.creation == nil, !inflight.contains(id),
-            inputs.connected, services.reconcilePendingInput != nil,
-            phase == .unknown || !record.isGuide,
-            reconcileRetries.canAttempt(record) else { return }
-      startReconcile(record, store: store, readOnly: false)
+      if isSendReady, !inputs.userId.isEmpty, !background || hasBackgroundReserve, reconcileRetries.canAttempt(record) {
+        startReconcile(record, store: store, nonBlocking: false)
+      }
+      return
+    }
+
+    reconcileRetries.clear(record.key)
+    switch phase {
+    case .creating, .sending:
+      // The previous holder may have lost its scope without recording a verdict.
+      store.put(record.with(phase: .unknown), replacing: record)
     case .waiting:
-      let tracker = record.creation == nil ? sendSyncRetries : creationRetries
-      guard !inflight.contains(id), inputs.connected,
-            slots < Self.maxSessionReserves, tracker.canAttempt(record) else { return }
-      slots += 1
-      start(record, store: store, plan: nil)
+      let tracker = creating ? creationRetries : sendSyncRetries
+      let ready = creating ? inputs.connected : isSendReady
+      guard ready, !inputs.userId.isEmpty, background ? hasBackgroundReserve : !context.overflow,
+            tracker.canAttempt(record) else { return }
+      start(record, store: store, plan: background ? nil : context.plan(record.send))
     case .accepted, .queued, .failed:
+      sendSyncRetries.clear(record.key)
+    case .unknown, .uploaded:
       return
     }
   }
@@ -495,9 +590,23 @@ final class OutboxDispatcher {
   private static func handedOffAction(
     for record: OutboxRecord,
     context: OutboxForeground,
-    reconciledSendId: String?,
+    inspected: Bool,
     nowMs: Double
   ) -> HandedOffAction {
+    if record.tracksSteer {
+      guard record.needsSteerInspection else { return .idle }
+      // The live RPC gets 35s from submission, independent of offline draft
+      // age. If its source disappears, the bubble must still become actionable.
+      if record.steerDelivery == .confirming {
+        let start = record.send["steerRequestedAt"]?.number ?? record.send["startedAt"]?.number
+        if let start, start.isFinite, start <= nowMs, start + 40_000 > nowMs {
+          return .wake(deadlineMs: start + 40_000)
+        }
+        return .expireSteer
+      }
+      guard context.live, !context.overflow else { return .idle }
+      return .reconcile(downgradeIfUnavailable: false)
+    }
     let anchor = record.optimisticWorkingAnchorMs
     let optimisticDeadline = record.optimisticWorkingDeadlineMs()
     let optimisticWorking = record.isOptimisticallyWorking(now: nowMs)
@@ -506,7 +615,7 @@ final class OutboxDispatcher {
     let absentFromWindow = context.live && !context.overflow
       && !context.transcript.entryIds.contains(record.sendId)
       && !context.transcript.queued.contains(record.sendId)
-    let canReconcileAbsent = absentFromWindow && reconciledSendId != record.sendId
+    let canReconcileAbsent = absentFromWindow && !inspected
     let absenceDeadline = canReconcileAbsent ? anchor.map { $0 + handedOffAbsenceGraceMs } : nil
     let absentPastGrace: Bool
     if !canReconcileAbsent {
@@ -529,90 +638,43 @@ final class OutboxDispatcher {
     return .idle
   }
 
-  private func considerForeground(_ record: OutboxRecord, store: OutboxStore) {
-    let id = record.sessionId, context = inputs.context
-    guard let phase = record.typedPhase else { return }
-    if record.creation == nil { creationRetries.clear(id) }
-    else { sendSyncRetries.clear(id) }
-    guard !inflight.contains(id) else { return }
-
-    if record.creation == nil,
-       context.transcript.replied.contains(record.sendId)
-       || context.transcript.settled.contains(record.sendId)
-       || context.transcript.answered.contains(record.sendId)
-       || context.watermarks.isSettled(record.sendId)
-       || (phase == .queued && context.transcript.queued.contains(record.sendId)) {
-      reconcileRetries.clear(id)
-      sendSyncRetries.clear(id)
-      reconciledHandedOffSendId = nil
-      clearHandedOffWake()
-      store.remove(id)
-      return
-    }
-    if record.creation != nil, context.serverCreated, phase == .unknown {
-      creationRetries.clear(id)
-      clearHandedOffWake()
-      store.put(record.with(phase: .waiting, dropCreation: true))
-      return
-    }
-
-    let canReconcile = !context.overflow && !inputs.userId.isEmpty && context.live && services.reconcilePendingInput != nil
-    let waitingLanded = phase == .waiting && record.creation == nil && context.transcript.entryIds.contains(record.sendId)
-    let uncertain = record.creation == nil
-      && (phase == .unknown || (phase == .uploaded && !record.isGuide) || waitingLanded)
-    if uncertain {
-      clearHandedOffWake()
-      sendSyncRetries.clear(id)
-      if canReconcile, reconcileRetries.canAttempt(record) {
-        startReconcile(record, store: store, readOnly: false)
-      }
-      return
-    }
-
-    if record.creation == nil, phase.isHandedOff {
-      sendSyncRetries.clear(id)
-      guard !inflight.isInspecting(id) else { return }
-      let nowMs = services.now()
-      switch Self.handedOffAction(for: record, context: context, reconciledSendId: reconciledHandedOffSendId, nowMs: nowMs) {
-      case .reconcile(let downgradeIfUnavailable):
-        clearHandedOffWake()
-        if canReconcile, reconcileRetries.canAttempt(record) {
-          startReconcile(record, store: store, readOnly: true)
-        } else if downgradeIfUnavailable && (!canReconcile || reconcileRetries.isExhausted(record)) {
-          store.put(record.accepting(.unconfirmed))
+  private func inspectHandoffs(_ turns: [OutboxRecord], store: OutboxStore, sessionId: String) {
+    creationRetries.clear(sessionId)
+    sendSyncRetries.clear(sessionId)
+    guard !inflight.isInspecting(sessionId) else { return }
+    let context = inputs.context, now = services.now()
+    let canRead = context.live && !context.overflow && !inputs.userId.isEmpty && services.reconcilePendingInput != nil
+    var wake: (record: OutboxRecord, deadline: Double)?
+    for turn in turns where turn.needsHandoffRecovery || turn.typedPhase?.isHandedOff == true || turn.needsSteerInspection {
+      if turn.needsHandoffRecovery {
+        if canRead, canInspect(turn, store: store), reconcileRetries.canAttempt(turn) {
+          clearHandedOffWake()
+          startReconcile(turn, store: store, nonBlocking: true)
+          return
         }
-      case .wake(let deadlineMs):
-        scheduleHandedOffWake(for: record, deadlineMs: deadlineMs, nowMs: nowMs)
-        reconcileRetries.clear(id)
+        continue
+      }
+      switch Self.handedOffAction(for: turn, context: context, inspected: inspected.contains(turn.sendId), nowMs: now) {
+      case .reconcile(let downgrade):
+        guard canInspect(turn, store: store) else { continue }
+        if canRead, !reconcileRetries.isExhausted(turn) {
+          guard reconcileRetries.canAttempt(turn) else { continue }
+          clearHandedOffWake()
+          startReconcile(turn, store: store, nonBlocking: true)
+          return
+        }
+        if canRead { inspected.insert(turn.sendId) }
+        if downgrade { store.put(turn.accepting(.unconfirmed), replacing: turn) }
+      case .expireSteer:
+        store.put(turn.recordingSteer(.unknown), replacing: turn)
+      case .wake(let deadline):
+        if deadline < (wake?.deadline ?? .infinity) { wake = (turn, deadline) }
       case .idle:
-        clearHandedOffWake()
-        reconcileRetries.clear(id)
+        break
       }
-      return
     }
-
-    clearHandedOffWake()
-    reconcileRetries.clear(id)
-    switch phase {
-    case .creating, .sending:
-      return
-    case .accepted, .queued, .failed:
-      sendSyncRetries.clear(id)
-      return
-    case .unknown, .uploaded:
-      return
-    case .waiting:
-      guard !context.overflow, !inputs.userId.isEmpty,
-            record.creation != nil || !context.transcript.entryIds.contains(record.sendId) else { return }
-      let readyToStart: Bool
-      if record.creation == nil {
-        readyToStart = context.live && sendSyncRetries.canAttempt(record)
-      } else {
-        readyToStart = inputs.connected && creationRetries.canAttempt(record)
-      }
-      guard readyToStart else { return }
-      start(record, store: store, plan: context.plan(record.send))
-    }
+    if let wake { scheduleHandedOffWake(for: wake.record, deadlineMs: wake.deadline, nowMs: now) }
+    else { clearHandedOffWake() }
   }
 
   static func isRetryableEnsureError(_ error: Error) -> Bool {
@@ -622,35 +684,48 @@ final class OutboxDispatcher {
     return retryableEnsureCodes.contains(detail)
   }
 
-  private func startReconcile(_ record: OutboxRecord, store: OutboxStore, readOnly: Bool) {
-    guard let reconcilePendingInput = services.reconcilePendingInput else { return }
-    let id = record.sessionId, sendId = record.sendId
+  // Completing a check triggers another scan. Reject an ineligible row
+  // before taking a slot, then recheck the same conditions across awaits.
+  private func canInspect(_ record: OutboxRecord, store: OutboxStore) -> Bool {
+    targetMatches(record) && !store.isMoving(record.key) && record.creation == nil
+      && (!record.awaitingTranscript || record.needsHandoffRecovery) && record.typedPhase?.isReconcilable == true
+  }
+
+  private func startReconcile(_ record: OutboxRecord, store: OutboxStore, nonBlocking: Bool) {
+    guard canInspect(record, store: store), let reconcilePendingInput = services.reconcilePendingInput else { return }
+    let id = record.sessionId
     let startEpoch = reconcileRetries.beginInflight(record)
-    if readOnly {
+    if nonBlocking {
       inflight.setInspecting(id, true)
       inspecting.insert(id)
     } else {
       inflight.set(id, true)
       inflight.setReconciling(id, true)
-      holding.insert(id)
       settled?()
     }
-    Task { @MainActor [weak self] in
-      guard let self else { return }
+    Task { @MainActor [self] in
       let resolved = await self.reconcile(
         record,
         store: store,
-        readOnly: readOnly,
+        readOnly: nonBlocking && !record.needsHandoffRecovery,
         reconcilePendingInput: reconcilePendingInput
       )
-      if readOnly {
+      if nonBlocking {
         self.releaseInspecting(id)
       } else {
         self.inflight.setReconciling(id, false)
         self.release(id)
       }
-      if resolved {
-        self.reconcileRetries.clear(id, sendId: sendId)
+      // A replacement workspace may already have deferred the same session
+      // ID while this operation held the shared slot. Wake its owner too.
+      defer {
+        self.trigger = nil
+        self.schedule()
+        self.settled?()
+      }
+      guard self.store === store else { return }
+      if resolved || store.snapshot.record(record.key) != record {
+        self.reconcileRetries.clear(record.key)
       } else if let slot = self.reconcileRetries.reserveRetry(
         for: record, requireExisting: true, keepExhausted: true, expectedEpoch: startEpoch
       ) {
@@ -660,18 +735,22 @@ final class OutboxDispatcher {
           self?.schedule()
         }
       } else if self.reconcileRetries.isExhausted(record),
-                let current = store.snapshot.records.first(where: { $0.sessionId == id }),
-                current.sendId == sendId {
-        if current.typedPhase == .waiting {
+                let current = store.snapshot.record(record.key) {
+        if current.needsHandoffRecovery {
+          // Preserve the known route and any receipt. Failure to verify the
+          // queue or dispatch marker is not a new Steer delivery verdict.
+          if !current.handoffBlocked {
+            var blocked = current
+            blocked.send["handoffBlocked"] = .bool(true)
+            store.put(blocked, replacing: current)
+          }
+        } else if current.tracksSteer && current.steerDelivery == .confirming {
+          store.put(current.recordingSteer(.unknown), replacing: current)
+        } else if current.typedPhase == .waiting {
           store.put(current.with(phase: .unknown))
         } else if current.typedPhase == .accepted, current.isRpcAccepted {
           store.put(current.accepting(.unconfirmed))
         }
-      }
-      if self.foreground != nil {
-        self.trigger = nil
-        self.schedule()
-        self.settled?()
       }
     }
   }
@@ -680,39 +759,38 @@ final class OutboxDispatcher {
     _ record: OutboxRecord,
     store: OutboxStore,
     readOnly: Bool,
-    reconcilePendingInput: @MainActor (_ sessionId: String, _ inputId: String, _ readOnly: Bool) async throws -> RuntimeContract.RetryPendingInputResultState
+    reconcilePendingInput: OutboxServices.Reconcile
   ) async -> Bool {
     let id = record.sessionId, sendId = record.sendId
     let stillMatches = { () -> OutboxRecord? in
-      guard self.store === store, !self.isArchivedRecovery(record),
-            let current = store.snapshot.records.first(where: { $0.sessionId == id }),
-            current.sendId == sendId, current.creation == nil,
-            current.typedPhase?.isReconcilable == true else { return nil }
+      guard self.store === store, store.admitted, self.services.canAccess(store),
+            let current = store.snapshot.record(record.key), current == record,
+            self.canInspect(current, store: store) else { return nil }
       return current
     }
     guard stillMatches() != nil else { return true }
     do {
-      let result: RuntimeContract.RetryPendingInputResultState
-      if foreground == nil, let outcome = try await services.probeBackgroundInput(id, sendId) {
+      let request = record.recoveryRequest(readOnly: readOnly)
+      let result: RuntimeContract.RetryPendingInputResult
+      if foreground == nil, let outcome = try await services.probeBackgroundInput(request) {
         result = outcome
       } else {
         try await services.ensureSession(id)
-        defer { services.releaseReserve(id) }
+        defer { if services.canAccess(store) { services.releaseReserve(id) } }
         guard stillMatches() != nil else { return true }
-        result = try await reconcilePendingInput(id, sendId, readOnly)
+        result = try await reconcilePendingInput(request)
       }
       guard let current = stillMatches() else { return true }
-      switch current.applyingReconcileResult(result) {
+      switch current.applyingReconcileReceipt(result) {
       case .remove:
-        reconciledHandedOffSendId = nil
-        let removal = store.remove(id)
+        let removal = store.remove(current)
         _ = await removal.result
         return true
       case .update(let next):
-        if current.typedPhase?.isHandedOff == true && (result == .accepted || result == .queued) {
-          reconciledHandedOffSendId = sendId
+        if current.typedPhase?.isHandedOff == true && (result.state == .accepted || result.state == .queued) {
+          inspected.insert(sendId)
         }
-        _ = await store.put(next).result
+        _ = await store.put(next, replacing: current).result
         return true
       case .unchanged:
         return false
@@ -722,17 +800,24 @@ final class OutboxDispatcher {
     }
   }
 
+  private func targetMatches(_ record: OutboxRecord) -> Bool {
+    let current = foreground == nil ? inputs.sessionWatermarks[record.sessionId] : inputs.context.watermarks
+    guard current?.archived != true else { return false }
+    guard let machine = current?.machineId, !machine.isEmpty,
+          let intended = record.session["machineId"]?.string, !intended.isEmpty else { return true }
+    return machine == intended
+  }
+
   private func start(_ record: OutboxRecord, store: OutboxStore, plan: Plan?) {
+    guard store.canDispatch(record), targetMatches(record) else { return }
     let id = record.sessionId
     inflight.set(id, true)
-    holding.insert(id)
     let marked = record.with(phase: record.creation == nil ? .sending : .creating)
-    let marking = store.put(marked)
+    let marking = store.put(marked, replacing: record)
     let userId = inputs.userId
     Task { @MainActor in
       await self.dispatch(record, marked: marked, marking: marking, store: store, userId: userId, plan: plan)
       self.release(id)
-      guard self.foreground != nil else { return }
       self.trigger = nil
       self.schedule()
       self.settled?()
@@ -740,10 +825,8 @@ final class OutboxDispatcher {
   }
 
   private func release(_ id: String) {
-    // A created session is released before its write settles; the page may claim it meanwhile.
-    guard holding.remove(id) != nil else { return }
     inflight.set(id, false)
-    // Wake only the other dispatchers; this one wakes via its retry timer or readiness updates.
+    // Other dispatchers may have deferred this session while this one held it.
     NotificationCenter.default.post(name: .lodyOutboxInflightReleased, object: inflight,
                                     userInfo: ["dispatcher": ObjectIdentifier(self)])
   }
@@ -755,17 +838,21 @@ final class OutboxDispatcher {
 
   private func dispatch(_ record: OutboxRecord, marked: OutboxRecord, marking: Task<Void, Error>,
                         store: OutboxStore, userId: String, plan: Plan?) async {
-    let id = record.sessionId
     do {
       try await marking.value
     } catch {
-      creationRetries.clear(id)
-      sendSyncRetries.clear(id)
-      await fail(record, store: store, reason: text("send.error.draftSaveFailed"))
+      creationRetries.clear(record.key)
+      sendSyncRetries.clear(record.key)
+      // The durable body is still owned by this device. Surface the failed
+      // marker on that bubble, without starting a request or opening a modal.
+      _ = await store.put(record.failingLocalSave(), replacing: marked).result
       return
     }
-    let latest = store.snapshot.records.first { $0.sessionId == id }
-    guard latest?.sendId == record.sendId, latest?.phase == marked.phase else { return }
+    guard store.snapshot.record(marked.key) == marked else { return }
+    guard self.store === store, services.canAccess(store), store.admitted, inputs.userId == userId, targetMatches(record) else {
+      _ = await store.put(record, replacing: marked).result
+      return
+    }
     if let creation = record.creation {
       await dispatchCreation(record, creation: creation, store: store)
     } else {
@@ -775,20 +862,28 @@ final class OutboxDispatcher {
 
   private func dispatchCreation(_ record: OutboxRecord, creation: String, store: OutboxStore) async {
     let id = record.sessionId
+    let marked = record.with(phase: .creating)
     let result: RuntimeContract.CreateSessionResult
     do {
       result = try await services.createSession(creation)
     } catch {
-      creationRetries.clear(id)
-      _ = await store.put(record.with(phase: .unknown)).result
+      creationRetries.clear(record.key)
+      _ = await store.put(record.with(phase: .unknown), replacing: marked).result
       return
     }
+    guard store.snapshot.record(record.key) == marked else { return }
     switch result {
     case .created(let value):
-      creationRetries.clear(id)
-      release(id)
+      creationRetries.clear(record.key)
+      // Keep the session until start's single release. Publishing the durable
+      // waiting row can wake this dispatcher before the write await resumes.
+      // An early release lets creation's cleanup clear the first send's hold.
       var created = record.with(phase: .waiting, dropCreation: true)
       let session = value.session
+      guard session.id == id, record.session["machineId"]?.string.map({ $0 == session.machineId }) ?? true else {
+        _ = await store.put(record.with(phase: .unknown), replacing: marked).result
+        return
+      }
       created.session = [
         "id": .string(session.id), "machineId": .string(session.machineId), "title": .string(session.title),
         "status": .string(session.status), "archived": .bool(session.archived), "pinned": .bool(session.pinned),
@@ -797,27 +892,14 @@ final class OutboxDispatcher {
       created.session["parentSessionId"] = session.parentSessionId.map(OutboxValue.string)
       created.session["cliType"] = session.cliType.map(OutboxValue.string)
       created.session["agentType"] = session.agentType.map(OutboxValue.string)
-      if case .failure = await store.put(created).result {
-        _ = await store.put(record.with(phase: .unknown)).result
-      }
+      _ = await store.put(created, replacing: marked).result
     case .rejected(let value):
       let reason = value.reason?.rawValue
-      if value.reason?.isRetryableCreation == true {
-        do {
-          if try await retryTransient(record, store: store, tracker: creationRetries, isReady: { self.inputs.connected }) {
-            return
-          }
-        } catch {
-          creationRetries.clear(id)
-          await fail(record, store: store, reason: text("send.error.draftSaveFailed"))
-          return
-        }
-      }
-      creationRetries.clear(id)
-      await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.sessionNotCreated"), reasonCode: reason)
+      await handleRefusal(record, store: store, retryable: value.reason?.isRetryableCreation == true,
+                          reason: quotaError(reason, fallback: "send.error.sessionNotCreated"), reasonCode: reason)
     case .unknown:
-      creationRetries.clear(id)
-      _ = await store.put(record.with(phase: .unknown)).result
+      creationRetries.clear(record.key)
+      _ = await store.put(record.with(phase: .unknown), replacing: marked).result
     }
   }
 
@@ -826,115 +908,170 @@ final class OutboxDispatcher {
     do {
       try await services.ensureSession(id)
     } catch {
-      if Self.isRetryableEnsureError(error) {
-        do {
-          if try await retryTransient(record, store: store, tracker: sendSyncRetries, isReady: { self.isSendReady }) {
-            return
-          }
-        } catch {
-          sendSyncRetries.clear(id)
-          await fail(record, store: store, reason: text("send.error.draftSaveFailed"))
-          return
+      await handleRefusal(record, store: store, retryable: Self.isRetryableEnsureError(error),
+                          reason: text("native.runtime.sessionNotSyncedRetry"))
+      return
+    }
+
+    // Every successful ensure owns one reserve, including each transient
+    // retry and each consecutive Steer in the same session.
+    defer { if services.canAccess(store) { services.releaseReserve(id) } }
+    var record = record
+    var marked = record.with(phase: .sending)
+    var current: Bool {
+      self.store === store && services.canAccess(store) && store.admitted && inputs.userId == userId
+        && targetMatches(record) && store.snapshot.record(record.key) == marked
+    }
+    guard current else {
+      _ = await store.put(record, replacing: marked).result
+      return
+    }
+
+    // Neither uploads nor a prepared request may cross the next network
+    // boundary before the same input is durable in the current account.
+    func checkpoint(_ update: (OutboxRecord) throws -> OutboxRecord) async throws {
+      guard current else { throw OutboxError.scopeExpired }
+      do {
+        let value = try update(record)
+        let next = value.with(phase: .sending)
+        let write = store.put(next, replacing: marked)
+        marked = next
+        try await write.value
+        record = value
+      } catch {
+        // No request was issued. Keep the last saved draft retryable.
+        if current { _ = await store.put(record.failingLocalSave(), replacing: marked).result }
+        throw error
+      }
+      guard current else { throw OutboxError.scopeExpired }
+    }
+
+    var result: RuntimeContract.SendTurnResult
+    do {
+      result = try await services.sendSessionTurn(Self.turn(record, userId: userId, plan: plan)) { blocks in
+        try await checkpoint { try $0.recordingUploads(blocks) }
+      }
+      if case .prepared(let prepared) = result {
+        guard record.ownedRequest == nil, prepared.id == record.sendId, !prepared.ownedRequest.isEmpty else {
+          throw OutboxError.scopeExpired
+        }
+        try await checkpoint { input in
+          // Provider switches and unsupported guides can become ordinary sends.
+          var frozen = input
+          frozen.send["guide"] = .bool(input.submissionTarget != nil)
+          frozen.send["steerTarget"] = input.submissionTarget.map(OutboxValue.string)
+          frozen.send["ownedRequest"] = .string(prepared.ownedRequest)
+          frozen.send["ownedRevision"] = .string(prepared.ownedRevision)
+          return frozen
+        }
+        result = try await services.sendSessionTurn(Self.turn(record, userId: userId, plan: plan)) { _ in
+          throw OutboxError.invalidRecord
         }
       }
-      sendSyncRetries.clear(id)
-      await fail(record, store: store, reason: text("native.runtime.sessionNotSyncedRetry"))
-      return
-    }
-
-    let result: RuntimeContract.SendTurnResult
-    do {
-      result = try await services.sendSessionTurn(Self.turn(record, userId: userId, plan: plan))
     } catch {
-      sendSyncRetries.clear(id)
-      _ = await store.put(record.with(phase: .unknown)).result
+      sendSyncRetries.clear(record.key)
+      _ = await store.put(record.with(phase: .unknown), replacing: marked).result
       return
     }
 
+    guard store.snapshot.record(record.key) == marked else { return }
+    // A late result for another input proves neither acceptance nor
+    // non-delivery of this one. Keep its original ID for inspection.
+    if let id = result.receiptInputID, id != record.sendId {
+      result = .unknown(.init(id: record.sendId))
+    }
     var next: OutboxRecord
     switch result {
+    case .prepared:
+      next = record.with(phase: .unknown)
+    case .notSent where record.ownedRequest != nil:
+      next = record.with(phase: .unknown)
     case .notSent(let refusal):
-      let reason = refusal.reason
-      if Self.retryableSendReasons.contains(reason) {
-        do {
-          if try await retryTransient(record, store: store, tracker: sendSyncRetries, isReady: { self.isSendReady }) {
-            return
-          }
-        } catch {
-          sendSyncRetries.clear(id)
-          await fail(record, store: store, reason: text("send.error.draftSaveFailed"))
-          return
-        }
-      }
-      sendSyncRetries.clear(id)
-      await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.notSent"))
+      await handleRefusal(record, store: store, retryable: Self.retryableSendReasons.contains(refusal.reason),
+                          reason: quotaError(refusal.reason, fallback: "send.error.notSent"))
       return
     case .accepted(let receipt):
       let acceptedReceipt: OutboxRecord.AcceptedReceipt = receipt.rpcAccepted == false
         ? .unconfirmed
         : .rpcConfirmed(at: services.now())
       next = record.accepting(acceptedReceipt)
-    case .uploaded:
-      next = record.with(phase: .uploaded)
-    case .queued:
-      next = record.markingQueued()
+      next.send["guide"] = .bool(false)
+      next.send["route"] = .string("direct")
+    case .uploaded(let receipt):
+      // A requested Steer can fall back to ordinary delivery during preparation.
+      if receipt.awaitingGuide == true {
+        next = record.recordingSteer(.confirming, at: services.now())
+      } else {
+        next = record.with(phase: .uploaded)
+        next.send["guide"] = .bool(false)
+        next.send["route"] = .string("direct")
+      }
+    case .queued(let receipt):
+      let acknowledgement = RuntimeContract.RetryPendingInputResult(revisionId: receipt.revisionId, state: .queued)
+      if case .update(let queued) = record.applyingReconcileReceipt(acknowledgement) {
+        next = queued
+      } else {
+        next = record.with(phase: .unknown)
+      }
     case .unknown:
       next = record.with(phase: .unknown)
     }
-    sendSyncRetries.clear(id)
-    reconciledHandedOffSendId = nil
-    if let plan { next.send["guide"] = .bool(plan.guide) }
-    if case .failure = await store.put(next).result {
-      _ = await store.put(record.with(phase: .unknown)).result
+    sendSyncRetries.clear(record.key)
+    inspected.remove(record.sendId)
+    if case .failure = await store.put(next, replacing: marked).result {
+      _ = await store.put(record.with(phase: .unknown), replacing: next).result
     }
   }
 
-  /// Returns an explicitly unwritten record back to `waiting` with its original `sendId` and
-  /// either pauses quietly while offline/handed off, or arms the next bounded retry timer.
-  private func retryTransient(
-    _ record: OutboxRecord,
-    store: OutboxStore,
-    tracker: SessionRetryTracker,
-    isReady: () -> Bool
-  ) async throws -> Bool {
-    let id = record.sessionId
-    let sendId = record.sendId
-    guard store.snapshot.records.first(where: { $0.sessionId == id })?.sendId == sendId else {
-      tracker.clear(id)
-      return true
+  /// Only an explicitly unwritten input can return to waiting with its
+  /// original ID. A handoff or offline pause does not spend a retry.
+  private func handleRefusal(
+    _ record: OutboxRecord, store: OutboxStore, retryable: Bool, reason: String, reasonCode: String? = nil
+  ) async {
+    let creating = record.creation != nil
+    let tracker = creating ? creationRetries : sendSyncRetries
+    let marked = record.with(phase: creating ? .creating : .sending)
+    guard store.snapshot.record(record.key) == marked else {
+      tracker.clear(record.key)
+      return
     }
-    let waiting = record.resettingToWaiting()
-    if foreground == nil && inputs.foregroundSessionId == id {
-      tracker.clear(id)
-      try await store.put(waiting).value
-      return true
-    }
-    if !isReady() {
-      tracker.clear(id)
-      try await store.put(waiting).value
-      if isReady() {
-        trigger = nil
-        schedule()
+    if retryable {
+      var ready: Bool { creating ? inputs.connected : isSendReady }
+      let handedOff = foreground == nil && inputs.foregroundSessionId == record.sessionId
+      let paused = handedOff || !ready
+      // After bounded checks only an unwritten background turn can wait for live presence.
+      let waitForPresence = foreground == nil && !creating && record.ownedRequest == nil && !inputs.presenceLive
+      if paused { tracker.clear(record.key) }
+      let slot = paused ? nil : tracker.reserveRetry(for: record, keepExhausted: waitForPresence)
+      if paused || slot != nil || waitForPresence {
+        let waiting = record.resettingToWaiting()
+        do {
+          try await store.put(waiting, replacing: marked).value
+        } catch {
+          tracker.clear(record.key)
+          // The store publishes the failed bubble before reporting the write error.
+          let failed = waiting.failingLocalSave()
+          guard store.snapshot.record(record.key) == failed else { return }
+          _ = await store.put(failed, replacing: failed).result
+          services.alert(text("send.alert.title"), text("send.error.draftSaveFailed"))
+          return
+        }
+        if let slot {
+          tracker.armTimer(for: record, delayMs: slot.delayMs, epoch: slot.epoch, sleep: services.sleep) { [weak self] in
+            self?.trigger = nil
+            self?.schedule()
+          }
+        } else if paused && !handedOff && ready {
+          trigger = nil
+          schedule()
+        }
+        return
       }
-      return true
     }
-    guard let slot = tracker.reserveRetry(for: record) else { return false }
-    try await store.put(waiting).value
-    tracker.armTimer(for: record, delayMs: slot.delayMs, epoch: slot.epoch, sleep: services.sleep) { [weak self] in
-      self?.trigger = nil
-      self?.schedule()
-    }
-    return true
-  }
-
-  private func fail(_ record: OutboxRecord, store: OutboxStore, reason: String, reasonCode: String? = nil) async {
+    tracker.clear(record.key)
     var failed = record.with(phase: .failed, reason: reason)
-    if let reasonCode, !reasonCode.isEmpty {
-      failed.send["reasonCode"] = .string(reasonCode)
-    } else {
-      failed.send["reasonCode"] = nil
-    }
-    _ = await store.put(failed).result
+    failed.send["reasonCode"] = reasonCode.flatMap { $0.isEmpty ? nil : .string($0) }
+    _ = await store.put(failed, replacing: marked).result
     services.alert(text("send.alert.title"), reason == "mention_expansion_failed" ? text("send.error.mentions") : reason)
   }
 
@@ -967,21 +1104,26 @@ final class OutboxDispatcher {
   static func turn(_ record: OutboxRecord, userId: String, plan: (queue: Bool, guide: Bool)? = nil) -> String {
     let session = record.session, send = record.send
     let busy = send["queue"] == .bool(true) || Self.busy.contains(session["status"]?.string ?? "")
-    let plan = plan ?? (send["guide"]?.truthy != true && busy, send["guide"] == .bool(true))
+    let boundGuide = record.submissionTarget != nil
+    let plan = plan ?? (!boundGuide && busy, boundGuide)
     var payload: [String: OutboxValue] = [
       "userId": .string(userId),
-      "guide": .bool(plan.guide),
+      "guide": .bool(plan.guide && boundGuide),
       "queue": .bool(plan.queue),
     ]
     payload["sessionId"] = session["id"]
+    payload["steerTarget"] = record.submissionTarget.map(OutboxValue.string)
+    payload["ownedRequest"] = send["ownedRequest"]
+    payload["ownedRevision"] = send["ownedRevision"]
     for key in ["machineId", "cliType", "agentType", "resume"] { payload[key] = session[key] }
     for key in ["id", "text", "attachments", "agentRoleId", "quotes", "mcpServerIds"] { payload[key] = send[key] }
+    // The prepared request already includes the ordered uploaded references.
+    if record.ownedRequest != nil { payload["attachments"] = nil }
     if let target = send["switchAgentConfigId"] {
       payload["switchAgentConfigId"] = target
       payload["cliType"] = send["cliType"]
       payload["agentType"] = send["agentType"]
       payload["resume"] = nil
-      payload["guide"] = .bool(false)
     }
     let choice = send["choice"]?.object ?? [:]
     for (from, to) in [("modelId", "modelId"), ("modeId", "modeId"), ("effort", "reasoningEffort"),
@@ -991,5 +1133,18 @@ final class OutboxDispatcher {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .withoutEscapingSlashes
     return (try? encoder.encode(OutboxValue.object(payload))).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+  }
+}
+
+private extension RuntimeContract.SendTurnResult {
+  var receiptInputID: String? {
+    switch self {
+    case .accepted(let receipt): receipt.id
+    case .queued(let receipt): receipt.id
+    case .uploaded(let receipt): receipt.id
+    case .prepared(let receipt): receipt.id
+    case .unknown(let receipt): receipt.id
+    case .notSent(let receipt): receipt.id
+    }
   }
 }

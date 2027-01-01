@@ -8,7 +8,7 @@ struct ChatAttachmentUploadProgress: Decodable, Equatable {
 
 /// A chip in message text as a UTF-16 range. Lives here because the Share Extension compiles this file
 /// without the transcript sources.
-struct ChatTextReference: Decodable, Equatable {
+struct ChatTextReference: Codable, Equatable {
   var start: Int
   var end: Int
   let kind: String
@@ -23,11 +23,12 @@ struct ChatPendingSend: Decodable {
     let name: String
     let uri: String
     let kind: String
+    var queued: QueuedMessageAttachment? = nil
   }
   let id: String
   let text: String
   let attachments: [Attachment]
-  let status: String
+  var status: String
   var displayText: String? = nil
   /// Portable expanded copy text for the pending bubble (Skill paths, session links, Roles).
   var copyText: String? = nil
@@ -39,8 +40,22 @@ struct ChatPendingSend: Decodable {
   var reconnect: Bool? = nil
   var queue: Bool? = nil
   var guide: Bool? = nil
+  var steerDelivery: String? = nil
+  var reasonCode: String? = nil
   var phase: String? = nil
   var creating: Bool? = nil
+  var primary: Bool? = nil
+  var awaitingTranscript: Bool? = nil
+  var inputRevision: String? = nil
+  var inputUserId: String? = nil
+  var steerTarget: String? = nil
+  var uploadedAttachments: [QueuedMessageAttachment]? = nil
+  var editInputId: String? = nil
+  var editRevision: String? = nil
+  var queueSourceRevision: String? = nil
+  var queueSourceId: String? = nil
+  var queueSourceCid: String? = nil
+  var handoffBlocked: Bool? = nil
   var rpcAccepted: Bool? = nil
   var reconciling: Bool? = nil
   var uploadProgress: [String: ChatAttachmentUploadProgress]? = nil
@@ -72,18 +87,19 @@ struct ChatPendingSend: Decodable {
   /// True once the Outbox record has left the local sending phase so the composer draft is no longer held.
   /// Shared with `OutboxRecord.releasesComposer` (Share Extension compiles this file standalone).
   static func releasesComposer(phase: String?, guide: Bool?) -> Bool {
-    phase == "accepted" || phase == "queued" || (phase == "uploaded" && guide == true)
+    phase == "accepted" || phase == "queued" || (guide == true && (phase == "uploaded" || phase == "unknown"))
   }
 
   var releasesComposer: Bool {
-    Self.releasesComposer(phase: phase, guide: guide)
+    reasonCode == "delivery_unknown" || Self.releasesComposer(phase: phase, guide: guide)
   }
 
-  /// True when an uncertain pending send can be reconciled against an existing server session.
-  /// Uncreated sessions (`creating == true`) and guide steers cannot use `retryPendingInput` and
-  /// instead expose direct local removal.
+  /// A stalled handoff can finish the original storage operations. The
+  /// provider verdict itself is always checked without replaying a Steer.
   var isRecoverable: Bool {
-    ["unknown", "uploaded"].contains(phase ?? "") && guide != true && creating != true
+    if handoffBlocked == true { return true }
+    guard creating != true, ["unknown", "uploaded"].contains(phase ?? "") else { return false }
+    return guide != true || phase == "unknown" || steerDelivery == "unknown" || steerDelivery == "rejected"
   }
 
   func isOptimisticallyWorking(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
@@ -206,7 +222,7 @@ enum ChatReferenceCopy {
             .replacingOccurrences(of: "\"", with: "\\\"")
           result += "@\"\(escaped)\""
         } else {
-          result += slice
+          result += "@" + target
         }
       } else {
         result += slice

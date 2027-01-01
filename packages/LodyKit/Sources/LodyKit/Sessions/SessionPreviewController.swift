@@ -489,7 +489,7 @@ private final class SessionPreviewFixture {
       },
       tier: { _, _ in nil }
     )
-    env.manageQueue = { [weak self] raw in
+    env.queueRequest = { [weak self] raw, _ in
       guard let self else { return #"{"state":"unknown"}"# }
       return self.applyQueueMutation(raw)
     }

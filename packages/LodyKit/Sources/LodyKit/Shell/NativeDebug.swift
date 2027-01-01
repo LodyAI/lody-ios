@@ -529,7 +529,10 @@ enum NativeHomeFixture {
       if LodyUIVerify.has("--ui-verify-tab-unread") {
         try store.write("session-views:[\"ui-home\",\"ui-home\"]", "{}")
       }
-      try store.write("pending-sends:ui-home:ui-home", "[]")
+      let outbox = OutboxStores.key(user: "ui-home", workspace: "ui-home")
+      for entry in try store.readOutbox(outbox) {
+        try store.commitOutbox(outbox, .init(previous: entry, next: nil), generation: store.inputGeneration(outbox), clearing: nil)
+      }
       try store.write("draft:ui-home:ui-home:ui-design", "")
       try store.write("session:[\"ui-home\",\"ui-home\",\"ui-design\"]", preview)
       try store.write("session:[\"ui-home\",\"ui-home\",\"ui-search\"]", search ? fixture["olderSearchCache"] as! String : "null")

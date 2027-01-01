@@ -1,5 +1,6 @@
 import type { E2eeAttachmentManifest } from '../contract/e2ee.ts';
 import type { OperationPresentation } from '../runtime/operation-presentation.ts';
+import type { MessageReference } from '../protocol/message-references.ts';
 import type { AgentMessageAuthorSummary } from '../protocol/message-author.ts';
 import { type SessionUsage } from '../protocol/session-usage.ts';
 import { type TurnMetadata } from '../protocol/turnMetadata.ts';
@@ -105,6 +106,9 @@ export type EntrySummary = TurnMetadata & {
   canSteer?: boolean;
   userTurnId?: string;
   userId?: string;
+  inputRevision?: string;
+  inputResult?: string;
+  inputTarget?: string;
   author?: AgentMessageAuthorSummary;
   executionId?: string;
   executionFinished?: boolean;
@@ -136,6 +140,11 @@ export type QueuedAttachmentSummary = {
   width?: number;
   height?: number;
   storageSessionId?: string;
+  transport?: string;
+  sha256?: string;
+  textPreview?: boolean;
+  uploadedAt?: number;
+  sourcePath?: string;
   path?: string;
   lineNumber?: number;
   encryption?: E2eeAttachmentManifest;
@@ -152,10 +161,12 @@ export type QueuedRunConfigSummary = {
 
 export type QueuedMessageSummary = {
   cid: string;
+  revision?: string;
   id: string;
   task: string;
   displayText: string;
   editText: string;
+  references?: MessageReference[];
   quotes?: { id: string; text: string; comment?: string }[];
   attachments: QueuedAttachmentSummary[];
   userId?: string;

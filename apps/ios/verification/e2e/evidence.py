@@ -18,6 +18,12 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def dispatch_revision(workspace, params):
+    wire = [workspace, params['command']['historyBackend'] == 'roost', params]
+    body = json.dumps(wire, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return 'qr1:' + hashlib.sha256(body.encode()).hexdigest()
+
+
 def poll(read, timeout, message):
     deadline = time.monotonic() + timeout
     while True:
@@ -106,6 +112,9 @@ class Evidence:
             info = self.log.stat()
             self.start, self.identity = info.st_size, (info.st_dev, info.st_ino)
         self.workspace = config.get('e2eeWorkspaceId')
+        self.plaintext = state.get('workspaces', {}).get('plaintext')
+        self.existing_sessions = {row['id'] for row in state.get('sessions', [])}
+        self.daemon_pid = state['daemon'].get('pid')
         self.needles = []
         require(state['ready'] is True and state['httpsOrigin'] == config['convexUrl'], 'Wrong self-host instance')
         data = Path(state['daemon']['dataDir']).resolve()
@@ -234,6 +243,131 @@ class Evidence:
         modes = [row.get('mode') for row in self._acp_events(marker, 'prompt-start') if row.get('mode') != 'title']
         require(modes == [mode], f'Expected one scripted ACP {mode}, found {len(modes)} non-title prompts')
         return len(modes)
+
+    def verify_recovery_links(self, engine):
+        events = self.events()
+        for port in (self.ports['convexUrl'], self.config['iosPeerPort']):
+            traffic = [row for row in events if row.get('clientPort') == port and row.get('tls')
+                       and row.get('port') == self.ports['cfWorkerUrl'] and row['path'].startswith('/ds/')]
+            if engine == 'webview':
+                require(any(row.get('iosWebView') and row.get('originAllowed') and row.get('code') == 204
+                            for row in traffic), 'Missing successful iOS Streams preflight')
+            else:
+                require(engine == 'rust' and not any(row.get('iosWebView') for row in traffic),
+                        'Unexpected WebView traffic during Rust recovery')
+            require(any(row['method'] != 'OPTIONS' and (row.get('upgrade') or 200 <= row.get('code', 0) < 300)
+                        for row in traffic), f'Missing {engine} Streams connection')
+
+    def verify_history_store(self, sid, backend):
+        """A selected preference does not prove where the input was persisted."""
+        require(self.plaintext, 'Missing plaintext test workspace')
+        rows = self.rows(
+            "SELECT stream_id FROM streams WHERE bucket_id='lody' AND stream_id IN (?, ?) AND next_offset>0",
+            f'{self.plaintext}:s:{sid}', f'{self.plaintext}:sh:{sid}',
+        )
+        expected = {f'{self.plaintext}:s:{sid}'}
+        if backend == 'roost':
+            expected.add(f'{self.plaintext}:sh:{sid}')
+        require({k for k, in rows} == expected, 'Unexpected session or Roost stream for this history backend')
+        return backend
+
+    def steer_rpc(self, after, sid, target, input_ids, *, before_reply=False, revisions=None):
+        """Return the verified revisions for comparison with each device's own cache."""
+        requests, acknowledged, operations, applied = {}, {}, {}, set()
+        revisions = revisions or {}
+        by_revision = {rev: key for key, rev in revisions.items()}
+        require(len(by_revision) == len(revisions), 'Queue revision associated with different inputs')
+        for stream, body in self.rows(
+            """SELECT s.stream_id, e.body FROM entries e JOIN streams s ON s.id=e.stream_id_fk
+               WHERE s.bucket_id='lody' AND e.id>? AND s.stream_id LIKE ? ORDER BY e.id""",
+            after, self.plaintext + ':rpc:%',
+        ):
+            frames = json.loads(body)
+            for frame in frames if isinstance(frames, list) else [frames]:
+                method = frame.get('method')
+                if method not in ('session/steer', 'session/queue-operation'):
+                    continue
+                rpc_id = frame['id']
+                if stream.startswith(self.plaintext + ':rpc:req:'):
+                    params = frame['params']
+                    if params['sessionId'] != sid:
+                        continue
+                    if method == 'session/queue-operation':
+                        command = params['command']
+                        action = command.get('action')
+                        if action == 'steer':
+                            revision = command['revisionId']
+                            key = by_revision.get(revision)
+                            require(key, 'Steer targeted an unobserved revision')
+                        elif action == 'dispatch':
+                            key = command['inputId']
+                            if key not in input_ids:
+                                continue
+                            require(key not in revisions and params['operationId'] == 'dispatch:' + key,
+                                    'Direct request bypassed a queue revision or reused an operation')
+                            revision = dispatch_revision(self.plaintext, params)
+                        else:
+                            continue
+                        # Rechecking an earlier cut also sees observed conversions on later turns.
+                        if key not in input_ids:
+                            continue
+                        operations[rpc_id] = (params['operationId'], action, revision)
+                    else:
+                        key = params['userTurnId']
+                        if key not in input_ids:
+                            continue
+                        require(key not in revisions, 'Host queue was bypassed')
+                        command = params
+                    require(command['expectedTurnId'] == target, 'Steer targeted a different turn')
+                    require(key not in requests.values() and rpc_id not in requests,
+                            'Unexpected or repeated Steer RPC')
+                    requests[rpc_id] = key
+                elif rpc_id in requests and stream.startswith(self.plaintext + ':rpc:res:'):
+                    result = frame.get('result', {})
+                    key = requests[rpc_id]
+                    require(result.get('sessionId') == sid, 'Unmatched Steer session')
+                    if rpc_id in operations:
+                        receipt = result.get('receipt', {})
+                        operation, action, revision = operations[rpc_id]
+                        require(method == 'session/queue-operation' and receipt.get('action') == action
+                                and receipt.get('state') in ('claimed', 'history_accepted', 'request_published', 'queue_consumed')
+                                and receipt.get('inputId') == key and receipt.get('destinationId') == key
+                                and receipt.get('expectedTurnId') == target
+                                and receipt.get('operationId') == operation
+                                and receipt.get('revisionId') == revision, 'Unmatched input handoff')
+                        if receipt.get('outcome') == 'applied':
+                            applied.add(key)
+                    else:
+                        require(result.get('applied') is True and result.get('userTurnId') == key,
+                                'Unmatched Steer receipt')
+                        applied.add(key)
+                    acknowledged[key] = operations[rpc_id][2] if rpc_id in operations else None
+        if before_reply:
+            require(not applied, 'Agent verdict already in the stream before partition')
+            return set(requests.values()) == set(input_ids)
+        return acknowledged if acknowledged.keys() == set(input_ids) else None
+
+    def verify_steers(self, held, markers):
+        """Check the execution events after both clients have had time to replay."""
+        starts = list(self._acp_events(held, 'prompt-start', mode='hold'))
+        require(len(starts) == 1, 'Expected exactly one held ACP prompt')
+        start = starts[0]
+        require(start.get('session_id') and start.get('pid'), 'Held prompt lacks execution identity')
+        require(len(set(markers)) == len(markers) and markers, 'Steer markers must be distinct')
+        seen = []
+        for row in map(json.loads, self.acp.read_bytes().splitlines()):
+            marker = row.get('marker')
+            if marker not in markers:
+                continue
+            require(row.get('event') != 'prompt-start' or row.get('mode') == 'title',
+                    'Steer was also submitted as an ordinary prompt')
+            if row.get('event') == 'session-steer':
+                require(row.get('outcome') == 'injected', 'Steer was not injected')
+                require(all(row.get(key) == start[key] for key in ('session_id', 'pid')),
+                        'Steer reached another ACP session')
+                seen.append(marker)
+        require(seen == list(markers), 'Missing, duplicate or reordered Steer at the Agent')
+        return len(seen)
 
     def _acp_events(self, marker, event, **fields):
         if self.acp.is_file():

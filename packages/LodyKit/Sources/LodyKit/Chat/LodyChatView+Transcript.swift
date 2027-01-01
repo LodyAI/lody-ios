@@ -249,21 +249,26 @@ extension LodyChatView {
   }
 
   func applyOverlay() {
-    if !processEntryID.isEmpty {
-      overlay.slot = .idle
-      return
+    let slot = processEntryID.isEmpty
+      ? ChatOverlay.slot(connection: composer.connection, liveStatus: liveStatusLabel) : .idle
+    if overlay.slot != slot, slot != .idle {
+      updateDeliveryOverlap()
+      if overlay.slot == .idle { setNeedsLayout() }
     }
-    overlay.slot = ChatOverlay.slot(connection: composer.connection, liveStatus: liveStatusLabel)
+    overlay.slot = slot
   }
 
-  func updateComposerQueue(suppressedHandoffIDs: Set<String> = []) {
-    let unconfirmedQueuedID: String?
-    if let pendingSend,
-       pendingSend.failed == true || (["unknown", "uploaded"].contains(pendingSend.phase ?? "") && pendingSend.guide != true) {
-      unconfirmedQueuedID = pendingSend.id
-    } else {
-      unconfirmedQueuedID = nil
-    }
+  func localMessages() -> ChatLocalMessages {
+    let messages = ChatLocalMessages(
+      pending: pendingSends, entries: transcript.entries,
+      queue: hasAuthoritativeQueue || !queuedItems.isEmpty ? queuedItems : nil
+    )
+    if !retiringSendIDs.isEmpty { retireRenderedTurns(messages) }
+    return messages
+  }
+
+  func updateComposerQueue(suppressedHandoffIDs: Set<String> = [], messages: ChatLocalMessages? = nil) {
+    let messages = messages ?? localMessages()
     var queue: [ChatQueuedDraft]
     if hasAuthoritativeQueue || !queuedItems.isEmpty {
       queue = queuedItems.map { item in
@@ -298,24 +303,54 @@ extension LodyChatView {
         )
       }
     }
-    if let unconfirmedQueuedID {
-      queue.removeAll { $0.id == unconfirmedQueuedID }
-    }
-    if let pendingSend, pendingSend.queue == true, unconfirmedQueuedID == nil,
-       !transcript.entries.contains(where: { $0.id == pendingSend.id }),
-       !queue.contains(where: { $0.id == pendingSend.id }) {
+    queue.removeAll { messages.hidesQueueItem(id: $0.id, cid: $0.cid) }
+    for pendingSend in messages.localQueue {
       queue.append(ChatQueuedDraft(
         id: pendingSend.id,
-        text: pendingSend.displayText ?? pendingSend.text,
+        text: ChatInputText(pendingSend).text,
         canSteer: false,
         attachments: pendingSend.attachments.map(\.name),
         isPendingLocal: true
       ))
     }
     if !suppressedQueueKeys.isEmpty {
-      queue.removeAll { suppressedQueueKeys.contains($0.cid) || suppressedQueueKeys.contains($0.id) }
+      queue.removeAll {
+        suppressedQueueKeys.contains($0.cid) || (!$0.cid.hasPrefix("qr1:") && suppressedQueueKeys.contains($0.id))
+      }
     }
     composer.setQueue(queue, suppressedHandoffIDs: suppressedHandoffIDs.union(suppressedQueueKeys))
+  }
+
+  private static let initialHistoryCount = 50
+
+  /// SQLite can finish before decoding. After the first render keep the current
+  /// page's local rows as ordering anchors and fallbacks for shorter snapshots.
+  /// A confirmed queue row has its own UI and may be explicitly removed.
+  private func retireRenderedTurns(_ messages: ChatLocalMessages) {
+    let recent = Set(transcript.entries.suffix(Self.initialHistoryCount).map(\.id))
+    var remove = Set<String>()
+    for index in pendingSends.indices {
+      let turn = pendingSends[index]
+      guard retiringSendIDs.contains(turn.id) else { continue }
+      if messages.covered.contains(turn.id) {
+        if recent.contains(turn.inputId) {
+          renderedHandoffIDs.insert(turn.id)
+          pendingSends[index].queue = false
+        } else {
+          remove.insert(turn.id)
+        }
+      } else if turn.queue == true && messages.coveredByQueue.contains(turn.id) {
+        remove.insert(turn.id)
+      }
+    }
+    if renderedHandoffIDs.count > Self.initialHistoryCount {
+      let rendered = pendingSends.map(\.id).filter(renderedHandoffIDs.contains)
+      remove.formUnion(rendered.dropLast(Self.initialHistoryCount))
+    }
+    guard !remove.isEmpty else { return }
+    pendingSends.removeAll { remove.contains($0.id) }
+    retiringSendIDs.subtract(remove)
+    renderedHandoffIDs.subtract(remove)
   }
 
   func applyRows() {
@@ -330,18 +365,8 @@ extension LodyChatView {
     let previousBottomOffset = bottomOffset
     let previousHistoryStart = historyStartID
     let now = Date().timeIntervalSince1970 * 1000
-    if let pendingSend {
-      if pendingSendCleared && !decoding && pendingEntries == nil {
-        self.pendingSend = nil
-        pendingSendCleared = false
-      } else if composerHasAcknowledgedSend,
-                transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
-                pendingSend.rows(entries: transcript.entries, now: now).isEmpty {
-        self.pendingSend = nil
-        pendingSendCleared = false
-      }
-    }
-    updateComposerQueue()
+    let messages = localMessages()
+    updateComposerQueue(messages: messages)
     transcript.expandedWork = expandedWork
     transcript.expandedThoughts = expandedThoughts
     var projected = transcript.rows(
@@ -422,14 +447,8 @@ extension LodyChatView {
         projected[index].errorRetry = state
       }
     }
-    if processEntryID.isEmpty, let pendingSend {
-      for row in pendingSend.rows(entries: transcript.entries, now: now) {
-        if row.kind == "delivery", let index = projected.lastIndex(where: { $0.entryID == row.entryID }) {
-          projected.insert(row, at: index + 1)
-        } else {
-          projected.append(row)
-        }
-      }
+    if processEntryID.isEmpty {
+      projected = messages.rows(merging: projected, now: now)
     }
     if processEntryID.isEmpty, let liveStatusLabel, !liveStatusLabel.isEmpty {
       if let index = projected.lastIndex(where: { $0.kind == "duration" && $0.running }) {
@@ -438,7 +457,7 @@ extension LodyChatView {
         }
       } else if let pendingSend,
                 let index = projected.lastIndex(where: { $0.id == pendingSend.id + ":delivery" && $0.kind == "delivery" }),
-                pendingSend.failed != true, pendingSend.phase != "unknown" {
+                pendingSend.failed != true, pendingSend.phase != "unknown", pendingSend.guide != true {
         projected[index].text = liveStatusLabel
       } else if !projected.isEmpty {
         projected.append(ChatRow(
@@ -449,25 +468,6 @@ extension LodyChatView {
           running: true
         ))
       }
-    }
-    for index in projected.indices where projected[index].kind == "attachments" {
-      let entry = projected[index].entryID
-      if projected[index].attachments.contains(where: { $0.localURI != nil }) {
-        localAttachments[entry] = projected[index].attachments
-      } else if let local = localAttachments[entry], local.count == projected[index].attachments.count {
-        for item in projected[index].attachments.indices {
-          let remote = projected[index].attachments[item]
-          let convertedImage = local[item].image != nil && remote.image != nil
-            && (local[item].fileName as NSString).deletingPathExtension == (remote.fileName as NSString).deletingPathExtension
-          guard local[item].fileName == remote.fileName || convertedImage else { continue }
-          projected[index].attachments[item].localURI = local[item].localURI
-          projected[index].attachments[item].localID = local[item].id
-        }
-      }
-    }
-    if !localAttachments.isEmpty {
-      let projectedEntryIDs = Set(projected.map(\.entryID))
-      localAttachments = localAttachments.filter { projectedEntryIDs.contains($0.key) }
     }
     if ChatSendHandoff.hasAnyActive {
       projected = ChatPendingSend.hidingStatus(
@@ -541,7 +541,7 @@ extension LodyChatView {
     updateWorkDurationTimer(rows: projected)
     if tabClosed { projected = [] }
     let preHistoryCount = projected.count
-    projected = prepareHistory(projected)
+    projected = prepareHistory(projected, messages: processEntryID.isEmpty ? messages : nil)
     if !tabClosed, processEntryID.isEmpty, !automationNotes.isEmpty {
       for note in automationNotes {
         projected.append(ChatRow(
@@ -556,7 +556,7 @@ extension LodyChatView {
     }
     let previousItemIDs = committedState.itemIDs
     let previousSectionByItemID = committedState.sectionByItemID
-    let sameExactItemOrder = pendingSend == nil
+    let sameExactItemOrder = pendingSends.count == renderedHandoffIDs.count
       && !previousItemIDs.isEmpty
       && projected.count == previousItemIDs.count
       && zip(projected, previousItemIDs).allSatisfy { $0.id == $1 }
@@ -957,9 +957,7 @@ extension LodyChatView {
       workDurationTimer = nil
       return false
     }
-    if let pendingSend,
-       runningIDs.contains(pendingSend.id + ":duration"),
-       !pendingSend.isOptimisticallyWorking(now: now) {
+    if pendingSends.contains(where: { runningIDs.contains($0.id + ":duration") && !$0.isOptimisticallyWorking(now: now) }) {
       applyRows()
       return true
     }
@@ -1004,14 +1002,18 @@ private func textColor(for row: ChatRow) -> UIColor {
 extension LodyChatView {
   /// Keep the displayed boundary by entry ID so live appends do not evict history.
   /// Only the next page is measured; UIKit text measurement stays on main.
-  func prepareHistory(_ projected: [ChatRow]) -> [ChatRow] {
+  func prepareHistory(_ projected: [ChatRow], messages: ChatLocalMessages?) -> [ChatRow] {
     historyPreparation?.cancel()
     historyPreparation = nil
     let entryIDs = projected.reduce(into: [String]()) { ids, row in
       if ids.last != row.entryID { ids.append(row.entryID) }
     }
-    historyFirstID = entryIDs.first
-    guard !entryIDs.isEmpty else {
+    // The Outbox can render before either the cache or live history. An
+    // Outbox-only page would put the entire first history snapshot behind
+    // “Load earlier messages”. Queued entries live outside the transcript.
+    let hasHistory = messages == nil || transcript.entries.contains { !$0.isQueued }
+    historyFirstID = hasHistory ? entryIDs.first : nil
+    guard historyFirstID != nil else {
       historyStartID = nil
       historyTargetID = nil
       preparingHistory = false
@@ -1020,10 +1022,8 @@ extension LodyChatView {
       return projected
     }
     let retainedStart = historyStartID.flatMap { entryIDs.firstIndex(of: $0) }
-    let start = retainedStart ?? max(0, entryIDs.count - 50)
+    let start = retainedStart ?? max(0, entryIDs.count - Self.initialHistoryCount)
     historyStartID = entryIDs[start]
-    hasEarlierHistory = start > 0 || remoteHasEarlierHistory
-    hasPagedHistory = hasEarlierHistory || (retainedStart != nil && hasPagedHistory)
     let width = transcriptItemWidth
     if width != historyWidth {
       preparedHistory.removeAll()
@@ -1039,13 +1039,20 @@ extension LodyChatView {
         historyTargetID = nil
         preparingHistory = false
         preparedHistory.removeAll()
-        hasEarlierHistory = target > 0 || remoteHasEarlierHistory
       } else if !remaining.isEmpty, window != nil {
         prepareHistorySlice(remaining, index: 0, width: width)
       }
     }
+    // A linked reply can be the first visible entry before the Outbox
+    // restores. Preserve pending rows even when they precede that anchor,
+    // without bringing the intervening history into the visible window.
     let boundary = projected.firstIndex { $0.entryID == historyStartID } ?? 0
-    return Array(projected[boundary...])
+    let retained = messages?.retainedBeforePage(projected[..<boundary]) ?? []
+    let hasHiddenRows = retained.count < boundary
+    if !hasHiddenRows { historyFirstID = historyStartID }
+    hasEarlierHistory = hasHiddenRows || remoteHasEarlierHistory
+    hasPagedHistory = hasEarlierHistory || (retainedStart != nil && hasPagedHistory)
+    return retained + projected[boundary...]
   }
 
   var historyScrollIsMoving: Bool {

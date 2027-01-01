@@ -661,7 +661,7 @@ final class TodayTests: XCTestCase {
       branches: { _, _, _ in CreateBranches(names: []) },
       readPrefs: { _ in nil },
       writePrefs: { _, _ in },
-      put: { _, _, _ in Task {} },
+      put: { _, _, _, _ in Task {} },
       persistShare: false,
       workspaceMode: { _ in .plaintext }
     )

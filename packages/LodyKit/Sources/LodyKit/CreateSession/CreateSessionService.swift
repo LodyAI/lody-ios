@@ -12,7 +12,7 @@ struct CreateSessionService {
   var branches: (_ workspaceId: String, _ repo: String, _ page: Int) async throws -> CreateBranches
   var readPrefs: (_ key: String) async -> CreatePrefs?
   var writePrefs: (_ key: String, _ prefs: CreatePrefs) -> Void
-  var put: (_ userId: String, _ workspaceId: String, _ json: String) -> Task<Void, Error>
+  var put: (_ userId: String, _ workspaceId: String, _ json: String, _ submitted: OutboxDraft?) -> Task<Void, Error>
   var persistShare = true
   var workspaceMode: (String) -> WorkspaceContentMode = { WorkspaceModePins.shared.mode($0) }
   var refreshCapability: (_ workspace: String, _ config: String) async throws -> Void = { _, _ in }
@@ -101,7 +101,7 @@ struct CreateSessionService {
         let value = CreateJSON.encode(prefs), generation = LocalStore.shared.generation
         LocalStore.queue.async { try? LocalStore.shared.write(key, value, generation: generation) }
       },
-      put: { OutboxSession.shared.put(user: $0, workspace: $1, json: $2) },
+      put: { OutboxSession.shared.put(user: $0, workspace: $1, json: $2, submitted: $3) },
       refreshCapability: { workspaceId, config in
         guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else { throw CancellationError() }
         _ = try await runtime.workspaceCall(RuntimeContract.Calls.CreationOptions.self) { workspace, _ in

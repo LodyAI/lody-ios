@@ -15,7 +15,7 @@ final class SendPreviewFixture {
   }
 
   static let sessionId = "offline-send-preview"
-  static let user = "ui-send-preview"
+  static let userID = "ui-send-preview"
   static let workspace = "fixture"
   let options: Options
   let store: OutboxStore?
@@ -43,14 +43,21 @@ final class SendPreviewFixture {
     precondition(LodyUIVerify.enabled || _isDebugAssertConfiguration())
     let mode = try! WorkspaceModePins.shared.observe(Self.workspace, mode: .plaintext)
     precondition(mode == .plaintext, "Send fixtures must retain plaintext admission")
-    store = OutboxSession.shared.outboxStore(user: Self.user, workspace: Self.workspace)
+    store = OutboxSession.shared.outboxStore(user: Self.userID, workspace: Self.workspace)
     if options.desktopMedium {
       connected = true
       status = "live"
     }
     entries = Self.initialEntries(options)
-    // Each scene starts independently of the previous scene's unconfirmed send.
-    store?.remove(Self.sessionId)
+    // A new process may still be restoring the previous scene's synthetic turns.
+    if let store, !store.snapshot.ready {
+      Task { @MainActor [weak self] in
+        _ = await store.existingRecord(sessionId: Self.sessionId, sendId: "")
+        self?.clearTurns()
+      }
+    } else {
+      clearTurns()
+    }
   }
 
   func stop() {
@@ -61,7 +68,13 @@ final class SendPreviewFixture {
     receive = nil
   }
 
-  var record: OutboxRecord? { store?.snapshot.records.first { $0.sessionId == Self.sessionId } }
+  var record: OutboxRecord? { store?.snapshot.primary(Self.sessionId) }
+
+  @discardableResult
+  private func clearTurns() -> Task<Void, Error>? {
+    guard let store else { return nil }
+    return store.snapshot.turns(Self.sessionId).map { store.remove($0) }.last
+  }
 
   var session: SessionItem {
     let running = entries.contains { $0["role"] as? String == "assistant" && $0["finished"] as? Bool != true }
@@ -76,7 +89,7 @@ final class SendPreviewFixture {
 
   var state: SessionListState {
     SessionListState(
-      userId: Self.user, workspaceId: Self.workspace, connected: connected,
+      userId: Self.userID, workspaceId: Self.workspace, connected: connected,
       catalog: SessionCatalog(projects: [SessionProject(id: "fixture:local:project", name: "Fixture")], sessions: [session])
     )
   }
@@ -96,7 +109,7 @@ final class SendPreviewFixture {
     SessionSendEnvironment(
       store: { [store] _, _ in store },
       services: { [weak self] in self?.services ?? OutboxSession.shared.services },
-      inflight: OutboxSession.published.inflight,
+      inflight: OutboxSession.inflight,
       serverCreated: { _ in false },
       foreground: { _, _ in },
       control: { [weak self] payload in
@@ -165,11 +178,12 @@ final class SendPreviewFixture {
         },
         tier: { _, _ in nil }
       ),
-      retryInput: { [weak self] _, _, _, inputId in
-        guard let self, self.record?.sendId == inputId else { throw OutboxError.scopeExpired }
+      retryInput: { [weak self] _, _, record in
+        let inputId = record.sendId
+        guard let self, self.store?.snapshot.record(record.key) == record else { throw OutboxError.scopeExpired }
         self.controlRequest = "Recovered original input: \(inputId)"
         self.changed?()
-        return .accepted
+        return .init(state: record.tracksSteer ? .steerUnknown : .accepted)
       },
       forgetInput: { _, _, _, _ in }
     )
@@ -179,9 +193,10 @@ final class SendPreviewFixture {
     OutboxServices(
       createSession: { [weak self] _ in try await OutboxFixture.reply(self?.wait(nil) ?? #"{"state":"unknown"}"#) },
       ensureSession: { _ in },
-      sendSessionTurn: { [weak self] payload in
-        let args = SessionSender.object((try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]) ?? [:])
-        return try await OutboxFixture.reply(self?.wait(args) ?? #"{"state":"unknown"}"#)
+      sendSessionTurn: { [weak self] payload, _ in
+        let turn = try OutboxFixture.submission(payload)
+        let reply = try await self?.wait(turn.fields) ?? #"{"state":"unknown"}"#
+        return try OutboxFixture.reply(reply, inputID: turn.id)
       },
       releaseReserve: { _ in },
       alert: { [weak self] title, message in
@@ -195,8 +210,10 @@ final class SendPreviewFixture {
   private func wait(_ submission: [String: OutboxValue]?) async throws -> String {
     submitted = submission
     calls += 1
-    changed?()
-    return try await withCheckedThrowingContinuation { completion = $0 }
+    return try await withCheckedThrowingContinuation {
+      completion = $0
+      changed?()
+    }
   }
 
   private func request(_ payload: String) async throws -> String {
@@ -209,6 +226,9 @@ final class SendPreviewFixture {
         if let messageId { steeringMessageIds.insert(messageId) }
         emit()
       } else {
+        if let messageId, let target = args["turnId"] as? String {
+          store?.receiveSteer(.init(inputId: messageId, targetId: target, delivery: .confirming), sessionId: Self.sessionId)
+        }
         mark(messageId) { $0["status"] = "pending_apply"; $0["delivery"] = "confirming" }
       }
     }
@@ -238,6 +258,10 @@ final class SendPreviewFixture {
       }
       // A lost receipt keeps the request so a later acceptance can still settle it, as the runtime does.
       self.control = failure ? (control.action, control.messageId, control.interrupt, nil) : nil
+      if control.action == "steer", let id = control.messageId,
+         let target = store?.snapshot.record(.init(sessionId: Self.sessionId, sendId: id))?.steerTarget {
+        store?.receiveSteer(.init(inputId: id, targetId: target, delivery: failure ? .unknown : .accepted), sessionId: Self.sessionId)
+      }
       if failure, control.action == "steer" { mark(control.messageId) { $0["delivery"] = "unknown" } }
       if !failure { advanceQueue(control.messageId) }
       let outcome = ["stop": "stopped", "steer": "applied"][control.action] ?? ""
@@ -245,7 +269,11 @@ final class SendPreviewFixture {
       return
     }
     if completion == nil, !guideReceipts.isEmpty {
-      let id = guideReceipts.removeFirst()
+      let id = guideReceipts[0]
+      if !failure { guideReceipts.removeFirst() }
+      if let store, let target = store.snapshot.record(.init(sessionId: Self.sessionId, sendId: id))?.steerTarget {
+        store.receiveSteer(.init(inputId: id, targetId: target, delivery: failure ? .unknown : .accepted), sessionId: Self.sessionId)
+      }
       mark(id) {
         $0["status"] = failure ? "pending_apply" : "processing"
         $0["delivery"] = failure ? "unknown" : "accepted"
@@ -254,7 +282,13 @@ final class SendPreviewFixture {
     }
     guard let resume = completion else { return }
     completion = nil
-    guard let record else { return resume.resume(returning: Self.result(failure ? "not_sent" : "accepted", failure)) }
+    let sent: OutboxRecord?
+    if let id = submitted?["id"]?.string {
+      sent = store?.snapshot.record(.init(sessionId: Self.sessionId, sendId: id))
+    } else {
+      sent = record
+    }
+    guard let record = sent else { return resume.resume(returning: Self.result(failure ? "not_sent" : "accepted", failure)) }
     let text = submitted?["text"]?.string ?? record.send["text"]?.string ?? ""
     if failure, text.contains("$audit") {
       return resume.resume(returning: #"{"state":"not_sent","reason":"mention_expansion_failed"}"#)
@@ -314,7 +348,7 @@ final class SendPreviewFixture {
   func togglePending() {
     guard let store else { return }
     if record != nil {
-      store.remove(Self.sessionId)
+      clearTurns()
       return
     }
     store.put(OutboxRecord(session: session.outboxValue, send: [
@@ -338,7 +372,7 @@ final class SendPreviewFixture {
   }
 
   func resetGuide() {
-    let removal = store?.remove(Self.sessionId)
+    let removal = clearTurns()
     Task { @MainActor [weak self] in
       _ = await removal?.result
       guard let self else { return }
@@ -407,6 +441,8 @@ final class SendPreviewFixture {
       let isSteering = steeringMessageIds.contains(id)
       return [
         "cid": id,
+        "userId": Self.userID,
+        "revision": String(repeating: "a", count: 64),
         "id": id,
         "task": text,
         "displayText": text,
@@ -447,7 +483,7 @@ final class SendPreviewFixture {
   }
 
   static func user(_ id: String, _ text: String, status: String, finished: Bool = true, extra: [String: Any] = [:]) -> [String: Any] {
-    ["id": id, "role": "user", "status": status, "finished": finished, "rev": 0,
+    ["id": id, "role": "user", "userId": Self.userID, "status": status, "finished": finished, "rev": 0,
      "items": [["itemId": "text", "type": "text", "text": text, "rev": 0]]].merging(extra) { $1 }
   }
 

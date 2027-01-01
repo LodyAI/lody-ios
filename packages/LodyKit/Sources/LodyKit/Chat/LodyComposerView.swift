@@ -94,6 +94,7 @@ final class LodyComposerView: UIView {
 
   private func prepare(_ payload: [String: Any]) -> Bool {
     guard composerRelay, window != nil, let id = payload["id"] as? String else { return false }
+    composer.submitDraft(id: id)
     relayPayload = payload
     Self.relays[id] = self
     composer.relaying = true

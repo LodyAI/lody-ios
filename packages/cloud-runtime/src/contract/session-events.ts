@@ -25,10 +25,26 @@ export const SessionEvent = z
   })
   .meta({ id: 'SessionEvent' });
 
+export const SteerReceiptEvent = z
+  .object({
+    inputId: z.string().min(1),
+    targetId: z.string().min(1),
+    queueOperationId: z.string().min(1).max(256).optional(),
+    delivery: z.enum([
+      'confirming',
+      'accepted',
+      'waiting',
+      'unknown',
+      'rejected',
+    ]),
+  })
+  .meta({ id: 'SteerReceiptEvent' });
+
 export const SessionCacheEvent = z
   .object({
     sessionId: z.string().min(1),
     session: z.string().optional(),
+    steerReceipt: SteerReceiptEvent.optional(),
     synced: z.boolean().optional(),
     backgroundWork: SessionBackgroundWork.optional(),
   })

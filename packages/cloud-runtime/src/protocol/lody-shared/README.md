@@ -6,6 +6,7 @@ fractional index is MIT, see its header). They are byte-for-byte upstream except
 the relative import extensions listed per file under `adapt`; formatting is
 upstream's, so Prettier ignores this directory.
 
+- `session-input-delivery.ts` and `session-input-vectors.json` carry the host receipt reader and cross-client delivery fixtures. Their entries in `provenance.json` pin the shared commit and the SHA-256 digest of each file.
 - `today-outline.ts` — Today’s outline, cross-day subtree moves, and linked undo. Its file entry records the feature commit.
 - `status-view/` — `buildStatusViewLayout`, `planStatusViewCommand`, tiers, the
   opened-by tree, the parent rule (`resolveStatusViewParentRowId`) and snooze

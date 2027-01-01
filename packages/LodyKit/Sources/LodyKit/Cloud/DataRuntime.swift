@@ -132,11 +132,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let id: String
   }
 
-  private struct PendingSessionWrite {
-    let key: SessionCacheKey
-    let session: String
+  private struct SessionCachePage: Equatable {
     let generation: Int
     let storeGeneration: Int
+    let json: String
+  }
+
+  private struct PendingSessionWrite {
+    let key: SessionCacheKey
+    var page: SessionCachePage
     var task: Task<Void, Never>?
   }
 
@@ -170,11 +174,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private static let maxRecentPreviewPayloads = 16
   var userId = ""
   private let localStore: LocalStore
-  private let sessionCacheDebounceNanoseconds: UInt64
+  private let cacheOutbox: @MainActor (DataRuntime, String, String) -> OutboxStore?
+  typealias ScheduleSessionWrite = @MainActor (@escaping @MainActor () -> Void) -> Task<Void, Never>
+  private let scheduleSessionWrite: ScheduleSessionWrite
   private var pendingSessionWrites: [SessionCacheKey: PendingSessionWrite] = [:]
   private var syncedSessions: Set<SessionCacheKey> = []
   private var activeWorkSessions: Set<SessionCacheKey> = []
-  private var lastDispatchedSession: [SessionCacheKey: String] = [:]
+  private var lastDispatchedSession: [SessionCacheKey: (page: SessionCachePage, ticket: Int)] = [:]
   private(set) var sessionWriteDispatchCount = 0
   let billing = WorkspaceBilling()
   private var cacheErrorShown = false
@@ -287,7 +293,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   init(
     localStore: LocalStore,
-    sessionCacheDebounceNanoseconds: UInt64 = 15_000_000_000,
+    cacheOutbox: @escaping @MainActor (DataRuntime, String, String) -> OutboxStore? = {
+      OutboxSession.shared.cacheTarget(runtime: $0, user: $1, workspace: $2)
+    },
+    scheduleSessionWrite: @escaping ScheduleSessionWrite = { flush in
+      Task { @MainActor in
+        do { try await Task.sleep(for: .seconds(15)) } catch { return }
+        guard !Task.isCancelled else { return }
+        flush()
+      }
+    },
     backend: (any DataRuntimeBackend)? = nil,
     preferredBackend: DataRuntimeBackendKind? = nil,
     widgetClock: @escaping () -> Date = Date.init,
@@ -301,7 +316,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   ) {
     self.localStore = localStore
     self.widgetClock = widgetClock
-    self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
+    self.cacheOutbox = cacheOutbox
+    self.scheduleSessionWrite = scheduleSessionWrite
     self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
     self.rustClientFactory = rustClientFactory
@@ -957,6 +973,47 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     default: break
     }
   }
+  private var currentCacheOutbox: OutboxStore? {
+    guard let workspace, !userId.isEmpty, allowsSessionCache(workspace),
+          let outbox = cacheOutbox(self, userId, workspace),
+          outbox.key == OutboxStores.key(user: userId, workspace: workspace),
+          outbox.generation == localStore.generation else { return nil }
+    return outbox
+  }
+
+  // Rust reports completed queue moves synchronously, without the WebView's
+  // receipt event. Bind success to the exact staged move before suspending.
+  func rustQueueConfirmation(sessionId: String, cid: String?, revision: String?,
+                             sourceId: String? = nil, target: String? = nil) -> (@MainActor () -> Void)? {
+    guard backendKind == .rust, let cid, let outbox = currentCacheOutbox,
+          let staged = outbox.snapshot.turns(sessionId).first(where: {
+            $0.needsQueueRecovery && outbox.isMoving($0.key) && $0.steerTarget == target &&
+            $0.send["queueSourceCid"] == .string(cid) && $0.send["queueSourceRevision"]?.string == revision &&
+            (target == nil || $0.send["queueSourceId"]?.string == sourceId)
+          }) else { return nil }
+    // A foreground projection can advance delivery while the reply is in
+    // flight. Compare the identity of the move, then merge into its latest state.
+    let scope = generation, key = staged.key, identity = staged.recoveryRequest(readOnly: false)
+    return { [weak self, weak outbox] in
+      guard let self, let outbox, self.generation == scope, self.currentCacheOutbox === outbox,
+            outbox.isMoving(key), let current = outbox.snapshot.record(key),
+            current.recoveryRequest(readOnly: false) == identity,
+            case .update(let next) = current.applyingReconcileResult(target == nil ? .accepted : .steerApplied)
+      else { return }
+      outbox.put(next, replacing: current)
+    }
+  }
+
+  func receiveSessionCache(_ value: RuntimeContract.SessionCacheEvent) {
+    if let receipt = value.steerReceipt {
+      currentCacheOutbox?.receiveSteer(receipt, sessionId: value.sessionId)
+      // A receipt by itself does not finish background work on this session.
+      if value.session == nil && value.backgroundWork == nil { return }
+    }
+    receiveSession(value.sessionId, session: value.session, synced: value.synced,
+      work: value.backgroundWork.map { ($0.id, $0.state.rawValue) }, active: false)
+  }
+
   func receiveSession(_ id: String, session: String?, synced: Bool?, work: (id: String, state: String)?, active: Bool, historyStart: Int? = nil, historyAnchorId: String? = nil) {
     if let work { SessionBackgroundTasks.shared.update(id: work.id, state: work.state, owner: owner) }
     let key: SessionCacheKey? = if let workspace, !userId.isEmpty {
@@ -1020,32 +1077,29 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     E2EESessionStore.shared.allowsWorkspaceContent(workspace, mode: modePins.mode(workspace))
   }
   private func enqueueSessionWrite(_ session: String, for key: SessionCacheKey, immediate: Bool) {
-    if lastDispatchedSession[key] == session {
+    // An identical page from a new runtime or after a store clear still
+    // needs its own commit before it can cover any pending inputs.
+    let page = SessionCachePage(generation: generation, storeGeneration: localStore.generation, json: session)
+    if lastDispatchedSession[key]?.page == page {
       pendingSessionWrites.removeValue(forKey: key)?.task?.cancel()
       return
     }
+    // A live Rust subscription can repeat a synced page indefinitely.
+    // Update the payload without moving the first pending write's deadline.
+    if !immediate, let pending = pendingSessionWrites[key],
+       pending.page.generation == page.generation, pending.page.storeGeneration == page.storeGeneration {
+      pendingSessionWrites[key]?.page = page
+      return
+    }
     pendingSessionWrites[key]?.task?.cancel()
-    let pending = PendingSessionWrite(
-      key: key,
-      session: session,
-      generation: generation,
-      storeGeneration: localStore.generation,
-      task: nil
-    )
+    let pending = PendingSessionWrite(key: key, page: page)
     if immediate {
       pendingSessionWrites.removeValue(forKey: key)
       dispatchSessionWrite(pending)
       return
     }
     var scheduled = pending
-    let delay = sessionCacheDebounceNanoseconds
-    scheduled.task = Task { @MainActor [weak self] in
-      do {
-        try await Task.sleep(nanoseconds: delay)
-      } catch {
-        return
-      }
-      guard !Task.isCancelled else { return }
+    scheduled.task = scheduleSessionWrite { [weak self] in
       self?.flushPendingSessionWrite(for: key)
     }
     pendingSessionWrites[key] = scheduled
@@ -1074,25 +1128,45 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func dispatchSessionWrite(_ pending: PendingSessionWrite) {
     guard pending.key.workspace == workspace,
           pending.key.userId == userId,
-          pending.generation == generation,
+          pending.page.generation == generation,
+          pending.page.storeGeneration == localStore.generation,
           !pending.key.userId.isEmpty,
           allowsSessionCache(pending.key.workspace) else { return }
-    guard lastDispatchedSession[pending.key] != pending.session else { return }
-    lastDispatchedSession[pending.key] = pending.session
+    guard lastDispatchedSession[pending.key]?.page != pending.page else { return }
+    // A → B → A can produce identical JSON with different Outbox inputs.
+    // Only the last write may publish or invalidate its coverage.
     sessionWriteDispatchCount += 1
-    let generation = pending.generation
-    let storeGeneration = pending.storeGeneration
+    let ticket = sessionWriteDispatchCount
+    lastDispatchedSession[pending.key] = (pending.page, ticket)
+    let generation = pending.page.generation
+    let storeGeneration = pending.page.storeGeneration
     let key = pending.key
-    let session = pending.session
-    LocalStore.queue.async { [weak self] in
+    let session = pending.page.json
+    let outbox = cacheOutbox(self, key.userId, key.workspace)
+    let turns = outbox?.snapshot.turns(key.id) ?? []
+    if !turns.isEmpty { outbox?.cacheWillChange(sessionId: key.id) }
+    LocalStore.queue.async { [weak self, weak outbox] in
       guard let self else { return }
-      do { try self.localStore.writeSession(session, userId: key.userId, workspace: key.workspace, id: key.id, generation: storeGeneration) }
-      catch {
-        DispatchQueue.main.async { [weak self] in
-          guard let self, self.generation == generation, self.workspace != nil, !self.cacheErrorShown else { return }
+      let result = Result {
+        try self.localStore.writeSession(session, userId: key.userId, workspace: key.workspace, id: key.id, generation: storeGeneration)
+      }
+      let committed = (try? result.get()) == true
+      let coverage = committed ? OutboxCacheCoverage(session, turns: turns) : nil
+      DispatchQueue.main.async { [weak self, weak outbox] in
+        guard let self, self.generation == generation, self.workspace == key.workspace, self.userId == key.userId,
+              self.lastDispatchedSession[key]?.ticket == ticket else { return }
+        guard let coverage else {
+          // A skipped or failed write cannot suppress a retry of the identical snapshot.
+          self.lastDispatchedSession[key] = nil
+          guard case .failure = result, !self.cacheErrorShown else { return }
           self.cacheErrorShown = true
           self.emitStatus(["reason": "session_cache_failed"])
+          return
         }
+        guard !turns.isEmpty, let outbox, outbox.generation == storeGeneration,
+              self.localStore.generation == storeGeneration, self.allowsSessionCache(key.workspace),
+              self.cacheOutbox(self, key.userId, key.workspace) === outbox else { return }
+        outbox.cacheCommitted(sessionId: key.id, copies: coverage.copies)
       }
     }
   }
@@ -1523,8 +1597,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         work: value.backgroundWork.map { ($0.id, $0.state.rawValue) }, active: true,
         historyStart: value.historyStart, historyAnchorId: value.historyAnchorId)
     case .sessionCache(let value):
-      receiveSession(value.sessionId, session: value.session, synced: value.synced,
-        work: value.backgroundWork.map { ($0.id, $0.state.rawValue) }, active: false)
+      receiveSessionCache(value)
     case .sessionTrace(let value):
       recordSessionTrace(value)
     case .todayPageUpdated(let value):

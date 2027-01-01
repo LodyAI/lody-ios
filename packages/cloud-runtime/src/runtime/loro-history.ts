@@ -60,6 +60,7 @@ export type HistoryMetaRow = {
   id?: string;
   role?: string;
   status?: string;
+  queueRevisionId?: string;
   finished?: boolean;
   endedAt?: number;
   userTurnId?: string;
@@ -132,6 +133,7 @@ const textFields = [
   'id',
   'role',
   'status',
+  'queueRevisionId',
   'userTurnId',
   'acpTurnId',
   'userId',

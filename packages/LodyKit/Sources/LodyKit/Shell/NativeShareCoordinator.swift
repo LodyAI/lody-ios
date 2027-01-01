@@ -310,11 +310,19 @@ final class NativeShareCoordinator {
     if case .send(let draft) = entry.delivery {
       prepareDelivery?(draft.workspaceId, draft.userId)
       let sendId = entry.id.lowercased()
-      let existing = await OutboxSession.shared.existingRecord(
-        user: entry.userId, workspace: entry.workspaceId, sessionId: draft.sessionId, sendId: sendId)
-      guard isActivePlaintextScope(scope, workspaceId: entry.workspaceId) else { return }
-      if existing != nil || SessionSource.live.state.catalog.session(draft.sessionId) != nil {
+      guard let box = OutboxSession.shared.outboxStore(user: entry.userId, workspace: entry.workspaceId) else { return }
+      let existing = await box.existingRecord(sessionId: draft.sessionId, sendId: sendId)
+      guard isActivePlaintextScope(scope, workspaceId: entry.workspaceId), box.snapshot.ready, box.admitted else { return }
+      let input = OutboxRecord.Key(sessionId: draft.sessionId, sendId: sendId)
+      if box.hasSavedInput(input) {
         ShareStore.remove(entry.id)
+        LodyShell.shared.openSessionFromExternal(draft.sessionId, choice: draft.choice)
+        return
+      }
+      if existing != nil || SessionSource.live.state.catalog.session(draft.sessionId) != nil {
+        // A local bubble or the session shell alone cannot retire the manifest.
+        // Keep its originals and never replay a potentially accepted creation.
+        failed.insert(entry.id)
         LodyShell.shared.openSessionFromExternal(draft.sessionId, choice: draft.choice)
         return
       }
@@ -331,7 +339,8 @@ final class NativeShareCoordinator {
         }
       }
     } catch {
-      ShareStore.remove(entry.id)
+      // A temporary copy can fail for lack of space. A later wake can adopt it again.
+      failed.insert(entry.id)
       toast("shareInbox.unreadable")
       report(error, operation: "adopt")
     }
@@ -339,7 +348,9 @@ final class NativeShareCoordinator {
 
   private func deliverDirectOutbox(_ adopted: ShareManifest, draft: CreateSessionDraft, scope: String) async -> Bool {
     let sendId = adopted.id.lowercased()
-    let attachments = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(adopted.attachments))) ?? []
+    let attachments = adopted.attachments.map {
+      ["id": $0.id, "name": $0.name, "uri": $0.uri, "kind": $0.kind]
+    }
     var payload: [String: Any] = [
       "id": sendId,
       "text": adopted.text,
@@ -360,7 +371,13 @@ final class NativeShareCoordinator {
       failed.insert(adopted.id)
       toast("shareInbox.saveFailed")
       report(error, operation: "persist")
-      return false
+      // A retryable in-memory bubble still refers to the adopted temporary
+      // copies. The Share inbox owns the originals until SQLite commits.
+      guard isActivePlaintextScope(scope, workspaceId: adopted.workspaceId),
+            let box = OutboxSession.shared.outboxStore(user: adopted.userId, workspace: adopted.workspaceId),
+            box.snapshot.record(.init(sessionId: draft.sessionId, sendId: sendId))?.localSaveFailed == true else { return false }
+      LodyShell.shared.openSessionFromExternal(draft.sessionId, choice: draft.choice)
+      return true
     }
     ShareStore.remove(adopted.id)
     NotificationOfferController.offerAfterSend()

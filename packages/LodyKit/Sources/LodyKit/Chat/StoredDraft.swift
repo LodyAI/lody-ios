@@ -33,6 +33,20 @@ final class StoredDraft {
     LocalStore.queue.async { try? store.write(key, text, generation: generation) }
   }
 
+  /// Flush typing before the bubble takes over. During restore, unseen
+  /// text still belongs to the original draft and must stay independent.
+  func submitting(_ text: String) -> OutboxDraft? {
+    guard !text.isEmpty else { return nil }
+    let draft = OutboxDraft(key: restored ? key : typedKey, text: text)
+    let store = store, generation = generation
+    LocalStore.queue.async { try? store.stageDraft(draft, generation: generation) }
+    if !restored {
+      typed = ""
+      typedRowExists = false
+    }
+    return draft
+  }
+
   /// `apply` gets the text the user has not seen; it belongs before anything already in the composer.
   @discardableResult
   func restore(_ apply: @escaping @MainActor (String) -> Void) -> Task<Void, Never> {
@@ -47,7 +61,7 @@ final class StoredDraft {
       let rows = earlier.map { $0.key } + (typedRowExists ? [typedKey] : [])
       if !rows.isEmpty {
         LocalStore.queue.async {
-          guard (try? store.write(key, all, generation: generation)) != nil, store.generation == generation else { return }
+          guard (try? store.commit(key, all, generation: generation)) == true, store.generation == generation else { return }
           for row in rows { try? store.remove(row) }
         }
       }

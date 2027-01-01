@@ -14,8 +14,8 @@ extension SessionController {
       Task {
         await self.planDecision.decide(
           target: target, enabled: enabled, entryId: entryId, itemId: itemId, action: action, id: id
-        ) { [weak self] _, id in
-          try await self?.turn(id: id, text: String(localized: "native.chat.proposedPlan.executePrompt", bundle: .lody), choice: choice) ?? ""
+        ) { [weak self] target, id in
+          try await self?.turn(.plan, target: target, id: id, text: String(localized: "native.chat.proposedPlan.executePrompt", bundle: .lody), choice: choice) ?? .rejected
         }
       }
     }
@@ -27,7 +27,14 @@ extension SessionController {
       guard let self, let entryId = body["entryId"] as? String, !entryId.isEmpty, entryId == chat.editableMessageID else { return }
       let editor = EditMessageController(sessionId: sessionId, entryId: entryId)
       editor.quotesSupported = { [weak self] in self?.supportsMessageQuotes == true }
-      editor.onFinish = { [weak self] id in self?.chat.editedMessageID = id }
+      editor.onFinish = { [weak self, weak sender] id in
+        guard let self, self.sender === sender else { return }
+        if entryId != id {
+          sender?.discardMatching(entryId)
+          self.chat.discardRetiredSend(entryId)
+        }
+        self.chat.editedMessageID = id
+      }
       LodyShell.shared.presentNative(editor, title: String(localized: "chat.edit.title", bundle: .lody), dismissible: false, style: "fullScreen")
     }
     chat.onErrorRetry = { [weak self] body in
@@ -41,7 +48,7 @@ extension SessionController {
         ) { [weak self] target, id in
           let text = target.detail == "acp_provider_overloaded"
             ? SessionDecision.capacityContinuation : SessionDecision.errorContinuation
-          return try await self?.turn(id: id, text: text, choice: choice) ?? ""
+          return try await self?.turn(.retry, target: target, id: id, text: text, choice: choice) ?? .rejected
         }
       }
     }
@@ -172,12 +179,12 @@ extension SessionController {
       session: session, transcript: feed.transcript, promptBusy: feed.liveStatus != nil,
       live: feed.status == "live", overflow: feed.overflow, steerable: composerModel.steerable
     )
-    let ready = feed.status == "live" && state.connected && !state.loading && sender.canSend && !sender.sending
+    let ready = sender.canSend && !sender.sending && !SessionActions.isDeleting(state.workspaceId, sessionId)
       && !sender.awaitingReply && !control.running && !control.controlling && !feed.overflow && !session.archived
       && !state.userId.isEmpty
-    let retry = ready
+    let retry = ready && !planDecision.pending && !sender.hasDecision(.retry, target: feed.transcript.retryableError)
     let plan = ready && session.agentType == "codex" && session.status == "idle" && !errorRetry.pending
-      && !SessionActions.isDeleting(state.workspaceId, sessionId)
+      && !sender.hasDecision(.plan, target: feed.transcript.proposedPlan)
     return (plan, retry)
   }
 
@@ -188,8 +195,10 @@ extension SessionController {
     }
     proposalsLive = live
     let enabled = decisionsEnabled
-    let plan = planDecision.state(target: feed.transcript.proposedPlan, enabled: enabled.plan, answered: feed.transcript.answered)
-    let retry = errorRetry.state(target: feed.transcript.retryableError, enabled: enabled.retry, answered: feed.transcript.answered)
+    let plan = planDecision.state(target: feed.transcript.proposedPlan, enabled: enabled.plan, answered: feed.transcript.answered,
+                                  inOutbox: sender?.hasDecision(.plan, target: feed.transcript.proposedPlan) == true)
+    let retry = errorRetry.state(target: feed.transcript.retryableError, enabled: enabled.retry, answered: feed.transcript.answered,
+                                 inOutbox: sender?.hasDecision(.retry, target: feed.transcript.retryableError) == true)
     apply("plan", Self.json(plan), chat.setPlanDecisionState)
     apply("retry", Self.json(retry), chat.setErrorRetryState)
   }
@@ -217,12 +226,19 @@ extension SessionController {
     }
   }
 
-  private func turn(id: String, text: String, choice: ModelChoice) async throws -> String {
-    guard let session = source.state.catalog.session(sessionId) else { throw OutboxError.scopeExpired }
-    let payload = SessionDecision.turnPayload(
-      id: id, sessionId: sessionId, session: session, userId: source.state.userId,
-      text: text, choice: choice, capability: composerModel.capability
+  private func turn(_ kind: SessionDecision.Kind, target: SessionItemTarget, id: String,
+                    text: String, choice: ModelChoice) async throws -> SessionDecision.Submission {
+    let state = source.state
+    let current = kind == .plan ? feed?.state.transcript.proposedPlan : feed?.state.transcript.retryableError
+    guard let sender, let session = state.catalog.session(sessionId), current == target, !session.archived,
+          sender.inputs.userId == state.userId, !SessionActions.isDeleting(state.workspaceId, sessionId) else { return .rejected }
+    let input = SessionDecision.input(
+      kind: kind, target: target, id: id, session: session, text: text, choice: choice,
+      capability: composerModel.capability, now: Date().timeIntervalSince1970 * 1000
     )
-    return try await environment.turn(Self.json(payload))
+    if let preview = environment.previewDecision {
+      return .preview(try await preview(OutboxDispatcher.turn(input, userId: state.userId, plan: (false, false))))
+    }
+    return sender.submitDecision(input)
   }
 }
