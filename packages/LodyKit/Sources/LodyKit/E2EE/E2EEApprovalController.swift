@@ -43,6 +43,8 @@ final class E2EEApprovalViewModel: ObservableObject {
   /// Shown from the first read on, so checking again moves nothing.
   private(set) var paymentCheckedAt = Date()
   @Published var loading = true
+  /// Until the first answer nobody knows whether the requests or the invitation form comes first.
+  @Published private(set) var loaded = false
   @Published var loadFailed = false
   @Published var busy = false
   @Published var emailInput = ""
@@ -55,7 +57,7 @@ final class E2EEApprovalViewModel: ObservableObject {
   @Published var errorMessage: String?
   /// Count people let in and codes that did not match, so the page gives feedback once for each.
   @Published private(set) var approvals = 0
-  /// Counts new links, which appear at the top of the page, so the page scrolls there.
+  /// Counts new links, so the page scrolls to each.
   @Published private(set) var linksMade = 0
   @Published private(set) var refusedCodes = 0
   /// Requests whose new link exists already, so trying the refusal again makes no second one.
@@ -159,6 +161,7 @@ final class E2EEApprovalViewModel: ObservableObject {
       errorMessage = String(localized: "e2ee.approval.loadFailed", bundle: .lody)
     }
     loading = false
+    loaded = true
   }
 
   func createInvite() async {
@@ -172,9 +175,8 @@ final class E2EEApprovalViewModel: ObservableObject {
       guard await makeLink(email: nil) else { return }
       replacedRequests.insert(request.requestId)
     }
-    if await performDecision(request, approve: false, confirmedSafetyNumber: nil) {
-      statusBanner = String(localized: "e2ee.approval.inviteCreated", bundle: .lody)
-    }
+    // The new link is the answer, so nothing is said about the refusal.
+    if await performDecision(request, approve: false, confirmedSafetyNumber: nil) { statusBanner = nil }
   }
 
   private func makeLink(email: String?) async -> Bool {
@@ -188,7 +190,7 @@ final class E2EEApprovalViewModel: ObservableObject {
       )
       generatedInviteURL = created.inviteUrl
       generatedIsEmail = email != nil
-      statusBanner = String(localized: "e2ee.approval.inviteCreated", bundle: .lody)
+      statusBanner = nil
       linksMade += 1
       return true
     } catch {
@@ -279,7 +281,7 @@ final class E2EEApprovalViewModel: ObservableObject {
       return true
     } catch {
       errorMessage = String(localized: "e2ee.approval.decideFailed", bundle: .lody)
-      // The payment state may have changed since the page opened; the cards then say so.
+      // The payment state may have changed since the page opened; the page then says so.
       if approve, let refreshed = try? await service.listPending(workspaceId) { seatPreview = refreshed.seatPreview }
       return false
     }
@@ -290,12 +292,20 @@ private struct E2EEApprovalContentView: View {
   @ObservedObject var model: E2EEApprovalViewModel
   let onShareURL: (String) -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var inviteOpened = false
+  @State private var copiedURL: String?
+
+  /// People who wait come first; the form then opens on request, and stays while it holds something.
+  private var showsInviteForm: Bool {
+    model.requests.isEmpty || inviteOpened || model.generatedInviteURL != nil || !model.emailInput.isEmpty
+  }
 
   /// Everything that adds or removes a block. Typed text is not part of it, so typing never animates.
   private struct Blocks: Equatable {
     var banner: String?
     var error: String?
     var inviteURL: String?
+    var inviteForm: Bool
     var loading: Bool
     var loadFailed: Bool
     var busy: Bool
@@ -307,6 +317,7 @@ private struct E2EEApprovalContentView: View {
       banner: model.statusBanner,
       error: model.errorMessage,
       inviteURL: model.generatedInviteURL,
+      inviteForm: showsInviteForm,
       loading: model.loading,
       loadFailed: model.loadFailed,
       busy: model.busy,
@@ -317,13 +328,14 @@ private struct E2EEApprovalContentView: View {
   var body: some View {
     ScrollViewReader { proxy in
       page
-        .onChange(of: model.linksMade) { _ in showTop(proxy) }
-        .onChange(of: model.errorMessage) { if $0 != nil { showTop(proxy) } }
+        .onChange(of: model.linksMade) { _ in show("invite", .bottom, proxy) }
+        .onChange(of: inviteOpened) { _ in show("invite", .bottom, proxy) }
+        .onChange(of: model.errorMessage) { if $0 != nil { show("top", .top, proxy) } }
     }
   }
 
-  private func showTop(_ proxy: ScrollViewProxy) {
-    withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { proxy.scrollTo("top", anchor: .top) }
+  private func show(_ id: String, _ anchor: UnitPoint, _ proxy: ScrollViewProxy) {
+    withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { proxy.scrollTo(id, anchor: anchor) }
   }
 
   private var page: some View {
@@ -348,8 +360,10 @@ private struct E2EEApprovalContentView: View {
             .transition(.e2eeSwap)
         }
 
-        inviteSection
-        pendingSection
+        // Once the last request is answered, the invitation moves up into a place that is already clear.
+        if !model.loaded || !model.requests.isEmpty { pendingSection.transition(.e2eeSwap) }
+        if model.loaded { inviteSection.id("invite") }
+        if model.loaded, model.requests.isEmpty { pendingSection.transition(.e2eeSwap) }
       }
       .padding(16)
       .id("top")
@@ -376,9 +390,40 @@ private struct E2EEApprovalContentView: View {
 
   private var inviteSection: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(E2EEGuide.text("e2ee.approval.createSection", model.workspaceName))
-        .font(.headline)
+      // Both titles share one place, so they change without a fade.
+      if showsInviteForm {
+        inviteTitle.transition(.identity)
+        inviteForm.modifier(E2EEStateTransition())
+      } else {
+        Button {
+          inviteOpened = true
+        } label: {
+          HStack {
+            inviteTitle
+            Spacer()
+            Image(systemName: "plus").fontWeight(.semibold).accessibilityHidden(true)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .transition(.identity)
+        .accessibilityIdentifier("e2ee.approval.openInvite")
+      }
+    }
+    .padding(16)
+    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    // The link fades in while the card grows, so it must not show over the section below.
+    .clipShape(RoundedRectangle(cornerRadius: 14))
+  }
 
+  private var inviteTitle: some View {
+    Text(E2EEGuide.text("e2ee.approval.createSection", model.workspaceName))
+      .font(.headline)
+      .multilineTextAlignment(.leading)
+  }
+
+  private var inviteForm: some View {
+    VStack(alignment: .leading, spacing: 12) {
       Text(E2EEGuide.text("e2ee.approval.createHint", model.workspaceName))
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -416,10 +461,12 @@ private struct E2EEApprovalContentView: View {
           HStack(spacing: 12) {
             Button {
               UIPasteboard.general.string = url
-              model.statusBanner = String(localized: "e2ee.approval.linkCopied", bundle: .lody)
+              copiedURL = url
             } label: {
-              Label(String(localized: "workspace.members.copyLink", bundle: .lody), systemImage: "doc.on.doc")
-                .frame(minHeight: 44)
+              E2EECopyLabel(
+                title: String(localized: "workspace.members.copyLink", bundle: .lody), copied: copiedURL == url
+              )
+              .frame(minHeight: 44)
             }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("e2ee.approval.copyLink")
@@ -440,17 +487,16 @@ private struct E2EEApprovalContentView: View {
         .modifier(E2EEStateTransition())
       }
     }
-    .padding(16)
-    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-    // The link fades in while the card grows, so it must not show over the section below.
-    .clipShape(RoundedRectangle(cornerRadius: 14))
   }
 
   private var pendingSection: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(String(localized: "e2ee.approval.pendingSection", bundle: .lody))
-        .font(.headline)
-        .padding(.horizontal, 16)
+      // With nobody waiting, the line below says it all.
+      if !model.loaded || model.loadFailed || !model.requests.isEmpty {
+        Text(String(localized: "e2ee.approval.pendingSection", bundle: .lody))
+          .font(.headline)
+          .padding(.horizontal, 16)
+      }
 
       if model.loading {
         ProgressView()
@@ -472,14 +518,17 @@ private struct E2EEApprovalContentView: View {
           .disabled(model.busy)
           .accessibilityIdentifier("e2ee.approval.retryLoad")
         }
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
       } else if model.requests.isEmpty {
         Text(String(localized: "e2ee.approval.empty", bundle: .lody))
           .font(.subheadline)
           .foregroundStyle(.secondary)
+          .padding(.horizontal, 16)
           .padding(.vertical, 8)
           .modifier(E2EEStateTransition())
       } else {
+        if model.requests.contains(where: { $0.macStatus != .tampered }) { sharedFacts }
         ForEach(model.requests, id: \.requestId) { request in
           // Gone before the next card moves up into its place.
           requestCard(request).transition(.e2eeSwap)
@@ -494,7 +543,7 @@ private struct E2EEApprovalContentView: View {
         warning(request)
       } else {
         requester(request)
-        facts(request)
+        verification(request)
       }
       if request.macStatus == .verified {
         DisclosureGroup {
@@ -539,8 +588,8 @@ private struct E2EEApprovalContentView: View {
     .accessibilityElement(children: .combine)
   }
 
-  private func facts(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
+  private func verification(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    Group {
       if request.macStatus == .verified {
         row("link") {
           Text(String(localized: "e2ee.approval.badge.verified", bundle: .lody))
@@ -551,6 +600,13 @@ private struct E2EEApprovalContentView: View {
           Text(String(localized: "e2ee.approval.badge.unverified", bundle: .lody))
         }
       }
+    }
+    .font(.subheadline)
+  }
+
+  /// True of everyone who waits, so it is said once.
+  private var sharedFacts: some View {
+    VStack(alignment: .leading, spacing: 12) {
       row("eye") { Text(String(localized: "e2ee.approval.scope", bundle: .lody)) }
       if let billingNotice = model.seatBillingNotice {
         row("creditcard") {
@@ -571,6 +627,8 @@ private struct E2EEApprovalContentView: View {
       }
     }
     .font(.subheadline)
+    .padding(.horizontal, 16)
+    .padding(.bottom, 4)
   }
 
   /// An icon beside text; every row's text starts on the same line.

@@ -134940,59 +134940,6 @@
         }
       }
     },
-    "e2ee.approval.inviteCreated": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invitation link ready."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀请链接已就绪。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀請連結已就緒。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "招待リンクの準備ができました。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "초대 링크가 준비되었습니다."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El enlace de invitación está listo."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le lien d’invitation est prêt."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ссылка-приглашение готова."
-          }
-        }
-      }
-    },
     "e2ee.approval.inviteFailed": {
       "extractionState": "manual",
       "localizations": {
@@ -135042,59 +134989,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось создать ссылку. Попробуйте снова."
-          }
-        }
-      }
-    },
-    "e2ee.approval.linkCopied": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Link copied."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "链接已复制。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "連結已複製。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リンクをコピーしました。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "링크가 복사되었습니다."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enlace copiado."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lien copié."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ссылка скопирована."
           }
         }
       }
@@ -135953,7 +135847,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Will see the entire workspace and its history"
+            "value": "They’ll see the whole workspace and history"
           }
         },
         "zh-Hans": {
@@ -135983,19 +135877,19 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Podrá ver todo el espacio de trabajo y su historial"
+            "value": "Podrán ver todo el espacio de trabajo y su historial"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pourra voir tout l’espace de travail et son historique"
+            "value": "Pourront voir tout l’espace de travail et son historique"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сможет видеть всё пространство и его историю"
+            "value": "Смогут видеть всё пространство и его историю"
           }
         }
       }
@@ -170512,49 +170406,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approving adds a paid seat (%@/%@)."
+            "value": "Each adds a paid seat (%@/%@)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "批准后将新增一个付费席位（%@/%@）。"
+            "value": "每批准一人新增一个付费席位（%@/%@）。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "核准後將新增一個付費席位（%@/%@）。"
+            "value": "每核准一人新增一個付費席位（%@/%@）。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "承認すると有料シートが追加されます（%@/%@）。"
+            "value": "1人承認するごとに有料シートが追加されます（%@/%@）。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "승인하면 유료 좌석이 추가됩니다(%@/%@)."
+            "value": "한 명 승인할 때마다 유료 좌석이 추가됩니다(%@/%@)."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aprobar añade un asiento de pago (%@/%@)."
+            "value": "Cada persona añade un asiento de pago (%@/%@)."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "L’approbation ajoute un siège payant (%@/%@)."
+            "value": "Chaque personne ajoute un siège payant (%@/%@)."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Одобрение добавит платное место (%@/%@)."
+            "value": "Каждый участник добавит платное место (%@/%@)."
           }
         }
       }
@@ -170565,49 +170459,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approving this member adds a paid seat to your workspace subscription."
+            "value": "Each adds a paid seat to your workspace subscription."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "批准此成员将为你的工作区订阅新增一个付费席位。"
+            "value": "每批准一人，工作区订阅就会新增一个付费席位。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "核准此成員將為你的工作區訂閱新增一個付費席位。"
+            "value": "每核准一人，工作區訂閱就會新增一個付費席位。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このメンバーを承認すると、ワークスペースのサブスクリプションに有料シートが追加されます。"
+            "value": "1人承認するごとに、ワークスペースのサブスクリプションに有料シートが追加されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 멤버를 승인하면 워크스페이스 구독에 유료 좌석이 추가됩니다."
+            "value": "한 명 승인할 때마다 워크스페이스 구독에 유료 좌석이 추가됩니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aprobar a este miembro añade un asiento de pago a la suscripción del espacio."
+            "value": "Cada persona añade un asiento de pago a la suscripción del espacio."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "L’approbation de ce membre ajoute un siège payant à l’abonnement de l’espace."
+            "value": "Chaque personne ajoute un siège payant à l’abonnement de l’espace."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Одобрение этого участника добавит платное место в подписку рабочего пространства."
+            "value": "Каждый участник добавит платное место в подписку рабочего пространства."
           }
         }
       }
