@@ -23,8 +23,12 @@ import {
   itemRev,
   projectSession,
   retainProjectedWindow,
-  type Envelope,
 } from './project';
+import {
+  compactAssistantOutput,
+  encodeWindow,
+  HOST_SESSION_BYTES,
+} from './session-window.ts';
 import {
   getHistoryIndex,
   isLoroList,
@@ -222,14 +226,16 @@ type SessionState = {
   roostTail?: Promise<void>;
   roostLoading?: boolean;
   /**
-   * Loro transcript window: the id of its first user entry, `null` for the
-   * whole history, unset until the first ready projection fixes it.
+   * Loro uses its requested first user entry (`null` for the whole history).
+   * Roost refreshes from the first visible turn after budget clipping.
    */
   historyAnchor?: string | null;
   resumeHistoryStart?: number;
   resumeHistoryAnchorId?: string;
   /** The last projection dropped window turns to fit the host envelope budget. */
   historyClipped?: boolean;
+  /** A new window can recover on the next edit. A failed import needs a reopen. */
+  overflow?: 'window' | 'terminal';
   client: StreamsClient;
   controller: AbortController;
   ready: boolean;
@@ -3215,23 +3221,19 @@ async function recoverLoroInput(
 
 /** User turns in a Loro transcript's first window and in each older page. */
 const HISTORY_PAGE_TURNS = 6;
-/** UTF-8 budget per envelope; the iOS host replaces envelopes above 12 MiB with an overflow marker. */
-const ENVELOPE_BUDGET_BYTES = 8 * 1024 * 1024;
 const entryField = (entry: unknown, key: string) =>
   entry instanceof LoroMap ? entry.get(key) : (entry as any)?.[key];
 /** Index of the `turns`-th user entry before `end`, or 0 when fewer exist. */
-function pageStart(history: LoroList, end: number, turns: number) {
+function pageStart(
+  history: ReturnType<typeof historyList>,
+  end: number,
+  turns: number,
+) {
   let seen = 0;
   for (let i = end - 1; i > 0; i--)
     if (entryField(history.get(i), 'role') === 'user' && ++seen === turns)
       return i;
   return 0;
-}
-function userTurnsFrom(history: LoroList, start: number) {
-  let count = 0;
-  for (let i = start; i < history.length; i++)
-    if (entryField(history.get(i), 'role') === 'user') count += 1;
-  return count;
 }
 /**
  * Loro sessions keep the whole document locally, but only a window of the
@@ -3275,6 +3277,7 @@ function isRoostHistorySuperseded(error: unknown): boolean {
 export async function loadOlderSession(sessionId: string) {
   const state = sessions.get(sessionId);
   if (!state || !targetIsCurrent(state)) throw new Error('session_not_ready');
+  if (state.overflow) return;
   if (state.target?.backend !== 'roost') {
     const history = state.doc.getList('history');
     const start = loroWindowStart(state, history);
@@ -3286,13 +3289,18 @@ export async function loadOlderSession(sessionId: string) {
     scheduleEmit(state, state.status);
     return;
   }
-  if (!state.roostReader || !state.roostWindow?.cursor || state.roostLoading)
+  if (
+    state.historyClipped ||
+    !state.roostReader ||
+    !state.roostWindow?.cursor ||
+    state.roostLoading
+  )
     return;
   state.roostLoading = true;
   scheduleEmit(state, state.status);
   try {
     await queueRoostRead(state, async () => {
-      if (!state.roostWindow?.cursor) return;
+      if (state.historyClipped || !state.roostWindow?.cursor) return;
       const next = await state.roostReader!.older(state.roostWindow);
       if (sessions.get(sessionId) !== state || !targetIsCurrent(state)) return;
       installHistory(state, next);
@@ -3464,6 +3472,7 @@ export function setSessionUsageReader(read: typeof readUsage) {
 /** Catalog updates (quota and context occupancy) reuse retained session owners; no new stream or timer. */
 export function refreshSessionUsage() {
   for (const state of sessions.values()) {
+    if (state.overflow === 'terminal') continue;
     const modelId = resolveSessionComposerState({
       history:
         state.target?.backend === 'roost'
@@ -3481,10 +3490,21 @@ function flush(state: SessionState) {
   clearTimeout(state.pending);
   state.pending = undefined;
   state.firstQueuedAt = 0;
+  if (state.overflow === 'terminal') return;
   if (sessions.get(state.id) !== state || !targetIsCurrent(state)) return;
   const loro = state.target?.backend !== 'roost';
   const history = state.doc.getList('history');
+  const rows = loro ? history : historyList(state);
   let start = loro ? loroWindowStart(state, history) : 0;
+  if (!loro && state.historyClipped) {
+    const anchor =
+      state.roostWindow?.turns.findIndex(
+        (turn) => turn.id === state.historyAnchor,
+      ) ?? -1;
+    if (anchor >= 0) start = anchor;
+    else state.historyClipped = false;
+  }
+  let clipped = state.historyClipped === true;
   const pendingOutcomes = new Map<string, Record<string, unknown>>(
     [...state.unsent].map(([key, pending]) => [key, pending.outcome]),
   );
@@ -3522,48 +3542,56 @@ function flush(state: SessionState) {
     if (next.usage) next.usage = { ...next.usage, ...quota };
     if (liveStatus) next.liveStatus = liveStatus;
     else delete next.liveStatus;
-    if (loro) next.historyHasMore = start > 0 && !state.historyClipped;
+    const hasMore = loro ? start > 0 : state.roostWindow?.hasMore === true;
+    next.historyHasMore = hasMore && !clipped;
+    if (!loro) {
+      next.controlReady = sessionControlsReady(state);
+      next.sendReady = sessionSendReady(state);
+      next.historyLoading = state.roostLoading === true;
+      next.historySync = state.historySync;
+      if (state.roostMetadata)
+        next.billableTurnCount = billableTurnCount({
+          history: state.roostMetadata,
+          mq: state.doc.getMovableList('mq').toJSON(),
+        });
+      else delete next.billableTurnCount;
+    }
     return next;
   };
   snapshot = finish(snapshot);
-  if (state.target?.backend === 'roost') {
-    snapshot.controlReady = sessionControlsReady(state);
-    snapshot.sendReady = sessionSendReady(state);
-    snapshot.historyHasMore = state.roostWindow?.hasMore === true;
-    snapshot.historyLoading = state.roostLoading === true;
-    snapshot.historySync = state.historySync;
-    if (state.roostMetadata)
-      snapshot.billableTurnCount = billableTurnCount({
-        history: state.roostMetadata,
-        mq: state.doc.getMovableList('mq').toJSON(),
-      });
-    else delete snapshot.billableTurnCount;
-  }
-  let session = loro ? encodeWindow(snapshot) : JSON.stringify(snapshot);
-  // Never build a giant candidate string just to measure it. Persist the
-  // accepted boundary so the next token cannot reopen the rejected prefix.
-  const oversized = session === undefined;
-  while (session === undefined) {
-    const turns = userTurnsFrom(history, start);
-    if (turns <= 1) {
-      session = JSON.stringify(snapshot);
+  // Only the display window shrinks. Controls and execution still use the
+  // authoritative history, including Roost's full metadata.
+  let encoded = encodeWindow(snapshot, rows.length - start);
+  const oversized = typeof encoded !== 'string';
+  while (typeof encoded !== 'string') {
+    const next = pageStart(rows, rows.length, encoded.turns);
+    if (next <= start) {
+      // The final turn cannot be removed. Only assistant prose may be shortened.
+      compactAssistantOutput(snapshot);
+      encoded = encodeWindow(snapshot, rows.length - start, HOST_SESSION_BYTES);
       break;
     }
-    start = pageStart(history, history.length, Math.ceil(turns / 2));
-    if (state.ready) {
-      const anchor = entryField(history.get(start), 'id');
-      state.historyAnchor = typeof anchor === 'string' ? anchor : undefined;
-      state.historyClipped = true;
-    }
+    start = next;
+    clipped = true;
     snapshot = finish(project());
-    session = encodeWindow(snapshot);
+    encoded = encodeWindow(snapshot, rows.length - start);
   }
+  const overflow = typeof encoded !== 'string';
+  if (overflow && !state.overflow)
+    trace(state, 'status', { status: state.status, code: 'session_overflow' });
+  state.overflow = overflow ? 'window' : undefined;
   if (oversized) retainProjectedWindow(state.doc, snapshot.entries);
-  const roostAnchorId = state.roostWindow?.turns[0]?.id;
+  const roostAnchorId = state.roostWindow?.turns[start]?.id;
+  if (!overflow && clipped && (state.ready || snapshot.controlReady)) {
+    const anchor = entryField(rows.get(start), 'id');
+    state.historyAnchor = typeof anchor === 'string' ? anchor : undefined;
+    state.historyClipped = true;
+  }
   let resumePosition:
     { historyStart: number } | { historyAnchorId: string } | undefined;
   if (
     active === state &&
+    !overflow &&
     snapshot.entries.length > 0 &&
     (state.status === 'live' || snapshot.controlReady)
   ) {
@@ -3576,60 +3604,11 @@ function flush(state: SessionState) {
   state.emit({
     type: active === state ? 'session' : 'sessionCache',
     sessionId: state.id,
-    synced: state.status === 'live',
+    synced: !overflow && state.status === 'live',
     ...resumePosition,
     backgroundWork: backgroundProgress(state),
-    session,
+    session: typeof encoded === 'string' ? encoded : '{"v":1,"overflow":true}',
   });
-}
-// Item summaries are immutable. A delivery/status change can replace the
-// surrounding entry without changing a single byte of its item bodies.
-const encodedItems = new WeakMap<object, { json: string; bytes: number }>();
-function utf8Size(value: string) {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 128) bytes++;
-    else if (code < 2048) bytes += 2;
-    else if (
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      (value.charCodeAt(i + 1) & 0xfc00) === 0xdc00
-    ) {
-      bytes += 4;
-      i++;
-    } else bytes += 3;
-  }
-  return bytes;
-}
-function encodeWindow({ entries, ...header }: Envelope): string | undefined {
-  const prefix = JSON.stringify(header).slice(0, -1) + ',"entries":[';
-  let size = utf8Size(prefix) + 2;
-  const parts = [prefix];
-  for (const { items, ...entry } of entries) {
-    const head =
-      (parts.length > 1 ? ',' : '') +
-      JSON.stringify(entry).slice(0, -1) +
-      ',"items":[';
-    size += utf8Size(head) + 2;
-    parts.push(head);
-    for (const [position, item] of items.entries()) {
-      let encoded = encodedItems.get(item);
-      if (!encoded) {
-        const json = JSON.stringify(item);
-        encoded = { json, bytes: utf8Size(json) };
-        encodedItems.set(item, encoded);
-      }
-      size += encoded.bytes + (position ? 1 : 0);
-      if (size > ENVELOPE_BUDGET_BYTES) return;
-      if (position) parts.push(',');
-      parts.push(encoded.json);
-    }
-    parts.push(']}');
-  }
-  if (size > ENVELOPE_BUDGET_BYTES) return;
-  parts.push(']}');
-  return parts.join('');
 }
 function isWorking(state: SessionState) {
   if (
@@ -3668,6 +3647,7 @@ function scheduleEmit(
   reason?: string,
   errorDetails?: DiagnosticErrorFields,
 ) {
+  if (state.overflow === 'terminal') return;
   if (status !== state.status && sessions.get(state.id) === state) {
     trace(state, 'status', {
       status,
@@ -4129,15 +4109,25 @@ export async function openSession(
       let offset = '';
       let cursor: string | undefined;
       let upToDate = false;
-      let size = 0;
+      const byteLimit = 32 * 1024 * 1024;
+      let windowBytes = 0;
+      let retainedBytes = 0;
       let hasImportedInBatch = false;
+      const importUpdate = (frame: Uint8Array) => {
+        const { success, pending } = state.doc.import(frame);
+        // Replayed frames consume transport budget but don't grow the replica.
+        if (success.size || pending?.size) retainedBytes += frame.length;
+        hasImportedInBatch = true;
+      };
       const consumeSyncOrYield = (
         bytes: Uint8Array,
         snapshot = false,
       ): Promise<void> | undefined => {
-        size += bytes.length;
-        if (size > 32 * 1024 * 1024) throw new Error('session_limit');
+        windowBytes += bytes.length;
+        if (windowBytes > byteLimit || retainedBytes + bytes.length > byteLimit)
+          throw new Error('session_limit');
         if (snapshot) {
+          retainedBytes += bytes.length;
           if (hasImportedInBatch && slice.shouldYield()) {
             return slice.yieldNow().then(() => {
               if (sessions.get(id) !== state) return;
@@ -4162,14 +4152,12 @@ export async function openSession(
                   await slice.yieldNow();
                   if (sessions.get(id) !== state) return;
                 }
-                state.doc.import(frames[j]);
-                hasImportedInBatch = true;
+                importUpdate(frames[j]);
               }
               state.roostReader?.wake();
             })();
           }
-          state.doc.import(frames[i]);
-          hasImportedInBatch = true;
+          importUpdate(frames[i]);
         }
         state.roostReader?.wake();
         return undefined;
@@ -4769,7 +4757,9 @@ export async function openSession(
                 controller.signal,
                 () =>
                   queueRoostRead(state, async () => {
-                    const currentAnchor = state.roostWindow?.turns[0]?.id;
+                    const currentAnchor = state.historyClipped
+                      ? state.historyAnchor
+                      : state.roostWindow?.turns[0]?.id;
                     const previousLength = state.roostWindow?.turns.length ?? 0;
                     let retained = await reader.refreshWindow(
                       state.roostWindow,
@@ -4925,6 +4915,7 @@ export async function openSession(
             event(state.ready ? 'live' : 'syncing');
           changed = false;
           pages = 0;
+          windowBytes = 0;
         } else {
           if (!state.streamReady) event('syncing');
           if (++pages > 100) throw new Error('session_limit');
@@ -4997,6 +4988,9 @@ export async function openSession(
             ? failed.code
             : 'session_limit';
         const details = extractDiagnosticErrorFields(failed, { code: reason });
+        clearTimeout(state.pending);
+        state.pending = undefined;
+        state.overflow = 'terminal';
         state.status = 'offline';
         state.reason = reason;
         trace(state, 'status', {

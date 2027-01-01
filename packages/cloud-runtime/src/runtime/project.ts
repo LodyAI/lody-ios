@@ -1,6 +1,11 @@
 import { hostQueue, hostRevision, inputEvidence } from './queue-operations.ts';
 import { queueRevision } from './queue-transfer.ts';
 import {
+  jsonBytes,
+  SESSION_WINDOW_BYTES,
+  textPreview,
+} from './session-window.ts';
+import {
   proposalOf,
   type ProposalPresentation,
 } from '../protocol/proposals.ts';
@@ -65,6 +70,7 @@ import {
   hasEntryExecutionBlocker,
   isLoroList,
   isLoroMap,
+  isLoroText,
   readContainerValue,
   readField,
   readScalar,
@@ -965,6 +971,27 @@ function presentUserTextItem(item: any) {
   return { ...rest, ...presentMessageText(item.text ?? '', item.spans) };
 }
 
+// Keep the question, answer boundaries and controls. The authoritative history,
+// user input and queue must never be replaced by a display preview.
+function assistantPreview(type: unknown, text: unknown) {
+  if (type !== 'text' && type !== 'thought') return;
+  if (typeof text !== 'string' && !isLoroText(text)) return;
+  // JSON escapes a UTF-16 unit to at most six bytes. For long streaming text
+  // check the WASM byte length before asking it to materialize a JS string.
+  const length = text.length;
+  if (length * 6 + 2 <= SESSION_WINDOW_BYTES) return;
+  const minBytes =
+    typeof text === 'string'
+      ? length
+      : text.convertPos(length, 'utf16', 'utf8');
+  if (
+    minBytes <= SESSION_WINDOW_BYTES &&
+    jsonBytes(text.toString(), SESSION_WINDOW_BYTES) <= SESSION_WINDOW_BYTES
+  )
+    return;
+  return { type, text: textPreview(text) };
+}
+
 function summarizeEntry(
   projection: Projection,
   history: LoroList | undefined,
@@ -1012,7 +1039,12 @@ function summarizeEntry(
       }),
     };
   }
-  const fingerprint = JSON.stringify(entry);
+  // A raw Roost turn can carry large outputs absent from its UI summary.
+  // Avoid retaining another copy just to compare it on the next projection.
+  const fingerprint =
+    jsonBytes(entry, 64 * 1024) <= 64 * 1024
+      ? JSON.stringify(entry)
+      : undefined;
   const cached = projection.entries.get(id);
   if (cached && cached.fingerprint === fingerprint) return cached.value;
   const container = history?.get(index) as LoroMap | undefined;
@@ -1029,6 +1061,8 @@ function summarizeEntry(
           ? identityAt(items, i)
           : fallbackItemId(i);
       itemIdentities.push(identity);
+      if (entry.role === 'assistant')
+        item = assistantPreview(item?.type, item?.text) ?? item;
       return summarizeItem(
         projection,
         entry.role === 'user' ? presentUserTextItem(item) : item,
@@ -1088,7 +1122,9 @@ function summarizeEntry(
     items: summarizedItems,
     ...(fileDiffs.length ? { fileDiffs } : {}),
   };
-  projection.entries.set(id, { fingerprint, value });
+  if (fingerprint !== undefined)
+    projection.entries.set(id, { fingerprint, value });
+  else projection.entries.delete(id);
   return value;
 }
 
@@ -1390,8 +1426,15 @@ function summarizeLoroItem(
         parentItemId,
       );
     } else {
+      // Slice long LoroText in WASM before materializing the item.
+      const preview =
+        role === 'assistant' && (type === 'text' || type === 'thought')
+          ? assistantPreview(type, rawItem.get('text'))
+          : undefined;
       const materialized =
-        type === 'tool_call' ? readToolCard(rawItem) : rawItem.toJSON();
+        type === 'tool_call'
+          ? readToolCard(rawItem)
+          : (preview ?? rawItem.toJSON());
       const adjusted = parentItemId
         ? { value: materialized, overridden: false }
         : applyPendingOverrideToItem(
@@ -1430,7 +1473,9 @@ function summarizeLoroItem(
   }
 
   let effectiveItemId = identity;
-  const plain = rawItem as any;
+  let plain = rawItem as any;
+  if (role === 'assistant')
+    plain = assistantPreview(plain?.type, plain?.text) ?? plain;
   if (
     plain?.type === 'tool_call' &&
     typeof plain.toolCallId === 'string' &&
