@@ -982,7 +982,6 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
     () =>
       onboarding.handlers.e2eeCreateWorkspace({
         name: 'Acme Encrypted',
-        recoveryPassword: 'strong-recovery-password-1',
       }),
     /network_lost/,
   );
@@ -1008,7 +1007,6 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
     () =>
       onboarding.handlers.e2eeCreateWorkspace({
         name: 'Different Workspace',
-        recoveryPassword: 'strong-recovery-password-1',
         resumeOnly: true,
       }),
     /free_workspace_limit_reached/,
@@ -1019,12 +1017,11 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
   const result = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Acme Encrypted',
     resumeOnly: true,
-    recoveryPassword: 'strong-recovery-password-1',
   });
   assert.equal(createCalls.length, 2);
   assert.equal(result.workspaceId, 'ws_created_idempotent_1');
-  assert.ok(result.recoveryBundleJson);
-  assert.ok(result.recoveryFileName);
+  // Without a password there is no file to save: the account's backup comes next.
+  assert.equal(result.recoveryBundleJson, undefined);
 
   // Pending intent must be cleared once finalized, and workspace custody slot must be sealed & unlocked.
   assert.equal(
@@ -1042,6 +1039,36 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
   const unlocked = session.requireUnlocked(result.workspaceId);
   assert.equal(unlocked.deviceId, result.deviceId);
   assert.equal(unlocked.genesisHash, result.genesisHash);
+});
+
+test('a workspace whose handle the service refuses leaves no saved request behind', async () => {
+  const custody = makeCustodyStore();
+  const slugs = [];
+  let errorCode = 'workspace_slug_taken';
+  const bridge = {
+    custody: (p) => custody.handle(p),
+    async cloud({ args }) {
+      slugs.push(args.slug);
+      return { ok: false, status: 409, errorCode };
+    },
+    emitState() {},
+  };
+  const { handlers } = createE2eeOnboardingController({
+    session: new E2eeSessionController(bridge),
+    bridge,
+    getAccountId: () => 'k97create000002',
+  });
+  const saved = () =>
+    [...custody.slots.keys()].filter((key) => key.includes('create.pending'));
+  const create = () =>
+    handlers.e2eeCreateWorkspace({ name: 'Acme', slug: 'acme' });
+  await assert.rejects(create, /workspace_slug_taken/);
+  assert.deepEqual(saved(), []);
+  // Any other failure may hide a workspace that was made.
+  errorCode = 'e2ee_cloud_failed';
+  await assert.rejects(create, /e2ee_cloud_failed/);
+  assert.equal(saved().length, 1);
+  assert.deepEqual(slugs, ['acme', 'acme']);
 });
 
 test('P1-2: join request persists pending identity before submit and reuses exact keys & requestId on retry after lost response', async () => {

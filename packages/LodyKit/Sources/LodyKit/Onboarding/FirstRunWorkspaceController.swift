@@ -26,13 +26,10 @@ final class FirstRunWorkspaceController: UIViewController {
   ) {
     suggestion = WorkspaceNameSuggestion.make(email: email, name: name)
     self.signOut = signOut
-    // Encryption is not offered here, so its actions are unreachable.
+    // Only a name is asked for here; the handle follows it.
     model = CreateWorkspaceModel(
-      createStandardAction: create,
-      createEncryptedAction: { _ in throw CancellationError() },
-      onExportRecovery: { _, _, _ in },
-      onStandardComplete: created,
-      onEncryptedComplete: { _ in }
+      createStandardAction: { name, _ in try await create(name) },
+      onStandardComplete: created
     )
     super.init(nibName: nil, bundle: nil)
   }

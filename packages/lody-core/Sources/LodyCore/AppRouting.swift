@@ -81,6 +81,11 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     "cn", "de", "en", "en-us", "id", "it", "nl", "pt", "pt-br", "vi", "zh-cn", "zh-hans",
   ]
 
+  /// Whether the site itself uses this name, so no workspace can have it.
+  public static func isReservedWorkspaceSlug(_ slug: String) -> Bool {
+    reservedWorkspaceSlugs.contains(slug.lowercased())
+  }
+
   public static func parse(_ raw: String) -> AppLink? {
     guard raw.count <= 16384,
           !raw.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 || $0 == "\\" || CharacterSet.whitespacesAndNewlines.contains($0) })
@@ -303,7 +308,7 @@ public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     guard segments.count == 3, segments[1] == "sessions" else { return nil }
 
     guard let workspace = segment(String(segments[0])),
-          !reservedWorkspaceSlugs.contains(workspace.lowercased()) else { return nil }
+          !isReservedWorkspaceSlug(workspace) else { return nil }
     let routeSessionId = String(segments[2])
     guard safeIdentifier(routeSessionId) else { return nil }
 

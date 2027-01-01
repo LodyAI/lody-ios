@@ -642,6 +642,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     publish("stopped", reason: "unsubscribe")
   }
 
+  /// Waits for a runtime that is starting on this workspace, for at most 20 seconds.
+  func becomesReady(_ wsId: String) async -> Bool {
+    let deadline = now + 20
+    while !activeBackend.callsReady {
+      guard workspace == wsId, !backgrounded, !restartLimitReached, now < deadline else { return false }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    return workspace == wsId
+  }
+
   /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
@@ -656,12 +666,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       health = RuntimeHealth()
       build(reason: "manual_retry")
     }
-    let deadline = now + 20
-    while !(health.ready && contractReady) {
-      guard workspace == wsId, !backgrounded, !restartLimitReached, now < deadline else { return }
-      try? await Task.sleep(nanoseconds: 100_000_000)
-    }
-    guard workspace == wsId else { return }
+    guard await becomesReady(wsId) else { return }
     // The outcome arrives as `e2eeStateChanged`.
     _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
   }

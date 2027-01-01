@@ -89,6 +89,13 @@ enum WorkspaceDeleteBillingGuard: Equatable, Sendable {
     }
   }
 
+  /// Nil when it could not be checked. Creating the workspace still decides.
+  static func isHandleAvailable(_ handle: String) async -> Bool? {
+    guard !LodyUIVerify.enabled else { return nil }
+    let value = try? await ConvexCloud.call("query", path: "auth:isWorkspaceSlugAvailable", args: ["slug": handle])
+    return (value as? [String: Any])?["available"] as? Bool
+  }
+
   /// Fails open on unavailable billing read, matching Web; backend still enforces active subscription refusal.
   static func deleteBillingGuard(workspaceId: String) async -> WorkspaceDeleteBillingGuard? {
     guard !LodyUIVerify.enabled, !workspaceId.isEmpty else { return nil }

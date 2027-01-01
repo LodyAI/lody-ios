@@ -243,7 +243,7 @@ private extension RecoveryAuthMethod {
 }
 
 /// The user's personal recovery backup. It opens with a passkey, a recovery password or a recovery
-/// file; restoring also reads the `.lodykey.json` files written when a workspace is created on iOS.
+/// file; restoring also reads the `.lodykey.json` files earlier versions wrote at creation.
 @MainActor
 final class E2EERecoveryController: UIViewController {
   private let model: E2EERecoveryModel

@@ -209,26 +209,6 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         self.assertTrue(e2e.dismiss_system_alert_if_present(ui, items))
         self.assertEqual(ui.tapped[0][0], {'x': 205, 'y': 473, 'width': 140, 'height': 48})
 
-    def test_recovery_save_waits_for_files_and_uses_its_navigation_row(self):
-        e2e = load_e2e()
-        app = {'type': 'Application', 'frame': {'width': 402}}
-        cancel = {'type': 'Group', 'AXLabel': 'Cancel', 'frame': {'x': 264, 'y': 92, 'width': 36, 'height': 36}}
-        pending = {'AXUniqueId': 'workspace-create-done-button', 'enabled': False}
-        ready = e2e.stable_recovery_action()
-        moving = dict(cancel, frame=dict(cancel['frame'], y=146))
-        for frame in ([app, pending, cancel], [app, moving], [app, cancel], [app], [app, cancel]):
-            self.assertIsNone(ready(frame))
-        self.assertEqual(ready([app, cancel]), (360, 110))
-        # Disappearing for a frame after the tap is not a successful export.
-        after_tap = e2e.stable_recovery_action()
-        self.assertIsNone(after_tap([app]))
-        self.assertIsNone(after_tap([app, cancel]))
-        self.assertIsNone(after_tap([app, pending, cancel]))
-        self.assertEqual(after_tap([app, dict(pending, enabled=True)]), 'done')
-        save = {'AXLabel': '存储', 'frame': {'x': 310, 'y': 74, 'width': 60, 'height': 44}, 'enabled': False}
-        self.assertIsNone(e2e.recovery_save_target([app, cancel, save]))
-        self.assertEqual(e2e.recovery_save_target([app, cancel, dict(save, enabled=True)]), (340, 96))
-
     def test_backend_requires_two_exact_messages_in_one_unambiguous_session(self):
         e2e = load_e2e()
         user = {'id': 'one', 'title': 'nonce', 'latestUserText': 'nonce'}

@@ -160,6 +160,9 @@ enum LodyNativePages {
       if scenario == "encrypted" {
         return CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true)
       }
+      if scenario == "encrypted-existing" {
+        return CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true, previewBackup: .existing)
+      }
       return CreateWorkspaceController(initialKind: .standard, previewMode: true)
     },
     "e2ee-pairing": { params in

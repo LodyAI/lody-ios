@@ -75,6 +75,19 @@ interface PendingWorkspaceCreateIntent {
   createdAt: number;
 }
 
+/** Refusals that prove the service holds nothing for this request, as on the web
+ * (`create-e2ee-workspace.ts`). Sending the saved request again could never succeed. */
+const UNRESERVED_REFUSALS: ReadonlySet<string> = new Set([
+  'e2ee_creation_not_enabled',
+  'e2ee_creation_deleted',
+  'e2ee_genesis_already_bound',
+  'e2ee_account_identity_conflict',
+  'workspace_slug_taken',
+  'workspace_slug_unavailable',
+  'free_workspace_limit_reached',
+  'workspace_checkout_already_pending',
+]);
+
 function pendingCreateSlotName(
   trimmedName: string,
   explicitSlug: string | undefined,
@@ -1792,9 +1805,6 @@ export function createE2eeOnboardingController(
       }
       const recoveryPassword =
         params.recoveryPassword?.normalize('NFC').trim() ?? '';
-      if (recoveryPassword.length === 0) {
-        throw new ContractError('e2ee_recovery_password_required', false);
-      }
       const upstream = await loadUpstreamE2ee();
       const { e2eeProtocol } = upstream;
       const trimmedName = params.name.trim();
@@ -2044,6 +2054,16 @@ export function createE2eeOnboardingController(
         seeds.encryptionSeed.fill(0);
         seeds.transportSeed.fill(0);
         epoch0.fill(0);
+        if (
+          !createReply.ok &&
+          UNRESERVED_REFUSALS.has(createReply.errorCode ?? '')
+        ) {
+          await deletePendingWorkspaceCreate(
+            deps.bridge,
+            accountId,
+            pendingCreateSlot,
+          );
+        }
         throw new ContractError(
           createReply.errorCode ?? 'e2ee_create_workspace_failed',
           true,
@@ -2083,38 +2103,39 @@ export function createE2eeOnboardingController(
         pendingCreateSlot,
       );
 
-      // Generate upstream recovery package and encrypt it into a portable recovery file.
-      const recoveryPkg = await Effect.runPromise(
-        e2eeProtocol.generateRecoveryPackage({
-          accountId,
-          workspaceId,
-          genesisHash,
-        }) as Effect.Effect<any, unknown, never>,
-      );
-      let recoveryBundleJson: string;
-      let recoveryFileName: string;
-      try {
-        const sealed = await sealRecoveryBundleJson(
-          recoveryPkg,
-          {
+      // The app makes the account's recovery backup next. Only a caller that gives a password
+      // gets a recovery file for this workspace alone.
+      let recovery:
+        { recoveryBundleJson: string; recoveryFileName: string } | undefined;
+      if (recoveryPassword.length > 0) {
+        const recoveryPkg = await Effect.runPromise(
+          e2eeProtocol.generateRecoveryPackage({
+            accountId,
             workspaceId,
-            workspaceName: trimmedName,
             genesisHash,
-            epoch0,
-            deviceSeeds: {
-              signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
-              encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
-              transportSeedBase64: bytesToBase64(seeds.transportSeed),
-              deviceId: deviceIdHex,
-            },
-            deviceCredential: credential,
-          },
-          recoveryPassword,
+          }) as Effect.Effect<any, unknown, never>,
         );
-        recoveryBundleJson = sealed.recoveryBundleJson;
-        recoveryFileName = sealed.recoveryFileName;
-      } finally {
-        e2eeProtocol.wipeRecoveryPackage(recoveryPkg);
+        try {
+          recovery = await sealRecoveryBundleJson(
+            recoveryPkg,
+            {
+              workspaceId,
+              workspaceName: trimmedName,
+              genesisHash,
+              epoch0,
+              deviceSeeds: {
+                signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+                encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+                transportSeedBase64: bytesToBase64(seeds.transportSeed),
+                deviceId: deviceIdHex,
+              },
+              deviceCredential: credential,
+            },
+            recoveryPassword,
+          );
+        } finally {
+          e2eeProtocol.wipeRecoveryPackage(recoveryPkg);
+        }
       }
 
       deps.session.installUnlockedMaterial({
@@ -2137,8 +2158,7 @@ export function createE2eeOnboardingController(
         genesisHash,
         deviceId: deviceIdHex,
         safetyNumber,
-        recoveryBundleJson,
-        recoveryFileName,
+        ...recovery,
       };
     },
 

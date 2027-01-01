@@ -166,9 +166,9 @@ final class E2EEKeychain: @unchecked Sendable {
     return stored
   }
 
-  /// Matches pendingCreateSlotName in e2ee-onboarding.ts for the iOS form (no explicit slug).
-  static func pendingCreationSlot(name: String) -> String {
-    let suffix = digest("lody-ios-pending-create-intent/v1\0\(name)\0")
+  /// Matches pendingCreateSlotName in e2ee-onboarding.ts.
+  static func pendingCreationSlot(name: String, handle: String?) -> String {
+    let suffix = digest("lody-ios-pending-create-intent/v1\0\(name)\0\(handle ?? "")")
     return "workspace.create.pending.v1.\(suffix)"
   }
 

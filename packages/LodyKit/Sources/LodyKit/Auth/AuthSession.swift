@@ -328,9 +328,9 @@ final class AuthSession {
     return response.valueJSON
   }
 
-  func createWorkspace(name: String) async throws -> AuthWorkspace {
+  func createWorkspace(name: String, handle: String? = nil) async throws -> AuthWorkspace {
     let fence = try requireSignedIn()
-    var created = try await api.createWorkspace(token: fence.credential, name: name)
+    var created = try await api.createWorkspace(token: fence.credential, name: name, slug: handle)
     guard self.fence == fence else { throw CancellationError() }
     if let classified = try? await api.workspaceModes(token: fence.credential, workspaces: [created]).rows,
        let matched = classified.first(where: { $0.id == created.id }) {

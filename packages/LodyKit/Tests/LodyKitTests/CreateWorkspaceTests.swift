@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import LodyCore
 import UIKit
@@ -93,137 +94,77 @@ final class CreateWorkspaceTests: XCTestCase {
   }
 
   @MainActor
-  func testCreateWorkspaceModelStandardLimitAndEncryptedFlow() async {
-    let blockedAvailability = WorkspaceCreationAvailability(
-      canCreateFree: false,
-      current: 2,
-      limit: 2,
-      hasPendingWorkspace: false
+  func testAnEncryptedWorkspaceOpensAfterRecoveryIsSetUpOrPutOff() async {
+    let blocked = WorkspaceCreationAvailability(canCreateFree: false, current: 2, limit: 2, hasPendingWorkspace: false)
+    let standardOnly = CreateWorkspaceModel(
+      createStandardAction: { _, _ in throw CancellationError() },
+      onStandardComplete: { _ in }
     )
-    var createdStandardNames: [String] = []
-    var completedEncrypted: [String] = []
-    var stepChanges: [CreateWorkspaceModel.Step] = []
-    var exportResult = RuntimeContract.E2eeSaveFileResult(ok: true)
+    standardOnly.kind = .encrypted
+    XCTAssertEqual(standardOnly.kind, .standard)
 
-    let defaultModel = CreateWorkspaceModel(
-      createStandardAction: { name in
-        AuthWorkspace(id: "ws-default", name: name, slug: "ws-default", image: nil, contentMode: .plaintext)
-      },
-      createEncryptedAction: { _ in fatalError("Encrypted creation disabled by default") },
-      onExportRecovery: { _, _, _ in },
-      onStandardComplete: { _ in },
-      onEncryptedComplete: { _ in }
-    )
-    XCTAssertFalse(defaultModel.allowEncrypted)
-    XCTAssertTrue(defaultModel.requiresRecoveryPassword)
-    defaultModel.kind = .encrypted
-    XCTAssertEqual(defaultModel.kind, .standard)
-
+    var opened = 0
     let model = CreateWorkspaceModel(
-      requiresRecoveryPassword: true,
+      initialKind: .encrypted,
       allowEncrypted: true,
-      checkAvailability: { blockedAvailability },
-      createStandardAction: { name in
-        createdStandardNames.append(name)
-        return AuthWorkspace(id: "ws-std", name: name, slug: "ws-std", image: nil, contentMode: .plaintext)
-      },
+      checkAvailability: { blocked },
+      createStandardAction: { _, _ in throw CancellationError() },
       createEncryptedAction: { params in
-        XCTAssertEqual(params.recoveryPassword, "secret-passphrase")
-        XCTAssertNil(params.resumeOnly)
-        return RuntimeContract.E2eeCreateWorkspaceResult(
-          workspaceId: "ws-e2ee",
-          genesisHash: String(repeating: "a", count: 64),
-          deviceId: String(repeating: "b", count: 64),
-          safetyNumber: "12345 67890",
-          recoveryBundleJson: "{\"v\":2}",
-          recoveryFileName: "test.lodykey.json"
-        )
+        XCTAssertEqual(params, .init(name: "New Team"))
+        return Self.encryptedWorkspace
       },
-      onExportRecovery: { _, _, completion in completion(exportResult) },
-      onStandardComplete: { _ in },
-      onEncryptedComplete: { completedEncrypted.append($0.workspaceId) }
+      makeRecovery: { _, name in
+        E2EERecoverySetupModel(workspaceName: name, recovery: E2EERecoveryPreview(.empty).makeModel())
+      },
+      onStandardComplete: { _ in XCTFail() },
+      onEncryptedComplete: { opened += 1 }
     )
-    model.onStepChanged = { stepChanges.append($0) }
-
-    model.workspaceName = "New Team"
-    XCTAssertTrue(model.canSubmit)
-
+    model.workspaceName = " New Team "
     await model.loadAvailability()
     XCTAssertTrue(model.isBlockedByLimit)
-    XCTAssertFalse(model.canSubmit)
     model.submit()
     XCTAssertFalse(model.isSubmitting)
-
-    model.kind = .encrypted
-    model.recoveryPassword = "secret-passphrase"
-    model.confirmPassword = model.recoveryPassword
-    XCTAssertTrue(model.isBlockedByLimit)
-    XCTAssertFalse(model.canSubmit)
-    model.submit()
-    XCTAssertFalse(model.isSubmitting)
-    XCTAssertEqual(model.step, .form)
 
     model.availability = .init(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
-    XCTAssertFalse(model.isBlockedByLimit)
-    XCTAssertTrue(model.canSubmit)
-    model.recoveryPassword = ""
-    model.confirmPassword = ""
-    XCTAssertFalse(model.canSubmit, "Without a password no recovery file can be unlocked")
-    model.recoveryPassword = "  "
-    model.confirmPassword = "  "
-    XCTAssertFalse(model.canSubmit)
-
-    // Short passwords (< 12 NFC scalars) are rejected.
-    model.recoveryPassword = "secret"
-    model.confirmPassword = "secret"
-    XCTAssertTrue(model.passwordTooShort)
-    XCTAssertFalse(model.canSubmit)
-
-    model.recoveryPassword = "  secret-passphrase  "
-    model.confirmPassword = "other-passphrase"
-    XCTAssertFalse(model.passwordTooShort)
-    XCTAssertTrue(model.passwordMismatch)
-    XCTAssertFalse(model.canSubmit)
-
-    model.confirmPassword = "secret-passphrase"
-    XCTAssertFalse(model.passwordMismatch)
-    XCTAssertTrue(model.canSubmit)
-
+    model.finish()
+    XCTAssertEqual(opened, 0, "There is no workspace to open yet")
     model.submit()
-    for _ in 0..<20 where model.step == .form {
-      await Task.yield()
-    }
-    guard case .recovery(let result) = model.step else {
-      return XCTFail("Expected encrypted submission to transition to recovery step")
-    }
-    XCTAssertEqual(result.workspaceId, "ws-e2ee")
-    XCTAssertEqual(stepChanges.count, 1)
-    XCTAssertTrue(model.recoveryPassword.isEmpty)
-    XCTAssertTrue(model.confirmPassword.isEmpty)
+    await settle(model)
+    XCTAssertEqual(model.step, .recovery)
+    XCTAssertEqual(opened, 0)
 
-    // Creating the last workspace must not prevent saving its recovery file.
-    model.availability = blockedAvailability
-    // Done remains gated until recovery bundle is exported and verified.
+    // Creating the last free workspace does not stop its recovery.
+    model.availability = blocked
     model.finish()
-    XCTAssertTrue(completedEncrypted.isEmpty)
+    XCTAssertEqual(opened, 1)
+  }
 
-    exportResult = .init(ok: false, errorCode: "e2ee_recovery_file_unreadable")
-    model.exportRecoveryFile()
-    XCTAssertFalse(model.recoverySaved)
-    XCTAssertNotNil(model.errorMessage)
+  @MainActor
+  func testRecoverySetupBacksUpTheNewWorkspace() async throws {
+    let setup = E2EERecoverySetupModel(workspaceName: "New Team", recovery: E2EERecoveryPreview(.empty).makeModel())
+    let done = expectation(description: "backed up")
+    setup.onDone = { done.fulfill() }
+    try await ready(setup)
+    XCTAssertEqual(setup.methods, [.passkey, .password, .file])
+    XCTAssertEqual(setup.method, .passkey)
 
-    exportResult = .init(ok: false, errorCode: "e2ee_recovery_file_cancelled")
-    model.exportRecoveryFile()
-    XCTAssertFalse(model.recoverySaved)
-    XCTAssertNil(model.errorMessage)
+    setup.pick(.password)
+    let action = try XCTUnwrap(setup.action)
+    XCTAssertEqual(setup.method, .password)
+    action.draft.newPassword = "secret-passphrase"
+    action.draft.confirmPassword = "secret-passphrasE"
+    XCTAssertFalse(action.canSubmit)
+    action.draft.confirmPassword = "secret-passphrase"
+    await action.submit()
+    await fulfillment(of: [done], timeout: 5)
+  }
 
-    exportResult = .init(ok: true)
-    model.exportRecoveryFile()
-    XCTAssertTrue(model.recoverySaved)
-    XCTAssertNil(model.errorMessage)
-    model.finish()
-    XCTAssertEqual(completedEncrypted, ["ws-e2ee"])
-    XCTAssertTrue(createdStandardNames.isEmpty)
+  @MainActor
+  func testRecoverySetupOpensTheBackupTheAccountHas() async throws {
+    let setup = E2EERecoverySetupModel(workspaceName: "New Team", recovery: E2EERecoveryPreview(.existing).makeModel())
+    try await ready(setup)
+    XCTAssertEqual(setup.action?.draft.opensBackup, true)
+    XCTAssertEqual(setup.methods, [.password], "Only the ways that backup has are offered")
   }
 
   @MainActor
@@ -235,7 +176,7 @@ final class CreateWorkspaceTests: XCTestCase {
         initialKind: kind,
         allowEncrypted: true,
         checkAvailability: { availability },
-        createStandardAction: { _ in
+        createStandardAction: { _, _ in
           attempts.append(.standard)
           throw URLError(.notConnectedToInternet)
         },
@@ -244,20 +185,17 @@ final class CreateWorkspaceTests: XCTestCase {
           attempts.append(.encrypted)
           throw URLError(.notConnectedToInternet)
         },
-        onExportRecovery: { _, _, _ in },
         onStandardComplete: { _ in XCTFail() },
-        onEncryptedComplete: { _ in XCTFail() }
+        onEncryptedComplete: { XCTFail() }
       )
       model.workspaceName = "New Team"
-      model.recoveryPassword = "secret-passphrase"
-      model.confirmPassword = model.recoveryPassword
       for current in [nil, 1] {
         availability = current.map { .init(canCreateFree: true, current: $0, limit: 2, hasPendingWorkspace: false) }
         await model.loadAvailability()
         XCTAssertTrue(model.canSubmit)
         model.submit()
         XCTAssertFalse(model.canSubmit)
-        for _ in 0..<20 where model.isSubmitting { await Task.yield() }
+        await settle(model)
         XCTAssertNotNil(model.errorMessage)
         XCTAssertTrue(model.canSubmit)
       }
@@ -274,59 +212,173 @@ final class CreateWorkspaceTests: XCTestCase {
       initialKind: .encrypted,
       allowEncrypted: true,
       initialAvailability: .init(canCreateFree: false, current: 2, limit: 2, hasPendingWorkspace: true),
-      hasPendingCreation: { $0 == slot },
-      createStandardAction: { _ in fatalError("No standard submission expected") },
+      handles: .init(
+        accountId: "account",
+        isAvailable: { _ in true },
+        hasPending: { E2EEKeychain.pendingCreationSlot(name: $0, handle: $1) == slot }
+      ),
+      createStandardAction: { _, _ in fatalError("No standard submission expected") },
       createEncryptedAction: { params in
         requests.append(params)
         if requests.count == 1 { throw URLError(.notConnectedToInternet) }
         throw DataRuntime.failure("free_workspace_limit_reached", "Limit reached")
       },
-      onExportRecovery: { _, _, _ in },
       onStandardComplete: { _ in XCTFail() },
-      onEncryptedComplete: { _ in XCTFail() }
+      onEncryptedComplete: { XCTFail() }
     )
     model.workspaceName = "Another Team"
-    model.recoveryPassword = "secret-passphrase"
-    model.confirmPassword = model.recoveryPassword
-    await model.checkPendingCreation()
+    await model.resolveHandle()
     XCTAssertFalse(model.canSubmit, "A pending billing workspace does not identify a retry")
     model.workspaceName = "  Acme Encrypted "
-    await model.checkPendingCreation()
+    await model.resolveHandle()
     XCTAssertTrue(model.canSubmit)
     model.kind = .standard
+    await model.resolveHandle()
     XCTAssertFalse(model.canSubmit)
     model.kind = .encrypted
     model.workspaceName = "New Team"
-    XCTAssertFalse(model.canSubmit)
-    model.submit()
-    XCTAssertFalse(model.isSubmitting)
+    XCTAssertFalse(model.canSubmit, "The answer for another name does not count")
     model.workspaceName = "Acme Encrypted"
+    await model.resolveHandle()
     model.submit()
-    for _ in 0..<20 where model.isSubmitting { await Task.yield() }
-    XCTAssertEqual(requests, [.init(name: "Acme Encrypted", recoveryPassword: "secret-passphrase", resumeOnly: true)])
+    await settle(model)
+    // The saved request named no handle, so the retry names none either.
+    XCTAssertEqual(requests, [.init(name: "Acme Encrypted", resumeOnly: true)])
     XCTAssertTrue(model.canSubmit)
 
     // If the runtime can no longer recover the original request, stay on the quota notice.
     model.submit()
-    for _ in 0..<20 where model.isSubmitting { await Task.yield() }
+    await settle(model)
     XCTAssertTrue(model.isBlockedByLimit)
     XCTAssertFalse(model.canSubmit)
     XCTAssertNil(model.errorMessage)
   }
 
+  func testHandleSuggestionsAndRules() {
+    let suggestions = WorkspaceHandle.suggestions(name: "  Équipe & Co.  ", accountId: "account")
+    XCTAssertEqual(suggestions.first, "equipe-co")
+    XCTAssertEqual(suggestions.count, 2)
+    XCTAssertEqual(suggestions, WorkspaceHandle.suggestions(name: "Équipe & Co.", accountId: "account"))
+    XCTAssertNotEqual(suggestions[1], WorkspaceHandle.suggestions(name: "Équipe & Co.", accountId: "other")[1])
+    XCTAssertEqual(WorkspaceHandle.suggestions(name: "设计团队", accountId: "account").first, "workspace")
+    XCTAssertTrue(WorkspaceHandle.suggestions(name: " ", accountId: "account").isEmpty)
+    for handle in WorkspaceHandle.suggestions(name: String(repeating: "a", count: 39) + " b", accountId: "account") {
+      XCTAssertNotEqual(WorkspaceHandle.problem(handle), .invalidLength)
+    }
+
+    XCTAssertEqual(WorkspaceHandle.typed("-Acme--Team-"), "acme-team-")
+    XCTAssertEqual(WorkspaceHandle.problem("ab"), .invalidLength)
+    XCTAssertEqual(WorkspaceHandle.problem("acme_team"), .invalidChars)
+    XCTAssertEqual(WorkspaceHandle.problem("acme-"), .invalidTrailing)
+    XCTAssertEqual(WorkspaceHandle.problem("docs"), .unavailable, "The site uses it itself")
+    XCTAssertNil(WorkspaceHandle.problem("abc"))
+  }
+
+  @MainActor
+  func testATakenSuggestionGivesWayAndATypedHandleStays() async {
+    var available: [String: Bool] = ["design-team": false, "mine": false]
+    var sent: [String?] = []
+    let model = CreateWorkspaceModel(
+      handles: .init(accountId: "account", isAvailable: { available[$0] }),
+      createStandardAction: { _, handle in
+        sent.append(handle)
+        throw URLError(.notConnectedToInternet)
+      },
+      onStandardComplete: { _ in }
+    )
+    let second = WorkspaceHandle.suggestions(name: "Design Team", accountId: "account")[1]
+    available[second] = true
+    model.workspaceName = "Design Team"
+    XCTAssertEqual(model.handleState, .checking)
+    XCTAssertFalse(model.canSubmit)
+    await model.resolveHandle()
+    XCTAssertEqual(model.handle, second)
+    XCTAssertEqual(model.handleState, .free)
+    model.submit()
+    await settle(model)
+    XCTAssertEqual(sent, [second])
+
+    model.typedHandle = "mine"
+    await model.resolveHandle()
+    XCTAssertEqual(model.handle, "mine")
+    XCTAssertEqual(model.handleState, .refused(.unavailable))
+    XCTAssertFalse(model.canSubmit)
+
+    // Offline, the server decides.
+    model.typedHandle = "not-checked"
+    await model.resolveHandle()
+    XCTAssertEqual(model.handleState, .unknown)
+    XCTAssertTrue(model.canSubmit)
+  }
+
+  @MainActor
+  func testAHandleTheServiceRefusesIsNotSentAgain() async {
+    var sent: [String?] = []
+    let model = CreateWorkspaceModel(
+      initialKind: .encrypted,
+      allowEncrypted: true,
+      handles: .init(accountId: "account", isAvailable: { _ in nil }),
+      createStandardAction: { _, _ in fatalError("No standard submission expected") },
+      createEncryptedAction: { params in
+        sent.append(params.slug)
+        guard sent.count == 2 else { throw DataRuntime.failure("workspace_slug_taken", "Taken") }
+        return Self.encryptedWorkspace
+      },
+      onStandardComplete: { _ in XCTFail() }
+    )
+    model.workspaceName = "Design Team"
+    model.typedHandle = "mine"
+    await model.resolveHandle()
+    model.submit()
+    await settle(model)
+    XCTAssertEqual(model.handleState, .refused(.unavailable), "A typed handle stays and says what is wrong")
+    XCTAssertFalse(model.canSubmit)
+
+    // Nobody chose a suggestion, so the next one is tried at once.
+    sent = []
+    model.typedHandle = nil
+    await model.resolveHandle()
+    model.submit()
+    await settle(model)
+    XCTAssertEqual(sent, WorkspaceHandle.suggestions(name: "Design Team", accountId: "account"))
+    XCTAssertNil(model.errorMessage)
+  }
+
+  @MainActor
+  func testAnUnsavedRecoveryFileKeepsTheSetupOpen() async throws {
+    var made = false
+    let plan = { (backedUp: Bool) in
+      RuntimeContract.E2eeRecoveryVaultPlan(
+        hasVault: backedUp, replacing: false, hasPassword: false, hasFile: backedUp, passkeyCount: 0, passkeySupported: false,
+        workspaces: [.init(workspaceId: "ws", name: "New Team", covered: backedUp, backedUp: backedUp)]
+      )
+    }
+    let recovery = E2EERecoveryModel(workspaceId: "ws", canOpen: { true }) { params in
+      guard params.operation == .vaultSetup else { return .init(ok: true, vaultPlan: plan(made)) }
+      made = true
+      return .init(ok: false, recoveryFileB64: "AA==", fileName: "a.lodyrecovery", errorCode: "e2ee_recovery_file_cancelled")
+    }
+    let setup = E2EERecoverySetupModel(workspaceName: "New Team", recovery: recovery)
+    setup.onDone = { XCTFail("The file is the only way into that backup") }
+    try await ready(setup)
+    setup.pick(.file)
+    let action = try XCTUnwrap(setup.action)
+    await action.submit()
+    await setup.load()
+    XCTAssertEqual(recovery.status, .backedUp)
+    for _ in 0..<5 { await Task.yield() }
+    try await Task.sleep(nanoseconds: 50_000_000)
+    XCTAssertTrue(setup.action === action)
+    XCTAssertTrue(action.hasPendingSaveFile)
+  }
+
   @MainActor
   func testCreateWorkspaceModelMapsStandardServerLimitError() async {
-    var standardCompletions = 0
     let model = CreateWorkspaceModel(
-      createStandardAction: { _ in
+      createStandardAction: { _, _ in
         throw AuthFailure(message: "Forbidden", code: "free_workspace_limit_reached")
       },
-      createEncryptedAction: { _ in
-        fatalError("Unused")
-      },
-      onExportRecovery: { _, _, _ in },
-      onStandardComplete: { _ in standardCompletions += 1 },
-      onEncryptedComplete: { _ in }
+      onStandardComplete: { _ in XCTFail() }
     )
 
     // A page closed while it waits still has to report the refusal.
@@ -334,12 +386,32 @@ final class CreateWorkspaceTests: XCTestCase {
     model.onStandardFailed = { reported.append($0) }
     model.workspaceName = "Another Workspace"
     model.submit()
-    for _ in 0..<20 where model.isSubmitting {
-      await Task.yield()
-    }
+    await settle(model)
     XCTAssertEqual(model.errorMessage, String(localized: "workspace.create.freeLimitGeneric", bundle: .lody))
     XCTAssertEqual(reported, [String(localized: "workspace.create.freeLimitGeneric", bundle: .lody)])
-    XCTAssertEqual(standardCompletions, 0)
+  }
+
+  private static let encryptedWorkspace = RuntimeContract.E2eeCreateWorkspaceResult(
+    workspaceId: "ws-e2ee",
+    genesisHash: String(repeating: "a", count: 64),
+    deviceId: String(repeating: "b", count: 64),
+    safetyNumber: "12345 67890"
+  )
+
+  @MainActor
+  private func settle(_ model: CreateWorkspaceModel) async {
+    for _ in 0..<50 where model.isSubmitting { await Task.yield() }
+    XCTAssertFalse(model.isSubmitting)
+  }
+
+  /// Waits for the setup to read the backup and offer a way.
+  @MainActor
+  private func ready(_ setup: E2EERecoverySetupModel) async throws {
+    let offered = expectation(description: "offered")
+    let watch = setup.$action.first { $0 != nil }.sink { _ in offered.fulfill() }
+    await setup.load()
+    await fulfillment(of: [offered], timeout: 5)
+    withExtendedLifetime(watch) {}
   }
 
   @MainActor

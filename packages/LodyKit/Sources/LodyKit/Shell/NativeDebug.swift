@@ -193,11 +193,13 @@ enum NativeDebug {
       "diagnostics-settings-preview": "settings",
       "preferences-preview": "preferences", "queued-message-behavior-preview": "preferences",
       "project-preview-empty": "project-preview", "project-preview-offline": "project-preview",
-      "e2ee-pairing-review-partly-preview": "e2ee-pairing-review-preview"]
+      "e2ee-pairing-review-partly-preview": "e2ee-pairing-review-preview",
+      "e2ee-create-existing-preview": "workspace-create-preview"]
     id = aliases[id] ?? id
     if scenario == "permission-native-waiting" { fields["waiting"] = true }
     if scenario == "item-detail-preview" { fields["scenario"] = "paging" }
     if scenario == "e2ee-pairing-review-partly-preview" { fields["partly"] = true }
+    if scenario == "e2ee-create-existing-preview" { fields["scenario"] = "encrypted-existing" }
     if scenario == "project-preview-empty" || scenario == "project-preview-offline" { fields["projectId"] = "preview-empty" }
     if scenario == "project-preview-offline" { fields["offline"] = true }
     if scenario == "preferences-preview" || scenario == "queued-message-behavior-preview" {

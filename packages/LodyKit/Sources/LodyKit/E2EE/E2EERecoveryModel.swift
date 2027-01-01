@@ -71,6 +71,8 @@ final class E2EERecoveryModel: ObservableObject {
   let workspaceId: String?
   private let backend: @MainActor () -> DataRuntimeBackendKind
   var canManageVault: Bool { backend().canManageRecoveryVault }
+  /// The Rust runtime only makes a first backup.
+  var canAddToBackup: Bool { backend() == .webview }
   private let perform: Perform
   private let canOpen: @MainActor () -> Bool
   private var needsReload = false
