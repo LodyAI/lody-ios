@@ -306,3 +306,46 @@ test('supports lody.copy in events and freezes newly allowed builtins', () => {
     tamper.diagnostics.some((d) => /read only|not extensible/.test(d.message)),
   );
 });
+
+test('lody.openSession emits targets only from user events and preserves workspace links', () => {
+  const genui = context();
+  const source = `<Column>
+  <Button onClick={() => lody.openSession('sess-42')}>Bare</Button>
+  <Button onClick={() => lody.openSession('lody://session/sess-99?workspace=ws-2')}>Full</Button>
+  <Button onClick={() => lody.openSession(null)}>Bad</Button>
+  <Button onClick={() => lody.sendPrompt('ping')}>Send</Button>
+</Column>`;
+  const mounted = genui.mount('nav-test', source);
+  assert.equal(mounted.fatal, false);
+  assert.deepEqual(mounted.diagnostics, []);
+  const buttons = find(mounted.nodes, 'Column').c.filter(
+    (n) => n?.e === 'Button',
+  );
+  assert.deepEqual(genui.invoke('nav-test', buttons[0].p.onClick.f), {
+    prompts: [],
+    changed: false,
+    openSessions: ['sess-42'],
+  });
+  assert.deepEqual(genui.invoke('nav-test', buttons[1].p.onClick.f), {
+    prompts: [],
+    changed: false,
+    openSessions: ['lody://session/sess-99?workspace=ws-2'],
+  });
+  assert.deepEqual(genui.invoke('nav-test', buttons[2].p.onClick.f), {
+    prompts: [],
+    changed: false,
+    openSessions: [''],
+  });
+  assert.deepEqual(genui.invoke('nav-test', buttons[3].p.onClick.f), {
+    prompts: ['ping'],
+    changed: false,
+  });
+
+  // Render-time calls are dropped so surfaces cannot navigate passively.
+  const eager = genui.mount(
+    'nav-eager',
+    '<Text>{lody.openSession("sess-passive")}</Text>',
+  );
+  assert.equal(eager.fatal, false);
+  assert.deepEqual(eager.diagnostics, []);
+});

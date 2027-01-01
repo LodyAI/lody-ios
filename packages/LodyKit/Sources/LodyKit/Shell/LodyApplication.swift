@@ -291,6 +291,10 @@ public final class LodyApplication {
     }
   }
 
+  public func openSessionLink(workspace: String?, session: String, fallbackURL: URL? = nil) {
+    acceptSessionLink(workspace: workspace, session: session, fallbackURL: fallbackURL)
+  }
+
   private func acceptSessionLink(workspace: String?, session: String, fallbackURL: URL?) {
     clearPendingLinkTimeout()
     link = PendingSessionLink(

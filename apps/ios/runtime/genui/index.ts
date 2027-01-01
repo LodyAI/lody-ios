@@ -130,6 +130,8 @@ let generations = 0;
 let prompts: string[] | null = null;
 /** Clipboard texts `lody.copy` collected during the current `invoke`; null outside one. */
 let copies: string[] | null = null;
+/** Session navigation targets `lody.openSession` collected during the current `invoke`; null outside one. */
+let openSessions: string[] | null = null;
 
 const lody = Object.freeze({
   sendPrompt(text: unknown) {
@@ -139,6 +141,10 @@ const lody = Object.freeze({
   },
   copy(text: unknown) {
     if (copies) copies.push(String(text ?? ''));
+  },
+  openSession(target: unknown) {
+    if (openSessions)
+      openSessions.push(typeof target === 'string' ? target : '');
   },
 });
 
@@ -479,6 +485,7 @@ function invoke(
   const values = parseArguments(args);
   prompts = [];
   copies = [];
+  openSessions = [];
   try {
     if (isInterpretedFunction(handler)) {
       callValue(handler, undefined, values);
@@ -493,13 +500,16 @@ function invoke(
   }
   const sent = prompts;
   const copied = copies;
+  const opened = openSessions;
   prompts = null;
   copies = null;
+  openSessions = null;
   const payload: Record<string, unknown> = {
     prompts: sent,
     changed: entry.surface.state.version !== version,
   };
   if (copied.length > 0) payload.copies = copied;
+  if (opened.length > 0) payload.openSessions = opened;
   return JSON.stringify(payload);
 }
 

@@ -86,11 +86,13 @@ enum MarkdownGenui {
     _ text: String,
     label: TextLabelView,
     onSendPrompt: @escaping (String) -> Void,
+    onOpenSession: ((String) -> Void)? = nil,
     onInteraction: (() -> Void)? = nil
   ) -> TextLabel.Attachment? {
     guard let surface = decode(text) else { return nil }
     var capabilities = GenuiCapabilities()
     capabilities.sendPrompt = onSendPrompt
+    capabilities.openSession = onOpenSession
     let runtime = GenuiSurfaceRuntime(
       id: surface.id, source: surface.source, streaming: surface.streaming, capabilities: capabilities)
     let renderContext = GenuiRenderContext()
