@@ -1288,7 +1288,7 @@ def create_and_pair(ui, config, args, audit, resources, launch, start):
     ui.tap_id('workspace-menu')
     ui.tap_id('workspace-create-row', post_delay='.55')
     ui.element('workspace-create-name-field')
-    ui.axe('tap', '--label', 'Encrypted', '--post-delay', '.4')
+    ui.tap_id('workspace-create-kind-encrypted', post_delay='.4')
     name = 'Live' + uuid.uuid4().hex[:6]
     password = os.urandom(14).hex()
     ui.element('workspace-create-password-field')
@@ -2187,14 +2187,14 @@ def perform_electron_vault_restore(ui, udid, config, args, launch, start, seed):
     ui.capture('05-workspace-switcher', reuse_state=True)
     ui.tap_frame(ws_row['frame'], post_delay='.5')
 
-    import_btn = _wait_clearing_system_alerts(
+    recovery_btn = _wait_clearing_system_alerts(
         ui,
-        lambda cur: _find_by_label(cur, 'Import Recovery File'),
-        'Locked gate Import Recovery File button did not appear',
+        lambda cur: find_element(cur, 'e2ee-gate-recovery-button'),
+        'Locked gate recovery button did not appear',
         timeout=timeout,
     )
     ui.capture('06-locked-gate', reuse_state=True)
-    ui.tap_frame(import_btn['frame'], post_delay='.5')
+    ui.tap_frame(recovery_btn['frame'], post_delay='.5')
 
     ui.element('e2ee-recovery-restore-button', timeout=timeout)
     ui.capture('07-recovery-home', reuse_state=True)

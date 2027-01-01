@@ -70,6 +70,9 @@ enum LodyNativePages {
     "machines-empty-preview": { _ in MachinesPreview.make(scenario: "empty") },
     "machines-many-preview": { _ in MachinesPreview.make(scenario: "many") },
     "e2ee-invite-join": { _ in E2EEInviteJoinController() },
+    "e2ee-invite-join-preview": { params in
+      E2EEInviteJoinPreview.make(scenario: params["scenario"] as? String ?? "accept")
+    },
     "e2ee-approval": { params in
       E2EEApprovalController(workspaceId: params["workspaceId"] as? String ?? "")
     },
@@ -170,6 +173,9 @@ enum LodyNativePages {
     "e2ee-pairing-preview": { params in
       let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
       return E2EEPairingController(initialMode: mode, previewMode: true)
+    },
+    "e2ee-pairing-type-preview": { _ in
+      E2EEPairingController(scansToJoin: true, typesCode: true, previewMode: true)
     },
     "e2ee-pairing-scan-preview": { _ in E2EEPairingController(scansToJoin: true, previewMode: true) },
     "e2ee-pairing-revoked-preview": { _ in E2EEPairingController(previewMode: true, previewRevoked: true) },

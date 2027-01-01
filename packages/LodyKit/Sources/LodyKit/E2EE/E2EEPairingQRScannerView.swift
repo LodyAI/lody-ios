@@ -71,20 +71,24 @@ enum E2EEScannerAccess: Equatable {
 }
 
 /// Camera-backed QR scanner for `lody://pair/<28-char>` pairing payloads. The page underneath has the
-/// code field, so closing the scanner is how to type the code.
+/// code field, so typing the code closes the scanner and opens that field.
 struct E2EEPairingQRScannerView: View {
   let hint: String
   /// Returns false when the QR code is not a Lody pairing code; scanning goes on.
   let onScanned: (String) -> Bool
   let onClose: () -> Void
+  let onTypeCode: () -> Void
   @State private var access = E2EEScannerAccess.current
   @State private var wrongCode = false
   @Environment(\.scenePhase) private var scenePhase
 
-  init(hint: String, onScanned: @escaping (String) -> Bool, onClose: @escaping () -> Void) {
+  init(
+    hint: String, onScanned: @escaping (String) -> Bool, onClose: @escaping () -> Void, onTypeCode: @escaping () -> Void
+  ) {
     self.hint = hint
     self.onScanned = onScanned
     self.onClose = onClose
+    self.onTypeCode = onTypeCode
   }
 
   var body: some View {
@@ -120,11 +124,17 @@ struct E2EEPairingQRScannerView: View {
           .font(.largeTitle)
           .foregroundColor(.secondary)
           .accessibilityHidden(true)
+        if access == .denied {
+          Text(String(localized: "e2ee.pairing.cameraTitle", bundle: .lody))
+            .font(.title3.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
+        }
         Text(message)
           .multilineTextAlignment(.center)
           .foregroundColor(.secondary)
           .accessibilityIdentifier("e2ee-scanner-message")
-        Button(action: onClose) {
+        Button(action: onTypeCode) {
           Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody)).fontWeight(.semibold)
         }
         .buttonStyle(LodyProminentButtonStyle())
@@ -151,19 +161,22 @@ struct E2EEPairingQRScannerView: View {
       Text(wrongCode ? String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody) : hint)
         .font(.subheadline)
         .multilineTextAlignment(.center)
-        .foregroundColor(.white)
+        .foregroundStyle(.primary)
         .accessibilityIdentifier("e2ee-scanner-caption")
-      Button(action: onClose) {
+      Button(action: onTypeCode) {
         Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody))
           .fontWeight(.semibold)
-          .foregroundColor(.white)
+          .foregroundStyle(Color.primary)
           .frame(minHeight: 44)
+          .contentShape(Rectangle())
       }
       .accessibilityIdentifier("e2ee-scanner-type-code")
     }
     .padding(.horizontal, 16)
     .padding(.top, 12)
-    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .lodyGlass(tint: .black.opacity(0.45), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    // The camera stays dark in either theme, and so does what floats on it.
+    .environment(\.colorScheme, .dark)
     .padding(.horizontal, 24)
     .padding(.bottom, 36)
   }

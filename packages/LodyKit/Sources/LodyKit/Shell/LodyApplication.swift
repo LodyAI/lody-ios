@@ -253,7 +253,7 @@ public final class LodyApplication {
         return E2EEInviteJoinController(pendingInvite: .init(
           workspace: workspace, inviteId: id, offerJson: offer, secret: secret
         ))
-      case .e2eePairing(let code): return E2EEPairingController(initialCode: code)
+      case .e2eePairing(let code): return E2EEPairingController(initialCode: code, typesCode: true)
       default: return nil
       }
     }
