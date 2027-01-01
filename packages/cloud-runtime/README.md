@@ -221,7 +221,10 @@ same input remains visible in the queue. Display and recovery share the
 claim and the current head must identify the same consumed operation with a
 delivery record. Recovery also checks source retirement and the exact history
 revision. If ordinary consumption won before the tap, the original target
-remains local intent. Only a matching Steer outcome establishes application. If the owner rejected the original operation,
+remains local intent. Only a matching Steer outcome establishes
+application. If Steer won before an ordinary Send, that Send can retire its
+local copy only after the exact revision has a terminal delivery result.
+If the owner rejected the original operation,
 a current head and row for that same revision restore the queued state.
 
 For edits, the Outbox keeps the changed text, quotes, run choices and ordered
@@ -253,7 +256,12 @@ queue survived, the host restores its original ID.
 
 For a requested Steer that actually used ordinary delivery, `repairDispatch`
 can complete a missing dispatch marker after a read-only check identifies
-the route. New sends take precedence over background recovery. Neither
+the route. On a legacy Loro refusal, the caller records the machine in
+`lodySteerLinks` in the same write that promotes the user row. A missing
+pointer keeps that input unconfirmed. Repair checks the original target,
+machine and current history before writing the pointer. A host-owned or
+uncertain verdict cannot authorize that write. New sends take precedence
+over background recovery. Neither
 queue repair nor dispatch repair issues an execution RPC.
 
 The iOS runtime package holds the authoring source in `vendor/upstream-roost`.

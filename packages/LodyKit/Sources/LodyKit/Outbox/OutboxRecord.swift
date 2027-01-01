@@ -428,7 +428,13 @@ struct OutboxRecord: Codable, Sendable, Equatable {
         return .update(next)
       }
     case .pending:
-      return .unchanged
+      // A targeted lookup can request a second pass after an interrupted
+      // ordinary promotion. Keep the target until the runtime verifies it.
+      guard needsSteerInspection, submissionTarget != nil, ownedRequest == nil, inputRevision == nil,
+            !needsHandoffRecovery, !missingProgress else { return .unchanged }
+      var checking = self
+      checking.send["dispatchUnconfirmed"] = .bool(true)
+      return .update(checking)
     }
     if needsQueueRecovery && !isGuide { return .unchanged }
     let next = verified.recordingSteer(delivery)

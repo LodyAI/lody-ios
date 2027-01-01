@@ -12,6 +12,7 @@ import { keepRepos, projectRows } from '../protocol/catalog.ts';
 import { mergeAgentQuotas } from '../protocol/agent-usage.ts';
 import {
   type MarkDispatch,
+  isDelegatedRefusal,
   hasSyncingForegroundSession,
   isSessionTracked,
   reservedSessionIds,
@@ -861,6 +862,7 @@ const markDispatch: MarkDispatch = async (
         flock.scan({ prefix: ['m', room], includeRaw: false }),
         flock.get(['e', room]),
       );
+      const operation = meta?.steerOperationLedger?.['steer:' + turnId];
       if (
         state.metaReplica?.flock !== flock ||
         !meta ||
@@ -868,8 +870,9 @@ const markDispatch: MarkDispatch = async (
         meta.isArchived ||
         meta.lastMissingHistoryUserMsgId === turnId ||
         meta.missingHistoryUserMsgIds?.[turnId] ||
-        meta.steerOperationLedger?.['steer:' + turnId] ||
-        meta.steerTurnStatuses?.[turnId] ||
+        (operation !== undefined &&
+          !isDelegatedRefusal(operation, turnId, repair.promotionTarget)) ||
+        meta.steerTurnStatuses?.[turnId] !== undefined ||
         !repair.eligible(meta.latestUserMsgId)
       )
         throw new Error('steer_recovery_superseded');

@@ -837,6 +837,23 @@ final class StuckLocalWorkingStateTests: XCTestCase {
     }
   }
 
+  func testUnconfirmedLegacyPromotionChecksTheSameTargetAfterReopen() async throws {
+    let input = guide("direction").recordingSteer(.rejected)
+    let original = await memoryStore(initial: [input])
+    let interrupted = try XCTUnwrap(original.snapshot.records.first)
+    guard case .update(let pending) = interrupted.applyingReconcileResult(.pending) else { return XCTFail() }
+    let reopened = await memoryStore(initial: [pending])
+    let recovered = try XCTUnwrap(reopened.snapshot.records.first)
+    let request = recovered.recoveryRequest(readOnly: false)
+    XCTAssertEqual(request.inputId, "direction")
+    XCTAssertEqual(request.steerTarget, "assistant-1")
+    XCTAssertEqual(request.repairDispatch, true)
+    XCTAssertNotEqual(request.readOnly, true)
+    guard case .update(let confirmed) = recovered.applyingReconcileResult(.steerWaiting) else { return XCTFail() }
+    XCTAssertFalse(confirmed.needsHandoffRecovery)
+    XCTAssertFalse(confirmed.needsSteerInspection)
+  }
+
   func testInterruptedSteerFallbackKeepsItsMissingDispatchAcrossASecondRestart() async throws {
     for queued in [false, true] {
       let interrupted = guide("direction", phase: .sending)
@@ -1486,6 +1503,29 @@ final class StuckLocalWorkingStateTests: XCTestCase {
       await box.flush()
       XCTAssertNil(box.snapshot.record(input.key))
     }
+  }
+
+  func testQueueSendRecognizesOnlyTheSettledSteerForItsRevision() async throws {
+    let revision = "qr1:" + String(repeating: "a", count: 64)
+    var send = record(sendId: "step", startedAt: 10, phase: .unknown)
+    send.send["inputUserId"] = .string("author")
+    send.send["queueSourceId"] = .string("step")
+    send.send["queueSourceCid"] = .string(revision)
+    send.send["queueSourceRevision"] = .string(String(revision.dropFirst(4)))
+    send.send["intent"] = .string("queue_send")
+    let page = #"{"v":1,"entries":[{"id":"step","userId":"author","role":"user","status":"handled","finished":true,"inputRevision":"\#(revision)","inputTarget":"assistant-1","inputResult":"settled","items":[{"itemId":"t","type":"text","text":"合入吧"}]}]}"#
+    let store = await memoryStore(initial: [send])
+    guard case .update(let verified) = send.applyingReconcileResult(.settled) else { return XCTFail() }
+    XCTAssertNil(verified.steerTarget)
+    XCTAssertNil(verified.steerDelivery)
+    for (field, stale) in [("author", "other"), (revision, "qr1:other"), ("settled", "steer_applied"), ("合入吧", "changed")] {
+      let wrong = page.replacingOccurrences(of: field, with: stale)
+      XCTAssertTrue(OutboxCacheCoverage(wrong, turns: [verified]).copies.isEmpty)
+    }
+    try await store.put(verified, replacing: send).value
+    store.cacheCommitted(sessionId: "s1", copies: OutboxCacheCoverage(page, turns: [verified]).copies)
+    await store.flush()
+    XCTAssertNil(store.snapshot.record(send.key))
   }
 
   func testUncertainSteerKeepsItsOwnActionAcrossRevisionTargetAndReplyRaces() async throws {

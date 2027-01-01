@@ -1699,6 +1699,22 @@ for (const historyBackend of ['loro', 'roost']) {
         assert.deepEqual(await inspect(source), { state: 'pending' });
         heads.set(queueId, 'tap');
         assert.deepEqual(await inspect(source), { state: 'steer_applied' });
+        const sendTap = {
+          ...source,
+          steerTarget: undefined,
+          queueOperationId: 'send-tap',
+        };
+        assert.deepEqual(await inspect(sendTap), { state: 'pending' });
+        const applied = receipts.get('tap');
+        receipts.set('tap', {
+          ...applied,
+          delivery: { ...applied.delivery, terminal: 'handled' },
+        });
+        assert.deepEqual(await inspect(sendTap), { state: 'settled' });
+        assert.deepEqual(
+          await inspect({ ...source, steerTarget: 'other-reply' }),
+          { state: 'pending' },
+        );
       } finally {
         await fixture.close();
         await producer?.close();

@@ -3367,6 +3367,7 @@ async function interruptedQueueMove(
     paused = false,
     beforeBootstrap,
     beforeDispatch,
+    steerReply,
     beforeMove,
     attachmentBlocks,
     afterWrite,
@@ -3438,6 +3439,8 @@ async function interruptedQueueMove(
     },
     onRpc(request) {
       requests.push([request.method, request.params.userTurnId]);
+      if (request.method === 'session/steer' && steerReply)
+        return { result: steerReply };
       return { result: { applied: true, accepted: true } };
     },
     async markDispatch(_sid, id, queued, repair) {
@@ -3967,6 +3970,30 @@ test('Loro queue transfer unlocks a failed atomic append without closing the ses
   assert.deepEqual(requests, [['session/steer', source]]);
 });
 
+test('Loro queue Steer repairs only the ordinary pointer after a delegated promotion', async (t) => {
+  let offline = true;
+  const { list, reopen, retry, requests, dispatches, inputId, result } =
+    await interruptedQueueMove(t, {
+      backend: 'loro',
+      failure: null,
+      steerReply: { applied: false, disposition: 'no-active-turn' },
+      beforeDispatch() {
+        if (offline) throw new Error('metadata_offline');
+      },
+    });
+  assert.equal(result.state, 'not_applied');
+  assert.equal(list.length, 0);
+  offline = false;
+  await reopen();
+  assert.deepEqual(await retry({ readOnly: true }), { state: 'pending' });
+  assert.deepEqual(dispatches, []);
+  assert.deepEqual(await retry(), { state: 'steer_waiting' });
+  await reopen();
+  assert.deepEqual(await retry(), { state: 'steer_waiting' });
+  assert.deepEqual(dispatches, [inputId]);
+  assert.deepEqual(requests, [['session/steer', inputId]]);
+});
+
 test('Loro queue transfer repairs a lost ordinary dispatch pointer once, never resurrecting a terminal duplicate', async (t) => {
   const { list, reopen, retry, requests, dispatches, meta, inputId, fixture } =
     await interruptedQueueMove(t, {
@@ -4419,7 +4446,7 @@ test('guide rechecks the target after preparation and dispatches normally if it 
 });
 
 test('a Steer receipt distinguishes daemon ownership, lost verdicts and legacy promotion', async () => {
-  for (const [reply, expected] of [
+  for (const [reply, expected, loseMarker] of [
     [
       { applied: false, disposition: 'promotion-failed', recoveryOwned: true },
       'rejected',
@@ -4443,8 +4470,12 @@ test('a Steer receipt distinguishes daemon ownership, lost verdicts and legacy p
     [{ applied: false, disposition: 'promotion-failed' }, 'waiting'],
     [{ applied: false, disposition: 'unsupported' }, 'waiting'],
     [{ applied: false, disposition: 'no-active-turn' }, 'waiting'],
+    [{ applied: false, disposition: 'no-active-turn' }, 'rejected', true],
+    [{ applied: false, disposition: 'promotion-failed' }, 'rejected', true],
   ]) {
     const done = Promise.withResolvers();
+    const meta = { machineId: 'm1', userId: 'u1', historyBackend: 'loro' };
+    let offline = loseMarker;
     const receipts = [],
       requests = [],
       pointers = [];
@@ -4458,8 +4489,21 @@ test('a Steer receipt distinguishes daemon ownership, lost verdicts and legacy p
         });
         doc.commit();
       },
-      markDispatch: async (_session, id) => {
+      markDispatch: async (_session, id, _queued, repair) => {
+        if (offline) throw new Error('offline');
+        const op = meta.steerOperationLedger?.['steer:' + id];
+        if (
+          (op &&
+            !fixture.runtime.isDelegatedRefusal(
+              op,
+              id,
+              repair.promotionTarget,
+            )) ||
+          !repair.eligible(meta.latestUserMsgId)
+        )
+          throw new Error('steer_recovery_superseded');
         pointers.push(id);
+        meta.latestUserMsgId = id;
       },
       onEvent(event) {
         if (event.steerReceipt) receipts.push(event.steerReceipt);
@@ -4510,8 +4554,66 @@ test('a Steer receipt distinguishes daemon ownership, lost verdicts and legacy p
         .history.filter((entry) => entry.id === result.id);
       assert.deepEqual(
         copies.map((entry) => entry.status),
-        [legacy ? 'pending' : 'pending_apply'],
+        [legacy || loseMarker ? 'pending' : 'pending_apply'],
       );
+      if (!loseMarker) continue;
+      fixture.runtime.stopSessions();
+      const next = fixture.nextEmit();
+      await fixture.reopen();
+      await next;
+      offline = false;
+      const retry = (options) =>
+        fixture.runtime.actOnPendingInput(
+          's1',
+          result.id,
+          'retry',
+          () => ({ ...meta }),
+          { steerTarget: 'running', ...options },
+        );
+      if (reply.disposition === 'no-active-turn') {
+        const operationId = 'steer:' + result.id;
+        const refusal = {
+          operationId,
+          userTurnId: result.id,
+          expectedTurnId: 'running',
+          phase: 'settled',
+          status: 'pending',
+          delivery: 'not_applied',
+          cancellationPolicy: 'preserve',
+        };
+        meta.steerOperationLedger = { [operationId]: refusal };
+        for (const conflict of [
+          { expectedTurnId: 'another' },
+          { delivery: 'unknown' },
+          { status: 'handled' },
+          { cancellationPolicy: 'promote' },
+        ]) {
+          meta.steerOperationLedger[operationId] = { ...refusal, ...conflict };
+          assert.deepEqual(await retry({ repairDispatch: true }), {
+            state: 'steer_unknown',
+          });
+        }
+        meta.steerOperationLedger[operationId] = refusal;
+      }
+      assert.deepEqual(await retry({ readOnly: true }), { state: 'pending' });
+      assert.deepEqual(
+        await retry({ repairDispatch: true, steerTarget: 'another' }),
+        { state: 'steer_unknown' },
+      );
+      meta.latestUserMsgId = 'newer';
+      assert.deepEqual(await retry({ repairDispatch: true }), {
+        state: 'pending',
+      });
+      assert.deepEqual(pointers, []);
+      delete meta.latestUserMsgId;
+      assert.deepEqual(await retry({ repairDispatch: true }), {
+        state: 'steer_waiting',
+      });
+      assert.deepEqual(await retry({ readOnly: true }), {
+        state: 'steer_waiting',
+      });
+      assert.deepEqual(pointers, [result.id]);
+      assert.deepEqual(requests, [['session/steer', result.id]]);
     } finally {
       await fixture.close();
     }

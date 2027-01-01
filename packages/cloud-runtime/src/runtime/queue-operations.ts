@@ -265,12 +265,15 @@ export function inspectHostHandoff(
     hostQueue(doc).some((row) => row.$cid === revisionId)
   )
     return pending;
-  // Another consumer may win the same version. Only Steer must name the original target.
-  if (
-    receipt.action === 'steer'
-      ? !target || receipt.expectedTurnId !== target
-      : !['automatic', 'send', 'interrupt'].includes(receipt.action)
-  )
+  // A losing Send can retire the version only after the winning Steer
+  // finishes. Never attribute its application to a different target.
+  if (receipt.action === 'steer') {
+    if (
+      !receipt.expectedTurnId ||
+      (target ? receipt.expectedTurnId !== target : !receipt.delivery?.terminal)
+    )
+      return pending;
+  } else if (!['automatic', 'send', 'interrupt'].includes(receipt.action))
     return pending;
   return deliveryResult(receipt);
 }

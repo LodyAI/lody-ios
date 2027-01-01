@@ -173,7 +173,11 @@ export type MarkDispatch = (
   sessionId: string,
   turnId: string,
   queued?: boolean,
-  repair?: { machineId: string; eligible: (latest?: string) => boolean },
+  repair?: {
+    machineId: string;
+    promotionTarget?: string;
+    eligible: (latest?: string) => boolean;
+  },
 ) => Promise<void>;
 export type PendingInputRecoveryTarget = {
   queueHost?: QueueHost;
@@ -1682,7 +1686,8 @@ export async function actOnPendingInput(
     ? JSON.stringify([options?.ownedRevision, owned])
     : source && JSON.stringify(source);
   const mode: RecoveryMode =
-    options?.readOnly || (options?.steerTarget && !source && !owned)
+    options?.readOnly ||
+    (options?.steerTarget && !source && !owned && !options.repairDispatch)
       ? 'inspect'
       : owned || source || options?.repairDispatch
         ? 'repair'
@@ -1950,6 +1955,26 @@ const SETTLED_USER_TURN_STATUSES = new Set([
   'delivery_unknown',
 ]);
 
+// A Loro host can record its refusal while delegating ordinary dispatch
+// to the caller. Check the exact verdict again inside the metadata write.
+export function isDelegatedRefusal(
+  raw: unknown,
+  inputId: string,
+  target?: string,
+) {
+  const op = raw as Record<string, unknown> | undefined;
+  return (
+    !!target &&
+    op?.operationId === 'steer:' + inputId &&
+    op.userTurnId === inputId &&
+    op.expectedTurnId === target &&
+    op.phase === 'settled' &&
+    op.delivery === 'not_applied' &&
+    op.status === 'pending' &&
+    op.cancellationPolicy === 'preserve'
+  );
+}
+
 /** A pending_apply row proves the intent reached history, not that ACP applied it.
  * Do not use chronology, a later pointer or an unrelated reply to settle a Steer.
  * Execution owns the operation ledger and any ordinary fallback activation. */
@@ -1989,6 +2014,19 @@ function inspectSteer(
       return { state: 'steer_unknown' };
     }
     if ((linked || receipt) && ['pending', 'seen'].includes(entry.status)) {
+      // The legacy caller committed the ordinary row before its separate
+      // dispatch marker. Only this transition proves the host delegated it.
+      const promotion = readField(link, 'clientPromotionMachineId');
+      if (promotion !== undefined && entry.status === 'pending') {
+        if (
+          !linked ||
+          promotion !== meta.machineId ||
+          status !== undefined ||
+          (raw !== undefined && !isDelegatedRefusal(raw, inputId, linked))
+        )
+          return { state: 'steer_unknown' };
+        if (meta.latestUserMsgId !== inputId) return { state: 'pending' };
+      }
       return { state: 'steer_waiting' };
     }
     return undefined;
@@ -2356,6 +2394,13 @@ async function reconcileQueueSource(
       steerTarget,
       controls,
     );
+    // A delegated Loro promotion uses the same pointer repair after dequeue.
+    if (
+      result?.state === 'pending' &&
+      !readOnly &&
+      state.target?.backend === 'loro'
+    )
+      return;
     if (result) return result;
     return {
       state: SETTLED_USER_TURN_STATUSES.has(entry.status)
@@ -2487,6 +2532,7 @@ async function recoverRoostInput(
     'lookupUserTurnById' | 'compareIndexedTurnOrder' | 'waitForUploadAck'
   >,
 ): Promise<RetryPendingInputResult> {
+  if (steerTarget && !source) mode = 'inspect';
   const readOnly = mode === 'inspect';
   const target = resolve();
   if (target.missingHistory) {
@@ -2885,6 +2931,10 @@ async function recoverLoroInput(
   steerTarget?: string,
   source?: QueueSource,
 ): Promise<RetryPendingInputResult> {
+  // A targeted check can repair a proven ordinary promotion only. Keep
+  // every other direct Steer path observational, including missing history.
+  const repairPromotion = mode !== 'inspect';
+  if (steerTarget && !source) mode = 'inspect';
   const readOnly = mode === 'inspect';
   const target = resolve();
   if (target.missingHistory) {
@@ -3006,6 +3056,33 @@ async function recoverLoroInput(
       steerTarget,
       remote,
     );
+    if (
+      steer?.state === 'pending' &&
+      steerTarget &&
+      repairPromotion &&
+      !hasAssistantReply &&
+      !queuedItem
+    ) {
+      const eligible = (pointer?: string) => {
+        const current = check();
+        return (
+          !current.missingHistory &&
+          pointer === latest &&
+          canRepairHandoff(state, target.machineId) &&
+          canActivatePromotion(state, inputId, pointer) &&
+          inspectSteer(state, entry, inputId, current, steerTarget)?.state ===
+            'pending'
+        );
+      };
+      if (!eligible(latest)) return steer;
+      await state.markDispatch(state.id, inputId, false, {
+        machineId: target.machineId,
+        promotionTarget: steerTarget,
+        eligible,
+      });
+      check();
+      return { state: 'steer_waiting' };
+    }
     if (steer) return steer;
     if (SETTLED_USER_TURN_STATUSES.has(entry.status) || hasAssistantReply) {
       state.uncertainIds.delete(inputId);
@@ -6563,6 +6640,28 @@ export async function controlTurn(
   }
 }
 
+function canActivatePromotion(
+  state: SessionState,
+  inputId: string,
+  latest?: string,
+) {
+  const rows = historyMetadataRows(state);
+  const index = rows.findIndex((row) => row.id === inputId);
+  if (index < 0 || !['pending', 'seen'].includes(rows[index]!.status))
+    return false;
+  if (
+    latest &&
+    latest !== inputId &&
+    !rows
+      .slice(0, index)
+      .some((row) => row.role === 'user' && row.id === latest)
+  )
+    return false;
+  return !rows
+    .slice(index + 1)
+    .some((row) => row.role === 'user' && row.status !== 'pending_apply');
+}
+
 async function promoteUndeliveredSteer(
   state: SessionState,
   machineId: string,
@@ -6599,6 +6698,18 @@ async function promoteUndeliveredSteer(
         copies.push(entry);
       }
       if (!copies.length) return found;
+      const links = staged.getMap('lodySteerLinks');
+      const link = links.get(String(params.userTurnId));
+      if (
+        readField(link, 'targetId') !== params.expectedTurnId ||
+        readField(link, 'mode') !== 'native'
+      )
+        return false;
+      links.set(String(params.userTurnId), {
+        targetId: params.expectedTurnId,
+        mode: 'native',
+        clientPromotionMachineId: machineId,
+      });
       for (const entry of copies) {
         entry.set('status', 'pending');
         entry.set('read', false);
@@ -6630,27 +6741,12 @@ async function promoteUndeliveredSteer(
   scheduleEmit(state, state.status);
   // A newer producer can publish metadata while the history append or
   // the serialized metadata write is waiting. Check both at activation.
-  const eligible = (latest?: string) => {
-    if (!current()) return false;
-    const rows = historyMetadataRows(state);
-    const index = rows.findIndex((row) => row.id === params.userTurnId);
-    if (index < 0 || !['pending', 'seen'].includes(rows[index]!.status))
-      return false;
-    if (
-      latest &&
-      latest !== params.userTurnId &&
-      !rows
-        .slice(0, index)
-        .some((row) => row.role === 'user' && row.id === latest)
-    )
-      return false;
-    return !rows
-      .slice(index + 1)
-      .some((row) => row.role === 'user' && row.status !== 'pending_apply');
-  };
+  const eligible = (latest?: string) =>
+    current() && canActivatePromotion(state, String(params.userTurnId), latest);
   if (!eligible()) return false;
   await state.markDispatch(state.id, String(params.userTurnId), false, {
     machineId,
+    promotionTarget: readString(params.expectedTurnId),
     eligible,
   });
   if (!eligible()) return true;
