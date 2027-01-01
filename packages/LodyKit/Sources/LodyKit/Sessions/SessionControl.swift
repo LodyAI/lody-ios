@@ -14,7 +14,7 @@ final class SessionControl {
   typealias Request = @MainActor (_ payload: String) async throws -> String
 
   var changed: (() -> Void)?
-  var prepareSteer: (@MainActor (_ messageId: String, _ target: String) async throws -> SessionSender.QueueMove)?
+  var prepareSteer: (@MainActor (_ messageId: String, _ target: String, _ cid: String?) async throws -> SessionSender.QueueMove)?
   private let request: Request
   private struct Operation: Equatable {
     let token = UUID()
@@ -46,7 +46,7 @@ final class SessionControl {
   }
 
   func act(_ action: String, messageId: String? = nil, session: SessionItem, transcript: SessionTranscriptFacts,
-           live: Bool, overflow: Bool, interruptTurnID: String? = nil) {
+           live: Bool, overflow: Bool, interruptTurnID: String? = nil, source: QueuedMessageItem? = nil) {
     releaseTransferredSteer(in: transcript)
     guard canControl(session: session, transcript: transcript, live: live, overflow: overflow),
           let turn = transcript.unfinishedTurnId else { return }
@@ -61,13 +61,17 @@ final class SessionControl {
       "interrupt": interruptTurnID != nil,
     ]
     payload["messageId"] = messageId
+    if interruptTurnID != nil, let source, source.cid.hasPrefix("qr1:") {
+      payload["queueSourceCid"] = source.cid
+      payload["queueSourceRevision"] = source.revision
+    }
     let request = request, prepareSteer = prepareSteer
     Task { @MainActor [weak self] in
       do {
         // Interrupt-and-send stays in the queue until the ordinary FIFO drain.
         var move: SessionSender.QueueMove?
         if action == "steer", let messageId, interruptTurnID == nil {
-          move = try await prepareSteer?(messageId, turn)
+          move = try await prepareSteer?(messageId, turn, source?.cid)
           move?.bind(&payload)
         }
         defer { move?.finish() }

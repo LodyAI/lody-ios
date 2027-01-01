@@ -15,7 +15,7 @@ final class SendPreviewFixture {
   }
 
   static let sessionId = "offline-send-preview"
-  static let user = "ui-send-preview"
+  static let userID = "ui-send-preview"
   static let workspace = "fixture"
   let options: Options
   let store: OutboxStore?
@@ -43,7 +43,7 @@ final class SendPreviewFixture {
     precondition(LodyUIVerify.enabled || _isDebugAssertConfiguration())
     let mode = try! WorkspaceModePins.shared.observe(Self.workspace, mode: .plaintext)
     precondition(mode == .plaintext, "Send fixtures must retain plaintext admission")
-    store = OutboxSession.shared.outboxStore(user: Self.user, workspace: Self.workspace)
+    store = OutboxSession.shared.outboxStore(user: Self.userID, workspace: Self.workspace)
     if options.desktopMedium {
       connected = true
       status = "live"
@@ -89,7 +89,7 @@ final class SendPreviewFixture {
 
   var state: SessionListState {
     SessionListState(
-      userId: Self.user, workspaceId: Self.workspace, connected: connected,
+      userId: Self.userID, workspaceId: Self.workspace, connected: connected,
       catalog: SessionCatalog(projects: [SessionProject(id: "fixture:local:project", name: "Fixture")], sessions: [session])
     )
   }
@@ -109,7 +109,7 @@ final class SendPreviewFixture {
     SessionSendEnvironment(
       store: { [store] _, _ in store },
       services: { [weak self] in self?.services ?? OutboxSession.shared.services },
-      inflight: OutboxSession.published.inflight,
+      inflight: OutboxSession.inflight,
       serverCreated: { _ in false },
       foreground: { _, _ in },
       control: { [weak self] payload in
@@ -183,7 +183,7 @@ final class SendPreviewFixture {
         guard let self, self.store?.snapshot.record(record.key) == record else { throw OutboxError.scopeExpired }
         self.controlRequest = "Recovered original input: \(inputId)"
         self.changed?()
-        return record.tracksSteer ? .steerUnknown : .accepted
+        return .init(state: record.tracksSteer ? .steerUnknown : .accepted)
       },
       forgetInput: { _, _, _, _ in }
     )
@@ -193,9 +193,10 @@ final class SendPreviewFixture {
     OutboxServices(
       createSession: { [weak self] _ in try await OutboxFixture.reply(self?.wait(nil) ?? #"{"state":"unknown"}"#) },
       ensureSession: { _ in },
-      sendSessionTurn: { [weak self] payload in
-        let args = SessionSender.object((try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]) ?? [:])
-        return try await OutboxFixture.reply(self?.wait(args) ?? #"{"state":"unknown"}"#)
+      sendSessionTurn: { [weak self] payload, _ in
+        let turn = try OutboxFixture.submission(payload)
+        let reply = try await self?.wait(turn.fields) ?? #"{"state":"unknown"}"#
+        return try OutboxFixture.reply(reply, inputID: turn.id)
       },
       releaseReserve: { _ in },
       alert: { [weak self] title, message in
@@ -209,8 +210,10 @@ final class SendPreviewFixture {
   private func wait(_ submission: [String: OutboxValue]?) async throws -> String {
     submitted = submission
     calls += 1
-    changed?()
-    return try await withCheckedThrowingContinuation { completion = $0 }
+    return try await withCheckedThrowingContinuation {
+      completion = $0
+      changed?()
+    }
   }
 
   private func request(_ payload: String) async throws -> String {
@@ -279,7 +282,13 @@ final class SendPreviewFixture {
     }
     guard let resume = completion else { return }
     completion = nil
-    guard let record else { return resume.resume(returning: Self.result(failure ? "not_sent" : "accepted", failure)) }
+    let sent: OutboxRecord?
+    if let id = submitted?["id"]?.string {
+      sent = store?.snapshot.record(.init(sessionId: Self.sessionId, sendId: id))
+    } else {
+      sent = record
+    }
+    guard let record = sent else { return resume.resume(returning: Self.result(failure ? "not_sent" : "accepted", failure)) }
     let text = submitted?["text"]?.string ?? record.send["text"]?.string ?? ""
     if failure, text.contains("$audit") {
       return resume.resume(returning: #"{"state":"not_sent","reason":"mention_expansion_failed"}"#)
@@ -432,6 +441,7 @@ final class SendPreviewFixture {
       let isSteering = steeringMessageIds.contains(id)
       return [
         "cid": id,
+        "userId": Self.userID,
         "revision": String(repeating: "a", count: 64),
         "id": id,
         "task": text,
@@ -473,7 +483,7 @@ final class SendPreviewFixture {
   }
 
   static func user(_ id: String, _ text: String, status: String, finished: Bool = true, extra: [String: Any] = [:]) -> [String: Any] {
-    ["id": id, "role": "user", "status": status, "finished": finished, "rev": 0,
+    ["id": id, "role": "user", "userId": Self.userID, "status": status, "finished": finished, "rev": 0,
      "items": [["itemId": "text", "type": "text", "text": text, "rev": 0]]].merging(extra) { $1 }
   }
 

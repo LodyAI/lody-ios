@@ -239,7 +239,12 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
   var eventListener: (any MobileEventListener)?
   var resumeError: MobileClientError?
   var callError: MobileClientError?
-  var runtimeReplies: [String: String] = [:]
+  private var replies: [String: String] = [:]
+  // The test changes SDK capabilities while the runtime is already polling.
+  var runtimeReplies: [String: String] {
+    get { lock.withLock { replies } }
+    set { lock.withLock { replies = newValue } }
+  }
   var runtimeCallHandler: (@Sendable (String, String) throws -> String)?
   var jsonReplyProvider: ((String) throws -> String)?
   var started = false
@@ -285,7 +290,7 @@ final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
     }
     return try lock.withLock {
       if let callError { throw callError }
-      return runtimeReplies[method] ?? "{}"
+      return replies[method] ?? "{}"
     }
   }
   func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {

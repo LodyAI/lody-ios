@@ -12,7 +12,7 @@ final class AgentErrorPreviewController: SessionController {
     let environment = SessionSendEnvironment(
       store: { OutboxSession.shared.outboxStore(user: $0, workspace: $1) },
       services: { OutboxSession.shared.services },
-      inflight: OutboxSession.published.inflight,
+      inflight: OutboxSession.inflight,
       serverCreated: { _ in false },
       foreground: { _, _ in },
       control: { _ in throw OutboxError.scopeExpired },
@@ -40,7 +40,7 @@ final class AgentErrorPreviewController: SessionController {
       ),
       environment: environment
     )
-    self.environment.turn = { [weak self] payload in try await self?.turn(payload) ?? "" }
+    self.environment.previewDecision = { [weak self] payload in try await self?.turn(payload) ?? "" }
   }
 
   @available(*, unavailable)

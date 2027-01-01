@@ -39,6 +39,12 @@ final class ChatOverlay: UIView {
       apply()
     }
   }
+  var overlapsDelivery = false {
+    didSet {
+      guard oldValue != overlapsDelivery else { return }
+      apply()
+    }
+  }
   var onScrollToBottom: (() -> Void)?
 
   private let statusSurface = CKGlassSurface(interactive: false)
@@ -135,7 +141,7 @@ final class ChatOverlay: UIView {
   }
 
   private func apply(animated: Bool? = nil) {
-    let showStatus = slot != .idle && !crowded
+    let showStatus = slot != .idle && !crowded && !overlapsDelivery
     let showScroll = scrollVisible && !crowded
     let active = showStatus || showScroll
     var configuration = statusButton.configuration ?? .plain()
@@ -148,7 +154,7 @@ final class ChatOverlay: UIView {
       && UIView.areAnimationsEnabled
     if active { isHidden = false }
     isUserInteractionEnabled = active
-    statusSurface.setVisible(showStatus, animated: shouldAnimate)
+    statusSurface.setVisible(showStatus, animated: shouldAnimate && !overlapsDelivery)
     scrollSurface.setVisible(showScroll, animated: shouldAnimate)
     isHidden = statusSurface.isHidden && scrollSurface.isHidden
   }

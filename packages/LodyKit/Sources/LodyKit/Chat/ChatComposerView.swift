@@ -2231,6 +2231,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     input.selectedRange = NSRange(location: end, length: 0)
   }
 
+  var currentQueueEditPayload: [String: Any]? {
+    guard let edit = queueEdit else { return nil }
+    var payload = messageDraftPayload()
+    payload["cid"] = edit.cid
+    payload["id"] = edit.id
+    payload["retainedIds"] = edit.keptAttachments.map(\.editId)
+    return payload
+  }
+
   func setQueueEditSaving(_ saving: Bool) {
     guard queueEditSaving != saving else { return }
     queueEditSaving = saving
@@ -3043,21 +3052,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     case .idle:
       break
     }
-    if let edit = queueEdit {
+    if let payload = currentQueueEditPayload {
       if !quotes.isEmpty && quotesSupported?() != true {
         LodyToastOverlay.shared.show(message: ChatMessageQuote.upgradeMessage, kind: .warning)
         return
       }
       sendFeedback.impactOccurred(intensity: 0.85)
       if fullScreen { UIView.performWithoutAnimation { setFullScreen(false, animated: false) } }
-      var payload: [String: Any] = [
-        "cid": edit.cid,
-        "id": edit.id,
-        "text": input.markdown,
-        "retainedIds": edit.keptAttachments.map(\.editId),
-        "attachments": serializedAttachments,
-      ]
-      if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
       onQueueEditSave?(payload)
       return
     }
@@ -3115,7 +3116,14 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     updateComposer()
   }
   @objc private func restoreFailedDraft() {
-    guard let failed = failedDraft else { return }
+    guard let failed = failedDraft, queueEdit == nil, pendingDraft == nil else { return }
+    failedDraft = nil
+    editFailedInput(failed)
+  }
+
+  /// A user-initiated edit may append to a newer draft, never replace it.
+  func editFailedInput(_ failed: ChatPendingSend) {
+    guard queueEdit == nil, pendingDraft == nil else { return }
     let restored = input.text.isEmpty && sentStates[failed.id].map { input.restore(state: $0) } == true
     if !restored { input.appendParagraphs(failed.text) }
     for item in failed.attachments where !attachments.contains(where: { $0.id == item.id }) {
@@ -3124,7 +3132,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     for quote in failed.quotes ?? [] where !quotes.contains(where: { $0.id == quote.id }) { quotes.append(quote) }
     restoredSendID = failed.id
-    failedDraft = nil
     updateComposer()
     saveDraft()
   }

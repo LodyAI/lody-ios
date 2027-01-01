@@ -46,6 +46,73 @@ private final class SpyCollectionLayout: UICollectionViewFlowLayout {
 
 @MainActor
 final class ChatSnapshotReentrancyTests: XCTestCase {
+  func testQueueMenuSurvivesPresenceRefreshButCannotSteerAnotherRevisionOrTurn() throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let queue = ChatQueueView()
+    queue.frame = CGRect(x: 12, y: 680, width: 366, height: 80)
+    window.addSubview(queue)
+    var selected: [String] = []
+    queue.onAction = { if case .steer(let draft) = $0 { selected.append(draft.cid) } }
+    let title = String(localized: "native.chat.composer.steer", bundle: .lody)
+    func steer(_ source: UIButton) -> UIAction? {
+      source.menu?.children.first { $0.title == title } as? UIAction
+    }
+    func button(in view: UIView) -> UIButton? {
+      if view.accessibilityIdentifier == "draft:queue-more" { return view as? UIButton }
+      for child in view.subviews {
+        if let found = button(in: child) { return found }
+      }
+      return nil
+    }
+    func refresh(_ available: Bool, revision: String = "edited", turn: String = "running") throws -> UIButton {
+      let draft = ChatQueuedDraft(cid: revision, id: "draft", text: "edited remotely")
+      UIView.performWithoutAnimation {
+        queue.render([draft], canMutate: true, running: true, canSteerNow: available,
+                     steeringID: "", interruptTurnID: turn, editingCid: nil)
+        queue.layoutIfNeeded()
+      }
+      return try XCTUnwrap(button(in: queue))
+    }
+
+    let source = try refresh(true)
+    let initial = try XCTUnwrap(steer(source))
+    let offline = try refresh(false)
+    XCTAssertTrue(source === offline && source.window === window)
+    XCTAssertNil(steer(offline))
+    source.sendAction(initial)
+    XCTAssertTrue(selected.isEmpty)
+    let online = try refresh(true)
+    XCTAssertTrue(online === source)
+    let action = try XCTUnwrap(steer(online))
+    online.sendAction(action)
+    XCTAssertEqual(selected, ["edited"])
+
+    let replacement = try refresh(true, revision: "replacement")
+    online.sendAction(action)
+    let replaced = try XCTUnwrap(steer(replacement))
+    let next = try refresh(true, revision: "replacement", turn: "next")
+    replacement.sendAction(replaced)
+    XCTAssertEqual(selected, ["edited"])
+    next.sendAction(try XCTUnwrap(steer(next)))
+    XCTAssertEqual(selected, ["edited", "replacement"])
+
+    // A pending local copy may outlive an edit on another device. Only the
+    // authoritative row owns a menu, even when both carry the same message ID.
+    let edited = ChatQueuedDraft(cid: "qr1:edited", id: "draft", text: "new body")
+    let local = ChatQueuedDraft(id: "draft", text: "old body", canSteer: false, isPendingLocal: true)
+    for available in [true, false, true] {
+      queue.render([edited, local], canMutate: true, running: true, canSteerNow: available,
+                   steeringID: "", interruptTurnID: "next", editingCid: nil)
+      let menu = try XCTUnwrap(button(in: queue))
+      if available {
+        menu.sendAction(try XCTUnwrap(steer(menu)))
+      } else {
+        XCTAssertNil(steer(menu))
+      }
+    }
+    XCTAssertEqual(selected, ["edited", "replacement", "qr1:edited", "qr1:edited"])
+  }
+
   func testInlineSnapshotCompletionDefersReentrantUpdate() async throws {
     let view = LodyChatView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     view.collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "test")
@@ -153,6 +220,81 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertTrue(stale.contains { $0.id == "a1:t1" })
     XCTAssertTrue(transcript.rows(hasLivePrompt: true).contains { $0.kind == "duration" && $0.running })
     XCTAssertFalse(transcript.rows(hasLivePrompt: false).contains { $0.kind == "duration" && $0.running })
+  }
+
+  func testConnectionStatusLeavesRoomForTheLastPendingAction() async throws {
+    for failed in [false, true] {
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+      let view = LodyChatView(frame: window.bounds)
+      window.addSubview(view)
+      window.makeKeyAndVisible()
+      defer { window.isHidden = true }
+      await waitForApplyToSettle(view)
+      view.transcript.entries = try (0..<18).map { index in
+        try JSONDecoder().decode(ChatEntry.self, from: Data(
+          #"{"id":"p\#(index)","role":"user","status":"handled","finished":true,"items":[{"type":"text","itemId":"t","text":"earlier"}]}"#.utf8))
+      }
+      func connection(_ value: String) {
+        view.setComposerState(#"{"editable":true,"canSend":false,"sending":false,"notice":"","placeholder":"Message","connection":"\#(value)"}"#)
+        view.layoutIfNeeded()
+        view.collection.layoutIfNeeded()
+      }
+      let phase = failed ? "failed" : "waiting"
+      view.setPendingSendJSON(#"{"id":"outbox","text":"local","attachments":[],"phase":"\#(phase)","failed":\#(failed),"status":"Waiting"}"#)
+      await waitForApplyToSettle(view)
+      connection("")
+      let normal = view.collection.contentInset.bottom
+      let originalTail = view.bottomOffset
+      view.collection.setContentOffset(CGPoint(x: 0, y: originalTail), animated: false)
+      view.collection.layoutIfNeeded()
+      connection("connecting")
+      XCTAssertEqual(view.overlay.slot, .connecting)
+      XCTAssertFalse(view.overlay.crowded)
+      XCTAssertGreaterThan(view.collection.contentSize.height, view.collection.bounds.height)
+      let id = failed ? "outbox:pending" : "outbox:delivery"
+      XCTAssertEqual(view.rows[id]?.entryID, "outbox")
+      if failed { XCTAssertEqual(view.rows[id]?.pendingAction, .retry) }
+      let path = try XCTUnwrap(view.dataSource.indexPath(for: id))
+      let frame = try XCTUnwrap(view.collection.layoutAttributesForItem(at: path)).frame
+      func checkTransition() {
+        let action = view.collection.convert(frame, to: view)
+        if action.intersects(view.overlay.frame) {
+          XCTAssertTrue(view.overlay.isHidden, "Connection status covered an Outbox row in motion")
+        }
+      }
+      // Check the old tail before the display link can move the list.
+      checkTransition()
+      let tail = view.bottomOffset
+      XCTAssertGreaterThan(tail, originalTail)
+      for offset in [(tail + originalTail) / 2, tail] {
+        view.collection.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+        view.collection.layoutIfNeeded()
+        checkTransition()
+      }
+      let row = view.collection.convert(frame, to: view)
+      XCTAssertLessThanOrEqual(row.maxY, view.overlay.frame.minY + 1)
+      XCTAssertFalse(view.overlay.isHidden)
+      // A brief live feed can be followed by another failed reconnect.
+      // Repeated status changes must not move the user's retry target.
+      for value in ["", "connecting", "", "paused", ""] {
+        connection(value)
+        XCTAssertEqual(view.bottomOffset, tail, accuracy: 1)
+        XCTAssertEqual(view.collection.convert(frame, to: view).minY, row.minY, accuracy: 1)
+      }
+      view.collection.setContentOffset(CGPoint(x: 0, y: originalTail), animated: false)
+      view.collection.layoutIfNeeded()
+      checkTransition()
+      view.collection.setContentOffset(CGPoint(x: 0, y: tail), animated: false)
+      view.setPendingSendJSON(#"{"id":"next","text":"next","attachments":[],"phase":"waiting","status":"Waiting"}"#)
+      await waitForApplyToSettle(view)
+      view.layoutIfNeeded()
+      XCTAssertNotNil(view.rows["next:delivery"])
+      XCTAssertEqual(view.collection.contentInset.bottom, normal, accuracy: 1)
+      view.setPendingSendJSON("[]")
+      await waitForApplyToSettle(view)
+      view.layoutIfNeeded()
+      XCTAssertEqual(view.collection.contentInset.bottom, normal, accuracy: 1)
+    }
   }
 
   func testCellProviderNeverReturnsNilWhenRowIsMissingOrRetiring() async throws {

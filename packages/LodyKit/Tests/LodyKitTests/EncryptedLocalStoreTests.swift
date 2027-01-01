@@ -46,6 +46,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
 
   override func tearDown() async throws {
     store = nil
+    try? FileManager.default.removeItem(at: OutboxFiles.workingDirectory(database: database))
     try? FileManager.default.removeItem(at: folder)
   }
 
@@ -74,37 +75,39 @@ final class EncryptedLocalStoreTests: XCTestCase {
       "id": .string("input"), "text": .string(draft.text), "attachments": .array([]),
       "choice": .object([:]), "phase": .string("waiting"),
     ])
-    let value = OutboxRecord.encode([turn])
+    let entry = OutboxEntry(position: 1, record: turn)
+    var change = OutboxChange(previous: nil, next: entry)
     try store.stageDraft(draft, generation: store.generation)
     sql("""
       CREATE TRIGGER reject_clear BEFORE DELETE ON cache WHEN OLD.key = '\(draft.key)'
       BEGIN SELECT RAISE(ABORT, 'disk full'); END;
       """)
-    XCTAssertThrowsError(try store.commit(key, value, generation: store.generation, clearing: draft))
+    XCTAssertThrowsError(try store.commitOutbox(key, change, generation: store.generation, clearing: draft))
     relaunch()
     report(.unlocked)
-    XCTAssertNil(try store.read(key))
+    XCTAssertTrue(try store.readOutbox(key).isEmpty)
     XCTAssertEqual(try store.read(draft.key), draft.text)
     sql("DROP TRIGGER reject_clear")
-    XCTAssertFalse(try store.commit(key, value, generation: store.generation + 1, clearing: draft))
+    XCTAssertThrowsError(try store.commitOutbox(key, change, generation: store.generation + 1, clearing: draft))
     XCTAssertEqual(try store.read(draft.key), draft.text)
     try store.write(draft.key, "my next turn")
-    XCTAssertTrue(try store.commit(key, value, generation: store.generation, clearing: draft))
+    XCTAssertNoThrow(try store.commitOutbox(key, change, generation: store.generation, clearing: draft))
     relaunch()
     report(.unlocked)
     XCTAssertEqual(try store.read(draft.key), "my next turn")
-    XCTAssertEqual(OutboxRecord.restore(try store.read(key), awaitingConfirmation: ""), [turn])
+    XCTAssertEqual(try store.readOutbox(key).map(\.record), [turn])
+    change = OutboxChange(previous: entry, next: entry)
     let next = OutboxDraft(key: draft.key, text: "my next turn")
     try store.stageDraft(next, generation: store.generation)
     try store.write(next.key, next.text)
-    XCTAssertTrue(try store.commit(key, value, generation: store.generation, clearing: next))
+    XCTAssertNoThrow(try store.commitOutbox(key, change, generation: store.generation, clearing: next))
     XCTAssertEqual(try store.read(next.key), next.text, "Identical text retyped after submission is a newer draft")
     try store.stageDraft(next, generation: store.generation)
-    XCTAssertTrue(try store.commit(key, value, generation: store.generation, clearing: next))
+    XCTAssertNoThrow(try store.commitOutbox(key, change, generation: store.generation, clearing: next))
     relaunch()
     report(.unlocked)
     XCTAssertNil(try store.read(draft.key))
-    XCTAssertEqual(OutboxRecord.restore(try store.read(key), awaitingConfirmation: ""), [turn])
+    XCTAssertEqual(try store.readOutbox(key).map(\.record), [turn])
   }
 
   func testSteerVerdictsReopenByExactInputAfterUnlock() async throws {
@@ -133,7 +136,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
     try assertNotOnDisk("private direction")
     try assertNotOnDisk("private-target")
     relaunch()
-    XCTAssertNil(try store.read(key))
+    XCTAssertThrowsError(try store.readOutbox(key))
     report(.unlocked)
     let restored = await open()
     let records = restored.snapshot.records
@@ -154,7 +157,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
     }
     let box = await open()
     let services = OutboxServices(createSession: { _ in throw OutboxError.invalidRecord }, ensureSession: { _ in },
-      sendSessionTurn: { _ in XCTFail("Snapshot cannot submit"); throw OutboxError.invalidRecord },
+      sendSessionTurn: { _, _ in XCTFail("Snapshot cannot submit"); throw OutboxError.invalidRecord },
       releaseReserve: { _ in }, alert: { _, _ in })
     let sender = SessionSender(sessionId: "s", store: box, services: services, inflight: OutboxInflight())
     sender.update(.init(userId: "user-a", session: SessionItem(id: "s", title: "Chat", status: "running", machineId: "m")))
@@ -162,7 +165,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
     let item = QueuedMessageItem(cid: "private-container", revision: revision, id: "q", task: "private queue text",
                                  displayText: "private queue text", editText: "private queue text", paused: true)
     let trigger = """
-      CREATE TRIGGER reject_transfer BEFORE INSERT ON cache WHEN NEW.key = '\(key)'
+      CREATE TRIGGER reject_transfer BEFORE INSERT ON cache WHEN NEW.key LIKE 'pending-state:user-a:\(workspace):%'
       BEGIN SELECT RAISE(ABORT, 'disk full'); END;
       """
     sql(trigger)
@@ -185,7 +188,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
     try assertNotOnDisk("private-container")
     try assertNotOnDisk(revision)
     relaunch()
-    XCTAssertNil(try store.read(key))
+    XCTAssertThrowsError(try store.readOutbox(key))
     report(.unlocked)
     sql("DROP TRIGGER reject_transfer")
     let restored = await open()
@@ -200,7 +203,123 @@ final class EncryptedLocalStoreTests: XCTestCase {
     try await restored.put(settled, replacing: pending).value
     relaunch()
     report(.unlocked)
-    XCTAssertTrue(OutboxRecord.restore(try store.read(key), awaitingConfirmation: "pending").isEmpty)
+    XCTAssertTrue(try store.readOutbox(key).map(\.record).isEmpty)
+  }
+
+  func testQueueEditConflictSurvivesReopenWithReferencesAndLocalOriginals() async throws {
+    report(.unlocked)
+    func editor(_ box: OutboxStore) -> SessionSender {
+      let services = OutboxServices(createSession: { _ in throw OutboxError.invalidRecord }, ensureSession: { _ in },
+        sendSessionTurn: { _, _ in XCTFail("Editing must not submit"); throw OutboxError.invalidRecord },
+        releaseReserve: { _ in }, alert: { _, _ in })
+      let sender = SessionSender(sessionId: "s", store: box, services: services, inflight: OutboxInflight())
+      sender.update(.init(userId: "user-a", session: SessionItem(id: "s", title: "Chat", status: "running", machineId: "m")))
+      return sender
+    }
+    let box = await openOutbox()
+    let sender = editor(box)
+    let revision = "qr1:" + String(repeating: "a", count: 64)
+    let draft = ChatQueuedDraft(cid: revision, id: "q", text: "v1", keptAttachments: [
+      .init(editId: "kept:0", type: "file", fileName: "original.txt", fileId: "original",
+            mimeType: "text/plain", sizeBytes: 4, storageSessionId: "s", transport: "r2",
+            sha256: String(repeating: "b", count: 64), textPreview: false, uploadedAt: 14),
+    ])
+    let source = folder.appendingPathComponent("new.txt")
+    let bytes = Data("private queue attachment".utf8)
+    try bytes.write(to: source)
+    let (edit, finish) = try await sender.stageQueueEdit(draft, payload: [
+      "userId": "user-a", "text": "private replacement", "retainedIds": ["kept:0"],
+      "quotes": [["id": "quote", "text": "new quote"]],
+      "attachments": [["id": "new", "name": "new.txt", "kind": "file", "uri": source.absoluteString]],
+    ], choice: ["modelId": .string("selected")], role: .string("role"))
+    XCTAssertNotEqual(edit.sendId, "q")
+    let local = try ChatPendingSend.decodeList(sender.pendingSendJSON)
+    let pending = ChatLocalMessages(pending: local, entries: [])
+    XCTAssertEqual(pending.localQueue.first?.text, "private replacement")
+    XCTAssertTrue(pending.hidesQueueItem(id: "q", cid: revision))
+    sender.resolveQueueEdit(edit, state: "gone")
+    sender.discardQueued("q", cid: revision)
+    box.cacheCommitted(sessionId: "s", users: ["q"], queued: [])
+    finish()
+    await box.flush()
+    XCTAssertTrue(sender.pendingSendJSON.contains("private replacement"))
+    try FileManager.default.removeItem(at: source)
+    try assertNotOnDisk("private replacement")
+    try assertNotOnDisk("private queue attachment")
+    relaunch()
+    report(.unlocked)
+    let reopened = await openOutbox()
+    let restored = try XCTUnwrap(reopened.snapshot.record(edit.key))
+    XCTAssertTrue(restored.isQueueEdit)
+    XCTAssertFalse(restored.queueEditUnconfirmed)
+    XCTAssertEqual(restored.typedPhase, .failed)
+    XCTAssertEqual(restored.send["editRevision"], .string(revision))
+    for field in ["text", "quotes", "choice", "agentRoleId"] {
+      XCTAssertEqual(restored.send[field], edit.send[field])
+    }
+    let json = try JSONEncoder().encode(restored.send["attachments"])
+    let attachments = try XCTUnwrap(try JSONSerialization.jsonObject(with: json) as? [[String: Any]])
+    let split = try DataRuntime.splitQueueAttachments(attachments, encrypted: false)
+    XCTAssertEqual(split.retained.first?["fileId"] as? String, "original")
+    XCTAssertNil(split.retained.first?["editId"])
+    XCTAssertEqual(split.retained.first?["sha256"] as? String, String(repeating: "b", count: 64))
+    XCTAssertEqual(split.retained.first?["transport"] as? String, "r2")
+    XCTAssertEqual(split.retained.first?["uploadedAt"] as? Double, 14)
+    XCTAssertEqual(split.retained.first?["textPreview"] as? Bool, false)
+    var incomplete = try XCTUnwrap(attachments.first?["queued"] as? [String: Any])
+    incomplete.removeValue(forKey: "sha256")
+    XCTAssertThrowsError(try DataRuntime.splitQueueAttachments([["queued": incomplete]], encrypted: false))
+    XCTAssertThrowsError(try DataRuntime.splitQueueAttachments(attachments, encrypted: true))
+    let url = try XCTUnwrap((split.local.first?["uri"] as? String).flatMap(URL.init(string:)))
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let after = editor(reopened)
+    after.retry(edit.sendId)
+    await reopened.flush()
+    XCTAssertEqual(reopened.snapshot.record(edit.key), restored)
+    for cid in ["legacy", revision] {
+      let source = ChatQueuedDraft(cid: cid, id: "q", text: "first")
+      let (saved, done) = try await after.stageQueueEdit(source,
+        payload: ["userId": "user-a", "text": "edited", "retainedIds": [String]()], choice: [:], role: nil)
+      let nextRevision = "qr1:" + String(repeating: "c", count: 64)
+      after.resolveQueueEdit(saved, state: "ok", revision: cid == "legacy" ? nil : nextRevision)
+      done()
+      await reopened.flush()
+      if cid == "legacy" {
+        XCTAssertTrue(reopened.snapshot.record(saved.key)?.queueEditUnconfirmed == true)
+        try await reopened.remove(saved).value
+      } else {
+        let pending = try XCTUnwrap(reopened.snapshot.record(saved.key))
+        XCTAssertTrue(pending.awaitingTranscript)
+        XCTAssertEqual(pending.inputRevision, nextRevision)
+        XCTAssertEqual(pending.inputId, "q")
+        let page = #"{"v":1,"entries":[],"queuedMessages":[{"cid":"\#(revision)","id":"q","task":"edited","userId":"user-a"}]}"#
+        let older = OutboxCacheCoverage(page, turns: [pending])
+        reopened.cacheCommitted(sessionId: "s", copies: older.copies)
+        XCTAssertEqual(reopened.snapshot.record(saved.key), pending)
+        let matching = OutboxCacheCoverage(page.replacingOccurrences(of: revision, with: nextRevision), turns: [pending])
+        reopened.cacheCommitted(sessionId: "s", copies: matching.copies)
+        XCTAssertNil(reopened.snapshot.record(saved.key))
+      }
+    }
+    let same = ChatQueuedDraft(cid: revision, id: "q", text: "first")
+    let (unchanged, finishSave) = try await after.stageQueueEdit(same,
+      payload: ["userId": "user-a", "text": "first", "retainedIds": [String]()], choice: [:], role: nil)
+    after.resolveQueueEdit(unchanged, state: "ok", revision: revision)
+    after.discardQueued("q", cid: revision, preserving: unchanged.key)
+    finishSave()
+    await reopened.flush()
+    let retained = try XCTUnwrap(reopened.snapshot.record(unchanged.key))
+    XCTAssertEqual(retained.inputRevision, revision)
+    let persisted = #"{"v":1,"entries":[],"queuedMessages":[{"cid":"\#(revision)","id":"q","task":"first","userId":"user-a"}]}"#
+    reopened.cacheCommitted(sessionId: "s", copies: OutboxCacheCoverage(persisted, turns: [retained]).copies)
+    XCTAssertNil(reopened.snapshot.record(unchanged.key))
+    after.sendEditAsNew(restored)
+    await reopened.flush()
+    let next = try XCTUnwrap(reopened.snapshot.record(edit.key))
+    XCTAssertEqual(next.typedPhase, .waiting)
+    XCTAssertFalse(next.isQueueEdit)
+    XCTAssertEqual(next.send["attachments"], restored.send["attachments"])
   }
 
   func testSavingAnotherTurnPreservesAnEarlierFailedWriteWithoutReplayingIt() async throws {
@@ -213,7 +332,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
       "choice": .object([:]), "phase": .string("waiting"),
     ])
     sql("""
-      CREATE TRIGGER reject_save BEFORE INSERT ON cache WHEN NEW.key = '\(key)'
+      CREATE TRIGGER reject_save BEFORE INSERT ON cache WHEN NEW.key LIKE 'pending-state:user-a:\(workspace):%'
       BEGIN SELECT RAISE(ABORT, 'disk full'); END;
       """)
     if case .success = await box.put(first).result { XCTFail("The first write should fail") }
@@ -224,12 +343,385 @@ final class EncryptedLocalStoreTests: XCTestCase {
     next.send["id"] = .string("second")
     next.send["text"] = .string("New text")
     try await box.put(next).value
+    await box.flush()
     relaunch()
     report(.unlocked)
-    let saved = OutboxRecord.restore(try store.read(key), awaitingConfirmation: "pending")
+    let saved = try store.readOutbox(key).map(\.record)
     XCTAssertEqual(saved.map(\.sendId), ["first", "second"])
     XCTAssertEqual(saved.map(\.typedPhase), [.failed, .waiting])
     XCTAssertEqual(saved.first?.send["text"], first.send["text"])
+  }
+
+  private var outboxKey: String { OutboxStores.key(user: "user-a", workspace: workspace) }
+
+  private func openOutbox() async -> OutboxStore {
+    let box = OutboxStore(key: outboxKey, generation: store.generation, persistence: .stored(in: store), awaitingConfirmation: "confirm")
+    await box.flush()
+    return box
+  }
+
+  private func input(_ id: String, session: String = "s", text: String = "a message") -> OutboxRecord {
+    OutboxRecord(session: ["id": .string(session)], send: [
+      "id": .string(id), "text": .string(text), "displayText": .string(text), "attachments": .array([]),
+      "choice": .object([:]), "phase": .string("waiting"),
+    ])
+  }
+
+  func testWorkspaceRemovalFencesOnlyItsOwnPendingSavesAndReceipts() async throws {
+    report(.unlocked)
+    let registry = OutboxStores(persistence: .stored(in: store)) { "confirm" }
+    let other = UUID().uuidString
+    try WorkspaceModePins.shared.observe(other, mode: .plaintext)
+    let first = try XCTUnwrap(registry.store(user: "user-a", workspace: workspace))
+    let second = try XCTUnwrap(registry.store(user: "user-a", workspace: other))
+    await first.flush()
+    await second.flush()
+    let pending = input("turn")
+    try await first.put(pending).value
+    try await second.put(pending).value
+    let stale = first.put(input("after-removal"))
+    try store.removeWorkspace(userId: "user-a", workspaceId: workspace)
+    if case .success = await stale.result { XCTFail("A queued write reopened the deleted workspace") }
+    XCTAssertFalse(first.canDispatch(pending))
+    XCTAssertTrue(second.canDispatch(pending))
+    XCTAssertNil(registry.existing(user: "user-a", workspace: workspace))
+    let replacement = try XCTUnwrap(registry.store(user: "user-a", workspace: workspace))
+    await replacement.flush()
+    XCTAssertTrue(replacement.snapshot.records.isEmpty)
+    try await replacement.put(input("new")).value
+    if case .success = await first.put(pending.with(phase: .accepted)).result { XCTFail("Late receipt recreated a turn") }
+    XCTAssertEqual(try store.readOutbox(outboxKey).map(\.record.sendId), ["new"])
+    try store.clear()
+    XCTAssertFalse(second.canDispatch(pending))
+    XCTAssertTrue(try store.keys(withPrefix: "pending-").isEmpty)
+  }
+
+  func testFailedUpgradePreservesLegacyContentAndOrderWithoutBlockingNewInputs() async throws {
+    report(.unlocked)
+    let first = input("old")
+    let interrupted = input("interrupted").with(phase: .sending)
+    let legacy = try legacyOutboxFixture([first, interrupted])
+    try store.write(outboxKey, legacy)
+    sql("""
+      CREATE TRIGGER reject_upgrade BEFORE DELETE ON cache WHEN OLD.key = '\(outboxKey)'
+      BEGIN SELECT RAISE(ABORT, 'full'); END;
+      """)
+    let box = await openOutbox()
+    let failed = try XCTUnwrap(box.snapshot.record(first.key))
+    XCTAssertTrue(failed.localSaveFailed)
+    XCTAssertFalse(box.canDispatch(first))
+    XCTAssertEqual(box.snapshot.record(interrupted.key)?.typedPhase, .unknown)
+    XCTAssertEqual(try store.read(outboxKey), legacy)
+    XCTAssertTrue(try store.keys(withPrefix: "pending-input:").isEmpty)
+    let other = input("new", session: "other")
+    try await box.put(other).value
+    XCTAssertTrue(box.canDispatch(other))
+    sql("DROP TRIGGER reject_upgrade")
+    try await box.put(first, replacing: failed).value
+    XCTAssertTrue(box.canDispatch(first))
+    relaunch()
+    report(.unlocked)
+    let restored = await openOutbox()
+    XCTAssertNil(try store.read(outboxKey))
+    XCTAssertEqual(restored.snapshot.records.map(\.sendId), ["old", "interrupted", "new"])
+    XCTAssertEqual(restored.snapshot.record(interrupted.key)?.typedPhase, .unknown)
+  }
+
+  func testOwnedRequestRestoresEncryptedAndNeverFallsBackToAnotherSend() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    let original = input("first")
+    try await box.put(original).value
+    let sending = original.with(phase: .sending)
+    try await box.put(sending, replacing: original).value
+    var prepared = sending
+    let request = #"{"command":{"action":"dispatch","inputId":"first","body":{"task":"a message"}}}"#
+    prepared.send["ownedRequest"] = .string(request)
+    prepared.send["ownedRevision"] = .string("qr1:test")
+    try await box.put(prepared, replacing: sending).value
+    relaunch()
+    report(.unlocked)
+    let reopened = await openOutbox()
+    let uncertain = try XCTUnwrap(reopened.snapshot.record(original.key))
+    XCTAssertTrue(uncertain.needsOwnerReceipt)
+    XCTAssertEqual(uncertain.ownedRequest, request)
+    XCTAssertEqual(uncertain.ownedRevision, "qr1:test")
+    XCTAssertFalse(reopened.canDispatch(uncertain))
+    XCTAssertFalse(uncertain.canCopySteer)
+    guard case .update(let unresolved) = uncertain.applyingReconcileResult(.deliveryUnknown) else {
+      return XCTFail("Missing external submission evidence")
+    }
+    try await reopened.put(unresolved, replacing: uncertain).value
+    reopened.cacheCommitted(sessionId: "s", users: ["first"], queued: [])
+    await reopened.flush()
+    relaunch()
+    report(.unlocked)
+    let final = await openOutbox()
+    let saved = try XCTUnwrap(final.snapshot.record(original.key))
+    XCTAssertFalse(saved.holdsComposer)
+    XCTAssertTrue(saved.canCopySteer)
+    XCTAssertEqual(saved.recoveryRequest(readOnly: false).readOnly, true)
+    XCTAssertEqual(saved.applyingReconcileResult(.accepted), .unchanged)
+    XCTAssertEqual(saved.applyingReconcileResult(.notSaved), .unchanged)
+    XCTAssertEqual(saved.ownedRequest, request)
+    XCTAssertFalse(final.canDispatch(saved))
+  }
+
+  func testRollbackWriteCannotTurnAnUnconfirmedSteerIntoALegacySend() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    var steer = input("guide", text: "original").with(phase: .sending)
+    steer.send["guide"] = .bool(true)
+    steer.send["steerTarget"] = .string("assistant-a")
+    steer.send["ownedRequest"] = .string(#"{"command":{"action":"dispatch","inputId":"guide","expectedTurnId":"assistant-a","body":{"task":"original"}}}"#)
+    steer.send["ownedRevision"] = .string("qr1:guide")
+    try await box.put(steer).value
+
+    // The old app sees only its workspace array. Reuse of the ID on
+    // rollback must leave both bodies on disk without reissuing either.
+    relaunch()
+    report(.unlocked)
+    XCTAssertNil(try store.read(outboxKey))
+    let stale = input("guide", text: "older copy")
+    let other = input("next", session: "independent")
+    try store.write(outboxKey, legacyOutboxFixture([stale, other]))
+
+    for _ in 0..<2 {
+      relaunch()
+      report(.unlocked)
+      let restored = await openOutbox()
+      let saved = try XCTUnwrap(restored.snapshot.record(steer.key))
+      XCTAssertEqual(restored.snapshot.records.count, 2)
+      XCTAssertEqual(saved.send["text"], .string("original"))
+      XCTAssertEqual(saved.typedPhase, .unknown)
+      XCTAssertFalse(restored.canDispatch(saved))
+      XCTAssertFalse(restored.canDispatch(stale))
+      XCTAssertTrue(restored.canDispatch(other))
+      let check = saved.recoveryRequest(readOnly: true)
+      XCTAssertEqual(check.steerTarget, "assistant-a")
+      XCTAssertEqual(check.ownedRequest, steer.ownedRequest)
+      XCTAssertEqual(check.ownedRevision, steer.ownedRevision)
+      XCTAssertEqual(check.readOnly, true)
+      XCTAssertNil(try store.read(outboxKey))
+      let retained = try store.keys(withPrefix: "pending-invalid:")
+      XCTAssertEqual(retained.count, 1)
+      let key = try XCTUnwrap(retained.first)
+      let raw = try XCTUnwrap(store.read(key))
+      XCTAssertEqual(OutboxRecord.legacy(raw)?.records, [stale])
+    }
+  }
+
+  func testDuplicateAdmissionCannotReplaceTheBodyOrRewindAnInterruptedSend() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    let original = input("same-id")
+    let first = box.put(original)
+    let duplicate = box.put(original)
+    try await first.value
+    try await duplicate.value
+    let other = input("same-id", text: "different")
+    if case .success = await box.put(other).result { XCTFail("Same identity accepted different content") }
+    XCTAssertEqual(box.snapshot.records, [original])
+    let sending = original.with(phase: .sending)
+    try await box.put(sending, replacing: original).value
+    relaunch()
+    report(.unlocked)
+    let restored = await openOutbox()
+    if case .success = await restored.put(original).result { XCTFail("Duplicate admission authorized a replay") }
+    let uncertain = try XCTUnwrap(restored.snapshot.record(original.key))
+    XCTAssertEqual(uncertain.typedPhase, .unknown)
+    XCTAssertFalse(restored.canDispatch(uncertain))
+    XCTAssertEqual(try store.readOutbox(outboxKey).map(\.record), [sending])
+  }
+
+  func testFailedReplacementCannotOrphanThePriorCreationOrClearAnUnrelatedDraft() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    var original = input("old").with(phase: .failed)
+    original.send["creation"] = .string("configuration")
+    try await box.put(original).value
+    var edited = input("new", text: "edited")
+    edited.send["creation"] = original.send["creation"]
+    let unrelated = OutboxDraft(key: "draft:user-a:\(workspace):another", text: "edited")
+    try store.stageDraft(unrelated, generation: store.generation)
+    if case .success = await box.put(edited, replacing: original, submitted: unrelated).result {
+      XCTFail("A draft from another conversation cannot authorize the handoff")
+    }
+    XCTAssertEqual(try store.read(unrelated.key), unrelated.text)
+    XCTAssertEqual(try store.readOutbox(outboxKey).map(\.record), [original])
+    let failed = try XCTUnwrap(box.snapshot.record(edited.key))
+    XCTAssertTrue(failed.localSaveFailed)
+    let draft = OutboxDraft(key: #"create-draft:v1:["user-a","\#(workspace)"]"#, text: "edited")
+    try store.stageDraft(draft, generation: store.generation)
+    try await box.put(edited, replacing: failed, submitted: draft).value
+    XCTAssertNil(try store.read(draft.key))
+    XCTAssertEqual(try store.readOutbox(outboxKey).map(\.record), [edited])
+  }
+
+  func testLegacyWorkspaceAtTheLimitCanGrowAndProgressNeverRewritesTheBody() async throws {
+    report(.unlocked)
+    let text = String(repeating: "中", count: 31_000)
+    let large = (0..<68).map { input("turn-\($0)", text: text).with(phase: .failed) }
+    let legacy = try legacyOutboxFixture(Array(large.dropLast()))
+    XCTAssertLessThan(legacy.utf8.count, 12 * 1024 * 1024)
+    XCTAssertGreaterThan(try legacyOutboxFixture(large).utf8.count, 12 * 1024 * 1024)
+    try store.write(outboxKey, legacy)
+    let box = await openOutbox()
+    XCTAssertEqual(box.snapshot.records.map(\.sendId), large.dropLast().map(\.sendId))
+    XCTAssertNil(try store.read(outboxKey))
+    try await box.put(large[67]).value
+    let short = input("other", session: "other", text: "Hi")
+    try await box.put(short).value
+    XCTAssertTrue(box.canDispatch(short))
+    sql("""
+      CREATE TRIGGER reject_body BEFORE INSERT ON cache WHEN NEW.key LIKE 'pending-input:%'
+      BEGIN SELECT RAISE(ABORT, 'body must stay intact'); END;
+      """)
+    let marked = short.with(phase: .sending)
+    try await box.put(marked, replacing: short).value
+    try await box.remove(large[1]).value
+    relaunch()
+    report(.unlocked)
+    let restored = await openOutbox()
+    XCTAssertEqual(restored.snapshot.records.map(\.sendId), large.filter { $0 != large[1] }.map(\.sendId) + ["other"])
+    XCTAssertEqual(restored.snapshot.record(short.key)?.typedPhase, .unknown)
+    XCTAssertEqual(restored.snapshot.record(large[67].key)?.send["text"], .string(text))
+  }
+
+  func testOversizedInputKeepsItsDraftAndCannotBlockOtherSessions() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    let draft = OutboxDraft(key: "draft:user-a:\(workspace):s", text: "keep me")
+    try store.stageDraft(draft, generation: store.generation)
+    var oversized = input("large", text: draft.text)
+    oversized.send["text"] = .string(String(repeating: "x", count: 12 * 1024 * 1024))
+    let rejected = box.put(oversized, submitted: draft)
+    XCTAssertEqual(box.snapshot.record(oversized.key), oversized)
+    XCTAssertFalse(box.canDispatch(oversized))
+    do {
+      try await rejected.value
+      XCTFail("Unexpected durable admission")
+    } catch { XCTAssertEqual(error as? OutboxError, .inputTooLarge) }
+    let failed = try XCTUnwrap(box.snapshot.record(oversized.key))
+    XCTAssertEqual(failed.typedPhase, .failed)
+    XCTAssertEqual(failed.send["text"], oversized.send["text"])
+    XCTAssertFalse(box.hasSavedInput(oversized.key))
+    let other = input("tiny", session: "independent")
+    try await box.put(other).value
+    XCTAssertTrue(box.canDispatch(other))
+    XCTAssertEqual(box.snapshot.record(oversized.key), failed)
+    relaunch()
+    report(.unlocked)
+    let restored = await openOutbox()
+    XCTAssertEqual(restored.snapshot.records, [other])
+    XCTAssertEqual(try store.read(draft.key), draft.text)
+  }
+
+  func testUnreadableRowsNeverAuthorizeReplayOrBlockOtherInputs() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    let first = input("broken")
+    try await box.put(first).value
+    let badKey = try XCTUnwrap(store.keys(withPrefix: "pending-input:").first)
+    var unknown = input("missing-state", session: "older")
+    unknown.send["intent"] = .string("guide")
+    unknown.send["guide"] = .bool(true)
+    unknown.send["steerTarget"] = .string("original-turn")
+    try await box.put(unknown).value
+    sql("UPDATE cache SET value = X'4C53433100' WHERE key = '\(badKey)'")
+    sql("DELETE FROM cache WHERE key LIKE 'pending-state:%'")
+    relaunch()
+    report(.unlocked)
+    let restored = await openOutbox()
+    XCTAssertNil(restored.snapshot.record(first.key))
+    let interrupted = try XCTUnwrap(restored.snapshot.record(unknown.key))
+    XCTAssertEqual(interrupted.typedPhase, .unknown)
+    XCTAssertFalse(restored.canDispatch(interrupted))
+    XCTAssertTrue(interrupted.tracksSteer)
+    let probe = interrupted.recoveryRequest(readOnly: false)
+    XCTAssertEqual(probe.readOnly, true)
+    XCTAssertEqual(probe.steerTarget, "original-turn")
+    XCTAssertEqual(interrupted.applyingReconcileResult(.notSaved), .unchanged)
+    XCTAssertEqual(interrupted.applyingReconcileResult(.accepted), .unchanged)
+    guard case .update(let observed) = interrupted.applyingReconcileResult(.steerApplied) else {
+      return XCTFail("A specific receipt should settle this Steer")
+    }
+    XCTAssertEqual(observed.steerDelivery, .accepted)
+    XCTAssertFalse(observed.missingProgress)
+    let new = input("short", session: "other")
+    try await restored.put(new).value
+    XCTAssertTrue(restored.canDispatch(new))
+    XCTAssertTrue(try store.keys(withPrefix: "pending-input:").contains(badKey))
+    relaunch()
+    report(.unlocked)
+    let later = await openOutbox()
+    XCTAssertEqual(later.snapshot.record(new.key), new)
+    XCTAssertEqual(later.snapshot.record(unknown.key)?.typedPhase, .unknown)
+  }
+
+  func testOriginalAttachmentsSurviveTemporaryFileEvictionAndRetireWithTheInput() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    var turn = input("file")
+    let source = folder.appendingPathComponent("private-original.txt")
+    let bytes = Data(String(repeating: "private bytes ", count: 75_000).utf8)
+    try bytes.write(to: source)
+    turn.send["attachments"] = .array([.object([
+      "id": .string("private-id"), "name": .string("private-original.txt"), "kind": .string("file"),
+      "uri": .string(source.absoluteString),
+    ])])
+    try await box.put(turn).value
+    XCTAssertGreaterThan(try store.keys(withPrefix: "pending-file:").count, 1)
+    try FileManager.default.removeItem(at: source)
+    try assertNotOnDisk("private-original")
+    try assertNotOnDisk("private bytes")
+    relaunch()
+    XCTAssertThrowsError(try store.readOutbox(outboxKey))
+    report(.unlocked)
+    let restored = await openOutbox()
+    let recovered = try XCTUnwrap(restored.snapshot.record(turn.key))
+    guard case .array(let items)? = recovered.send["attachments"],
+          let raw = items.first?.object?["uri"]?.string, let url = URL(string: raw) else { return XCTFail("Lost attachment") }
+    defer { try? FileManager.default.removeItem(at: url) }
+    XCTAssertNotEqual(url, source)
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+    XCTAssertTrue(restored.canDispatch(recovered))
+    try Data("replacement".utf8).write(to: url)
+    if case .success = await restored.put(recovered.with(phase: .sending), replacing: recovered).result {
+      XCTFail("A different file at the same path must not be sent")
+    }
+    relaunch()
+    report(.unlocked)
+    let reopened = await openOutbox()
+    let current = try XCTUnwrap(reopened.snapshot.record(turn.key))
+    XCTAssertTrue(reopened.canDispatch(current))
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+    try await reopened.remove(current).value
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    for prefix in ["pending-input:", "pending-state:", "pending-file:"] {
+      XCTAssertTrue(try store.keys(withPrefix: prefix).isEmpty)
+    }
+  }
+
+  func testMissingFileRollsBackAllPartsAndNeverSendsOnlyText() async throws {
+    report(.unlocked)
+    let box = await openOutbox()
+    let draft = OutboxDraft(key: "draft:user-a:\(workspace):s", text: "with files")
+    try store.stageDraft(draft, generation: store.generation)
+    let source = folder.appendingPathComponent("exists.txt")
+    try Data("first".utf8).write(to: source)
+    var item = input("files", text: draft.text)
+    item.send["attachments"] = .array([source, folder.appendingPathComponent("missing.txt")].map { url in
+      .object(["id": .string(url.lastPathComponent), "name": .string(url.lastPathComponent),
+               "kind": .string("file"), "uri": .string(url.absoluteString)])
+    })
+    if case .success = await box.put(item, submitted: draft).result { XCTFail("Missing file should fail local admission") }
+    XCTAssertFalse(box.canDispatch(item))
+    XCTAssertEqual(box.snapshot.record(item.key)?.typedPhase, .failed)
+    XCTAssertEqual(box.snapshot.record(item.key)?.send["attachments"], item.send["attachments"])
+    XCTAssertEqual(try store.read(draft.key), draft.text)
+    XCTAssertTrue(try store.keys(withPrefix: "pending-file:").isEmpty)
+    XCTAssertTrue(try store.readOutbox(outboxKey).isEmpty)
   }
 
   func testMembersAndSessionViewsRequireWorkspaceUnlock() throws {
@@ -538,21 +1030,20 @@ final class EncryptedLocalStoreTests: XCTestCase {
         "id": .string("send-\(id)"), "text": .string("hello"), "phase": .string("waiting"), "attachments": .array([]), "choice": .object([:]),
       ])
     }
-    let saved = OutboxRecord.encode([record("first")])
-    XCTAssertEqual(OutboxRecord.restore(saved, awaitingConfirmation: "").map(\.sessionId), ["first"])
+    let saved = try legacyOutboxFixture([record("first")])
     try store.write(key, saved)
 
     relaunch()
     let outbox = OutboxStore(key: key, generation: store.generation, persistence: .stored(in: store), awaitingConfirmation: "")
     let write = outbox.put(record("second"))
-    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertThrowsError(try store.readOutbox(key))
     XCTAssertFalse(outbox.snapshot.ready)
 
     report(.unlocked)
     try await write.value
     XCTAssertTrue(outbox.snapshot.ready)
-    let stored = try store.read(key)
-    XCTAssertEqual(OutboxRecord.restore(stored, awaitingConfirmation: "").map(\.sessionId), ["first", "second"])
+    XCTAssertNil(try store.read(key))
+    XCTAssertEqual(try store.readOutbox(key).map(\.record.sessionId), ["first", "second"])
   }
 
   func testMissingMembershipClosesOnlyItsOpenContentAndPreservesSealedRows() throws {

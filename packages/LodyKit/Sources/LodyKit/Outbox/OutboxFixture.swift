@@ -3,11 +3,17 @@ import LodyCore
 
 @MainActor
 final class OutboxFixture {
-  // Preview replies specify just the fields under test. Complete the wire
-  // records at the fixture boundary, keeping production dispatch fully typed.
-  static func reply<T: Decodable>(_ json: String) throws -> T {
+  static func submission(_ payload: String) throws -> (id: String, fields: [String: OutboxValue]) {
+    let fields = try JSONDecoder().decode([String: OutboxValue].self, from: Data(payload.utf8))
+    guard let id = fields["id"]?.string, !id.isEmpty else { throw OutboxError.invalidRecord }
+    return (id, fields)
+  }
+
+  // Bind each preview receipt to the submission captured before suspension.
+  // Keep an explicit ID intact so a stale receipt stays detectable.
+  static func reply<T: Decodable>(_ json: String, inputID: String? = nil) throws -> T {
     var fields = try JSONDecoder().decode([String: OutboxValue].self, from: Data(json.utf8))
-    if fields["id"] == nil { fields["id"] = .string("fixture") }
+    if let inputID, fields["id"] == nil { fields["id"] = .string(inputID) }
     if var session = fields["session"]?.object {
       session.merge([
         "id": .string("fixture"), "machineId": .string("fixture"), "projectId": .string("fixture"),
@@ -29,7 +35,7 @@ final class OutboxFixture {
   private var reserves = Set<String>()
   private var failNext = false
   private var quotaNext = false
-  private var requests: [CheckedContinuation<RuntimeContract.SendTurnResult, Error>] = []
+  private var requests: [CheckedContinuation<Void, Error>] = []
   private lazy var dispatcher = OutboxDispatcher(services: services, inflight: OutboxInflight()) { String(localized: String.LocalizationValue($0), bundle: .lody) }
 
   init(store: OutboxStore, alert: @escaping (String, String) -> Void, notify: @escaping () -> Void) {
@@ -63,7 +69,7 @@ final class OutboxFixture {
   private func confirm(all: Bool) {
     let confirmed = all ? requests : Array(requests.prefix(1))
     requests.removeFirst(confirmed.count)
-    confirmed.forEach { $0.resume(returning: .accepted(.init(id: "fixture"))) }
+    confirmed.forEach { $0.resume() }
   }
 
   private var services: OutboxServices {
@@ -84,11 +90,15 @@ final class OutboxFixture {
         self.reserves.insert(id)
         self.notify()
       },
-      sendSessionTurn: { [weak self] _ in
+      sendSessionTurn: { [weak self] payload, _ in
         guard let self else { throw CancellationError() }
+        let id = try Self.submission(payload).id
         self.calls += 1
-        self.notify()
-        return try await withCheckedThrowingContinuation { self.requests.append($0) }
+        try await withCheckedThrowingContinuation {
+          self.requests.append($0)
+          self.notify()
+        }
+        return .accepted(.init(id: id))
       },
       releaseReserve: { [weak self] id in
         self?.reserves.remove(id)

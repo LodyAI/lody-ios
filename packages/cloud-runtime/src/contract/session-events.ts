@@ -29,6 +29,7 @@ export const SteerReceiptEvent = z
   .object({
     inputId: z.string().min(1),
     targetId: z.string().min(1),
+    queueOperationId: z.string().min(1).max(256).optional(),
     delivery: z.enum([
       'confirming',
       'accepted',

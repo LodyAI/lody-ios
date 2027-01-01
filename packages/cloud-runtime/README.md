@@ -129,7 +129,7 @@ and `disableWebLocks: true` prevents WebKit Web Locks stalls.
 Both the control stream (`:s:<id>`) and the Roost history replica must be ready
 before the runtime reports a Roost session as live. The replica joins at tail,
 loads the latest page, backs scroll with cursor-based older pages, and restores
-a reopened session to its last readable `historyAnchorId` turn. User turns
+a reopened session to its last readable `historyAnchorId` turn. Legacy user turns
 persist `humanInputReceipts` on `:s:<id>` and write directly into the local
 Roost CRDT (`acceptUserTurn`), awaiting up to 5 seconds for upload confirmation
 before recording the newer-pointer-guarded dispatch pointer on `:meta` and
@@ -146,7 +146,7 @@ history through the shared replica.
 
 For automatic iOS Outbox checks, the catalog skips archived sessions while
 preserving uncertain records. `retryPendingInput(background: true)` checks a
-closed session without opening or reserving its transcript. Loro
+closed session without opening or reserving its transcript. For legacy inputs Loro
 uses a one-shot authoritative document read. Roost looks up the exact indexed
 turn and its upload marker, then checks the control queue when needed. Only
 an exact pending upload for the current user can restart upload sync. Wait for
@@ -156,7 +156,7 @@ or an unresolved pointer order stays pending for explicit recovery. Opening
 the session, forgetting that input, or leaving the workspace cancels the
 detached check.
 
-A native Steer binds to the assistant visible at submission. Its upload and
+A legacy Steer binds to the assistant visible at submission. Its upload and
 application are separate events. The host persists each `sessionCache.steerReceipt`
 by session, input and target. After reopening, `RetryPendingInput` with
 `steerTarget` reads the exact history entry and execution metadata on both
@@ -165,18 +165,103 @@ confirm a pending intent. Ordinary fallback stays with the daemon when it owns
 recovery. Legacy Loro repair requires explicit non-delivery and an eligible
 unstarted input.
 
-Queue Send and native Steer bind the projected queue revision and Loro
+### Direct input recovery
+
+In a plaintext Session, the runtime prepares the complete storage command after
+resolving references and attachments. Direct input and targeted Steer use
+`dispatch` with `sessionInputOwnership: 1`. New queue items use `enqueue` with
+`sessionQueueOperations: 1` when the legacy queue is empty. Native code saves
+the command, its revision and any Steer target in the encrypted Outbox before
+contacting the host. A changed account, owner, backend or target blocks delivery.
+The WebView and a compatible Rust SDK both validate `ownedRequest` against
+`ownedRevision`, including the resolved body. The Rust bridge checks local
+`sessionInputProtocol: 1` separately from the machine capability. Older SDKs
+cannot inspect or repair these records, so the Outbox retains them.
+
+The [shared events](src/protocol/lody-shared/session-input-vectors.json)
+exercise the same receipt decisions on both backends. A linked assistant
+or a transport acknowledgement alone supplies no evidence of application.
+
+`session/queue-operation` stores and claims the input. The owner publishes
+history and drives execution. A storage receipt leaves the message visible.
+When the reply is lost, inspect the confirmed Session document. Only repair
+mode can repeat the identical command for an absent decision. Neither a change
+of runtime nor a lost provider result permits a second execution request.
+
+Project the user row's `queueRevisionId` as `inputRevision` even before
+the claim arrives. Only a matching claim, head and receipt can supply
+`inputResult` and the target. This applies to both the indexed Loro row
+and the Roost history window.
+A Steer can be applied, preserved, or converted by the owner to an ordinary
+follow-up after proven non-application. A missing Agent verdict after
+submission leaves the input inspectable. The follow-up can itself have an
+unknown outcome. Keep it distinct from waiting for the follow-up to start.
+Only a matching terminal result and cached user content release the local copy.
+
+### Queue recovery
+
+Older clients wrote a content-free marker in `inputQueueOffers`. It has no
+body to replay. Only the same owner can fence a late enqueue and confirm
+absence with `resolveEnqueue`. New requests leave this map untouched.
+Recover the original revision from the accepted `enqueue:<inputId>` receipt.
+Require its current head and row for a queued result. After consumption,
+require matching history and delivery evidence for the current claim. A later
+edit, a claim in progress or an early Roost history row leaves inspection pending.
+Each accepted version has a `qr1:` identifier. The host orders lease changes,
+edits, reordering, removal and consumption on both history backends. A reorder
+carries both the revision order seen at the tap and the desired order. A newer
+order in the WebView cannot replace the one the user saw.
+
+The native Outbox records the operation ID before requesting a move. A queued
+Steer starts with an unknown outcome. The device shows confirmation in progress
+only during the live request. After a disconnect or restart it can inspect the
+original operation even if no history has arrived. A newer revision of the
+same input remains visible in the queue. Display and recovery share the
+[receipt reader](src/protocol/lody-shared/session-input-delivery.ts). The
+claim and the current head must identify the same consumed operation with a
+delivery record. Recovery also checks source retirement and the exact history
+revision. If ordinary consumption won before the tap, the original target
+remains local intent. Only a matching Steer outcome establishes
+application. If Steer won before an ordinary Send, that Send can retire its
+local copy only after the exact revision has a terminal delivery result.
+If the owner rejected the original operation,
+a current head and row for that same revision restore the queued state.
+
+For edits, the Outbox keeps the changed text, quotes, run choices and ordered
+attachments under the edit operation ID. Enqueue and save return the accepted
+`revisionId`. The save receipt must also name the original input and source
+revision. Keep that edit until the device commits the corresponding queue or
+history body. An ambiguous save or an older host leaves a recoverable copy.
+A capability downgrade never moves a versioned row into the legacy queue.
+
+The runtime emits queue summaries with their display references even when
+history mentions the same input.
+Only the synthetic timeline placeholder yields to that ID. The native
+[conversation projection](../../docs/rules/conversation.md) compares complete
+copies on the visible page. SQLite handoff checks the actual committed page
+independently, including when it arrived before the receipt.
+
+Legacy queue Send and native Steer bind the projected queue revision and Loro
 container ID to the request. On restart the host passes those values and
 the original queue ID to `RetryPendingInput` alongside the destination input.
 Loro commits the move atomically. On Roost a confirmed history upload can
-precede queue removal. Recovery rechecks the source, owner, control receipt,
-target and persisted content before removing only the matching row. An
+precede queue removal. Send and Steer reuse the queue timestamp. An unpaused
+row keeps the original human sender’s display name. A paused row uses the
+resend ID without copying a previous sender’s name. Desktop uses the same
+fields for replay.
+Recovery rechecks the source, owner, control receipt, target and persisted
+content before removing only the matching row. An
 unconfirmed upload or conflicting edit leaves the row intact. If only the
 queue survived, the host restores its original ID.
 
 For a requested Steer that actually used ordinary delivery, `repairDispatch`
 can complete a missing dispatch marker after a read-only check identifies
-the route. New sends take precedence over background recovery. Neither
+the route. On a legacy Loro refusal, the caller records the machine in
+`lodySteerLinks` in the same write that promotes the user row. A missing
+pointer keeps that input unconfirmed. Repair checks the original target,
+machine and current history before writing the pointer. A host-owned or
+uncertain verdict cannot authorize that write. New sends take precedence
+over background recovery. Neither
 queue repair nor dispatch repair issues an execution RPC.
 
 The iOS runtime package holds the authoring source in `vendor/upstream-roost`.

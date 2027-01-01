@@ -44,7 +44,7 @@ scroll) suites. Use `--case` for light and dark recordings.
 - The `pages` batch covers edge navigation, schedule cards, pinned headers during regrouping, status drags, creation morphs and project sheet zoom.
 - `directory-browser` dismisses the home folder warning, opens two nested folders and checks the transition into a newly created folder.
 - `schedule-card` opens the same task from a chat receipt and the Schedules tab. It checks both return paths, leaving during a delayed load, retrying a failed load and opening the last chat.
-- The `send` batch covers keyboard dismissal, switching computers with a prefilled PR draft (`create-overview`), composer resizing and send-scroll landing for normal, guide and queue modes.
+- The `send` batch covers keyboard dismissal, switching computers with a prefilled PR draft (`create-overview`), composer resizing and send-scroll landing for normal, guide and queue modes. The preview keeps the submitted ID and author across Ack, queue and history. The checks follow the working timer, two independent Steer receipts and a single queued row through handoff.
 - Run `ipad-sidebar`, `ipad-create`, `ipad-chrome`, `ipad-today-pin` and `pad-layout` individually to lease an iPad.
 
 `pad-layout` checks rotation and size-class changes with a retained conversation,

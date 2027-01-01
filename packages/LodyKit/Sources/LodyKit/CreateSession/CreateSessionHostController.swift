@@ -493,18 +493,17 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     }
     let built = CreateDraftRecord(draft: draft, payload: payload)
     let userId = params.userId, workspaceId = params.workspaceId
-    let failed = built.record?.with(phase: .failed, reason: String(localized: "send.error.draftSaveShort", bundle: .lody))
-    let task: Task<Void, Error>
     let submitted = submittedDraft?.id == payload["id"] as? String ? submittedDraft?.value : nil
-    do { task = try service.submit(user: userId, workspace: workspaceId, json: built.recordJSON, submitted: submitted) }
+    let save: Task<Void, Error>
+    do { save = try service.submit(user: userId, workspace: workspaceId, json: built.recordJSON, submitted: submitted) }
     catch { controller.submissionFailed(); return }
     draftSubmitted = true
     submittedDraft = nil
-    onSubmitted?()
-    Task { [service] in
-      if (try? await task.value) != nil { NotificationOfferController.offerAfterSend(); return }
-      guard let failed else { return }
-      _ = try? await service.submit(user: userId, workspace: workspaceId, json: String(decoding: (try? JSONEncoder().encode(failed)) ?? Data(), as: UTF8.self)).value
+    // The old failed creation is the user's only copy until its replacement commits.
+    Task { [onSubmitted] in
+      guard case .success = await save.result else { return }
+      onSubmitted?()
+      NotificationOfferController.offerAfterSend()
     }
     created = built.created
     guard relays, input.relayPayload != nil else {

@@ -118,7 +118,7 @@ extension DataRuntime {
     }
   }
 
-  func manageMessageQueue(_ payload: String) async throws -> RuntimeContract.ManageMessageQueueResult {
+  func manageMessageQueue(_ payload: String, uploaded: OutboxUpload = { _ in }) async throws -> RuntimeContract.ManageMessageQueueResult {
     typealias Call = RuntimeContract.Calls.ManageMessageQueue
     var args = try request(payload, openSession: true)
     let action = args["action"] as? String
@@ -133,6 +133,10 @@ extension DataRuntime {
       } catch {
         return .init(state: .rejected, reason: error.localizedDescription)
       }
+      guard scope == generation, self.workspace == workspace, userId == user, sessionId == save.sessionId else {
+        return .init(state: .rejected, reason: "connection_switched")
+      }
+      if let blocks = save.attachmentBlocks { try await uploaded(blocks) }
       guard scope == generation, self.workspace == workspace, userId == user, sessionId == save.sessionId else {
         return .init(state: .rejected, reason: "connection_switched")
       }
@@ -235,13 +239,43 @@ extension DataRuntime {
     return token
   }
 
+  /// A conflict draft stores durable remote references before newly picked
+  /// files. Never reinterpret a missing reference as an empty local upload.
+  nonisolated static func splitQueueAttachments(_ attachments: [[String: Any]], encrypted: Bool) throws
+    -> (retained: [[String: Any]], local: [[String: Any]]) {
+    var retained: [[String: Any]] = [], local: [[String: Any]] = []
+    for item in attachments {
+      guard let raw = item["queued"] else { local.append(item); continue }
+      let value = try RuntimeJSON.decode(QueuedMessageAttachment.self, from: raw)
+      guard local.isEmpty, value.type == "image" || value.type == "file",
+            (value.type == "image" ? value.imageId : value.fileId)?.isEmpty == false,
+            (value.encryption != nil) == encrypted, value.mimeType?.isEmpty == false,
+            let size = value.sizeBytes, size >= 0,
+            value.transport == "r2" || (value.type == "image" && value.transport == nil),
+            value.type == "image" ? size > 0 : (value.fileName?.isEmpty == false &&
+              value.sha256?.isEmpty == false && value.textPreview != nil && value.uploadedAt != nil),
+            var block = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] else {
+        throw OutboxError.missingAttachment
+      }
+      block.removeValue(forKey: "editId")
+      retained.append(block)
+    }
+    return (retained, local)
+  }
+
   private func upload(_ payload: String, workspace: String, target: String,
                       progress: @escaping SessionAttachments.ProgressHandler = { _, _, _ in }) -> Task<AttachmentBlocks, Error> {
     let pins = modePins, scope = generation, user = userId
     return Task.detached { [weak self] in
-      guard let attachments = Self.scope(payload)?["attachments"] as? [[String: Any]] else { throw RuntimeJSON.Invalid() }
+      guard let items = Self.scope(payload)?["attachments"] as? [[String: Any]] else { throw RuntimeJSON.Invalid() }
+      let mode = pins.mode(workspace)
+      let (retained, attachments) = try Self.splitQueueAttachments(items, encrypted: mode == .e2ee)
+      if !retained.isEmpty && attachments.isEmpty {
+        guard mode != .unknown else { throw WorkspaceContentError.blocked }
+        return try RuntimeJSON.decode(AttachmentBlocks.self, from: retained)
+      }
       let blocks: [[String: Any]]
-      switch pins.mode(workspace) {
+      switch mode {
       case .unknown: throw WorkspaceContentError.blocked
       case .plaintext:
         blocks = try await SessionAttachments.upload(attachments, workspace: workspace, session: target, pins: pins, onProgress: progress)
@@ -255,7 +289,7 @@ extension DataRuntime {
           }, onProgress: progress)
       }
       try Task.checkCancellation()
-      return try RuntimeJSON.decode(AttachmentBlocks.self, from: blocks)
+      return try RuntimeJSON.decode(AttachmentBlocks.self, from: retained + blocks)
     }
   }
 
@@ -266,14 +300,15 @@ extension DataRuntime {
     return token
   }
 
-  func sendTurn(_ payload: String) async throws -> RuntimeContract.SendTurnResult {
-    try await withTurn(payload, edit: false, refused: { .notSent(.init(reason: $0)) }) { args, blocks, finish in
+  func sendTurn(_ payload: String, uploaded: OutboxUpload) async throws -> RuntimeContract.SendTurnResult {
+    try await withTurn(payload, edit: false, uploaded: uploaded, refused: { .notSent(.init(reason: $0)) }) { args, blocks, finish in
       typealias Call = RuntimeContract.Calls.SendTurn
       guard var params = try? decodeParams(Call.self, args) else { return .notSent(.init(reason: "invalid_params")) }
       if let blocks { params.attachmentBlocks = blocks }
       let expands = ["$", "@session:", "@role:", "/shortcut:"].contains { params.text.contains($0) }
       let result = try await perform(Call.self, params, timeout: expands ? 120 : nil)
       switch result {
+      case .prepared: finish = true
       case .accepted: finish = nil
       case .uploaded(let value) where value.awaitingGuide == true: finish = nil
       case .queued: finish = true
@@ -297,7 +332,7 @@ extension DataRuntime {
   /// Only failures before dispatch are definitely unwritten. Let transport
   /// errors escape so Outbox reconciles ambiguous writes without replaying.
   private func withTurn<Result>(
-    _ payload: String, edit: Bool, refused: (String) -> Result,
+    _ payload: String, edit: Bool, uploaded: OutboxUpload = { _ in }, refused: (String) -> Result,
     dispatch: @MainActor ([String: Any], AttachmentBlocks?, inout Bool?) async throws -> Result
   ) async throws -> Result {
     guard let workspace, var args = try? request(payload),
@@ -360,6 +395,8 @@ extension DataRuntime {
       }
       do { blocks = try await task.value }
       catch { return refused(error.localizedDescription) }
+      guard current(), attachmentAttempts[target] == attempt else { return refused("session_not_ready") }
+      if let blocks { try await uploaded(blocks) }
       guard current(), attachmentAttempts[target] == attempt else { return refused("session_not_ready") }
     }
     args["backgroundTaskId"] = background

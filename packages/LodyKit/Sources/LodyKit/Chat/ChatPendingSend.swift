@@ -8,7 +8,7 @@ struct ChatAttachmentUploadProgress: Decodable, Equatable {
 
 /// A chip in message text as a UTF-16 range. Lives here because the Share Extension compiles this file
 /// without the transcript sources.
-struct ChatTextReference: Decodable, Equatable {
+struct ChatTextReference: Codable, Equatable {
   var start: Int
   var end: Int
   let kind: String
@@ -41,11 +41,20 @@ struct ChatPendingSend: Decodable {
   var queue: Bool? = nil
   var guide: Bool? = nil
   var steerDelivery: String? = nil
+  var reasonCode: String? = nil
   var phase: String? = nil
   var creating: Bool? = nil
   var primary: Bool? = nil
   var awaitingTranscript: Bool? = nil
+  var inputRevision: String? = nil
+  var inputUserId: String? = nil
+  var steerTarget: String? = nil
+  var uploadedAttachments: [QueuedMessageAttachment]? = nil
+  var editInputId: String? = nil
+  var editRevision: String? = nil
+  var queueSourceRevision: String? = nil
   var queueSourceId: String? = nil
+  var queueSourceCid: String? = nil
   var handoffBlocked: Bool? = nil
   var rpcAccepted: Bool? = nil
   var reconciling: Bool? = nil
@@ -82,7 +91,7 @@ struct ChatPendingSend: Decodable {
   }
 
   var releasesComposer: Bool {
-    Self.releasesComposer(phase: phase, guide: guide)
+    reasonCode == "delivery_unknown" || Self.releasesComposer(phase: phase, guide: guide)
   }
 
   /// A stalled handoff can finish the original storage operations. The
@@ -213,7 +222,7 @@ enum ChatReferenceCopy {
             .replacingOccurrences(of: "\"", with: "\\\"")
           result += "@\"\(escaped)\""
         } else {
-          result += slice
+          result += "@" + target
         }
       } else {
         result += slice

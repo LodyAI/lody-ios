@@ -58,6 +58,7 @@ struct CatalogSessionWatermarks: Equatable, Sendable {
   var lastHandledUserMsgId: String?
   var lastFailedUserMsgId: String?
   var archived = false
+  var machineId: String?
 
   func matchesLatest(_ sendId: String) -> Bool {
     !sendId.isEmpty && latestUserMsgId == sendId
@@ -90,6 +91,7 @@ struct CatalogDigest: Decodable, Sendable {
 
   struct Session: Decodable, Sendable {
     let id: String?
+    let machineId: String?
     let projectId: String?
     let archived: Bool?
     let latestUserMsgId: String?
@@ -97,13 +99,14 @@ struct CatalogDigest: Decodable, Sendable {
     let lastFailedUserMsgId: String?
 
     private enum CodingKeys: String, CodingKey {
-      case id, projectId, archived, latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId
+      case id, machineId, projectId, archived, latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId
     }
 
     init(from decoder: any Decoder) throws {
       let container = try? decoder.container(keyedBy: CodingKeys.self)
       id = (try? container?.decodeIfPresent(String.self, forKey: .id)) ?? nil
       projectId = (try? container?.decodeIfPresent(String.self, forKey: .projectId)) ?? nil
+      machineId = (try? container?.decodeIfPresent(String.self, forKey: .machineId)) ?? nil
       archived = (try? container?.decodeIfPresent(Bool.self, forKey: .archived)) ?? nil
       latestUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .latestUserMsgId)) ?? nil
       lastHandledUserMsgId = (try? container?.decodeIfPresent(String.self, forKey: .lastHandledUserMsgId)) ?? nil
@@ -169,7 +172,8 @@ struct CatalogDigest: Decodable, Sendable {
             latestUserMsgId: session.latestUserMsgId,
             lastHandledUserMsgId: session.lastHandledUserMsgId,
             lastFailedUserMsgId: session.lastFailedUserMsgId,
-            archived: session.archived == true
+            archived: session.archived == true,
+            machineId: session.machineId
           )
         )
       }

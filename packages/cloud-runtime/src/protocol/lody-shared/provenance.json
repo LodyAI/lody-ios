@@ -125,6 +125,20 @@
       "sha256": "0254c952ea9acd17f2aca8072a706dce12326fa17124e8d033dfac6a41facd4e",
       "adapt": [],
       "source": "LodyAI/Lody@e1d68df2a774a381797e477b4d7c550d93651008"
+    },
+    {
+      "path": "session-input-delivery.ts",
+      "upstream": "packages/shared/src/session-input-delivery.ts",
+      "source": "LodyAI/Lody@c2278caa57cc3814ec2064d1248efd7009635280",
+      "sha256": "4d6d494845be59bfb0bfc03646ec041c8b99247d67f16c694aae4e1aa50a98d0",
+      "adapt": []
+    },
+    {
+      "path": "session-input-vectors.json",
+      "upstream": "packages/shared/src/session-input-vectors.json",
+      "source": "LodyAI/Lody@93518479bf0cc9803fd4276f927f50b45a8be69c",
+      "sha256": "90afccf255845e513fa44ed7e4e9f9351224bd9cfcfd91b5fdbd95b08f0cfe58",
+      "adapt": []
     }
   ]
 }

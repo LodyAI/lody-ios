@@ -200,7 +200,8 @@ extension SessionItem {
       latestUserMsgId: latestUserMsgId,
       lastHandledUserMsgId: lastHandledUserMsgId,
       lastFailedUserMsgId: lastFailedUserMsgId,
-      archived: archived
+      archived: archived,
+      machineId: machineId.isEmpty ? nil : machineId
     )
   }
 }

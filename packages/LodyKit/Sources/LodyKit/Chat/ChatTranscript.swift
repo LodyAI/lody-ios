@@ -94,6 +94,9 @@ struct ChatEntry: Decodable, Equatable {
   var userId: String? = nil
   /// Frozen sender snapshot when an Agent or Role sent this user turn.
   var author: ChatMessageAuthor? = nil
+  var inputRevision: String? = nil
+  var inputResult: String? = nil
+  var inputTarget: String? = nil
   var executionId: String? = nil
   var executionFinished: Bool? = nil
   var steerCount: Int? = nil
@@ -357,7 +360,8 @@ struct ChatItem: Decodable, Equatable {
 }
 
 struct ChatRow: Equatable {
-  let id: String
+  enum PendingAction: Equatable { case retry, inspect, forget }
+  var id: String
   let entryID: String
   var kind: String
   var text: String
@@ -379,6 +383,7 @@ struct ChatRow: Equatable {
   var actionable = false
   var running = false
   var attention = false
+  var pendingAction: PendingAction? = nil
   var streaming = false
   var localImageURI: String? = nil
   var image: ChatImage? = nil
@@ -1018,50 +1023,20 @@ struct ChatTranscript {
       if entry.role == "user" {
         if processOnly || entry.isQueued { return [] }
         var result: [ChatRow] = []
-        let attachments = entry.items.compactMap { item -> ChatMessageAttachment? in
-          if let image = item.image, item.type == "image" {
-            return ChatMessageAttachment(
-              id: image.id,
-              fileName: image.fileName,
-              image: image,
-              storageSessionId: image.storageSessionId,
-              encryption: image.encryption
-            )
-          }
-          return item.type == "file" ? item.file : nil
-        }
+        let attachments = entry.userAttachments
         if !attachments.isEmpty {
           result.append(ChatRow(id: entry.id + ":user", entryID: entry.id, kind: "attachments", text: "", attachments: attachments))
         }
-        var text = ""
-        var copyText = ""
-        var hasDistinctCopyText = false
-        var references: [ChatTextReference] = []
-        for item in entry.items where item.type == "text" {
-          guard let value = item.text else { continue }
-          if !text.isEmpty {
-            text += "\n\n"
-            copyText += "\n\n"
-          }
-          let offset = (text as NSString).length
-          references += (item.references ?? []).map { reference in
-            var shifted = reference
-            shifted.start += offset; shifted.end += offset
-            return shifted
-          }
-          text += value
-          let itemCopy = item.copyText ?? ChatReferenceCopy.reconstruct(text: value, references: item.references ?? [])
-          if itemCopy != value { hasDistinctCopyText = true }
-          copyText += itemCopy
-        }
+        let body = ChatInputText(entry)
+        let text = body.text
         if !text.isEmpty {
           result.append(ChatRow(
             id: entry.id + (result.isEmpty ? ":user" : ":user-text"),
             entryID: entry.id,
             kind: "user",
             text: text,
-            copyText: hasDistinctCopyText ? copyText : nil,
-            references: references
+            copyText: body.copyText != text ? body.copyText : nil,
+            references: body.references
           ))
         }
         // The turn's first row (its attachments, else its bubble) carries its sender, time and
@@ -1650,7 +1625,7 @@ extension ChatPendingSend {
                       width: queued.width, height: queued.height, encryption: queued.encryption)
           }
           return ChatMessageAttachment(
-            id: attachment.id, fileName: attachment.name, image: image, storageSessionId: queued.storageSessionId,
+            id: queued.imageId ?? queued.fileId ?? attachment.id, fileName: attachment.name, image: image, storageSessionId: queued.storageSessionId,
             sizeBytes: queued.sizeBytes, mimeType: queued.mimeType, encryption: queued.encryption
           )
         }
@@ -1658,35 +1633,24 @@ extension ChatPendingSend {
         let image = attachment.kind == "image"
           ? ChatImage(id: attachment.id, fileName: attachment.name, storageSessionId: nil, width: nil, height: nil)
           : nil
-        return ChatMessageAttachment(id: attachment.id, fileName: attachment.name, image: image, localURI: attachment.uri)
+        return ChatMessageAttachment(id: attachment.id, fileName: attachment.name, image: image,
+                                     localURI: attachment.uri, localID: attachment.id)
       }
       if !media.isEmpty {
         result.append(ChatRow(id: id + ":user", entryID: id, kind: "attachments", text: status,
           running: failed != true && reconnect != true && !["accepted", "uploaded", "unknown"].contains(phase ?? ""),
           attachments: media, uploadProgress: uploadProgress ?? [:]))
       }
-      var body = displayText ?? text
-      var copied = copyText ?? text
-      var shown: [ChatTextReference] = displayText == nil ? [] : references ?? []
-      // Quote cards follow the text as the runtime will send them, drawn as history draws them.
-      for quote in quotes ?? [] {
-        if !body.isEmpty { body += "\n\n" }
-        let start = (body as NSString).length
-        body += quote.text
-        shown.append(ChatTextReference(start: start, end: (body as NSString).length, kind: "message_quote", target: quote.id, quote: quote.text))
-        if !quote.comment.isEmpty { body += "\n\n" + quote.comment }
-        if !copied.isEmpty { copied += "\n\n" }
-        copied += ChatMessageQuote.wireFormat(quote.text)
-        if !quote.comment.isEmpty { copied += "\n\n" + quote.comment }
-      }
+      let content = ChatInputText(self)
+      let body = content.text
       if !body.isEmpty {
         result.append(ChatRow(
           id: id + (result.isEmpty ? ":user" : ":user-text"),
           entryID: id,
           kind: "user",
           text: body,
-          copyText: copied == body ? nil : copied,
-          references: shown
+          copyText: content.copyText == body ? nil : content.copyText,
+          references: content.references
         ))
       }
       // A local send in flight is the signed-in user's own turn; its first row carries the header.
@@ -1729,7 +1693,7 @@ extension ChatPendingSend {
                             actionable: recoverable, attention: recoverable))
       return result
     }
-    if !hasReply && !acknowledged && !hasDelivery {
+    if (!hasReply || recoverable) && !acknowledged && !hasDelivery {
       let delivery = status.isEmpty ? String(localized: "send.status.awaitingConnection", bundle: .lody) : status
       let label: String
       if phase == "unknown" && reconciling == true {

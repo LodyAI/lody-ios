@@ -1,3 +1,4 @@
+import { hostQueue, hostRevision, inputEvidence } from './queue-operations.ts';
 import { queueRevision } from './queue-transfer.ts';
 import {
   proposalOf,
@@ -234,6 +235,9 @@ export type EntrySummary = TurnMetadata & {
   finished: boolean;
   userTurnId?: string;
   userId?: string;
+  inputRevision?: string;
+  inputResult?: string;
+  inputTarget?: string;
   author?: AgentMessageAuthorSummary;
   executionId?: string;
   executionFinished?: boolean;
@@ -1060,7 +1064,7 @@ function summarizeEntry(
       projection,
       `entry/${id}`,
       summarizedItems.map((i) => `${i.itemId}:${i.rev}`).join(',') +
-        `|${entry?.status}|${entry?.finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}|${JSON.stringify(author)}`,
+        `|${entry?.queueRevisionId}|${entry?.status}|${entry?.finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}|${JSON.stringify(author)}`,
     ),
     role: String(entry?.role ?? 'assistant'),
     status: String(entry?.status ?? (entry?.read ? 'seen' : 'pending')),
@@ -1075,6 +1079,9 @@ function summarizeEntry(
       typeof entry?.userTurnId === 'string' && entry.userTurnId.length > 0
         ? entry.userTurnId
         : undefined,
+    ...(entry?.role === 'user' && hostRevision(entry.queueRevisionId)
+      ? { inputRevision: entry.queueRevisionId }
+      : {}),
     // Who sent a user turn, for its avatar and name.
     userId: typeof entry?.userId === 'string' ? entry.userId : undefined,
     ...(author ? { author } : {}),
@@ -1597,14 +1604,17 @@ function summarizeLoroEntry(
       ? undefined
       : readAgentMessageAuthor(readContainerValue(rawAuthor));
 
+  const inputRevision =
+    role === 'user' ? container.get('queueRevisionId') : undefined;
   const value: EntrySummary & { userTurnId?: string } = {
     ...metadata,
+    ...(hostRevision(inputRevision) ? { inputRevision } : {}),
     id,
     rev: bump(
       projection,
       `entry/${id}`,
       summarizedItems.map((i) => `${i.itemId}:${i.rev}`).join(',') +
-        `|${rawStatus}|${finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}|${JSON.stringify(author)}`,
+        `|${inputRevision}|${rawStatus}|${finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}|${JSON.stringify(author)}`,
     ),
     role,
     status,
@@ -1818,20 +1828,20 @@ export function projectSession(
       acpSessionConfig: configFor(item?.userTurnId, item?.acpSessionConfig),
     };
   });
+  queued.push(...hostQueue(doc));
   const composerState = resolveSessionComposerState({
     history: rawForMetadata,
     historyMetadata,
     messageQueue: queued,
     acpRuntimeConfig: doc.getMap('acpRuntimeConfig').toJSON(),
   });
-  const activeQueued = queued.filter((item) => {
-    const turnId =
-      typeof item.userTurnId === 'string' && item.userTurnId.trim()
-        ? item.userTurnId.trim()
-        : undefined;
-    return !turnId || !landedUserIds.has(turnId);
-  });
-  const queuedMessages: QueuedMessageSummary[] = activeQueued.map((item) =>
+  // Native merges complete copies using the visible page and the local
+  // revision. Keep every queue body, even if an older page mentions its ID.
+  // Only the synthetic timeline placeholder yields to a real history entry.
+  const activeQueued = queued.filter(
+    (item) => !landedUserIds.has(item.userTurnId?.trim?.()),
+  );
+  const queuedMessages: QueuedMessageSummary[] = queued.map((item) =>
     summarizeQueuedItem(item, interruptingQueueIds),
   );
   const execution = executionProjection(
@@ -1917,6 +1927,13 @@ export function projectSession(
         const exec = execution.get(entry.id);
         let delivered = false;
         if (entry.role === 'user') {
+          const revision = entry.inputRevision;
+          const proof = revision && inputEvidence(doc, entry.id, revision);
+          if (proof) return { ...entry, ...exec, ...proof };
+          // A reply can precede the claim or belong to a different run.
+          // Only the receipt chain above can speak for a host revision.
+          if (revision)
+            return { ...entry, ...exec, delivered: false, delivery: undefined };
           if (entry.status === 'pending') {
             delivered =
               rpcDeliveredTurns?.has(entry.id) === true ||
@@ -2096,6 +2113,15 @@ function summarizeQueuedItem(
       if (typeof block.height === 'number') summary.height = block.height;
       if (typeof block.storageSessionId === 'string' && block.storageSessionId)
         summary.storageSessionId = block.storageSessionId;
+      if (typeof block.transport === 'string')
+        summary.transport = block.transport;
+      if (typeof block.sha256 === 'string') summary.sha256 = block.sha256;
+      if (typeof block.textPreview === 'boolean')
+        summary.textPreview = block.textPreview;
+      if (typeof block.uploadedAt === 'number')
+        summary.uploadedAt = block.uploadedAt;
+      if (typeof block.sourcePath === 'string')
+        summary.sourcePath = block.sourcePath;
       if (typeof block.path === 'string' && block.path)
         summary.path = block.path;
       if (typeof block.lineNumber === 'number')
@@ -2106,6 +2132,7 @@ function summarizeQueuedItem(
     },
   );
   const steering =
+    (hostRevision(cid) && typeof item.claim === 'string') ||
     interruptingQueueIds?.has(id) === true ||
     interruptingQueueIds?.has(cid) === true;
   const isEditing = item.isEditing === true;
@@ -2117,6 +2144,9 @@ function summarizeQueuedItem(
     task,
     displayText: presented.text || task,
     editText: split.text,
+    ...(presented.references.length
+      ? { references: presented.references }
+      : {}),
     ...(split.quotes.length
       ? {
           quotes: split.quotes.map((quote) => ({

@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import SQLite3
 
-/// Access only on queue. Display projections, never credentials or CRDT state.
+/// Access only on queue. Device inputs and display projections, never credentials or CRDT state.
 final class LocalStore: @unchecked Sendable {
   /// Default to `.utility` so background catalog/session cache writes run on efficiency cores;
   /// startup, search, and Outbox writes opt into `.userInitiated` via `asyncInteractive`.
@@ -26,6 +26,8 @@ final class LocalStore: @unchecked Sendable {
   private let vault: WorkspaceCacheVault
   private let generationLock = NSLock()
   private var currentGeneration = 0
+  private var nextGeneration = 0
+  private var inputGenerations: [String: Int] = [:]
   private var writtenDigests: [String: Data] = [:]
   // The guard lives only as long as the pending write. A new edit may have
   // exactly the same bytes as the submitted text.
@@ -35,6 +37,10 @@ final class LocalStore: @unchecked Sendable {
   private(set) var cacheWriteCount = 0
 
   var generation: Int { generationLock.withLock { currentGeneration } }
+
+  func inputGeneration(_ key: String) -> Int {
+    generationLock.withLock { inputGenerations[key] ?? currentGeneration }
+  }
 
   init(url: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Lody\(BackendEnvironment.storageSuffix)/catalog.sqlite"), vault: WorkspaceCacheVault = .shared) {
     self.url = url
@@ -283,13 +289,17 @@ final class LocalStore: @unchecked Sendable {
     return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
   }
 
+  private static func isInputRow(_ key: String) -> Bool {
+    ["pending-input:", "pending-state:", "pending-file:", "pending-invalid:"].contains { key.hasPrefix($0) }
+  }
+
   private static func holdsUserText(_ key: String) -> Bool {
-    ["draft:", "create-draft:v1:", "create:", "pending-sends:"].contains { key.hasPrefix($0) }
+    isInputRow(key) || ["draft:", "create-draft:v1:", "create:", "pending-sends:"].contains { key.hasPrefix($0) }
   }
 
   private static func cacheScope(_ key: String) -> CacheScope? {
     // `draft:user:workspace:session`, `remote-settings:user:workspace:kind`, `create:user:workspace`
-    if key.hasPrefix("catalog-row:") || key.hasPrefix("draft:") || key.hasPrefix("remote-settings:") || key.hasPrefix("create:") {
+    if isInputRow(key) || key.hasPrefix("catalog-row:") || key.hasPrefix("draft:") || key.hasPrefix("remote-settings:") || key.hasPrefix("create:") {
       let parts = key.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
       return parts.count >= 3 && !parts[2].isEmpty ? CacheScope(userId: String(parts[1]), workspaceId: String(parts[2])) : nil
     }
@@ -325,7 +335,7 @@ final class LocalStore: @unchecked Sendable {
   }
 
   /// Callers handing off the only local copy need positive proof of a committed row.
-  func commit(_ key: String, _ value: String, generation expected: Int?, clearing submitted: OutboxDraft? = nil) throws -> Bool {
+  func commit(_ key: String, _ value: String, generation expected: Int?) throws -> Bool {
     guard expected.map({ $0 == generation }) ?? true else { return false }
     let protection = Self.protection(forCacheKey: key)
     if case .refused = protection { return false }
@@ -335,27 +345,142 @@ final class LocalStore: @unchecked Sendable {
     try open()
     let rawData = Data(value.utf8)
     let digest = Data(SHA256.hash(data: rawData))
-    if let submitted {
-      guard key.hasPrefix("pending-sends:"), submitted.key.hasPrefix("draft:") || submitted.key.hasPrefix("create-draft:v1:"),
-            let scope = Self.cacheScope(key), let draft = Self.cacheScope(submitted.key),
-            scope.userId == draft.userId, scope.workspaceId == draft.workspaceId else { return false }
-    }
     draftSubmissions[key] = nil
-    if writtenDigests[key] == digest, submitted == nil { return true }
+    if writtenDigests[key] == digest { return true }
     try transaction {
       try put(key, value, protection, raw: rawData)
-      if let submitted, draftSubmissions[submitted.key] == submitted.submission, try read(submitted.key) == submitted.text {
-        // A failed Outbox write rolls this back too. Newly typed text belongs to the next draft.
-        try execute("DELETE FROM cache WHERE key = ?", [submitted.key])
-        writtenDigests[submitted.key] = nil
-      }
       // The prose index is plaintext, so sealed conversations stay out of it.
       if case .none = protection { try indexSession(key, value) }
     }
-    if let submitted, draftSubmissions[submitted.key] == submitted.submission { draftSubmissions[submitted.key] = nil }
     writtenDigests[key] = digest
     cacheWriteCount += 1
     return true
+  }
+
+  // MARK: - Local input custody
+
+  private func outboxRows(_ key: String) throws -> OutboxRows {
+    guard key.hasPrefix("pending-sends:"), let scope = Self.cacheScope(key),
+          !scope.userId.isEmpty, !scope.workspaceId.isEmpty, !scope.workspaceId.contains(":") else {
+      throw OutboxError.scopeExpired
+    }
+    let protection = Self.protection(scope)
+    switch protection {
+    case .none: break
+    case .refused: throw OutboxError.scopeExpired
+    case .sealed:
+      guard vault.isUnlocked(scope.workspaceId) else { throw WorkspaceContentError.blocked }
+    }
+    try open()
+    return OutboxRows(
+      scope: "\(scope.userId):\(scope.workspaceId)", database: url,
+      read: { try self.readValue($0, protection) },
+      exists: { key in
+        let query = try self.prepare("SELECT 1 FROM cache WHERE key = ?", [key])
+        defer { sqlite3_finalize(query) }
+        switch sqlite3_step(query) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw self.failure()
+        }
+      },
+      put: { try self.put($0, $1, protection) },
+      remove: { try self.execute("DELETE FROM cache WHERE key = ?", [$0]) },
+      removePrefix: { prefix in
+        try self.execute("DELETE FROM cache WHERE key >= ? AND key < ?", [prefix, Self.prefixUpperBound(prefix)])
+      })
+  }
+
+  func loadOutbox(_ key: String) async throws -> [OutboxEntry] {
+    guard let scope = Self.cacheScope(key) else { throw OutboxError.scopeExpired }
+    let started = inputGeneration(key)
+    while inputGeneration(key) == started {
+      if case .sealed = Self.protection(scope) { await vault.waitUntilUnlocked(scope.workspaceId) }
+      let result: Result<[OutboxEntry], Error> = await withCheckedContinuation { continuation in
+        Self.asyncInteractive {
+          continuation.resume(returning: Result {
+            guard started == self.inputGeneration(key) else { throw OutboxError.scopeExpired }
+            return try self.readOutbox(key)
+          })
+        }
+      }
+      if case .sealed = Self.protection(scope), !vault.isUnlocked(scope.workspaceId) { continue }
+      return try result.get()
+    }
+    throw OutboxError.scopeExpired
+  }
+
+  func readOutbox(_ key: String) throws -> [OutboxEntry] {
+    let rows = try outboxRows(key)
+    var entries: [OutboxEntry] = []
+    if let raw = try rows.read(key), let legacy = OutboxRecord.legacy(raw) {
+      do {
+        try inputTransaction {
+          try rows.migrate(legacy)
+          try rows.remove(key)
+        }
+        writtenDigests[key] = nil
+      } catch {
+        // Keep the original array readable when the upgrade runs out of
+        // space. Editing or retrying one of these turns retries the split.
+        for (index, turn) in legacy.records.enumerated() where try !rows.contains(turn.key) {
+          let record = turn.typedPhase == .waiting ? turn.failingLocalSave() : turn
+          entries.append(.init(position: Int64(index - legacy.records.count), record: record))
+        }
+      }
+    }
+    // Decode one body at a time. Unreadable rows stay on disk and cannot
+    // be overwritten by unrelated appends.
+    let prefix = rows.inputPrefix
+    let query = try prepare("SELECT key FROM cache WHERE key >= ? AND key < ?", [prefix, Self.prefixUpperBound(prefix)])
+    defer { sqlite3_finalize(query) }
+    while true {
+      let status = sqlite3_step(query)
+      if status == SQLITE_DONE { break }
+      guard status == SQLITE_ROW, let text = sqlite3_column_text(query, 0) else { throw failure() }
+      let input = String(cString: text)
+      if let raw = try rows.read(input), let entry = try rows.restore(input, value: raw) { entries.append(entry) }
+    }
+    return entries.sorted { $0.position < $1.position }
+  }
+
+  /// Projected caches can be rebuilt. An input commit may retire the only
+  /// other copy, so sync its WAL before granting dispatch permission.
+  private func inputTransaction(_ body: () throws -> Void) throws {
+    try execute("PRAGMA synchronous = FULL")
+    defer { try? execute("PRAGMA synchronous = NORMAL") }
+    try transaction(body)
+  }
+
+  func commitOutbox(_ key: String, _ change: OutboxChange, generation expected: Int, clearing draft: OutboxDraft?) throws {
+    guard expected == inputGeneration(key) else { throw OutboxError.scopeExpired }
+    let rows = try outboxRows(key)
+    if let draft {
+      guard let input = change.next?.record, let scope = Self.cacheScope(key), let other = Self.cacheScope(draft.key),
+            scope.userId == other.userId, scope.workspaceId == other.workspaceId else { throw OutboxError.invalidRecord }
+      let sessionDraft = "draft:\(rows.scope):\(input.sessionId)"
+      guard draft.key == sessionDraft || draft.key.hasPrefix(sessionDraft + ":typed:") ||
+              draft.key.hasPrefix("create-draft:v1:") && input.creation != nil else { throw OutboxError.invalidRecord }
+    }
+    try inputTransaction {
+      if let previous = change.previous, previous.position < 0, try !rows.contains(previous.record.key),
+         let raw = try rows.read(key), let legacy = OutboxRecord.legacy(raw) {
+        try rows.migrate(legacy)
+        try rows.remove(key)
+        writtenDigests[key] = nil
+      }
+      try rows.apply(change)
+      if let draft, draftSubmissions[draft.key] == draft.submission, try read(draft.key) == draft.text {
+        try rows.remove(draft.key)
+      }
+    }
+    if let previous = change.previous, change.next == nil {
+      rows.retireCopies(previous.record.key)
+    }
+    if let draft, draftSubmissions[draft.key] == draft.submission {
+      writtenDigests[draft.key] = nil
+      draftSubmissions[draft.key] = nil
+    }
   }
 
   private func put(
@@ -742,6 +867,10 @@ final class LocalStore: @unchecked Sendable {
   func removeWorkspace(userId: String, workspaceId: String) throws {
     guard !userId.isEmpty, !workspaceId.isEmpty else { return }
     let scope = [userId, workspaceId]
+    generationLock.withLock {
+      nextGeneration += 1
+      inputGenerations[OutboxStores.key(user: userId, workspace: workspaceId)] = nextGeneration
+    }
     let json = try JSONSerialization.data(withJSONObject: scope, options: [.withoutEscapingSlashes])
     try open()
     try transaction {
@@ -752,6 +881,7 @@ final class LocalStore: @unchecked Sendable {
       try execute("DELETE FROM session_prose WHERE user_id = ? AND workspace_id = ?", scope)
       try execute("DELETE FROM today_docs WHERE user_id = ? AND workspace_id = ?", scope)
     }
+    try? FileManager.default.removeItem(at: OutboxFiles.workingDirectory(database: url, scope: "\(userId):\(workspaceId)"))
     writtenDigests.removeAll()
     draftSubmissions = draftSubmissions.filter { key, _ in
       guard let scope = Self.cacheScope(key) else { return false }
@@ -760,13 +890,18 @@ final class LocalStore: @unchecked Sendable {
   }
 
   func clear() throws {
-    generationLock.withLock { currentGeneration += 1 }
+    generationLock.withLock {
+      nextGeneration += 1
+      currentGeneration = nextGeneration
+      inputGenerations.removeAll()
+    }
     try open()
     try transaction {
       try execute("DELETE FROM cache")
       try execute("DELETE FROM session_prose")
       try execute("DELETE FROM today_docs")
     }
+    try? FileManager.default.removeItem(at: OutboxFiles.workingDirectory(database: url))
     writtenDigests.removeAll()
     draftSubmissions.removeAll()
     MarkdownPlainText.clearCache()

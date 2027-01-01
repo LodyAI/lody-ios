@@ -11,6 +11,7 @@ final class SessionQueueEditState {
   }
 
   var editingItem: ChatQueuedDraft?
+  var editSourceLost = false
   var leaseTask: Task<Void, Never>?
   var busy = false
   var lastLockedAt: Date = .distantPast
@@ -31,13 +32,15 @@ final class SessionQueueEditState {
     var keys = Set<String>()
     for entry in optimisticRemovals.values {
       keys.insert(entry.cid)
-      keys.insert(entry.id)
+      if !entry.cid.hasPrefix("qr1:") { keys.insert(entry.id) }
     }
     return keys
   }
 
   func isRemoved(cid: String, id: String) -> Bool {
-    optimisticRemovals[cid] != nil || optimisticRemovals.values.contains { $0.id == id }
+    optimisticRemovals[cid] != nil || (!cid.hasPrefix("qr1:") && optimisticRemovals.values.contains {
+      !$0.cid.hasPrefix("qr1:") && $0.id == id
+    })
   }
 }
 
@@ -50,17 +53,19 @@ extension SessionController {
       Task { @MainActor [weak self] in
         guard let self else { return }
         await self.waitForPendingQueueRemovals()
-        self.controlTurn("steer", messageId: draft.id, interruptTurnID: turnID)
+        self.controlTurn("steer", messageId: draft.id, interruptTurnID: turnID, queueCid: draft.cid)
       }
     case .steer(let draft):
+      let selectedTurn = feed?.state.transcript.unfinishedTurnId
       if queueEditState.removalWorker != nil {
         Task { @MainActor [weak self] in
           guard let self else { return }
           await self.waitForPendingQueueRemovals()
-          self.controlTurn("steer", messageId: draft.id)
+          guard let selectedTurn, self.feed?.state.transcript.unfinishedTurnId == selectedTurn else { return }
+          self.controlTurn("steer", messageId: draft.id, queueCid: draft.cid)
         }
       } else {
-        controlTurn("steer", messageId: draft.id)
+        controlTurn("steer", messageId: draft.id, queueCid: draft.cid)
       }
     case .send(let draft):
       sendQueuedItemNow(draft)
@@ -105,7 +110,7 @@ extension SessionController {
     let presentIDs = Set(items.map(\.id))
     let before = queueEditState.optimisticRemovals.count
     queueEditState.optimisticRemovals = queueEditState.optimisticRemovals.filter { _, entry in
-      !entry.confirmed || presentCIDs.contains(entry.cid) || presentIDs.contains(entry.id)
+      !entry.confirmed || presentCIDs.contains(entry.cid) || (!entry.cid.hasPrefix("qr1:") && presentIDs.contains(entry.id))
     }
     if queueEditState.optimisticRemovals.count != before {
       chat.setSuppressedQueueKeys(queueEditState.suppressedKeys)
@@ -141,7 +146,7 @@ extension SessionController {
   private func reorderQueuedItem(_ draft: ChatQueuedDraft, to direction: QueueMoveDirection) {
     guard !queueEditState.busy, queueEditState.editingItem == nil else { return }
     let items = currentQueuedItems()
-    guard let fromIndex = items.firstIndex(where: { $0.cid == draft.cid || $0.id == draft.id }) else { return }
+    guard let fromIndex = items.firstIndex(where: { $0.cid == draft.cid && $0.id == draft.id }) else { return }
     let toIndex: Int
     switch direction {
     case .top: toIndex = 0
@@ -155,11 +160,15 @@ extension SessionController {
     let orderedIds = reordered.map(\.cid)
     queueEditState.busy = true
     renderComposer()
-    let payload = Self.json([
+    var body: [String: Any] = [
       "action": "reorder",
       "sessionId": sessionId,
       "orderedIds": orderedIds,
-    ])
+    ]
+    if orderedIds.contains(where: { $0.hasPrefix("qr1:") }) {
+      body["expectedIds"] = items.map(\.cid)
+    }
+    let payload = Self.json(body)
     Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
@@ -238,7 +247,7 @@ extension SessionController {
               self.chat.composer.finishQueueEdit(restore: true)
               ChatSendHandoff.cancel(id: draft.id)
             }
-            self.sender?.discardQueued(draft.id)
+            self.sender?.discardQueued(draft.id, cid: draft.cid)
             let stillInFeed = self.authoritativeQueuedItems().contains { $0.cid == draft.cid || $0.id == draft.id }
             if stillInFeed {
               self.queueEditState.optimisticRemovals[draft.cid] = .init(cid: draft.cid, id: draft.id, confirmed: true)
@@ -339,6 +348,7 @@ extension SessionController {
           LodyToastOverlay.shared.show(message: String(localized: "native.chat.queue.editFailed", bundle: .lody), kind: .error)
           return
         }
+        self.queueEditState.editSourceLost = false
         self.queueEditState.editingItem = draft
         self.queueEditState.lastLockedAt = Date()
         self.composerModel.beginQueueEdit(runConfig: draft.runConfig)
@@ -397,7 +407,12 @@ extension SessionController {
 
     if !configChanged && contentUnchanged {
       chat.composer.finishQueueEdit(restore: true)
-      cancelQueueEdit(cid: editing.cid)
+      if queueEditState.editSourceLost {
+        queueEditState.editingItem = nil
+        composerModel.endQueueEdit()
+      } else {
+        cancelQueueEdit(cid: editing.cid)
+      }
       return
     }
 
@@ -422,7 +437,9 @@ extension SessionController {
         body[key] = value
       }
     }
-    let payload = Self.json(body)
+    let scope = source.state.key
+    let choice = composerModel.explicitSendChoice
+    let role = composerModel.sendRole
     Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
@@ -430,29 +447,48 @@ extension SessionController {
         self.chat.composer.setQueueEditSaving(false)
         self.renderComposer()
       }
-      await self.waitForPendingQueueRemovals()
       do {
-        let raw = try await self.environment.manageQueue(payload)
-        let state = Self.queueResultState(raw)
-        if state == "ok" {
-          self.sender?.discardQueued(editing.id)
-          self.stopQueueEditLeaseRenewal()
-          self.queueEditState.editingItem = nil
-          self.composerModel.endQueueEdit()
-          self.chat.composer.finishQueueEdit(restore: true)
-        } else if state == "gone" {
-          self.stopQueueEditLeaseRenewal()
-          self.queueEditState.editingItem = nil
-          self.composerModel.endQueueEdit()
-          self.chat.composer.finishQueueEdit(restore: false)
-          LodyToastOverlay.shared.show(
-            message: String(localized: "native.chat.queue.editTargetGoneDraft", bundle: .lody),
-            kind: .neutral
-          )
+        guard let sender = self.sender, self.source.state.key == scope else { return }
+        var localPayload = body
+        for key in ["displayText", "copyText", "references"] { localPayload[key] = rawPayload[key] }
+        let (draft, finish) = try await sender.stageQueueEdit(editing, payload: localPayload, choice: choice, role: role)
+        var local = draft
+        defer { finish() }
+        guard self.sender === sender, self.source.state.key == scope,
+              self.queueEditState.editingItem?.cid == editing.cid else { return }
+        let lost = self.queueEditState.editSourceLost
+        self.stopQueueEditLeaseRenewal()
+        self.queueEditState.editingItem = nil
+        self.composerModel.endQueueEdit()
+        self.chat.composer.finishQueueEdit(restore: true)
+        let state: String?
+        var revision: String?
+        if lost {
+          state = "gone"
         } else {
+          // Only remote mutations wait for earlier removals. The local edit is already durable.
+          await self.waitForPendingQueueRemovals()
+          guard self.sender === sender, self.source.state.key == scope else { return }
+          if editing.cid.hasPrefix("qr1:") { body["queueOperationId"] = local.sendId }
+          let raw = try? await self.environment.manageQueue(Self.json(body)) { blocks in
+            local = try await sender.recordEditUploads(blocks, for: local)
+            guard self.sender === sender, self.source.state.key == scope else { throw OutboxError.scopeExpired }
+          }
+          let result = raw.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+          state = result?["state"] as? String
+          revision = result?["revisionId"] as? String
+        }
+        guard self.sender === sender, self.source.state.key == scope else { return }
+        sender.resolveQueueEdit(local, state: state, revision: revision)
+        if state == "ok" {
+          // A no-op save may return the original revision. Keep the
+          // just-saved operation until storage has taken over its body.
+          sender.discardQueued(editing.id, cid: editing.cid, preserving: local.key)
+        } else if state == "gone" || state == "rejected" {
           LodyToastOverlay.shared.show(
-            message: String(localized: "native.chat.queue.editFailed", bundle: .lody),
-            kind: .error
+            message: state == "gone" ? String(localized: "native.chat.queue.editTargetGoneDraft", bundle: .lody)
+              : String(localized: "native.chat.queue.editFailed", bundle: .lody),
+            kind: state == "gone" ? .neutral : .error
           )
         }
       } catch {
@@ -466,21 +502,16 @@ extension SessionController {
 
   func reconcileQueueEdit(ready: Bool, items: [QueuedMessageItem]) {
     guard ready, let editing = queueEditState.editingItem, !queueEditState.busy else { return }
-    let stillPresent = items.contains { $0.cid == editing.cid || $0.id == editing.id }
-    if !stillPresent {
+    let stillPresent = items.contains { $0.cid == editing.cid && $0.id == editing.id }
+    if !stillPresent, !queueEditState.editSourceLost, let payload = chat.composer.currentQueueEditPayload {
       stopQueueEditLeaseRenewal()
-      queueEditState.editingItem = nil
-      composerModel.endQueueEdit()
-      chat.composer.finishQueueEdit(restore: false)
-      LodyToastOverlay.shared.show(
-        message: String(localized: "native.chat.queue.editTargetGoneDraft", bundle: .lody),
-        kind: .neutral
-      )
+      queueEditState.editSourceLost = true
+      saveQueueEdit(payload)
     }
   }
 
   func updateQueueEditLeaseRenewal() {
-    guard let editing = queueEditState.editingItem,
+    guard let editing = queueEditState.editingItem, !queueEditState.editSourceLost,
           isQueueEditVisible,
           UIApplication.shared.applicationState != .background else {
       stopQueueEditLeaseRenewal()
