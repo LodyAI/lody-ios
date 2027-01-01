@@ -6309,15 +6309,17 @@ extension RuntimeContract {
     public var interval: E2eeSeatBillingPreviewInterval?
     public var unitAmount: Double?
     public var proratedAmount: Double?
+    public var invoiceAt: Double?
     public var seatCount: Int?
     public var nextSeatCount: Int?
     public var currency: String?
     public var paymentAction: E2eeSeatBillingPreviewPaymentAction?
-    public init(status: E2eeSeatBillingPreviewStatus, interval: E2eeSeatBillingPreviewInterval? = nil, unitAmount: Double? = nil, proratedAmount: Double? = nil, seatCount: Int? = nil, nextSeatCount: Int? = nil, currency: String? = nil, paymentAction: E2eeSeatBillingPreviewPaymentAction? = nil) {
+    public init(status: E2eeSeatBillingPreviewStatus, interval: E2eeSeatBillingPreviewInterval? = nil, unitAmount: Double? = nil, proratedAmount: Double? = nil, invoiceAt: Double? = nil, seatCount: Int? = nil, nextSeatCount: Int? = nil, currency: String? = nil, paymentAction: E2eeSeatBillingPreviewPaymentAction? = nil) {
       self.status = status
       self.interval = interval
       self.unitAmount = unitAmount
       self.proratedAmount = proratedAmount
+      self.invoiceAt = invoiceAt
       self.seatCount = seatCount
       self.nextSeatCount = nextSeatCount
       self.currency = currency
@@ -6329,6 +6331,7 @@ extension RuntimeContract {
       self.interval = try c.decodeIfPresent(E2eeSeatBillingPreviewInterval.self, forKey: Key("interval"))
       self.unitAmount = try c.decodeIfPresent(Double.self, forKey: Key("unitAmount"))
       self.proratedAmount = try c.decodeIfPresent(Double.self, forKey: Key("proratedAmount"))
+      self.invoiceAt = try c.decodeIfPresent(Double.self, forKey: Key("invoiceAt"))
       self.seatCount = try c.decodeIfPresent(Int.self, forKey: Key("seatCount"))
       self.nextSeatCount = try c.decodeIfPresent(Int.self, forKey: Key("nextSeatCount"))
       self.currency = try c.decodeIfPresent(String.self, forKey: Key("currency"))
@@ -6340,6 +6343,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.interval, forKey: Key("interval"))
       try c.encodeIfPresent(self.unitAmount, forKey: Key("unitAmount"))
       try c.encodeIfPresent(self.proratedAmount, forKey: Key("proratedAmount"))
+      try c.encodeIfPresent(self.invoiceAt, forKey: Key("invoiceAt"))
       try c.encodeIfPresent(self.seatCount, forKey: Key("seatCount"))
       try c.encodeIfPresent(self.nextSeatCount, forKey: Key("nextSeatCount"))
       try c.encodeIfPresent(self.currency, forKey: Key("currency"))

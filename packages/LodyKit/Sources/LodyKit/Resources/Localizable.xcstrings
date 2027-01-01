@@ -170082,55 +170082,426 @@
         }
       }
     },
-    "e2ee.approval.seatBilling.proratedNotice": {
+    "e2ee.approval.seatBilling.dueOn": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approving adds a paid seat (%@/%@, %@ prorated today)."
+            "value": "≈ %@ prorated, due %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "批准后将新增一个付费席位（%@/%@，今日按比例计费 %@）。"
+            "value": "按天折算约 %@，%@ 收取"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "核准後將新增一個付費席位（%@/%@，今日按比例計費 %@）。"
+            "value": "按比例計算約 %@，%@ 收取"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "承認すると有料シートが追加されます（%@/%@、本日分の日割り %@）。"
+            "value": "日割りで約 %@、%@ に請求"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "승인하면 유료 좌석이 추가됩니다(%@/%@, 오늘 일할 계산 %@)."
+            "value": "일할 계산 약 %@, %@ 청구"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aprobar añade un asiento de pago (%@/%@, %@ prorrateado hoy)."
+            "value": "≈ %@ prorrateado, se cobrará el %@"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "L’approbation ajoute un siège payant (%@/%@, %@ au prorata aujourd’hui)."
+            "value": "≈ %@ au prorata, à payer le %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Одобрение добавит платное место (%@/%@, %@ пропорционально за сегодня)."
+            "value": "≈ %@ пропорционально, к оплате %@"
+          }
+        }
+      }
+    },
+    "e2ee.approval.seatBilling.dueRenewal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ prorated, due at your next renewal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按天折算约 %@，下次续费时收取"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按比例計算約 %@，下次續訂時收取"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日割りで約 %@、次回の更新時に請求"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일할 계산 약 %@, 다음 갱신 시 청구"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ prorrateado, se cobrará en tu próxima renovación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ au prorata, à payer lors de votre prochain renouvellement"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ пропорционально, к оплате при следующем продлении"
+          }
+        }
+      }
+    },
+    "e2ee.approval.seatBilling.dueMonthlyBill": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ prorated, due on your next monthly billing date"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按天折算约 %@，下一个月度账单日收取"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按比例計算約 %@，下次月度帳單日收取"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日割りで約 %@、次回の月次請求日に請求"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일할 계산 약 %@, 다음 월간 결제일에 청구"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ prorrateado, se cobrará en tu próxima fecha de facturación mensual"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ au prorata, à payer à votre prochaine date de facturation mensuelle"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ %@ пропорционально, к оплате в следующую ежемесячную дату списания"
+          }
+        }
+      }
+    },
+    "e2ee.approval.payment.noMethod": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No payment method. Add one in Lody on the web, then check again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有绑定支付方式。请在网页版 Lody 中绑定，再重新检查。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未設定付款方式。請在網頁版 Lody 中設定，再重新檢查。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支払い方法がありません。Web 版 Lody で追加してから、もう一度確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "결제 수단이 없습니다. 웹 버전 Lody에서 추가한 다음 다시 확인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay método de pago. Añade uno en Lody en la web y vuelve a comprobarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun moyen de paiement. Ajoutez-en un dans Lody sur le web, puis vérifiez à nouveau."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет способа оплаты. Добавьте его в веб-версии Lody и проверьте снова."
+          }
+        }
+      }
+    },
+    "e2ee.approval.payment.unpaid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpaid invoice. Pay it in Lody on the web, then check again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有待付款账单。请在网页版 Lody 中付清，再重新检查。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有待付款帳單。請在網頁版 Lody 中付清，再重新檢查。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未払いの請求書があります。Web 版 Lody で支払ってから、もう一度確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미결제 청구서가 있습니다. 웹 버전 Lody에서 결제한 다음 다시 확인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay una factura pendiente. Págala en Lody en la web y vuelve a comprobarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Facture impayée. Réglez-la dans Lody sur le web, puis vérifiez à nouveau."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть неоплаченный счёт. Оплатите его в веб-версии Lody и проверьте снова."
+          }
+        }
+      }
+    },
+    "e2ee.approval.payment.unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the payment status before you allow anyone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批准前，请先检查支付状态。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准前，請先檢查付款狀態。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "許可する前に、支払い状況を確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "허용하기 전에 결제 상태를 확인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprueba el estado del pago antes de permitir el acceso."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifiez l’état du paiement avant d’autoriser quelqu’un."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте состояние оплаты, прежде чем разрешать доступ."
+          }
+        }
+      }
+    },
+    "e2ee.approval.payment.check": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check payment"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查支付状态"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢查付款狀態"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支払いを確認"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "결제 확인"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobar pago"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier le paiement"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверить оплату"
+          }
+        }
+      }
+    },
+    "e2ee.approval.payment.checkFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t check the payment. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法检查支付状态，请重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法檢查付款狀態，請重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支払い状況を確認できませんでした。もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "결제 상태를 확인할 수 없습니다. 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo comprobar el pago. Inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de vérifier le paiement. Réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось проверить оплату. Попробуйте снова."
           }
         }
       }

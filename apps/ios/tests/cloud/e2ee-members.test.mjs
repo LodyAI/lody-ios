@@ -1286,6 +1286,7 @@ test('P1-4: e2eeInviteListPending surfaces optional seatPreview when present and
     interval: 'month',
     unitAmount: 1500,
     proratedAmount: 750,
+    invoiceAt: 1_800_000_000_000,
     seatCount: 3,
     nextSeatCount: 4,
     currency: 'usd',
@@ -1323,10 +1324,21 @@ test('P1-4: e2eeInviteListPending surfaces optional seatPreview when present and
     interval: 'month',
     unitAmount: 1500,
     proratedAmount: 750,
+    invoiceAt: 1_800_000_000_000,
     seatCount: 3,
     nextSeatCount: 4,
     currency: 'usd',
   });
+
+  // The server sends null while it does not know the billing date.
+  serverSeatPreview = {
+    ...serverSeatPreview,
+    invoiceAt: null,
+    paymentAction: 'payment_required',
+  };
+  const unpaid = await adminMembers.e2eeInviteListPending({ workspaceId });
+  assert.equal('invoiceAt' in unpaid.seatPreview, false);
+  assert.equal(unpaid.seatPreview.paymentAction, 'payment_required');
 
   serverSeatPreview = undefined;
   const withoutPreview = await adminMembers.e2eeInviteListPending({

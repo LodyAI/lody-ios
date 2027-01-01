@@ -3566,6 +3566,7 @@
         "interval": { "type": "string", "enum": ["month", "year"] },
         "unitAmount": { "type": "number" },
         "proratedAmount": { "type": "number" },
+        "invoiceAt": { "type": "number" },
         "seatCount": {
           "type": "integer",
           "minimum": 0,

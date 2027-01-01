@@ -403,6 +403,7 @@ export const E2eeSeatBillingPreview = z
     interval: z.enum(['month', 'year']).optional(),
     unitAmount: z.number().optional(),
     proratedAmount: z.number().optional(),
+    invoiceAt: z.number().optional(),
     seatCount: z.number().int().nonnegative().optional(),
     nextSeatCount: z.number().int().nonnegative().optional(),
     currency: z.string().optional(),

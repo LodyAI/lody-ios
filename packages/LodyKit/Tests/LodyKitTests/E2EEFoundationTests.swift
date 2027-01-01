@@ -791,6 +791,112 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
+  func testApprovalNamesTheBillThatCarriesTheProratedSeat() {
+    let model = E2EEApprovalViewModel(workspaceId: "ws-due", service: .live)
+    let invoiceAt = 1_800_000_000_000.0
+    model.seatPreview = .init(
+      status: .billed, interval: .month, unitAmount: 2000, proratedAmount: 973, invoiceAt: invoiceAt, currency: "usd"
+    )
+    let date = Date(timeIntervalSince1970: invoiceAt / 1000).formatted(date: .abbreviated, time: .omitted)
+    XCTAssertTrue(model.seatDueNotice?.contains("9.73") == true)
+    XCTAssertTrue(model.seatDueNotice?.contains(date) == true)
+
+    // Without a date the two intervals end up on different bills.
+    model.seatPreview?.invoiceAt = nil
+    let monthly = model.seatDueNotice
+    model.seatPreview?.interval = .year
+    XCTAssertNotNil(monthly)
+    XCTAssertNotEqual(model.seatDueNotice, monthly)
+
+    model.seatPreview?.proratedAmount = nil
+    XCTAssertNil(model.seatDueNotice)
+  }
+
+  @MainActor
+  func testApprovalWaitsUntilThePaymentProblemIsSolved() async {
+    let request = RuntimeContract.E2eePendingJoinRequest(
+      requestId: "req-1",
+      accountId: "acc-1",
+      macStatus: .verified,
+      safetyNumber: "12345 67890",
+      createdAt: 1_700_000_000_000,
+      expiresAt: 1_700_600_000_000
+    )
+    struct Refused: Error {}
+    var paid = true
+    var checked = false
+    var decisions: [Bool] = []
+    let model = E2EEApprovalViewModel(
+      workspaceId: "ws-unpaid",
+      service: E2EEApprovalService(
+        listPending: { _ in
+          .init(
+            requests: [request],
+            seatPreview: .init(
+              status: .billed, interval: .month, unitAmount: 2000,
+              paymentAction: paid || checked ? nil : .paymentRequired
+            )
+          )
+        },
+        createInvite: { _ in throw Refused() },
+        decide: { params in
+          decisions.append(params.approve)
+          if params.approve && !checked { throw Refused() }
+          return .init(ok: true, status: params.approve ? "approved" : "rejected")
+        },
+        refreshSeat: { _ in checked = true }
+      )
+    )
+    await model.load()
+    XCTAssertNil(model.paymentProblem)
+
+    // The invoice became overdue while the page was open: the refusal brings up the reason.
+    paid = false
+    await model.approveVerified(request)
+    XCTAssertEqual(decisions, [true])
+    XCTAssertNotNil(model.paymentProblem)
+
+    await model.approveVerified(request)
+    XCTAssertEqual(decisions, [true])
+    XCTAssertEqual(model.errorMessage, model.paymentProblem)
+
+    await model.checkPayment()
+    XCTAssertNil(model.paymentProblem)
+    await model.approveVerified(request)
+    XCTAssertEqual(decisions, [true, true])
+  }
+
+  @MainActor
+  func testApprovalRefusesSomeoneWhilePaymentIsBlocked() async {
+    let request = RuntimeContract.E2eePendingJoinRequest(
+      requestId: "req-1",
+      accountId: "acc-1",
+      macStatus: .verified,
+      safetyNumber: "12345 67890",
+      createdAt: 1_700_000_000_000,
+      expiresAt: 1_700_600_000_000
+    )
+    var decisions: [Bool] = []
+    let model = E2EEApprovalViewModel(
+      workspaceId: "ws-unpaid",
+      service: E2EEApprovalService(
+        listPending: { _ in
+          .init(requests: [request], seatPreview: .init(status: .billed, paymentAction: .methodRequired))
+        },
+        createInvite: { _ in throw CancellationError() },
+        decide: { params in
+          decisions.append(params.approve)
+          return .init(ok: true, status: "rejected")
+        }
+      )
+    )
+    await model.load()
+    await model.reject(request)
+    XCTAssertEqual(decisions, [false])
+    XCTAssertTrue(model.requests.isEmpty)
+  }
+
+  @MainActor
   func testApprovalRefreshesSeatPreviewAfterApprovingFirstPendingMember() async {
     let req1 = RuntimeContract.E2eePendingJoinRequest(
       requestId: "req-1",

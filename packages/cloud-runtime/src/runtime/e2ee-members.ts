@@ -240,6 +240,7 @@ interface SeatInvitePreviewWire {
   interval?: string;
   unitAmount?: number | null;
   proratedAmount?: number | null;
+  invoiceAt?: number | null;
   seatCount?: number;
   nextSeatCount?: number;
   currency?: string;
@@ -271,6 +272,9 @@ function normalizeSeatPreview(
     ...(typeof raw.proratedAmount === 'number' &&
     Number.isFinite(raw.proratedAmount)
       ? { proratedAmount: raw.proratedAmount }
+      : {}),
+    ...(typeof raw.invoiceAt === 'number' && Number.isFinite(raw.invoiceAt)
+      ? { invoiceAt: raw.invoiceAt }
       : {}),
     ...(typeof raw.seatCount === 'number' &&
     Number.isInteger(raw.seatCount) &&

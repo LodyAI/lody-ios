@@ -7,6 +7,8 @@ struct E2EEApprovalService {
   var listPending: @MainActor (String) async throws -> RuntimeContract.E2eeInviteListPendingResult
   var createInvite: @MainActor (RuntimeContract.E2eeInviteCreateParams) async throws -> RuntimeContract.E2eeInviteCreateResult
   var decide: @MainActor (RuntimeContract.E2eeInviteDecideParams) async throws -> RuntimeContract.E2eeInviteDecideResult
+  /// Has the server read the payment state again, which the next list then carries.
+  var refreshSeat: @MainActor (String) async throws -> Void = { _ in }
 
   static var live: E2EEApprovalService {
     E2EEApprovalService(
@@ -24,6 +26,11 @@ struct E2EEApprovalService {
       decide: { params in
         let runtime = try DataRuntime.requireCurrent()
         return try await runtime.perform(RuntimeContract.Calls.E2eeInviteDecide.self, params)
+      },
+      refreshSeat: { workspaceId in
+        _ = try await ConvexCloud.call(
+          "action", path: "billing:refreshWorkspaceSeatInvitePreview", args: ["workspaceId": workspaceId]
+        )
       }
     )
   }
@@ -32,7 +39,9 @@ struct E2EEApprovalService {
 @MainActor
 final class E2EEApprovalViewModel: ObservableObject {
   @Published var requests: [RuntimeContract.E2eePendingJoinRequest] = []
-  @Published var seatPreview: RuntimeContract.E2eeSeatBillingPreview?
+  @Published var seatPreview: RuntimeContract.E2eeSeatBillingPreview? { didSet { paymentCheckedAt = Date() } }
+  /// Shown from the first read on, so checking again moves nothing.
+  private(set) var paymentCheckedAt = Date()
   @Published var loading = true
   @Published var loadFailed = false
   @Published var busy = false
@@ -85,31 +94,56 @@ final class E2EEApprovalViewModel: ObservableObject {
 
   var seatBillingNotice: String? {
     guard let preview = seatPreview, preview.status == .billed else { return nil }
-    let formattedUnit = Self.formatSeatAmount(preview.unitAmount, currency: preview.currency)
-    let formattedProrated = Self.formatSeatAmount(preview.proratedAmount, currency: preview.currency)
-    if let formattedUnit, let interval = preview.interval {
-      let intervalLabel: String
-      switch interval {
-      case .month:
-        intervalLabel = String(localized: "e2ee.approval.seatBilling.interval.month", bundle: .lody)
-      case .year:
-        intervalLabel = String(localized: "e2ee.approval.seatBilling.interval.year", bundle: .lody)
-      }
-      if let formattedProrated {
-        return String.localizedStringWithFormat(
-          String(localized: "e2ee.approval.seatBilling.proratedNotice", bundle: .lody),
-          formattedUnit,
-          intervalLabel,
-          formattedProrated
-        )
-      }
-      return String.localizedStringWithFormat(
-        String(localized: "e2ee.approval.seatBilling.unitNotice", bundle: .lody),
-        formattedUnit,
-        intervalLabel
-      )
+    guard let amount = Self.formatSeatAmount(preview.unitAmount, currency: preview.currency),
+          let interval = preview.interval else {
+      return String(localized: "e2ee.approval.seatBilling.genericNotice", bundle: .lody)
     }
-    return String(localized: "e2ee.approval.seatBilling.genericNotice", bundle: .lody)
+    return E2EEGuide.text(
+      "e2ee.approval.seatBilling.unitNotice",
+      amount,
+      E2EEGuide.text("e2ee.approval.seatBilling.interval.\(interval.rawValue)")
+    )
+  }
+
+  /// The share for the rest of this period. It goes on a later bill; nothing is charged on approval.
+  var seatDueNotice: String? {
+    guard let preview = seatPreview, preview.status == .billed,
+          let amount = Self.formatSeatAmount(preview.proratedAmount, currency: preview.currency) else { return nil }
+    if let invoiceAt = preview.invoiceAt {
+      let date = Date(timeIntervalSince1970: invoiceAt / 1000).formatted(date: .abbreviated, time: .omitted)
+      return E2EEGuide.text("e2ee.approval.seatBilling.dueOn", amount, date)
+    }
+    return E2EEGuide.text(
+      preview.interval == .year
+        ? "e2ee.approval.seatBilling.dueMonthlyBill"
+        : "e2ee.approval.seatBilling.dueRenewal",
+      amount
+    )
+  }
+
+  /// Why the server would refuse to add a paid seat right now.
+  var paymentProblem: String? {
+    guard let preview = seatPreview, preview.status == .billed, let action = preview.paymentAction else { return nil }
+    switch action {
+    case .methodRequired: return E2EEGuide.text("e2ee.approval.payment.noMethod")
+    case .paymentRequired: return E2EEGuide.text("e2ee.approval.payment.unpaid")
+    case .refresh: return E2EEGuide.text("e2ee.approval.payment.unknown")
+    }
+  }
+
+  func checkPayment() async {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    errorMessage = nil
+    do {
+      try await service.refreshSeat(workspaceId)
+      let result = try await service.listPending(workspaceId)
+      requests = result.requests
+      seatPreview = result.seatPreview
+    } catch {
+      errorMessage = E2EEGuide.text("e2ee.approval.payment.checkFailed")
+    }
   }
 
   func load() async {
@@ -217,6 +251,10 @@ final class E2EEApprovalViewModel: ObservableObject {
       errorMessage = String(localized: "e2ee.approval.tamperedBlocked", bundle: .lody)
       return false
     }
+    if approve, let paymentProblem {
+      errorMessage = paymentProblem
+      return false
+    }
     busy = true
     defer { busy = false }
     errorMessage = nil
@@ -241,6 +279,8 @@ final class E2EEApprovalViewModel: ObservableObject {
       return true
     } catch {
       errorMessage = String(localized: "e2ee.approval.decideFailed", bundle: .lody)
+      // The payment state may have changed since the page opened; the cards then say so.
+      if approve, let refreshed = try? await service.listPending(workspaceId) { seatPreview = refreshed.seatPreview }
       return false
     }
   }
@@ -513,8 +553,21 @@ private struct E2EEApprovalContentView: View {
       }
       row("eye") { Text(String(localized: "e2ee.approval.scope", bundle: .lody)) }
       if let billingNotice = model.seatBillingNotice {
-        row("creditcard") { Text(billingNotice) }
-          .accessibilityIdentifier("e2ee.approval.seatBillingNotice")
+        row("creditcard") {
+          Text(billingNotice)
+          if let due = model.seatDueNotice { Text(due).foregroundStyle(.secondary) }
+        }
+        .accessibilityIdentifier("e2ee.approval.seatBillingNotice")
+      }
+      if let problem = model.paymentProblem {
+        row("exclamationmark.circle", tint: .systemOrange) {
+          Text(problem)
+          Text(E2EEGuide.text(
+            "e2ee.invite.join.lastChecked", model.paymentCheckedAt.formatted(date: .omitted, time: .shortened)
+          ))
+          .foregroundStyle(.secondary)
+        }
+        .accessibilityIdentifier("e2ee.approval.paymentProblem")
       }
     }
     .font(.subheadline)
@@ -539,6 +592,8 @@ private struct E2EEApprovalContentView: View {
   private func answers(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
     HStack(spacing: 12) {
       switch request.macStatus {
+      case .verified where model.paymentProblem != nil, .unverified where model.paymentProblem != nil:
+        primary("e2ee.approval.payment.check", id: "checkPayment", request) { await model.checkPayment() }
       case .verified:
         primary("e2ee.approval.approve", id: "approve", request) { await model.approveVerified(request) }
       case .unverified:
@@ -710,7 +765,8 @@ final class E2EEApprovalController: UIViewController {
 enum E2EEApprovalPreview {
   static func make() -> UIViewController {
     let seat = RuntimeContract.E2eeSeatBillingPreview(
-      status: .billed, interval: .month, unitAmount: 2000, proratedAmount: 973, currency: "usd"
+      status: .billed, interval: .month, unitAmount: 2000, proratedAmount: 973,
+      invoiceAt: 1_800_000_000_000, currency: "usd"
     )
     let initial: [RuntimeContract.E2eePendingJoinRequest] = [
       .init(
