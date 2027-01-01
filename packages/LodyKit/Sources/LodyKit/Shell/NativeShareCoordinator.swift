@@ -363,6 +363,7 @@ final class NativeShareCoordinator {
       return false
     }
     ShareStore.remove(adopted.id)
+    NotificationOfferController.offerAfterSend()
     if isActivePlaintextScope(scope, workspaceId: adopted.workspaceId) {
       LodyShell.shared.openSessionFromExternal(draft.sessionId, choice: draft.choice)
     }

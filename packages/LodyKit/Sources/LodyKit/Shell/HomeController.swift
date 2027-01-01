@@ -14,6 +14,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   private lazy var detailColumn = PinnedTodayColumnNavigation(host: detailHost)
   private let inspector = UINavigationController()
   private let inbox: InboxController
+  var firstRun: FirstRunConnectFlow? { inbox.firstRun }
   /// iPhone tabs: each root page is built on first use and kept, so lists keep their scroll and state.
   private var selectedTab: HomeTab = .chats
   private var tabPages: [HomeTab: LodyPageController] = [:]
@@ -140,18 +141,25 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     }
     observers = source.changes.map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.scopeChanged() }
+        MainActor.assumeIsolated {
+          self?.scopeChanged()
+          self?.inbox.firstRun?.update()
+        }
       }
     }
     observers.append(NotificationCenter.default.addObserver(forName: .lodyPageDidClose, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.invalidateLayout() }
+      // The closing page is still leaving; present once it has gone.
+      DispatchQueue.main.async { self?.inbox.firstRun?.update() }
     })
+    inbox.firstRun = FirstRunConnectFlow(source: source, home: self, chats: inbox)
     scopeChanged()
   }
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     invalidateLayout()
     _ = reconcileCollapsedDetail(animated: false)
+    inbox.firstRun?.update()
   }
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
@@ -790,6 +798,11 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     guard isViewLoaded, !interactivelyResizing, !adaptingInspector, !updatingLayout, !updatingTabContainer else { return }
     _ = reconcileCollapsedDetail(animated: false)
     let mode = layout
+    // A portrait iPad can hide the list. Let the idle detail host the guide instead.
+    if let detail = secondary.viewControllers.first as? DetailPlaceholderController {
+      let flow = !compactTabsInstalled && isDetailIdle ? inbox.firstRun : nil
+      detail.firstRun = flow?.showsGuide == true ? flow : nil
+    }
     let key = "\(mode):\(panelOpen):\(split.isCollapsed):\(inspectorInSheet):\(todayPinned)"
     guard key != layoutKey else { return }
     layoutKey = key
@@ -1068,10 +1081,22 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
 /// Regular-width empty detail state ("Select a session"). Compact layouts never rest on this controller.
 @MainActor
 private final class DetailPlaceholderController: UIViewController {
+  weak var firstRun: FirstRunConnectFlow? {
+    didSet { if oldValue !== firstRun, isViewLoaded { render() } }
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .lodyBackground
     view.accessibilityIdentifier = "ipad-detail-placeholder"
+    render()
+  }
+
+  private func render() {
+    if let firstRun {
+      lodyContentUnavailable = firstRunEmptyChats { [weak firstRun] in firstRun?.present() }
+      return
+    }
     var configuration = LodyEmptyConfiguration()
     configuration.image = UIImage(systemName: "bubble.left.and.bubble.right")
     configuration.text = String(localized: "ipad.detail.title", bundle: .lody)

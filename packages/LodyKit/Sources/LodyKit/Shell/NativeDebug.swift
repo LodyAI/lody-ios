@@ -159,6 +159,10 @@ enum NativeDebug {
       LodyShell.shared.presentDetail(content, title: String(localized: "diff.title", bundle: .lody), from: home, push: true, detents: [1])
       return
     }
+    if scenario == "notification-offer-preview" {
+      NotificationOfferController.present()
+      return
+    }
     let content: UIViewController
     var id = scenario
     var fields: [String: Any] = [:]
@@ -200,7 +204,7 @@ enum NativeDebug {
         if let enabled { sharing = enabled }
         return sharing
       }
-    } else if ["create-overview", "create-parity", "create-agent-refresh", "create-recovery", "create-run-config-offline", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
+    } else if ["create-overview", "create-first-run", "create-parity", "create-agent-refresh", "create-recovery", "create-run-config-offline", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
       content = CreateSessionPreviewController(scenario: scenario == "project-picker-preview" ? "create-parity" : scenario)
     } else {
       guard let page = LodyNativePages.make(id, params: SessionController.json(fields)) else {
@@ -208,7 +212,12 @@ enum NativeDebug {
       }
       content = page
     }
-    if id == "home-machine-pairing-preview" || scenario == "create-overview" {
+    if scenario == "home-machine-pairing-preview-plaintext" {
+      // New Session pushes onto Home's root stack on iPhone, behind any modal preview.
+      LodyShell.shared.pushRootNative(content, title: "", headerShown: false)
+      return
+    }
+    if id == "home-machine-pairing-preview" || scenario == "create-overview" || scenario == "create-first-run" {
       LodyShell.shared.presentNative(content, title: "", style: "fullScreen", headerShown: false)
       return
     }
@@ -220,7 +229,7 @@ enum NativeDebug {
       LodyShell.shared.pushRootNative(content, title: "")
       return
     }
-    let onboarding = content is OnboardingController
+    let onboarding = content is OnboardingController || content is FirstRunWorkspaceController
     let regular = LodyShell.shared.presenter?.traitCollection.horizontalSizeClass == .regular
     // Sign-in covers the phone like web /login; elsewhere it is a sheet.
     var style = regular ? "formSheet" : "pageSheet"
@@ -241,6 +250,10 @@ final class NativeDebugController: UIViewController {
       ("push-subscription-verify", String(localized: "debug.native.verify.onesignal.subscription", bundle: .lody), "bell.badge"),
       ("permission-native-preview", String(localized: "debug.native.permission.verification", bundle: .lody), "hand.raised"),
       ("onboarding-preview", String(localized: "debug.native.onboarding.verification", bundle: .lody), "hand.wave"),
+      ("first-run-workspace-preview", "First-run workspace", "hand.wave"),
+      ("home-machine-pairing-preview-plaintext", "First-run connect", "hand.wave"),
+      ("create-first-run", "First-run New Session", "hand.wave"),
+      ("notification-offer-preview", "Notification offer", "bell"),
       ("directory-preview", "Folder browser", "folder"),
       ("project-preview", "Project page", "folder.badge.gearshape"),
       ("activity-preview", "Activity page", "bolt.horizontal"),

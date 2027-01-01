@@ -1,8 +1,8 @@
 import LodyDesignSystem
 import UIKit
 
-// First-run guide on Chats for a workspace with no computers and no conversations
-// and the shared Add Machine page.
+// First-run guide on Chats for an encrypted workspace with no computers and no
+// conversations, and the shared Add Machine page.
 @MainActor
 final class HomeOnboardingView: UIView {
   let scrollView = UIScrollView()
