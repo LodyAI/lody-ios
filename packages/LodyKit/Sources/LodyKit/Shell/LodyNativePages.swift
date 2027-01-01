@@ -176,13 +176,6 @@ enum LodyNativePages {
     "e2ee-pairing-type-preview": { _ in
       E2EEPairingController(scansToJoin: true, typesCode: true, previewMode: true)
     },
-    "e2ee-pairing-add-preview": { _ in E2EEPairingController(initialMode: .approver, previewMode: true) },
-    "e2ee-pairing-review-preview": { _ in
-      let page = E2EEPairingController(initialMode: .approver, previewMode: true)
-      page.model.approverCodeInput = "7H4K-9M2P-Q8R5-S3T6-V1W4-X9Y2-Z5A8"
-      page.model.startApproverWithCode()
-      return page
-    },
     "e2ee-pairing-scan-preview": { _ in E2EEPairingController(scansToJoin: true, previewMode: true) },
     "e2ee-pairing-revoked-preview": { _ in E2EEPairingController(previewMode: true, previewRevoked: true) },
     "e2ee-machine-offer": { params in
