@@ -126,6 +126,10 @@ export const ArchiveSessionParams = z
 export const SetTabClosedParams = z
   .object({ workspaceId, sessionId, closed: z.boolean() })
   .meta({ id: 'SetTabClosedParams' });
+/** `agentStopped` is present only after closing a Side Chat, whose agent stops with it. */
+export const SetTabClosedResult = z
+  .object({ agentStopped: z.boolean().optional() })
+  .meta({ id: 'SetTabClosedResult' });
 
 export const SetCollaborationStoppedParams = z
   .object({ workspaceId, sessionId, stopped: z.boolean() })
@@ -700,6 +704,10 @@ export type ManageMessageQueueResult = z.input<typeof ManageMessageQueueResult>;
 export const ForkSessionDestination = z
   .enum(['shared', 'new_worktree'])
   .meta({ id: 'ForkSessionDestination' });
+/** Where the forked child opens: a Side Chat of the source conversation instead of a Tab. */
+export const ForkSessionPlacement = z
+  .enum(['side-panel'])
+  .meta({ id: 'ForkSessionPlacement' });
 export const ForkSessionConfirmationReason = z
   .enum(['source_worktree_dirty'])
   .meta({ id: 'ForkSessionConfirmationReason' });
@@ -723,6 +731,7 @@ export const ForkSessionParams = z
     targetSessionId: z.string().uuid().optional(),
     destination: ForkSessionDestination.optional(),
     acknowledgeDirtySource: z.boolean().optional(),
+    targetPlacement: ForkSessionPlacement.optional(),
   })
   .meta({ id: 'ForkSessionParams' });
 export const ForkSessionResult = z

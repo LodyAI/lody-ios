@@ -385,6 +385,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       activeDepartureTransitions.removeAll()
     }
     updatePageBack()
+    feed?.resume()
     view.setNeedsLayout()
     renderPermission()
     updateQueueEditLeaseRenewal()
@@ -507,23 +508,33 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     chat.setNavigationTitle(session.title)
     let tabs = tabsProjection.open
-    chat.setDirectoryTabs("", symbol: "")
-    chat.setNavigationMachine(state.catalog.machineNames[session.machineId] ?? "")
+    if session.isSideChat {
+      let owner = state.catalog.session(tabsProjection.rootId)?.title ?? ""
+      let caption = [String(localized: "session.sideChat.title", bundle: .lody), owner].filter { !$0.isEmpty }
+      chat.setDirectoryTabs(caption.joined(separator: " · "), symbol: "")
+    } else {
+      chat.setDirectoryTabs("", symbol: "")
+      chat.setNavigationMachine(state.catalog.machineNames[session.machineId] ?? "")
+    }
     chat.setNavigationMachineState(composerModel.navigationStatus(
       machine: session.machineId, presence: state.presence.status(of: session.machineId)))
-    let viewedTabs = tabs.map { session in
+    let viewedTabs = (tabs + tabsProjection.sideChats).map { session in
       var viewed = session
       if let at = tabViews[session.id] { viewed.lastViewedMessageAt = max(viewed.lastViewedMessageAt ?? -.infinity, at) }
       if let seen = tabSeenFailures[session.id] { viewed.localSeenFailedUserMsgId = seen }
       return viewed
     }
-    tabsButton.setUnread(DirectoryTabs.hasBackgroundUnread(viewedTabs, currentId: sessionId))
-    tabsButton.accessibilityLabel = String(format: String(localized: "session.tabs.count", bundle: .lody), tabs.count)
+    // A Side Chat has no list row, so this button is also where its waiting request shows.
+    tabsButton.setUnread(DirectoryTabs.hasBackgroundUnread(viewedTabs, currentId: sessionId)
+      || tabsProjection.sideChats.contains { $0.id != sessionId && SessionState($0) == .attention })
+    tabsButton.accessibilityLabel = String(format: String(localized: "session.tabs.count", bundle: .lody), viewedTabs.count)
     // The trailing directory button opens the panel below the header.
     directoryTabs = tabs
+    sideChats = tabsProjection.sideChats
     closedDirectoryTabs = tabsProjection.closed
     if let panel = ChatTabsOverlay.shown(in: (parent ?? self).view) {
       panel.state.tabs = tabItems(directoryTabs)
+      panel.state.sideChats = tabItems(sideChats)
       panel.state.closed = tabItems(closedDirectoryTabs)
     }
     chat.setTitleMenu("[]")
@@ -649,8 +660,10 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
 
   /// The conversation's Tabs (itself first), for the directory panel.
   private var directoryTabs: [SessionItem] = []
+  private var sideChats: [SessionItem] = []
   private var closedDirectoryTabs: [SessionItem] = []
   private var changingTab = false
+  var startingSideChat = false
 
   private struct DirectoryTabsCacheKey: Equatable {
     let list: SessionListState.ListKey
@@ -692,8 +705,29 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
   }
 
+  /// Closing a Side Chat also stops its agent, which can take a while; neither the page nor the
+  /// panel waits for it. A failed close brings the row back.
+  private func closeSideChat(_ id: String) {
+    let (source, workspace) = (source, source.state.workspaceId)
+    let overlay = ChatTabsOverlay.shown(in: (parent ?? self).view)
+    if id == sessionId {
+      overlay?.close()
+      goBack()
+    } else {
+      overlay?.state.sideChats.removeAll { $0.id == id }
+    }
+    Task { [weak self] in
+      do { try await source.write(workspace, id, .tabClosed(true)) }
+      catch {
+        LodyToastOverlay.shared.show(message: String(localized: "session.tabs.changeFailed", bundle: .lody), kind: .error)
+      }
+      self?.render()
+    }
+  }
+
   private func setTabClosed(_ id: String, closed: Bool) {
     guard !changingTab else { return }
+    if closed, source.state.catalog.session(id)?.isSideChat == true { return closeSideChat(id) }
     let workspace = source.state.workspaceId
     let before = directoryTabs
     let index = before.firstIndex { $0.id == id }
@@ -738,7 +772,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     guard host.presentedViewController == nil else { return }
     let items = tabItems(directoryTabs)
-    let state = ChatTabsState(tabs: items, closed: tabItems(closedDirectoryTabs))
+    let state = ChatTabsState(tabs: items, sideChats: tabItems(sideChats), closed: tabItems(closedDirectoryTabs))
     state.showingClosed = showClosed
     weak var overlay: ChatTabsOverlay?
     let panel = ChatTabsPanel(
@@ -751,7 +785,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     )
     // Hide without removing the panel, which holds the drag source, so UIKit keeps the lift alive.
     state.onReferenceDrag = { overlay?.stepAsideForDrop() }
-    overlay = ChatTabsOverlay.present(panel, tabs: items.count, in: host, source: directoryTabs.count > 1 ? tabsButton : chat.tabsAnchorView)
+    overlay = ChatTabsOverlay.present(panel, tabs: items.count, in: host, source: tabsButton.isHidden ? chat.tabsAnchorView : tabsButton)
   }
 
   /// Opens a local draft Tab in the current working directory (matching Web's draftTabs):
@@ -809,7 +843,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
 
   private func updateHeaderButtons() {
     moreButton.isHidden = isDraftTab && closedDirectoryTabs.isEmpty
-    tabsButton.isHidden = directoryTabs.count <= 1
+    tabsButton.isHidden = directoryTabs.count <= 1 && sideChats.isEmpty
     tabsButton.largeContentTitle = tabsButton.accessibilityLabel
     updateSideRail()
   }
@@ -986,6 +1020,11 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     if !session.archived {
       children.append(UIAction(title: String(localized: "session.tabs.new", bundle: .lody), image: UIImage(systemName: "plus")) { [weak self] _ in
         self?.createTab()
+      })
+    }
+    if canManage, canStartSideChat(session) {
+      children.append(UIAction(title: String(localized: "session.sideChat.title", bundle: .lody), image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak self] _ in
+        self?.startSideChat()
       })
     }
     if !closedDirectoryTabs.isEmpty {
@@ -1289,7 +1328,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     guard id.hasPrefix("tab:") else { return }
     let target = String(id.dropFirst(4))
     guard target != sessionId else { return }
-    LodyShell.shared.openSessionFromExternal(target)
+    openOverOrSwitch(target)
   }
 
   func perform(_ action: String) {
@@ -1382,6 +1421,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     if updated, let panel = ChatTabsOverlay.shown(in: (parent ?? self).view) {
       panel.state.tabs = tabItems(directoryTabs)
+      panel.state.sideChats = tabItems(sideChats)
     }
   }
 

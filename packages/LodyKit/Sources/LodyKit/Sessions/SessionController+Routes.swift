@@ -53,7 +53,58 @@ extension SessionController {
 
   func openRelatedSession(_ id: String) {
     guard let target = SessionRelations.target(id, sessions: source.state.catalog.sessions) else { return }
-    LodyShell.shared.openSessionFromExternal(target)
+    openOverOrSwitch(target)
+  }
+
+  /// Sibling Tabs and parents take this page's place; a Side Chat or any other conversation opens
+  /// over it, so Back returns here.
+  func openOverOrSwitch(_ id: String) {
+    guard let current = activeSession else { return LodyShell.shared.openSessionFromExternal(id) }
+    let sessions = source.state.catalog.sessions + (isDraftTab ? [current] : [])
+    LodyShell.shared.openSession(
+      id, over: self, switches: SessionRelations.switchesPlace(from: current, to: id, sessions: sessions))
+  }
+
+  /// A Side Chat forks the latest finished reply of the conversation or one of its Tabs.
+  func canStartSideChat(_ session: SessionItem) -> Bool {
+    // The pinned Rust engine ignores the placement and would fork into an ordinary Tab; drop this
+    // check when `rust-uniffi.lock.json` moves to a build that carries `targetPlacement`.
+    guard let runtime = DataRuntime.current, runtime.backendKind != .rust else { return false }
+    return !session.archived && !session.isTabClosed && !session.isSideChat
+      && feed?.state.transcript.finishedAssistantId != nil
+  }
+
+  /// Forks a Side Chat and opens it over this page, unless the user has moved on meanwhile.
+  func startSideChat() {
+    let workspace = source.state.workspaceId
+    guard !startingSideChat, let turn = feed?.state.transcript.finishedAssistantId,
+      let runtime = DataRuntime.current, runtime.workspace == workspace else { return }
+    startingSideChat = true
+    let target = UUID().uuidString.lowercased()
+    let visit = navigationVisit
+    LodyToastOverlay.shared.show(message: String(localized: "session.sideChat.opening", bundle: .lody), kind: .neutral)
+    Task { [weak self, sessionId] in
+      defer { self?.startingSideChat = false }
+      let result = try? await runtime.workspaceCall(RuntimeContract.Calls.ForkSession.self) { workspace, _ in
+        RuntimeContract.ForkSessionParams(
+          workspaceId: workspace, sourceSessionId: sessionId, sourceTurnId: turn, action: .send,
+          targetSessionId: target, destination: .shared, targetPlacement: .sidePanel
+        )
+      }
+      switch result {
+      case .created:
+        // The fork answers before the catalog revision that lists the new conversation.
+        for _ in 0..<30 {
+          guard let self, self.navigationVisit == visit, self.source.state.workspaceId == workspace else { return }
+          if self.source.state.catalog.session(target) != nil { return self.openOverOrSwitch(target) }
+          try? await Task.sleep(for: .milliseconds(100))
+        }
+      case .rejected(let rejected):
+        LodyToastOverlay.shared.show(message: MessageForkController.unavailableMessage(for: rejected.reason), kind: .error)
+      default:
+        LodyToastOverlay.shared.show(message: String(localized: "message.action.unknown", bundle: .lody), kind: .error)
+      }
+    }
   }
 
   func presentRelations() {

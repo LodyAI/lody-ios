@@ -29,6 +29,22 @@ enum SessionRelations {
     var hasRelations: Bool { rows.count > 1 }
   }
 
+  /// Sibling Tabs and the conversations above `current` take its place when opened from it;
+  /// Side Chats and everything else open over it.
+  static func switchesPlace(from current: SessionItem, to id: String, sessions: [SessionItem]) -> Bool {
+    let indexed = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    guard let target = indexed[id], !target.isSideChat else { return false }
+    let owner = DirectoryTabs.root(target, indexed: indexed)
+    var root = DirectoryTabs.root(current, indexed: indexed)
+    var seen = Set<String>()
+    while seen.insert(root).inserted {
+      if root == owner { return true }
+      guard let parent = indexed[root]?.logicalParentId.flatMap({ indexed[$0] }) else { return false }
+      root = DirectoryTabs.root(parent, indexed: indexed)
+    }
+    return false
+  }
+
   /// Explicit links keep the exact target (never the viewer's last visited Tab).
   static func target(_ id: String, sessions: [SessionItem]) -> String? {
     let indexed = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

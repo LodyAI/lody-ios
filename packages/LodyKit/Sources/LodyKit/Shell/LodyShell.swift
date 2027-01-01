@@ -216,6 +216,20 @@ final class LodyShell {
     else { open() }
   }
 
+  /// Opens a Side Chat or related conversation over the one it was opened from, so Back returns to
+  /// that conversation where it was left. `switches` marks a target that belongs beside or above it
+  /// (a sibling Tab, the parent): unless it is already underneath, it replaces the stack.
+  func openSession(_ id: String, over controller: SessionController, switches: Bool = false) {
+    guard let navigation else { preconditionFailure("Application navigation has not started") }
+    let open = {
+      if HomeController.current?.openSession(id, over: controller, switches: switches) != true {
+        self.openSessionFromExternal(id)
+      }
+    }
+    if navigation.presentedViewController != nil { navigation.dismiss(animated: true, completion: open) }
+    else { open() }
+  }
+
   func openDraftTabFromExternal(_ draft: SessionItem, choice: ModelChoice? = nil) {
     guard let navigation else { preconditionFailure("Application navigation has not started") }
     let open = {

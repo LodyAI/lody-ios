@@ -7087,7 +7087,8 @@ extension RuntimeContract {
     public var targetSessionId: String?
     public var destination: ForkSessionDestination?
     public var acknowledgeDirtySource: Bool?
-    public init(workspaceId: String, sourceSessionId: String, sourceTurnId: String, action: ForkSessionParamsAction, targetSessionId: String? = nil, destination: ForkSessionDestination? = nil, acknowledgeDirtySource: Bool? = nil) {
+    public var targetPlacement: ForkSessionPlacement?
+    public init(workspaceId: String, sourceSessionId: String, sourceTurnId: String, action: ForkSessionParamsAction, targetSessionId: String? = nil, destination: ForkSessionDestination? = nil, acknowledgeDirtySource: Bool? = nil, targetPlacement: ForkSessionPlacement? = nil) {
       self.workspaceId = workspaceId
       self.sourceSessionId = sourceSessionId
       self.sourceTurnId = sourceTurnId
@@ -7095,6 +7096,7 @@ extension RuntimeContract {
       self.targetSessionId = targetSessionId
       self.destination = destination
       self.acknowledgeDirtySource = acknowledgeDirtySource
+      self.targetPlacement = targetPlacement
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -7105,6 +7107,7 @@ extension RuntimeContract {
       self.targetSessionId = try c.decodeIfPresent(String.self, forKey: Key("targetSessionId"))
       self.destination = try c.decodeIfPresent(ForkSessionDestination.self, forKey: Key("destination"))
       self.acknowledgeDirtySource = try c.decodeIfPresent(Bool.self, forKey: Key("acknowledgeDirtySource"))
+      self.targetPlacement = try c.decodeIfPresent(ForkSessionPlacement.self, forKey: Key("targetPlacement"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -7115,7 +7118,12 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.targetSessionId, forKey: Key("targetSessionId"))
       try c.encodeIfPresent(self.destination, forKey: Key("destination"))
       try c.encodeIfPresent(self.acknowledgeDirtySource, forKey: Key("acknowledgeDirtySource"))
+      try c.encodeIfPresent(self.targetPlacement, forKey: Key("targetPlacement"))
     }
+  }
+
+  public enum ForkSessionPlacement: String, Codable, Sendable, Equatable, CaseIterable {
+    case sidePanel = "side-panel"
   }
 
   public enum ForkSessionRejectReason: String, Codable, Sendable, Equatable, CaseIterable {
@@ -15529,6 +15537,21 @@ extension RuntimeContract {
     }
   }
 
+  public struct SetTabClosedResult: Codable, Sendable, Equatable {
+    public var agentStopped: Bool?
+    public init(agentStopped: Bool? = nil) {
+      self.agentStopped = agentStopped
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.agentStopped = try c.decodeIfPresent(Bool.self, forKey: Key("agentStopped"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.agentStopped, forKey: Key("agentStopped"))
+    }
+  }
+
   public enum ShareEntryStatus: String, Codable, Sendable, Equatable, CaseIterable {
     case draft = "draft"
     case active = "active"
@@ -19643,7 +19666,7 @@ extension RuntimeContract {
     }
     public enum SetTabClosed: RuntimeCall {
       public typealias Params = RuntimeContract.SetTabClosedParams
-      public typealias Result = RuntimeContract.Empty
+      public typealias Result = RuntimeContract.SetTabClosedResult
       public static let method = "setTabClosed"
       public static let timeout: Double = 45
       public static func result(_ value: RuntimeContract.CallResult) -> Result? {
@@ -19971,7 +19994,7 @@ extension RuntimeContract {
     case setCollaborationStopped(RuntimeContract.Empty)
     case setParentConversation(RuntimeContract.StatusViewCommandResult)
     case setSessionOwner(RuntimeContract.Empty)
-    case setTabClosed(RuntimeContract.Empty)
+    case setTabClosed(RuntimeContract.SetTabClosedResult)
     case snoozePresets(RuntimeContract.SnoozePresetsResult)
     case start(RuntimeContract.Empty)
     case statusViewCommand(RuntimeContract.StatusViewCommandResult)
@@ -20167,7 +20190,7 @@ extension RuntimeContract {
         case "setCollaborationStopped": message = .result(id: id, .setCollaborationStopped(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "setParentConversation": message = .result(id: id, .setParentConversation(try c.decode(RuntimeContract.StatusViewCommandResult.self, forKey: Key("payload"))))
         case "setSessionOwner": message = .result(id: id, .setSessionOwner(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
-        case "setTabClosed": message = .result(id: id, .setTabClosed(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "setTabClosed": message = .result(id: id, .setTabClosed(try c.decode(RuntimeContract.SetTabClosedResult.self, forKey: Key("payload"))))
         case "snoozePresets": message = .result(id: id, .snoozePresets(try c.decode(RuntimeContract.SnoozePresetsResult.self, forKey: Key("payload"))))
         case "start": message = .result(id: id, .start(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "statusViewCommand": message = .result(id: id, .statusViewCommand(try c.decode(RuntimeContract.StatusViewCommandResult.self, forKey: Key("payload"))))

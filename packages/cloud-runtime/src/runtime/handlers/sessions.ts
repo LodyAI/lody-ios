@@ -622,6 +622,9 @@ export function registerSessions(
               : {}),
           }
         : undefined;
+    // The computer rejects a Side Chat in a new worktree, so the placement belongs to shared forks.
+    const targetPlacement =
+      destination === 'shared' ? args.targetPlacement : undefined;
     const e2eeIntent = await signE2eeIntent({
       workspaceId: state.workspace,
       targetMachineId: meta!.machineId,
@@ -632,6 +635,7 @@ export function registerSessions(
         sourceTurnId: args.sourceTurnId,
         targetSessionId: target,
         ...(targetContext ? { targetContext } : {}),
+        ...(targetPlacement ? { targetPlacement } : {}),
       },
     });
     const request = {
@@ -640,6 +644,7 @@ export function registerSessions(
       targetSessionId: target,
       requestedByUserId: state.userId,
       ...(targetContext ? { targetContext } : {}),
+      ...(targetPlacement ? { targetPlacement } : {}),
       ...(e2eeIntent ? { e2eeIntent } : {}),
     };
     const workspaceId = state.workspace;
@@ -1022,9 +1027,32 @@ export function registerSessions(
   channel.handle('setTabClosed', async (args) => {
     const replica = metaWrite(args);
     await setTabClosed(args, replica);
-    projectMetaReplica(ctx, replica, [`session-${args.sessionId}`]);
+    const room = `session-${args.sessionId}`;
+    projectMetaReplica(ctx, replica, [room]);
     flushCatalogPublish(ctx);
-    return {};
+    const meta = metaOf(replica.flock, room);
+    const machineId = text(meta?.machineId);
+    if (
+      !args.closed ||
+      meta?.childSessionPlacement !== 'side-panel' ||
+      !machineId
+    )
+      return {};
+    // The close is already saved and visible; only the stop can still fail (Web `closeSideChatSession`).
+    try {
+      const reply = await machineRpc(
+        args.workspaceId,
+        machineId,
+        'session/terminate',
+        { sessionId: args.sessionId },
+        getGrant,
+        AbortSignal.timeout(30_000),
+      );
+      const result = reply.result as { success?: boolean } | undefined;
+      return { agentStopped: !reply.error && result?.success === true };
+    } catch {
+      return { agentStopped: false };
+    }
   });
   channel.handle('setCollaborationStopped', async (args) => {
     const replica = metaWrite(args);

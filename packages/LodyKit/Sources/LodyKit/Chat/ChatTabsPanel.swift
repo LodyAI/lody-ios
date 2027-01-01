@@ -15,6 +15,8 @@ struct ChatTabItem: Identifiable {
 @MainActor
 final class ChatTabsState: ObservableObject {
   @Published var tabs: [ChatTabItem]
+  /// Empty when the conversation has none, which leaves the panel a plain Tab list.
+  @Published var sideChats: [ChatTabItem]
   @Published var closed: [ChatTabItem]
   @Published var busy: String?
   @Published var showingClosed = false
@@ -23,9 +25,11 @@ final class ChatTabsState: ObservableObject {
   var onReferenceDrag: (() -> Void)?
   /// Open Tab rows in window coordinates, for the panel's UIKit drag (`ChatTabsOverlay`).
   var rowFrames: [String: CGRect] = [:]
-  init(tabs: [ChatTabItem], closed: [ChatTabItem]) { self.tabs = tabs; self.closed = closed }
+  init(tabs: [ChatTabItem], sideChats: [ChatTabItem] = [], closed: [ChatTabItem]) {
+    self.tabs = tabs; self.sideChats = sideChats; self.closed = closed
+  }
   var height: CGFloat {
-    let rows = showingClosed ? max(1, closed.count) + 1 : tabs.count + 1
+    let rows = showingClosed ? max(1, closed.count) + 1 : tabs.count + 1 + (sideChats.isEmpty ? 0 : sideChats.count + 1)
     return min(420, CGFloat(rows) * LodySize.listRow + LodySpacing.xs * 2 + 1)
   }
 }
@@ -65,13 +69,13 @@ struct ChatTabsPanel: View {
             Text(text("session.tabs.noClosed")).lodyTextStyle(.body).foregroundStyle(LodyColor.textSecondary)
               .frame(maxWidth: .infinity, maxHeight: .infinity)
           } else {
-            tabList(state.closed, closed: true)
+            tabList(closed: true)
           }
         }
         .transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .move(edge: .trailing).combined(with: .opacity)))
       } else {
         VStack(spacing: 0) {
-          if !state.tabs.isEmpty { tabList(state.tabs, closed: false) }
+          if !state.tabs.isEmpty || !state.sideChats.isEmpty { tabList(closed: false) }
           Divider().padding(.horizontal, LodySpacing.lg)
           action("session.tabs.closed", icon: .sessions, secondary: true) { changePage(true) }
             .accessibilityIdentifier("closedTabs")
@@ -88,40 +92,23 @@ struct ChatTabsPanel: View {
     withAnimation(.easeInOut(duration: reduceMotion ? 0.15 : 0.22)) { state.showingClosed = closed }
   }
 
-  private func tabList(_ tabs: [ChatTabItem], closed: Bool) -> some View {
-    List(tabs) { tab in
-      Button { closed ? onRestore(tab.id) : onSelect(tab.id) } label: {
-        HStack(spacing: LodySpacing.md) {
-          ZStack { if let attention = tab.attention { AttentionGlyph(attention: attention) } }
-            .frame(width: LodyIconSize.md, height: LodyIconSize.md)
-          Text(tab.title.isEmpty ? text("session.tabs.defaultTitle") : tab.title)
-            .lodyTextStyle(.body).foregroundStyle(LodyColor.textPrimary).lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          if state.busy == tab.id { ProgressView().controlSize(.small) }
-          else if closed {
-            LodyIcon.undo.image.resizable().renderingMode(.template)
-              .frame(width: LodyIconSize.sm, height: LodyIconSize.sm).foregroundStyle(LodyColor.accentFg)
-          } else if tab.current {
-            LodyIcon.check.image.resizable().renderingMode(.template)
-              .frame(width: LodyIconSize.sm, height: LodyIconSize.sm).foregroundStyle(LodyColor.accentFg)
-          }
-        }.frame(minHeight: LodySize.listRow).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain).disabled(state.busy != nil)
-      .background(GeometryReader { proxy in
-        Color.clear.preference(key: ChatTabRowFrames.self, value: closed ? [:] : [tab.id: proxy.frame(in: .global)])
-      })
-      .accessibilityIdentifier((closed ? "restoreTab:" : "tab:") + tab.id)
-      .accessibilityHint(closed ? text("session.tabs.restore") : text("session.tabs.swipeClose"))
-      .accessibilityAddTraits(tab.current && !closed ? [.isButton, .isSelected] : .isButton)
-      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-        if !closed {
-          Button(role: .destructive) { onClose(tab.id) } label: { Label(text("session.tabs.close"), systemImage: "xmark") }
-            .disabled(state.busy != nil)
+  private func tabList(closed: Bool) -> some View {
+    List {
+      if closed {
+        ForEach(state.closed) { row($0, closed: true) }
+      } else {
+        ForEach(state.tabs) { row($0, closed: false) }
+        if !state.sideChats.isEmpty {
+          Text(text("session.sideChat.title"))
+            .lodyTextStyle(.caption).foregroundStyle(LodyColor.textSecondary)
+            .padding(.bottom, LodySpacing.xs)
+            .frame(maxWidth: .infinity, minHeight: LodySize.listRow, maxHeight: LodySize.listRow, alignment: .bottomLeading)
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("sideChats")
+            .listRowInsets(EdgeInsets(top: 0, leading: LodySpacing.lg, bottom: 0, trailing: LodySpacing.lg))
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+          ForEach(state.sideChats) { row($0, closed: false) }
         }
       }
-      .listRowInsets(EdgeInsets(top: 0, leading: LodySpacing.lg, bottom: 0, trailing: LodySpacing.lg))
-      .listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
     .listStyle(.plain).scrollContentBackground(.hidden).scrollBounceBehavior(.basedOnSize)
     .onPreferenceChange(ChatTabRowFrames.self) { [state] frames in
@@ -129,6 +116,41 @@ struct ChatTabsPanel: View {
       MainActor.assumeIsolated { state.rowFrames = frames }
     }
     .environment(\.defaultMinListRowHeight, LodySize.listRow)
+  }
+
+  private func row(_ tab: ChatTabItem, closed: Bool) -> some View {
+    Button { closed ? onRestore(tab.id) : onSelect(tab.id) } label: {
+      HStack(spacing: LodySpacing.md) {
+        ZStack { if let attention = tab.attention { AttentionGlyph(attention: attention) } }
+          .frame(width: LodyIconSize.md, height: LodyIconSize.md)
+        Text(tab.title.isEmpty ? text("session.tabs.defaultTitle") : tab.title)
+          .lodyTextStyle(.body).foregroundStyle(LodyColor.textPrimary).lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        if state.busy == tab.id { ProgressView().controlSize(.small) }
+        else if closed {
+          LodyIcon.undo.image.resizable().renderingMode(.template)
+            .frame(width: LodyIconSize.sm, height: LodyIconSize.sm).foregroundStyle(LodyColor.accentFg)
+        } else if tab.current {
+          LodyIcon.check.image.resizable().renderingMode(.template)
+            .frame(width: LodyIconSize.sm, height: LodyIconSize.sm).foregroundStyle(LodyColor.accentFg)
+        }
+      }.frame(minHeight: LodySize.listRow).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).disabled(state.busy != nil)
+    .background(GeometryReader { proxy in
+      Color.clear.preference(key: ChatTabRowFrames.self, value: closed ? [:] : [tab.id: proxy.frame(in: .global)])
+    })
+    .accessibilityIdentifier((closed ? "restoreTab:" : "tab:") + tab.id)
+    .accessibilityHint(closed ? text("session.tabs.restore") : text("session.tabs.swipeClose"))
+    .accessibilityAddTraits(tab.current && !closed ? [.isButton, .isSelected] : .isButton)
+    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+      if !closed {
+        Button(role: .destructive) { onClose(tab.id) } label: { Label(text("session.tabs.close"), systemImage: "xmark") }
+          .disabled(state.busy != nil)
+      }
+    }
+    .listRowInsets(EdgeInsets(top: 0, leading: LodySpacing.lg, bottom: 0, trailing: LodySpacing.lg))
+    .listRowBackground(Color.clear).listRowSeparator(.hidden)
   }
 
   private func action(_ key: String, icon: LodyIcon, secondary: Bool, action: @escaping () -> Void) -> some View {

@@ -306,6 +306,8 @@ struct SessionTranscriptFacts: Equatable, Sendable {
   var pendingSteers: [String: OutboxRecord.SteerDelivery] = [:]
   var answered: Set<String> = []
   var unfinishedTurnId: String?
+  /// The latest finished reply, which a Side Chat forks from.
+  var finishedAssistantId: String?
   var conversational = false
   var proposedPlan: SessionItemTarget?
   var retryableError: SessionItemTarget?
@@ -374,6 +376,7 @@ struct SessionTranscriptFacts: Equatable, Sendable {
           if let preceding { replied.insert(preceding) }
           highestUnlinkedAssistantIndex = max(highestUnlinkedAssistantIndex, index)
         }
+        if entry["finished"] as? Bool == true { finishedAssistantId = id }
         if entry["finished"] as? Bool == true || entry["endedAt"] is NSNumber {
           unfinishedTurnId = nil
         } else {
