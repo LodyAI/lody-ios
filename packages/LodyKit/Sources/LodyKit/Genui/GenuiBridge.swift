@@ -35,6 +35,7 @@ final class GenuiBridge: @unchecked Sendable {
     let prompts: [String]
     let changed: Bool
     let copies: [String]?
+    let openSessions: [String]?
   }
 
   struct InlineTag: Decodable {

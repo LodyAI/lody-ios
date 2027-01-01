@@ -15,6 +15,8 @@ final class FileMarkdownView: MarkdownTextView {
   var onAttachmentSizeChanged: (() -> Void)?
   /// `lody.sendPrompt` from a ```genui surface submits through the conversation's send path.
   var onGenuiPrompt: ((String) -> Void)?
+  /// `lody.openSession` from a ```genui surface routes through the conversation's session router.
+  var onGenuiOpenSession: ((String) -> Void)?
   /// Fired when a user interacts with a ```genui surface so the transcript pauses bottom-follow.
   var onGenuiInteraction: (() -> Void)?
   /// Cached structural metadata populated once in `setContentImmediately` so scrolling and layout
@@ -548,6 +550,16 @@ final class FileMarkdownView: MarkdownTextView {
       text.string,
       label: textLabelView,
       onSendPrompt: { [weak self] prompt in self?.onGenuiPrompt?(prompt) },
+      onOpenSession: { [weak self] target in
+        guard let handler = self?.onGenuiOpenSession else {
+          LodyToastOverlay.shared.show(
+            message: String(localized: "notifications.route.gone", bundle: .lody),
+            kind: .error
+          )
+          return
+        }
+        handler(target)
+      },
       onInteraction: { [weak self] in self?.onGenuiInteraction?() }
     ) {
       return surface.attributedString(attributes: [.font: theme.fonts.body])

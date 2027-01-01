@@ -801,4 +801,114 @@ final class GenuiTests: XCTestCase {
     XCTAssertEqual(descendants(of: GenuiListView.self, in: host).count, 1)
     XCTAssertFalse(nodes.isEmpty)
   }
+
+  func testGenuiSessionTargetResolvesBareAndCanonicalLinksWithoutRelaxingActions() {
+    // Bare session ID scopes to current workspace.
+    XCTAssertEqual(
+      GenuiSessionTarget.resolve("sess_42", currentWorkspaceId: "ws-1"),
+      GenuiSessionTarget(workspace: "ws-1", session: "sess_42", fallbackURL: nil)
+    )
+    // Bot-style bare IDs with colons remain scoped to current workspace.
+    XCTAssertEqual(
+      GenuiSessionTarget.resolve("bot:specialist:u1:abc", currentWorkspaceId: "ws-1"),
+      GenuiSessionTarget(workspace: "ws-1", session: "bot:specialist:u1:abc", fallbackURL: nil)
+    )
+    // Full canonical link preserves explicit workspaceId (never overwritten by current workspace).
+    XCTAssertEqual(
+      GenuiSessionTarget.resolve("lody://session/sess_99?workspace=ws-2", currentWorkspaceId: "ws-1"),
+      GenuiSessionTarget(workspace: "ws-2", session: "sess_99", fallbackURL: nil)
+    )
+    // Canonical link with tab selects exact child tab and preserves workspaceId.
+    XCTAssertEqual(
+      GenuiSessionTarget.resolve("lody://session/root_1?workspace=ws-2&tab=child_2", currentWorkspaceId: "ws-1"),
+      GenuiSessionTarget(workspace: "ws-2", session: "child_2", fallbackURL: nil)
+    )
+    // Workspaceless canonical link and legacy session:// link scope to current workspace.
+    XCTAssertEqual(
+      GenuiSessionTarget.resolve("lody://session/sess_88", currentWorkspaceId: "ws-1"),
+      GenuiSessionTarget(workspace: "ws-1", session: "sess_88", fallbackURL: nil)
+    )
+    XCTAssertEqual(
+      GenuiSessionTarget.resolve("session://legacy_7", currentWorkspaceId: "ws-1"),
+      GenuiSessionTarget(workspace: "ws-1", session: "legacy_7", fallbackURL: nil)
+    )
+    // Web HTTPS session URL preserves workspace slug, tab target, and fallback URL.
+    XCTAssertEqual(
+      GenuiSessionTarget.resolve("https://lody.ai/team-one/sessions/root_1?tab=session:child_2", currentWorkspaceId: "ws-1"),
+      GenuiSessionTarget(
+        workspace: "team-one",
+        session: "child_2",
+        fallbackURL: URL(string: "https://lody.ai/team-one/sessions/root_1?tab=session:child_2")
+      )
+    )
+
+    // Non-session AppLinks and malformed inputs are rejected.
+    for rejected in [
+      "",
+      "   ",
+      ".",
+      "..",
+      "bad session/with spaces",
+      "javascript:alert(1)",
+      "lody://debug",
+      "lody://pair/1234-5678",
+      "lody://invite/open?token=abc",
+      "lody://today/user1/2026-12-19?workspace=ws-1",
+      "lody://session/s1?workspace=ws-1&unknown=1",
+      "https://evil.example/ws/sessions/s1",
+    ] {
+      XCTAssertNil(GenuiSessionTarget.resolve(rejected, currentWorkspaceId: "ws-1"), "Expected rejection for \(rejected)")
+    }
+  }
+
+  func testOpenSessionCapabilityRoutesValidTargetsAndToastsWhenUnsupported() throws {
+    let bridge = try bridge()
+    let source = """
+      <Column>
+        <Button onClick={() => lody.openSession("sess_42")}>Bare</Button>
+        <Button onClick={() => lody.openSession("lody://session/sess_99?workspace=ws-2")}>Full</Button>
+        <Button onClick={() => lody.sendPrompt("still works")}>Send</Button>
+      </Column>
+      """
+
+    var opened: [String] = []
+    var sent: [String] = []
+    let runtime = GenuiSurfaceRuntime(
+      id: "open-session#0.0",
+      source: source,
+      streaming: false,
+      capabilities: GenuiCapabilities(
+        sendPrompt: { sent.append($0) },
+        openSession: { opened.append($0) }
+      ),
+      bridge: bridge
+    )
+    let nodes = GenuiRenderedTree.nodes(from: runtime.render())
+    XCTAssertFalse(runtime.isFatal)
+    XCTAssertTrue(runtime.diagnostics.isEmpty)
+    let buttons = try XCTUnwrap(firstElement(nodes, tag: "Column")).children.filter { $0.kindKey == "Button" }
+    XCTAssertEqual(buttons.count, 3)
+
+    runtime.invoke(try XCTUnwrap(buttons[0].props["onClick"]?.asFunction), arguments: [])
+    runtime.invoke(try XCTUnwrap(buttons[1].props["onClick"]?.asFunction), arguments: [])
+    runtime.invoke(try XCTUnwrap(buttons[2].props["onClick"]?.asFunction), arguments: [])
+    XCTAssertEqual(opened, ["sess_42", "lody://session/sess_99?workspace=ws-2"])
+    XCTAssertEqual(sent, ["still works"])
+
+    // When openSession is unsupported, surface clear error feedback instead of failing silently.
+    var toasts: [(String, LodyToastKind)] = []
+    let unsupportedRuntime = GenuiSurfaceRuntime(
+      id: "open-session-unsupported#0.0",
+      source: #"<Button onClick={() => lody.openSession("sess_42")}>Open</Button>"#,
+      streaming: false,
+      capabilities: GenuiCapabilities(showToast: { toasts.append(($0, $1)) }),
+      bridge: bridge
+    )
+    let unsupportedNodes = GenuiRenderedTree.nodes(from: unsupportedRuntime.render())
+    let unsupportedBtn = try XCTUnwrap(firstElement(unsupportedNodes, tag: "Button"))
+    unsupportedRuntime.invoke(try XCTUnwrap(unsupportedBtn.props["onClick"]?.asFunction), arguments: [])
+    XCTAssertEqual(toasts.count, 1)
+    XCTAssertEqual(toasts.first?.1, .error)
+    XCTAssertFalse(toasts.first?.0.isEmpty ?? true)
+  }
 }

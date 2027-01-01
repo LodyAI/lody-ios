@@ -84,6 +84,8 @@ final class ChatMarkdownView: UIView {
   var onLink: ((String) -> Void)?
   /// A ```genui surface asked to send a prompt (`lody.sendPrompt`).
   var onGenuiPrompt: ((String) -> Void)?
+  /// A ```genui surface asked to open another conversation (`lody.openSession`).
+  var onGenuiOpenSession: ((String) -> Void)?
   /// A user interacted with a ```genui surface control.
   var onGenuiInteraction: (() -> Void)?
   var hasGenuiSurface: Bool { blocks.contains { $0.view.hasGenuiAttachment } }
@@ -145,6 +147,7 @@ final class ChatMarkdownView: UIView {
         }
         block.view.trackedScrollView = trackedScrollView
         block.view.onGenuiPrompt = { [weak self] in self?.onGenuiPrompt?($0) }
+        block.view.onGenuiOpenSession = { [weak self] in self?.onGenuiOpenSession?($0) }
         block.view.onGenuiInteraction = { [weak self] in self?.onGenuiInteraction?() }
         block.label.setDisplayActive(displayActive)
         block.label.setShine(shineEnabled)

@@ -971,6 +971,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let markdown = self.store.view(id: id, text: row.text, secondary: false, streaming: row.streaming, width: width)
         markdown.onLink = { [weak self] in self?.openMessageLink($0) }
         markdown.onGenuiPrompt = { [weak self] in self?.sendGenuiPrompt($0) }
+        markdown.onGenuiOpenSession = { [weak self] in self?.openGenuiSession($0) }
         markdown.onGenuiInteraction = { [weak self] in self?.pauseTracking() }
         cell.configure(row, markdown: markdown, expanded: self.expandedPlans.contains(id))
         cell.onToggle = { [weak self] in self?.toggleExpansion(row) }
@@ -983,6 +984,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let secondary = row.kind == "thought"
         cell.onLink = { [weak self] in self?.openMessageLink($0) }
         cell.onGenuiPrompt = { [weak self] in self?.sendGenuiPrompt($0) }
+        cell.onGenuiOpenSession = { [weak self] in self?.openGenuiSession($0) }
         cell.onGenuiInteraction = { [weak self] in self?.pauseTracking() }
         let width = ChatCell.textWidth(row, width: self.transcriptItemWidth)
         cell.configure(
@@ -1467,6 +1469,26 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       "id": UUID().uuidString.lowercased(), "queue": false, "guide": false, "text": prompt,
       "startedAt": Date().timeIntervalSince1970 * 1000, "attachments": [] as [[String: Any]],
     ])
+  }
+
+  /// `lody.openSession` from a ```genui surface resolves bare session IDs and canonical/web
+  /// session links through `GenuiSessionTarget` and hands them to `LodyApplication`'s
+  /// standard deep-link router (preserving explicit workspace parameters, scoping bare IDs
+  /// to the current workspace, enforcing E2EE/account/catalog checks, and toasting failures).
+  func openGenuiSession(_ rawTarget: String) {
+    pauseTracking()
+    guard let target = GenuiSessionTarget.resolve(rawTarget, currentWorkspaceId: imageWorkspace) else {
+      LodyToastOverlay.shared.show(
+        message: String(localized: "notifications.route.gone", bundle: .lody),
+        kind: .error
+      )
+      return
+    }
+    LodyApplication.shared.openSessionLink(
+      workspace: target.workspace,
+      session: target.session,
+      fallbackURL: target.fallbackURL
+    )
   }
 
   /// A user bubble's links: sent quotes jump to their original passage and highlight it
