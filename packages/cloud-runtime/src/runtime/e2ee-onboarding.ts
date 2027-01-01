@@ -17,6 +17,7 @@ import {
   fetchAndVerifyWorkspaceLedger,
   hexToBytes,
   loadUpstreamE2ee,
+  hasEpochKeys,
   openCustodySlot,
   openWithKek,
   sealCustodySlot,
@@ -431,18 +432,6 @@ function isRefusal(code: string | undefined): boolean {
     /^(e2ee_(?!cloud_)|unauthenticated$|convex_(argument_validation|unauthorized|token_failed)$)/.test(
       code,
     )
-  );
-}
-
-type StoredDevice = NonNullable<Awaited<ReturnType<typeof openCustodySlot>>>;
-
-function hasEpochKeys(
-  stored: StoredDevice | undefined,
-): stored is StoredDevice {
-  return (
-    stored !== undefined &&
-    Object.keys({ ...stored.epochKeysBase64, ...stored.epochEnvelopes })
-      .length > 0
   );
 }
 

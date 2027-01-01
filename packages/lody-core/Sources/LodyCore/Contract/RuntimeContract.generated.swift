@@ -6037,9 +6037,10 @@ extension RuntimeContract {
     public var passkeyLabel: String?
     public var entryId: String?
     public var compromised: Bool?
+    public var includeOthers: Bool?
     public var cursor: String?
     public var limit: Int?
-    public init(operation: E2eeRecoveryParamsOperation, workspaceId: String? = nil, bundleJson: String? = nil, fileBase64: String? = nil, password: String? = nil, newPassword: String? = nil, method: E2eeRecoveryParamsMethod? = nil, serviceLocator: String? = nil, passkeyLabel: String? = nil, entryId: String? = nil, compromised: Bool? = nil, cursor: String? = nil, limit: Int? = nil) {
+    public init(operation: E2eeRecoveryParamsOperation, workspaceId: String? = nil, bundleJson: String? = nil, fileBase64: String? = nil, password: String? = nil, newPassword: String? = nil, method: E2eeRecoveryParamsMethod? = nil, serviceLocator: String? = nil, passkeyLabel: String? = nil, entryId: String? = nil, compromised: Bool? = nil, includeOthers: Bool? = nil, cursor: String? = nil, limit: Int? = nil) {
       self.operation = operation
       self.workspaceId = workspaceId
       self.bundleJson = bundleJson
@@ -6051,6 +6052,7 @@ extension RuntimeContract {
       self.passkeyLabel = passkeyLabel
       self.entryId = entryId
       self.compromised = compromised
+      self.includeOthers = includeOthers
       self.cursor = cursor
       self.limit = limit
     }
@@ -6067,6 +6069,7 @@ extension RuntimeContract {
       self.passkeyLabel = try c.decodeIfPresent(String.self, forKey: Key("passkeyLabel"))
       self.entryId = try c.decodeIfPresent(String.self, forKey: Key("entryId"))
       self.compromised = try c.decodeIfPresent(Bool.self, forKey: Key("compromised"))
+      self.includeOthers = try c.decodeIfPresent(Bool.self, forKey: Key("includeOthers"))
       self.cursor = try c.decodeIfPresent(String.self, forKey: Key("cursor"))
       self.limit = try c.decodeIfPresent(Int.self, forKey: Key("limit"))
     }
@@ -6083,6 +6086,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.passkeyLabel, forKey: Key("passkeyLabel"))
       try c.encodeIfPresent(self.entryId, forKey: Key("entryId"))
       try c.encodeIfPresent(self.compromised, forKey: Key("compromised"))
+      try c.encodeIfPresent(self.includeOthers, forKey: Key("includeOthers"))
       try c.encodeIfPresent(self.cursor, forKey: Key("cursor"))
       try c.encodeIfPresent(self.limit, forKey: Key("limit"))
     }
@@ -6107,6 +6111,36 @@ extension RuntimeContract {
     }
   }
 
+  public enum E2eeRecoveryRestoredWorkspaceOutcome: String, Codable, Sendable, Equatable, CaseIterable {
+    case restored = "restored"
+    case awaitingKeys = "awaitingKeys"
+    case notBackedUp = "notBackedUp"
+    case failed = "failed"
+  }
+
+  public struct E2eeRecoveryRestoredWorkspace: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var name: String
+    public var outcome: E2eeRecoveryRestoredWorkspaceOutcome
+    public init(workspaceId: String, name: String, outcome: E2eeRecoveryRestoredWorkspaceOutcome) {
+      self.workspaceId = workspaceId
+      self.name = name
+      self.outcome = outcome
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.outcome = try c.decode(E2eeRecoveryRestoredWorkspaceOutcome.self, forKey: Key("outcome"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encode(self.outcome, forKey: Key("outcome"))
+    }
+  }
+
   public struct E2eeRecoveryResult: Codable, Sendable, Equatable {
     public var ok: Bool
     public var workspaceId: String?
@@ -6119,6 +6153,7 @@ extension RuntimeContract {
     public var errorCode: String?
     public var vaultPlan: E2eeRecoveryVaultPlan?
     public var restoredWorkspaceIds: [String]?
+    public var restoreOutcomes: [E2eeRecoveryRestoredWorkspace]?
     public var backedUpWorkspaceIds: [String]?
     public var passkeys: [E2eeRecoveryPasskeySummary]?
     public var pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]?
@@ -6126,7 +6161,7 @@ extension RuntimeContract {
     public var securityEventsDisabled: Bool?
     public var replacementOutcome: String?
     public var missingWorkspaceNames: [String]?
-    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, vaultId: String? = nil, bundleJson: String? = nil, recoveryFileB64: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
+    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, vaultId: String? = nil, bundleJson: String? = nil, recoveryFileB64: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, restoreOutcomes: [E2eeRecoveryRestoredWorkspace]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
       self.ok = ok
       self.workspaceId = workspaceId
       self.genesisHash = genesisHash
@@ -6138,6 +6173,7 @@ extension RuntimeContract {
       self.errorCode = errorCode
       self.vaultPlan = vaultPlan
       self.restoredWorkspaceIds = restoredWorkspaceIds
+      self.restoreOutcomes = restoreOutcomes
       self.backedUpWorkspaceIds = backedUpWorkspaceIds
       self.passkeys = passkeys
       self.pendingPasskeyRemovals = pendingPasskeyRemovals
@@ -6159,6 +6195,7 @@ extension RuntimeContract {
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
       self.vaultPlan = try c.decodeIfPresent(E2eeRecoveryVaultPlan.self, forKey: Key("vaultPlan"))
       self.restoredWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("restoredWorkspaceIds"))
+      self.restoreOutcomes = try c.decodeIfPresent([E2eeRecoveryRestoredWorkspace].self, forKey: Key("restoreOutcomes"))
       self.backedUpWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("backedUpWorkspaceIds"))
       self.passkeys = try c.decodeIfPresent([E2eeRecoveryPasskeySummary].self, forKey: Key("passkeys"))
       self.pendingPasskeyRemovals = try c.decodeIfPresent([E2eeRecoveryPasskeySummary].self, forKey: Key("pendingPasskeyRemovals"))
@@ -6180,6 +6217,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
       try c.encodeIfPresent(self.vaultPlan, forKey: Key("vaultPlan"))
       try c.encodeIfPresent(self.restoredWorkspaceIds, forKey: Key("restoredWorkspaceIds"))
+      try c.encodeIfPresent(self.restoreOutcomes, forKey: Key("restoreOutcomes"))
       try c.encodeIfPresent(self.backedUpWorkspaceIds, forKey: Key("backedUpWorkspaceIds"))
       try c.encodeIfPresent(self.passkeys, forKey: Key("passkeys"))
       try c.encodeIfPresent(self.pendingPasskeyRemovals, forKey: Key("pendingPasskeyRemovals"))

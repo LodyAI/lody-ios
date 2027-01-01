@@ -3479,6 +3479,7 @@
         "passkeyLabel": { "type": "string" },
         "entryId": { "type": "string" },
         "compromised": { "type": "boolean" },
+        "includeOthers": { "type": "boolean" },
         "cursor": { "type": "string" },
         "limit": { "type": "integer", "exclusiveMinimum": 0, "maximum": 50 }
       },
@@ -3491,6 +3492,18 @@
         "label": { "type": "string" }
       },
       "required": ["entryId", "label"]
+    },
+    "E2eeRecoveryRestoredWorkspace": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "outcome": {
+          "type": "string",
+          "enum": ["restored", "awaitingKeys", "notBackedUp", "failed"]
+        }
+      },
+      "required": ["workspaceId", "name", "outcome"]
     },
     "E2eeRecoveryResult": {
       "type": "object",
@@ -3508,6 +3521,10 @@
         "restoredWorkspaceIds": {
           "type": "array",
           "items": { "type": "string" }
+        },
+        "restoreOutcomes": {
+          "type": "array",
+          "items": { "$ref": "E2eeRecoveryRestoredWorkspace" }
         },
         "backedUpWorkspaceIds": {
           "type": "array",

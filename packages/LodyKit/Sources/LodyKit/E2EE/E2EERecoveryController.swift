@@ -272,6 +272,9 @@ final class E2EERecoveryController: UIViewController {
 
   private func open(_ action: E2EERecoveryDraft.Action) {
     guard model.canManageVault else { return }
+    if action == .restore, !previewMode, let workspaceId = model.workspaceId {
+      return E2EELostAccessController.present(workspaceId: workspaceId)
+    }
     LodyShell.shared.presentNative(
       E2EERecoveryActionController(model: model.makeAction(action), previewMode: previewMode),
       title: action.title

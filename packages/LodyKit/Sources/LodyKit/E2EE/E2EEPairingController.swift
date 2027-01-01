@@ -1635,8 +1635,11 @@ final class E2EEPairingController: UIViewController {
     hostingController = hosting
     model.openRecovery = { [weak self] in
       guard let self else { return }
+      if let workspaceId = self.model.workspaceId {
+        return E2EELostAccessController.present(workspaceId: workspaceId, replacing: self)
+      }
       LodyShell.shared.pushNative(
-        E2EERecoveryController(workspaceId: self.model.workspaceId),
+        E2EERecoveryController(),
         title: String(localized: "e2ee.recovery.title", bundle: .lody),
         from: self
       )

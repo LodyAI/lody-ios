@@ -26,7 +26,10 @@ extension DataRuntime {
     let createsBackup = params.operation == .vaultSetup || params.operation == .vaultReplace
     let makesFile = params.operation == .vaultSaveFile || (createsBackup && params.method == .file && params.fileBase64 == nil)
     let saving = makesFile ? RuntimeContract.HostCalls.E2eeSaveFile.timeout : 0
-    let result = try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving)
+    // Other workspaces come back with the same backup, one after another.
+    let encrypted = AuthSession.shared.snapshot.account?.workspaces.filter { $0.resolvedMode == .e2ee }.count ?? 0
+    let others = params.includeOthers == true ? max(0, encrypted - 1) : 0
+    let result = try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving + 30 * Double(others))
     if result.ok, let dataBase64 = result.recoveryFileB64, !dataBase64.isEmpty {
       let fileName = result.fileName.flatMap { $0.isEmpty ? nil : $0 } ?? "lody-recovery.lodyrecovery"
       let saved = await saveRecoveryFile(.init(fileName: fileName, dataBase64: dataBase64))

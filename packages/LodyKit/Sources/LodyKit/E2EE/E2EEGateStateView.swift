@@ -272,14 +272,7 @@ final class E2EEGateStateView: UIView {
   func wireDefaultNavigation(workspaceId: String, from presenter: UIViewController) {
     onPairDevice = { E2EEPairingController.presentScanner(workspaceId: workspaceId) }
     onTypeCode = { E2EEPairingController.presentScanner(workspaceId: workspaceId, typing: true) }
-    onImportRecovery = { [weak presenter] in
-      guard let presenter else { return }
-      LodyShell.shared.pushNative(
-        E2EERecoveryController(workspaceId: workspaceId),
-        title: String(localized: "e2ee.recovery.title", bundle: .lody),
-        from: presenter
-      )
-    }
+    onImportRecovery = { E2EELostAccessController.present(workspaceId: workspaceId) }
     onReplaceCheckpoint = { [weak presenter] in
       guard let presenter else { return }
       LodyShell.shared.pushNative(

@@ -623,6 +623,16 @@ export const E2eeRecoveryVaultPlan = z
   })
   .meta({ id: 'E2eeRecoveryVaultPlan' });
 
+/** What a restore came to for one workspace. */
+export const E2eeRecoveryRestoredWorkspace = z
+  .object({
+    workspaceId: z.string().min(1),
+    name: z.string(),
+    /** `awaitingKeys`: this device is let in, but the backup lacked the newest key. */
+    outcome: z.enum(['restored', 'awaitingKeys', 'notBackedUp', 'failed']),
+  })
+  .meta({ id: 'E2eeRecoveryRestoredWorkspace' });
+
 export const E2eeRecoveryParams = z
   .object({
     operation: z.enum([
@@ -653,6 +663,8 @@ export const E2eeRecoveryParams = z
     passkeyLabel: z.string().optional(),
     entryId: z.string().optional(),
     compromised: z.boolean().optional(),
+    /** vaultRestore: also restore the account's other workspaces this device cannot open. */
+    includeOthers: z.boolean().optional(),
     cursor: z.string().optional(),
     limit: z.number().int().positive().max(50).optional(),
   })
@@ -671,6 +683,8 @@ export const E2eeRecoveryResult = z
     errorCode: z.string().optional(),
     vaultPlan: E2eeRecoveryVaultPlan.optional(),
     restoredWorkspaceIds: z.array(z.string()).optional(),
+    /** Set once the backup was opened, also when the named workspace was not restored. */
+    restoreOutcomes: z.array(E2eeRecoveryRestoredWorkspace).optional(),
     backedUpWorkspaceIds: z.array(z.string()).optional(),
     passkeys: z.array(E2eeRecoveryPasskeySummary).optional(),
     pendingPasskeyRemovals: z.array(E2eeRecoveryPasskeySummary).optional(),

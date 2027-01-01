@@ -206,6 +206,9 @@ enum LodyNativePages {
     "e2ee-recovery": { params in
       E2EERecoveryController(workspaceId: params["workspaceId"] as? String)
     },
+    "e2ee-lost-access-preview": { params in
+      E2EELostAccessPreview.make(scenario: params["scenario"] as? String ?? "alone")
+    },
     "e2ee-recovery-preview": { _ in E2EERecoveryController(preview: .existing) },
     "e2ee-recovery-rust-preview": { _ in E2EERecoveryController(preview: .existing, previewBackend: .rust) },
     "e2ee-recovery-empty-preview": { _ in E2EERecoveryController(preview: .empty) },

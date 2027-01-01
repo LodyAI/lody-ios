@@ -346,46 +346,19 @@ final class WorkspaceEditorController: LodyFormController {
   private func requestDelete() {
     guard activity == .idle, let policy = loadedAccess?.deletePolicy else { return }
     view.endEditing(true)
-    switch policy {
-    case .forbidden:
-      return
-    case .blockedActiveSubscription:
-      let alert = UIAlertController(
-        title: deleteText("blockedTitle"),
-        message: deleteText("blockedMessage"),
-        preferredStyle: .alert
-      )
-      alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
-      present(alert, animated: true)
-    case .allowed(let cancelScheduledEnd):
-      activity = .deleting
-      render()
-      let workspaceId = target.workspaceId
-      let encrypted = target.encrypted
-      let confirm = DeleteWorkspaceConfirmController(
-        workspaceName: target.name,
-        encrypted: encrypted,
-        cancelScheduledEnd: cancelScheduledEnd,
-        onConfirm: { [service] in
-          try await service.delete(workspaceId, encrypted)
-        },
-        onConfirmed: { [weak self] in
-          self?.closeForm()
-        },
-        onCancelled: { [weak self] in
-          guard let self, self.activity == .deleting else { return }
-          self.activity = .idle
-          self.render()
-        }
-      )
-      let nav = UINavigationController(rootViewController: confirm)
-      nav.modalPresentationStyle = .pageSheet
-      if let sheet = nav.sheetPresentationController {
-        sheet.detents = [.medium(), .large()]
-        sheet.prefersGrabberVisible = true
+    if case .allowed = policy { activity = .deleting }
+    render()
+    DeleteWorkspaceConfirmController.present(
+      target: target, policy: policy, service: service, from: self,
+      onConfirmed: { [weak self] in
+        self?.closeForm()
+      },
+      onCancelled: { [weak self] in
+        guard let self, self.activity == .deleting else { return }
+        self.activity = .idle
+        self.render()
       }
-      present(nav, animated: true)
-    }
+    )
   }
 
   private func uploading(_ value: Bool) {
@@ -568,6 +541,42 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
       label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
     ])
     return box
+  }
+
+  /// Asks for confirmation, or says what stops the deletion.
+  static func present(
+    target: WorkspaceEditorTarget, policy: WorkspaceDeletePolicy, service: WorkspaceEditorService,
+    from presenter: UIViewController, onConfirmed: @escaping @MainActor () -> Void,
+    onCancelled: @escaping @MainActor () -> Void = {}
+  ) {
+    switch policy {
+    case .forbidden:
+      return
+    case .blockedActiveSubscription:
+      let alert = UIAlertController(
+        title: String(localized: "workspace.delete.blockedTitle", bundle: .lody),
+        message: String(localized: "workspace.delete.blockedMessage", bundle: .lody),
+        preferredStyle: .alert
+      )
+      alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
+      presenter.present(alert, animated: true)
+    case .allowed(let cancelScheduledEnd):
+      let confirm = DeleteWorkspaceConfirmController(
+        workspaceName: target.name,
+        encrypted: target.encrypted,
+        cancelScheduledEnd: cancelScheduledEnd,
+        onConfirm: { try await service.delete(target.workspaceId, target.encrypted) },
+        onConfirmed: onConfirmed,
+        onCancelled: onCancelled
+      )
+      let nav = UINavigationController(rootViewController: confirm)
+      nav.modalPresentationStyle = .pageSheet
+      if let sheet = nav.sheetPresentationController {
+        sheet.detents = [.medium(), .large()]
+        sheet.prefersGrabberVisible = true
+      }
+      presenter.present(nav, animated: true)
+    }
   }
 
   private func text(_ key: String) -> String {

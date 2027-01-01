@@ -522,6 +522,19 @@ export async function openCustodySlot(
   }
 }
 
+type StoredDevice = NonNullable<Awaited<ReturnType<typeof openCustodySlot>>>;
+
+/** Whether this phone's saved device can read the workspace. */
+export function hasEpochKeys(
+  stored: StoredDevice | undefined,
+): stored is StoredDevice {
+  return (
+    stored !== undefined &&
+    Object.keys({ ...stored.epochKeysBase64, ...stored.epochEnvelopes })
+      .length > 0
+  );
+}
+
 export type VerifiedLedgerFetchResult =
   | {
       readonly ok: true;

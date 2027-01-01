@@ -511,6 +511,100 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via Recovery Password (Ar
   );
 });
 
+test('one opened backup restores every workspace, and one that fails keeps none of the others closed', async () => {
+  const accountId = 'k97rvpass000002';
+  const password = 'correct horse battery staple';
+  const upstream = await loadUpstreamE2ee();
+  const env = makeCloudRecoveryEnv(accountId, upstream);
+  const phone = (bridge) => {
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      session,
+      recovery: createE2eeManagementController(deps).handlers.e2eeRecovery,
+      create: createE2eeOnboardingController(deps).handlers.e2eeCreateWorkspace,
+    };
+  };
+  const old = phone(env.makeDeviceBridge());
+  const ids = {};
+  for (const name of ['First', 'Second', 'Never backed up']) {
+    ids[name] = (await old.create({ name })).workspaceId;
+    if (name === 'Never backed up') continue;
+    const backedUp = await old.recovery({
+      operation: 'vaultSetup',
+      workspaceId: ids[name],
+      method: 'password',
+      password,
+    });
+    assert.equal(backedUp.ok, true, backedUp.errorCode);
+  }
+  const restore = (device, name) =>
+    device.recovery({
+      operation: 'vaultRestore',
+      workspaceId: ids[name],
+      includeOthers: true,
+      method: 'password',
+      password,
+    });
+  const outcomes = (result) =>
+    Object.fromEntries(
+      result.restoreOutcomes.map(({ name, outcome }) => [name, outcome]),
+    );
+
+  // The service refuses this phone's record for the second workspace once.
+  const bridge = env.makeDeviceBridge();
+  const cloud = bridge.cloud.bind(bridge);
+  let refusing = true;
+  bridge.cloud = async (params) =>
+    refusing &&
+    params.path === 'e2eeWorkspaces:appendRecord' &&
+    params.args.workspaceId === ids.Second
+      ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+      : cloud(params);
+  const device = phone(bridge);
+  const first = await restore(device, 'First');
+  assert.equal(first.ok, true, first.errorCode);
+  assert.deepEqual(first.restoredWorkspaceIds, [ids.First]);
+  assert.deepEqual(outcomes(first), {
+    First: 'restored',
+    Second: 'failed',
+    'Never backed up': 'notBackedUp',
+  });
+  assert.equal(device.session.getStatus(ids.First).state, 'unlocked');
+
+  // What opens here already is left alone.
+  refusing = false;
+  const second = await restore(device, 'Second');
+  assert.equal(second.ok, true, second.errorCode);
+  assert.deepEqual(outcomes(second), {
+    Second: 'restored',
+    'Never backed up': 'notBackedUp',
+  });
+
+  // The rest comes along without taking the place of the one that was asked for.
+  const both = phone(env.makeDeviceBridge());
+  assert.deepEqual(outcomes(await restore(both, 'First')), {
+    First: 'restored',
+    Second: 'restored',
+    'Never backed up': 'notBackedUp',
+  });
+  both.session.requireUnlocked(ids.First);
+  await both.session.activateWorkspace(ids.Second, accountId);
+  both.session.requireUnlocked(ids.Second);
+
+  // Another phone asks for the one the backup lacks, and still gets the rest.
+  const other = phone(env.makeDeviceBridge());
+  const missing = await restore(other, 'Never backed up');
+  assert.equal(missing.ok, false);
+  assert.equal(missing.errorCode, 'e2ee_recovery_workspace_not_backed_up');
+  assert.deepEqual(outcomes(missing), {
+    'Never backed up': 'notBackedUp',
+    First: 'restored',
+    Second: 'restored',
+  });
+});
+
 test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recovery File & locator/tamper security checks', async () => {
   const accountId = 'k97g8est000002';
   const locator = 'https://selfhost.lody.example';

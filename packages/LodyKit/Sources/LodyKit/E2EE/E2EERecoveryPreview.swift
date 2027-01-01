@@ -26,7 +26,7 @@ final class E2EERecoveryPreview {
       replacing: scenario == .replacing,
       hasPassword: hasVault,
       hasFile: false,
-      passkeyCount: 0,
+      passkeyCount: scenario == .locked ? 1 : 0,
       passkeyUnconfirmed: false,
       passkeySupported: true,
       workspaces: [
@@ -42,7 +42,7 @@ final class E2EERecoveryPreview {
     E2EERecoveryModel(workspaceId: Self.workspaceId, backend: { backend }, canOpen: { self.opened }, perform: { try await self.perform($0) })
   }
 
-  private func perform(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
+  func perform(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
     var result = RuntimeContract.E2eeRecoveryResult(ok: true)
     switch params.operation {
     case .vaultPlan:
