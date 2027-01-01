@@ -59,7 +59,8 @@ enum LoginJellyfishShader {
     float tail = clamp(-p.y, 0., 3.); p.x -= (.07 + .03 * sin(t * 1.2 - tail)) * tail * tail;
     p.xz = rot((m.x - .5) * 1.4 + .3 * sin(t * .4)) * p.xz;
     p.yz = rot(.24 + (m.y - .5) * .6) * p.yz;
-    return min(bell(p, t), tent(p, t));
+    // The bell is 15% larger than web's; the tentacles keep their size.
+    return min(bell(p / 1.15, t) * 1.15, tent(p, t));
   }
 
   // x: density, y: fade towards the edges, z: 1 on the body, w: distance down it (-1 crown, 0 rim, 3 tips).
