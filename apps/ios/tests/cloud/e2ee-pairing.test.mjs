@@ -204,6 +204,14 @@ test('e2eePairApprove only marks autoPairId approved when discovery record match
       );
       return { ok: true, value: { workspaceId: 'ws-autopair-1' } };
     }
+    if (params.path === 'e2eeMembers:workspaces') {
+      return {
+        ok: true,
+        value: [
+          { id: 'ws-autopair-1', name: 'Acme', genesisHash: wsGenesisHash },
+        ],
+      };
+    }
     if (params.path === 'e2eeAccountPairing:submit') {
       relaySessions.set(params.args.lookupId, {
         ...params.args,
@@ -357,6 +365,12 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
           .toBytes(),
       );
       return { ok: true, value: { workspaceId: 'ws-pair-1' } };
+    }
+    if (params.path === 'e2eeMembers:workspaces') {
+      return {
+        ok: true,
+        value: [{ id: 'ws-pair-1', name: 'Acme', genesisHash: wsGenesisHash }],
+      };
     }
     if (params.path === 'e2eeWorkspaces:history') {
       const tipBytes = hexToBytes(recordsHex[recordsHex.length - 1]);

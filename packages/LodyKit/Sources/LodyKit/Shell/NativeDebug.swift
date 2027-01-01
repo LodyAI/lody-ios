@@ -192,10 +192,12 @@ enum NativeDebug {
     let aliases = ["pull-request-preview": "pull-request-native-preview", "permission-native-waiting": "permission-native-preview",
       "diagnostics-settings-preview": "settings",
       "preferences-preview": "preferences", "queued-message-behavior-preview": "preferences",
-      "project-preview-empty": "project-preview", "project-preview-offline": "project-preview"]
+      "project-preview-empty": "project-preview", "project-preview-offline": "project-preview",
+      "e2ee-pairing-review-partly-preview": "e2ee-pairing-review-preview"]
     id = aliases[id] ?? id
     if scenario == "permission-native-waiting" { fields["waiting"] = true }
     if scenario == "item-detail-preview" { fields["scenario"] = "paging" }
+    if scenario == "e2ee-pairing-review-partly-preview" { fields["partly"] = true }
     if scenario == "project-preview-empty" || scenario == "project-preview-offline" { fields["projectId"] = "preview-empty" }
     if scenario == "project-preview-offline" { fields["offline"] = true }
     if scenario == "preferences-preview" || scenario == "queued-message-behavior-preview" {

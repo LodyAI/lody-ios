@@ -3250,6 +3250,11 @@
         "pairingCode": { "type": "string", "minLength": 1 },
         "attemptId": { "type": "string", "minLength": 1 },
         "workspaceId": { "type": "string", "minLength": 1 },
+        "workspaceIds": {
+          "minItems": 1,
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
         "approve": { "type": "boolean" },
         "autoPairId": { "type": "string", "minLength": 1 }
       },
@@ -3259,7 +3264,11 @@
       "type": "object",
       "properties": {
         "ok": { "type": "boolean" },
-        "status": { "type": "string", "minLength": 1 }
+        "status": { "type": "string", "minLength": 1 },
+        "unapprovedWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
       },
       "required": ["ok", "status"]
     },
@@ -3294,7 +3303,16 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "errorCode": { "type": "string" }
+        "errorCode": { "type": "string" },
+        "approvableWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "otherWorkspaceCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       },
       "required": ["pairingSessionId", "status"]
     },
@@ -3317,7 +3335,16 @@
         "pairingCode": { "type": "string" },
         "qrPayload": { "type": "string" },
         "safetyNumber": { "type": "string" },
-        "deviceLabel": { "type": "string" }
+        "deviceLabel": { "type": "string" },
+        "approvableWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "otherWorkspaceCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       },
       "required": ["pairingSessionId", "status"]
     },

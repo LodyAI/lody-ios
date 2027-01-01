@@ -139,6 +139,10 @@ const CLOUD_API_ARG_SCHEMAS = {
     required: ['workspaceId', 'credential', 'offer'],
     optional: ['cliToken', 'email'],
   },
+  'query:e2eeMembers:workspaces': {
+    required: [],
+    optional: [],
+  },
   'query:e2eeMembers:preview': {
     required: ['token'],
     optional: [],
@@ -304,6 +308,18 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
         return {
           ok: true,
           value: { status: 'committed', recordHash: storedHeadHash },
+        };
+      }
+      if (params.path === 'e2eeMembers:workspaces') {
+        return {
+          ok: true,
+          value: [
+            {
+              id: 'ws-schema-1',
+              name: 'Workspace',
+              genesisHash: storedGenesisHash,
+            },
+          ],
         };
       }
       if (params.path === 'e2eeWorkspaces:memberProfiles') {

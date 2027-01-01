@@ -5585,13 +5585,15 @@ extension RuntimeContract {
     public var pairingCode: String?
     public var attemptId: String?
     public var workspaceId: String?
+    public var workspaceIds: [String]?
     public var approve: Bool
     public var autoPairId: String?
-    public init(pairingSessionId: String? = nil, pairingCode: String? = nil, attemptId: String? = nil, workspaceId: String? = nil, approve: Bool, autoPairId: String? = nil) {
+    public init(pairingSessionId: String? = nil, pairingCode: String? = nil, attemptId: String? = nil, workspaceId: String? = nil, workspaceIds: [String]? = nil, approve: Bool, autoPairId: String? = nil) {
       self.pairingSessionId = pairingSessionId
       self.pairingCode = pairingCode
       self.attemptId = attemptId
       self.workspaceId = workspaceId
+      self.workspaceIds = workspaceIds
       self.approve = approve
       self.autoPairId = autoPairId
     }
@@ -5601,6 +5603,7 @@ extension RuntimeContract {
       self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
       self.attemptId = try c.decodeIfPresent(String.self, forKey: Key("attemptId"))
       self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.workspaceIds = try c.decodeIfPresent([String].self, forKey: Key("workspaceIds"))
       self.approve = try c.decode(Bool.self, forKey: Key("approve"))
       self.autoPairId = try c.decodeIfPresent(String.self, forKey: Key("autoPairId"))
     }
@@ -5610,6 +5613,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
       try c.encodeIfPresent(self.attemptId, forKey: Key("attemptId"))
       try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.workspaceIds, forKey: Key("workspaceIds"))
       try c.encode(self.approve, forKey: Key("approve"))
       try c.encodeIfPresent(self.autoPairId, forKey: Key("autoPairId"))
     }
@@ -5618,19 +5622,23 @@ extension RuntimeContract {
   public struct E2eePairApproveResult: Codable, Sendable, Equatable {
     public var ok: Bool
     public var status: String
-    public init(ok: Bool, status: String) {
+    public var unapprovedWorkspaceIds: [String]?
+    public init(ok: Bool, status: String, unapprovedWorkspaceIds: [String]? = nil) {
       self.ok = ok
       self.status = status
+      self.unapprovedWorkspaceIds = unapprovedWorkspaceIds
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.ok = try c.decode(Bool.self, forKey: Key("ok"))
       self.status = try c.decode(String.self, forKey: Key("status"))
+      self.unapprovedWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("unapprovedWorkspaceIds"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.ok, forKey: Key("ok"))
       try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.unapprovedWorkspaceIds, forKey: Key("unapprovedWorkspaceIds"))
     }
   }
 
@@ -5687,7 +5695,9 @@ extension RuntimeContract {
     public var completedWorkspaceId: String?
     public var unfinishedWorkspaceIds: [String]?
     public var errorCode: String?
-    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, unfinishedWorkspaceIds: [String]? = nil, errorCode: String? = nil) {
+    public var approvableWorkspaceIds: [String]?
+    public var otherWorkspaceCount: Int?
+    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, unfinishedWorkspaceIds: [String]? = nil, errorCode: String? = nil, approvableWorkspaceIds: [String]? = nil, otherWorkspaceCount: Int? = nil) {
       self.pairingSessionId = pairingSessionId
       self.status = status
       self.safetyNumber = safetyNumber
@@ -5695,6 +5705,8 @@ extension RuntimeContract {
       self.completedWorkspaceId = completedWorkspaceId
       self.unfinishedWorkspaceIds = unfinishedWorkspaceIds
       self.errorCode = errorCode
+      self.approvableWorkspaceIds = approvableWorkspaceIds
+      self.otherWorkspaceCount = otherWorkspaceCount
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5705,6 +5717,8 @@ extension RuntimeContract {
       self.completedWorkspaceId = try c.decodeIfPresent(String.self, forKey: Key("completedWorkspaceId"))
       self.unfinishedWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("unfinishedWorkspaceIds"))
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
+      self.approvableWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("approvableWorkspaceIds"))
+      self.otherWorkspaceCount = try c.decodeIfPresent(Int.self, forKey: Key("otherWorkspaceCount"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5715,6 +5729,8 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.completedWorkspaceId, forKey: Key("completedWorkspaceId"))
       try c.encodeIfPresent(self.unfinishedWorkspaceIds, forKey: Key("unfinishedWorkspaceIds"))
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
+      try c.encodeIfPresent(self.approvableWorkspaceIds, forKey: Key("approvableWorkspaceIds"))
+      try c.encodeIfPresent(self.otherWorkspaceCount, forKey: Key("otherWorkspaceCount"))
     }
   }
 
@@ -5761,13 +5777,17 @@ extension RuntimeContract {
     public var qrPayload: String?
     public var safetyNumber: String?
     public var deviceLabel: String?
-    public init(pairingSessionId: String, status: String, pairingCode: String? = nil, qrPayload: String? = nil, safetyNumber: String? = nil, deviceLabel: String? = nil) {
+    public var approvableWorkspaceIds: [String]?
+    public var otherWorkspaceCount: Int?
+    public init(pairingSessionId: String, status: String, pairingCode: String? = nil, qrPayload: String? = nil, safetyNumber: String? = nil, deviceLabel: String? = nil, approvableWorkspaceIds: [String]? = nil, otherWorkspaceCount: Int? = nil) {
       self.pairingSessionId = pairingSessionId
       self.status = status
       self.pairingCode = pairingCode
       self.qrPayload = qrPayload
       self.safetyNumber = safetyNumber
       self.deviceLabel = deviceLabel
+      self.approvableWorkspaceIds = approvableWorkspaceIds
+      self.otherWorkspaceCount = otherWorkspaceCount
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5777,6 +5797,8 @@ extension RuntimeContract {
       self.qrPayload = try c.decodeIfPresent(String.self, forKey: Key("qrPayload"))
       self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
       self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
+      self.approvableWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("approvableWorkspaceIds"))
+      self.otherWorkspaceCount = try c.decodeIfPresent(Int.self, forKey: Key("otherWorkspaceCount"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5786,6 +5808,8 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.qrPayload, forKey: Key("qrPayload"))
       try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
       try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
+      try c.encodeIfPresent(self.approvableWorkspaceIds, forKey: Key("approvableWorkspaceIds"))
+      try c.encodeIfPresent(self.otherWorkspaceCount, forKey: Key("otherWorkspaceCount"))
     }
   }
 

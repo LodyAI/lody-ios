@@ -356,6 +356,47 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
+  func testAllowingADeviceSendsOnlyTheChosenWorkspacesAndRetriesTheRest() async {
+    var sent: [RuntimeContract.E2eePairApproveParams] = []
+    let model = E2EEPairingModel(initialMode: .approver, workspaceId: "ws-open", previewMode: false)
+    model.performPairStart = { _ in
+      .init(pairingSessionId: "lookup", status: "request_received", deviceLabel: "New Mac",
+            approvableWorkspaceIds: ["ws-a", "ws-b", "ws-c"], otherWorkspaceCount: 1)
+    }
+    model.performPairApprove = { params in
+      sent.append(params)
+      if sent.count == 1 { throw DataRuntime.failure("timeout", "") }
+      return .init(ok: true, status: "approved", unapprovedWorkspaceIds: sent.count == 2 ? ["ws-c"] : nil)
+    }
+    model.approverCodeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    model.startApproverWithCode()
+    await waitUntilIdle(model)
+    XCTAssertEqual(model.chosen, ["ws-a", "ws-b", "ws-c"], "Everything it asks for starts chosen")
+    XCTAssertEqual(model.otherWorkspaceCount, 1)
+    XCTAssertNil(model.decisionParams(sessionId: "lookup", approve: false).workspaceIds)
+
+    model.toggle("ws-b")
+    model.decideApprover(approve: true)
+    await waitUntilIdle(model)
+    XCTAssertEqual(sent.last?.workspaceIds, ["ws-a", "ws-c"])
+    XCTAssertEqual(
+      model.outcome, .partlyApproved(unfinished: ListFormatter.localizedString(byJoining: ["ws-a", "ws-c"])),
+      "Some of it may be signed, so the choice cannot change"
+    )
+
+    model.decideApprover(approve: true)
+    await waitUntilIdle(model)
+    XCTAssertEqual(sent.last?.workspaceIds, ["ws-a", "ws-c"])
+    XCTAssertEqual(model.outcome, .partlyApproved(unfinished: "ws-c"))
+
+    model.decideApprover(approve: true)
+    await waitUntilIdle(model)
+    XCTAssertEqual(sent.last?.workspaceIds, ["ws-c"])
+    XCTAssertEqual(sent.last?.pairingSessionId, "lookup")
+    XCTAssertEqual(model.outcome, .approved)
+  }
+
+  @MainActor
   func testAUsedPairingCodeAsksForANewOneInsteadOfARetry() {
     let model = E2EEPairingModel(previewMode: true)
     model.codeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"

@@ -268,6 +268,10 @@ export const E2eePairStartResult = z
     qrPayload: z.string().optional(),
     safetyNumber: z.string().optional(),
     deviceLabel: z.string().optional(),
+    /** Requested workspaces this device holds keys for, once a request arrived. */
+    approvableWorkspaceIds: z.array(z.string()).optional(),
+    /** How many more it asks for that this device cannot approve. */
+    otherWorkspaceCount: z.number().int().nonnegative().optional(),
   })
   .meta({ id: 'E2eePairStartResult' });
 
@@ -288,6 +292,10 @@ export const E2eePairPollResult = z
     /** Approved workspaces this device has not installed, once it has installed another one. */
     unfinishedWorkspaceIds: z.array(z.string()).optional(),
     errorCode: z.string().optional(),
+    /** Requested workspaces this device holds keys for, once a request arrived. */
+    approvableWorkspaceIds: z.array(z.string()).optional(),
+    /** How many more it asks for that this device cannot approve. */
+    otherWorkspaceCount: z.number().int().nonnegative().optional(),
   })
   .meta({ id: 'E2eePairPollResult' });
 
@@ -297,6 +305,8 @@ export const E2eePairApproveParams = z
     pairingCode: z.string().min(1).optional(),
     attemptId: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
+    /** Approves exactly these of `approvableWorkspaceIds`; absent, only `workspaceId`. */
+    workspaceIds: z.array(z.string().min(1)).min(1).optional(),
     /** `false` declines a request, or withdraws the one this device sent. */
     approve: z.boolean(),
     /** Optional 32-hex `e2eeAutomaticPairing` discovery id to mark `'approved'` ONLY after cryptographic admission succeeds. */
@@ -308,8 +318,12 @@ export const E2eePairApproveResult = z
   .object({
     ok: z.boolean(),
     status: z.string().min(1),
+    /** Chosen workspaces that failed while others were approved. The request stays open, so
+     * the same call approves them again. */
+    unapprovedWorkspaceIds: z.array(z.string()).optional(),
   })
   .meta({ id: 'E2eePairApproveResult' });
+export type E2eePairApproveResult = z.output<typeof E2eePairApproveResult>;
 
 export const E2eeMachineOfferParams = z
   .object({
