@@ -26,6 +26,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private var visualMinimumHeight: NSLayoutConstraint?
   private var visualTop: NSLayoutConstraint?
   private let scroll = UIScrollView()
+  private lazy var column = UIStackView(arrangedSubviews: [header, errorBox, slot, legal])
   private var columnTop: NSLayoutConstraint?
   private var columnBottom: NSLayoutConstraint?
   private var fillHeight: NSLayoutConstraint?
@@ -52,8 +53,6 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private let revealButton = UIButton(type: .system)
   private let forgotRow = UIView()
   private let submit = LoginButton(.primary, title: String(localized: "auth.login.signIn", bundle: .lody))
-  private let submitArrow = UIImageView(image: UIImage(systemName: "arrow.right",
-                                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
   private var resendInline: UIButton!
   private var modeToggle: UIButton!
   private let verificationBody = UILabel()
@@ -114,6 +113,12 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     layoutVisual()
+    // A tall page leaves room between the jellyfish and the title; centre it there.
+    scroll.layoutIfNeeded()
+    let spare = visual.folded ? 0 : max(0, column.frame.minY - (columnTop?.constant ?? 0))
+    // Whole device pixels keep the characters sharp.
+    let scale = max(1, traitCollection.displayScale)
+    visual.transform = CGAffineTransform(translationX: 0, y: (spare / 2 * scale).rounded() / scale)
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -132,8 +137,9 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     scroll.keyboardDismissMode = .interactive
     scroll.alwaysBounceVertical = false
     scroll.showsVerticalScrollIndicator = false
-    view.addSubview(scroll)
-    let column = UIStackView(arrangedSubviews: [header, errorBox, slot, legal])
+    // The centred jellyfish reaches over the empty top of the column: it takes touches there, but draws behind.
+    view.insertSubview(scroll, belowSubview: visual)
+    visual.layer.zPosition = -1
     column.axis = .vertical
     column.spacing = LodySpacing.xxl
     column.setCustomSpacing(LodySpacing.xxxl, after: slot)
@@ -180,10 +186,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private func layoutVisual() {
     let bounds = view.bounds.height
     let folded = screen == .email || (bounds < 600 && traitCollection.verticalSizeClass == .compact)
-    // On short screens, reserve the space above the keyboard for the submit button.
-    let compactForm = screen == .email && bounds < 740
     columnTop?.constant = screen == .email ? LodySpacing.xs : LodySpacing.xxl
-    descriptionLabel.isHidden = compactForm || descriptionLabel.text?.isEmpty == true
     let target: CGFloat = folded ? 0 : min(440, max(200, bounds * 0.52))
     if visualHeight?.constant != target { visualHeight?.constant = target }
     visualMinimumHeight?.constant = folded ? 0 : 200
@@ -316,7 +319,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     configure(email, placeholder: String(localized: "auth.login.emailPlaceholder", bundle: .lody), identifier: "auth.native.email", content: .username)
     email.keyboardType = .emailAddress
     email.returnKeyType = .next
-    configure(password, placeholder: String(localized: "auth.login.passwordPlaceholder", bundle: .lody), identifier: "auth.native.password", content: .password)
+    configure(password, placeholder: "", identifier: "auth.native.password", content: .password)
     password.isSecureTextEntry = true
     password.returnKeyType = .go
     revealButton.tintColor = LoginPalette.secondaryLabel
@@ -332,7 +335,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
       nameField.topAnchor.constraint(equalTo: nameRow.topAnchor),
       nameField.leadingAnchor.constraint(equalTo: nameRow.leadingAnchor),
       nameField.trailingAnchor.constraint(equalTo: nameRow.trailingAnchor),
-      nameField.bottomAnchor.constraint(equalTo: nameRow.bottomAnchor, constant: -12),
+      nameField.bottomAnchor.constraint(equalTo: nameRow.bottomAnchor, constant: -LodySpacing.xl),
     ])
     nameRow.clipsToBounds = true
 
@@ -373,7 +376,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     formPanel.axis = .vertical
     formPanel.alignment = .fill
     [nameRow, emailField, passwordField, forgotRow, submit, resend, toggle].forEach(formPanel.addArrangedSubview)
-    formPanel.setCustomSpacing(12, after: emailField)
+    formPanel.setCustomSpacing(LodySpacing.xl, after: emailField)
     formPanel.setCustomSpacing(4, after: passwordField)
     formPanel.setCustomSpacing(8, after: forgotRow)
     formPanel.setCustomSpacing(4, after: submit)
@@ -404,60 +407,27 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private var emailPanelBottoms: (form: NSLayoutConstraint, verification: NSLayoutConstraint)?
 
   private func buildVerification() {
-    let circle = UIView()
-    circle.backgroundColor = LoginPalette.mutedCircle
-    circle.layer.cornerRadius = 24
-    let mail = UIImageView(image: UIImage(systemName: "envelope", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)))
-    mail.tintColor = LoginPalette.label
-    mail.translatesAutoresizingMaskIntoConstraints = false
-    circle.addSubview(mail)
-    circle.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      circle.widthAnchor.constraint(equalToConstant: 48), circle.heightAnchor.constraint(equalToConstant: 48),
-      mail.centerXAnchor.constraint(equalTo: circle.centerXAnchor), mail.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
-    ])
     verificationBody.numberOfLines = 0
-    verificationBody.textAlignment = .center
     verificationBody.adjustsFontForContentSizeCategory = true
     verificationBody.accessibilityIdentifier = "auth-verification-body"
 
-    let resendLine = UIStackView()
-    resendLine.axis = .horizontal
-    resendLine.alignment = .center
-    resendLine.spacing = 0
-    let prompt = UILabel()
-    prompt.text = String(localized: "auth.login.newEmailAccount", bundle: .lody)
-    prompt.font = LoginType.small
-    prompt.adjustsFontForContentSizeCategory = true
-    prompt.textColor = LoginPalette.secondaryLabel
-    let resend = loginTextButton(String(localized: "auth.login.resend", bundle: .lody), strong: true) { [weak self] in
+    let resend = loginTextButton(String(localized: "auth.login.resendVerification", bundle: .lody), strong: true) { [weak self] in
       self?.resendVerification()
     }
     resend.accessibilityIdentifier = "auth-verification-panel-resend"
-    controls.append(resend)
-    [prompt, resend].forEach(resendLine.addArrangedSubview)
     let reset = loginTextButton(String(localized: "auth.login.setPassword", bundle: .lody), strong: true) { [weak self] in
       self?.forgotPassword()
     }
     reset.accessibilityIdentifier = "auth-verification-reset"
-    controls.append(reset)
-    let rule = UIView()
-    rule.backgroundColor = LoginPalette.separator
-    rule.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([rule.widthAnchor.constraint(equalToConstant: 32), rule.heightAnchor.constraint(equalToConstant: 1)])
-    let back = loginTextButton(String(localized: "auth.login.backToOptions", bundle: .lody), strong: false) { [weak self] in
-      self?.leaveEmail()
+    for button in [resend, reset] {
+      // Flush with the text above.
+      button.configuration?.contentInsets = .zero
+      controls.append(button)
     }
-    back.accessibilityIdentifier = "auth-verification-back"
-    controls.append(back)
     verificationPanel.axis = .vertical
-    verificationPanel.alignment = .center
-    verificationPanel.spacing = 0
-    [circle, verificationBody, resendLine, reset, rule, back].forEach(verificationPanel.addArrangedSubview)
-    verificationPanel.setCustomSpacing(12, after: circle)
-    verificationPanel.setCustomSpacing(16, after: verificationBody)
-    verificationPanel.setCustomSpacing(4, after: reset)
-    verificationPanel.setCustomSpacing(4, after: rule)
+    verificationPanel.alignment = .leading
+    [verificationBody, resend, reset].forEach(verificationPanel.addArrangedSubview)
+    verificationPanel.setCustomSpacing(LodySpacing.md, after: verificationBody)
     verificationBody.widthAnchor.constraint(equalTo: verificationPanel.widthAnchor).isActive = true
   }
 
@@ -671,15 +641,14 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     let signUp = mode == .signUp
     nameRow.isHidden = !signUp
     forgotRow.isHidden = signUp
-    // Web: the password field keeps 12 pt below it and the submit button adds 4 more;
-    // signing in, the forgot-password row sits in that gap instead.
-    formPanel.setCustomSpacing(signUp ? 16 : 4, after: passwordField)
+    // Signing in, the forgot-password row sits in this gap.
+    formPanel.setCustomSpacing(signUp ? LodySpacing.xxl : LodySpacing.xs, after: passwordField)
     password.textContentType = signUp ? .newPassword : .password
     password.placeholder = signUp
       ? String(localized: "auth.login.passwordCreatePlaceholder", bundle: .lody)
-      : String(localized: "auth.login.passwordPlaceholder", bundle: .lody)
+      : nil
     let prompt = signUp ? String(localized: "auth.login.haveAccount", bundle: .lody) : String(localized: "auth.login.noAccount", bundle: .lody)
-    let action = signUp ? String(localized: "auth.login.signInLink", bundle: .lody) : String(localized: "auth.login.createAccount", bundle: .lody)
+    let action = signUp ? String(localized: "auth.login.signIn", bundle: .lody) : String(localized: "auth.login.createAccount", bundle: .lody)
     var title = AttributedString(prompt + " ", attributes: AttributeContainer([.font: LoginType.small, .foregroundColor: LoginPalette.secondaryLabel]))
     title += AttributedString(action, attributes: AttributeContainer([.font: LoginType.smallStrong, .foregroundColor: LoginPalette.label]))
     modeToggle.configuration?.attributedTitle = title
@@ -710,10 +679,10 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
       detail = ""
     case (.email, false, true):
       heading = String(localized: "auth.login.createTitle", bundle: .lody)
-      detail = String(localized: "auth.login.createDescription", bundle: .lody)
+      detail = ""
     case (.email, false, false):
       heading = String(localized: "auth.login.emailTitle", bundle: .lody)
-      detail = String(localized: "auth.login.emailDescription", bundle: .lody)
+      detail = ""
     }
     if titleLabel.text != heading || descriptionLabel.text != detail {
       titleLabel.attributedText = firstRunText(heading, .largeTitle, alignment: .natural)
@@ -738,17 +707,18 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     submit.setWorking(state.busy && started == .email)
     if state.busy, started == .email {
       submit.titleText = signUp ? String(localized: "auth.login.creatingAccount", bundle: .lody) : String(localized: "auth.login.loading", bundle: .lody)
-      submit.setTrailing(nil)
     } else {
       submit.titleText = signUp ? String(localized: "auth.login.createAccount", bundle: .lody) : String(localized: "auth.login.signIn", bundle: .lody)
-      if submitArrow.superview == nil { submit.setTrailing(submitArrow) }
     }
 
     let message = validation ?? state.error
     // Web offers the resend link after an email sign-in that could not finish,
     // which is how an unverified address first shows up.
     resendInline.isHidden = signUp || state.error == nil || validation != nil
-    errorBox.isHidden = message == nil
+    if errorBox.isHidden != (message == nil) {
+      errorBox.isHidden = message == nil
+      view.setNeedsLayout()
+    }
     if let message, errorLabel.text != message {
       UINotificationFeedbackGenerator().notificationOccurred(.error)
       UIAccessibility.post(notification: .announcement, argument: message)
@@ -759,15 +729,16 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
   private func paintVerificationBody() {
     let address = verificationAddress.isEmpty ? trimmedEmail : verificationAddress
     let text = String.localizedStringWithFormat(String(localized: "auth.login.verificationBody", bundle: .lody), address)
+    let style = LodyTextStyle.body
     let paragraph = NSMutableParagraphStyle()
-    paragraph.alignment = .center
-    paragraph.lineHeightMultiple = 1.3
+    paragraph.lineSpacing = max(0, style.lineHeight - UIFont.systemFont(ofSize: style.size).lineHeight)
+    paragraph.paragraphSpacing = LodySpacing.md
     let body = NSMutableAttributedString(string: text, attributes: [
-      .font: LoginType.description, .foregroundColor: LoginPalette.secondaryLabel, .paragraphStyle: paragraph,
+      .font: style.uiFont, .kern: style.tracking, .foregroundColor: LoginPalette.secondaryLabel, .paragraphStyle: paragraph,
     ])
     let range = (text as NSString).range(of: address)
     if !address.isEmpty, range.location != NSNotFound {
-      body.addAttributes([.font: LoginType.font(15, .medium, style: .subheadline), .foregroundColor: LoginPalette.label], range: range)
+      body.addAttributes([.font: LodyTextStyle.bodyEmphasis.uiFont, .foregroundColor: LoginPalette.label], range: range)
     }
     verificationBody.attributedText = body
   }
