@@ -186,7 +186,7 @@ struct LoginJellyfishBuild {
     let angle = 0.72 + 0.05 * sin(t * 0.6)
     let scale = 1.7 / 7.4 / 1.24 * Double(rows)
     return CGPoint(x: Double(columns) / 2 + (cos(angle) * x - sin(angle) * y - 0.6) * scale,
-                   y: Double(rows) / 2 - (sin(angle) * x + cos(angle) * y - 0.2 + 0.95) * scale)
+                   y: Double(rows) / 2 - (sin(angle) * x + cos(angle) * y - 0.2 + 0.5) * scale)
   }
 
   private mutating func roll() -> Double {

@@ -69,7 +69,7 @@ enum LoginJellyfishShader {
     float2 frag = float2(in.position.x, r.y - in.position.y);
     float2 sp = frag / r;
     float2 uv = (frag - .5 * r) / r.y * 1.24;
-    float3 ro = float3(0., -.95, 7.4), rd = normalize(float3(uv, -1.7));
+    float3 ro = float3(0., -.5, 7.4), rd = normalize(float3(uv, -1.7));
     float d = 0., hit = 0.;
     for (int i = 0; i < 110; i++) { float h = map(ro + rd * d, t, m); if (h < .002) { hit = 1.; break; } d += h * .6; if (d > 13.) break; }
     float L = .01 + .035 * (1. - sp.y) + .02 * sin(sp.x * 9. + t * .4 + sin(sp.y * 7. - t * .3) * 2.);

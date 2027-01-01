@@ -1,7 +1,8 @@
+import LodyDesignSystem
 import UIKit
 
-/// Requests a password-reset email, in the sign-in page's language: a title,
-/// a description, the email field and one primary action. The reset itself
+/// Requests a password-reset email, in the sign-in page's language: a
+/// description, the email field and one primary action under the bar's title. The reset itself
 /// completes on the HTTPS website (see `docs/native-auth.md`).
 @MainActor
 final class PasswordResetController: UIViewController {
@@ -9,7 +10,6 @@ final class PasswordResetController: UIViewController {
   private let emailField = LoginField(label: String(localized: "auth.login.emailLabel", bundle: .lody))
   private let message = UILabel()
   private let submit = LoginButton(.primary, title: String(localized: "auth.reset.send", bundle: .lody))
-  private let cancelButton = LoginButton(.ghost, title: String(localized: "common.cancel", bundle: .lody))
   private let scroll = UIScrollView()
   private(set) var task: Task<Void, Never>?
   private var generation = 0
@@ -34,35 +34,20 @@ final class PasswordResetController: UIViewController {
     scroll.translatesAutoresizingMaskIntoConstraints = false
     scroll.keyboardDismissMode = .interactive
     view.addSubview(scroll)
-    let heading = UILabel()
-    heading.attributedText = NSAttributedString(string: title ?? "", attributes: [.kern: -0.6])
-    heading.font = LoginType.font(24, .semibold, style: .title2)
-    heading.adjustsFontForContentSizeCategory = true
-    heading.textColor = LoginPalette.label
-    heading.accessibilityTraits = .header
-    heading.numberOfLines = 0
-    message.font = LoginType.description
+    message.font = LodyTextStyle.body.uiFont
     message.adjustsFontForContentSizeCategory = true
     message.numberOfLines = 0
     message.accessibilityIdentifier = "auth-reset-message"
-    show("auth.reset.description")
+    show(String(localized: "auth.reset.description", bundle: .lody))
     email.placeholder = String(localized: "auth.login.emailPlaceholder", bundle: .lody)
     email.accessibilityIdentifier = "auth.native.email"
     email.textContentType = .emailAddress
     email.keyboardType = .emailAddress
     submit.accessibilityIdentifier = "auth-reset-submit"
     submit.addAction(UIAction { [weak self] _ in self?.perform() }, for: .touchUpInside)
-    cancelButton.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      self.discard()
-      LodyShell.shared.close(from: self)
-    }, for: .touchUpInside)
-    let stack = UIStackView(arrangedSubviews: [heading, message, emailField, submit, cancelButton])
+    let stack = UIStackView(arrangedSubviews: [message, emailField, submit])
     stack.axis = .vertical
-    stack.spacing = 24
-    stack.setCustomSpacing(8, after: heading)
-    stack.setCustomSpacing(16, after: emailField)
-    stack.setCustomSpacing(4, after: submit)
+    stack.spacing = LodySpacing.xxl
     stack.translatesAutoresizingMaskIntoConstraints = false
     scroll.addSubview(stack)
     NSLayoutConstraint.activate([
@@ -98,7 +83,7 @@ final class PasswordResetController: UIViewController {
     if completed { LodyShell.shared.close(from: self); return }
     let address = (email.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if !address.contains("@") {
-      show("auth.login.emailInvalid", error: true)
+      show(String(localized: "auth.login.emailInvalid", bundle: .lody), error: true)
       return
     }
     view.endEditing(true)
@@ -111,14 +96,12 @@ final class PasswordResetController: UIViewController {
         try Task.checkCancellation()
         guard let self, self.generation == id else { return }
         self.completed = true
-        self.show("auth.reset.sent")
+        self.show(String(localized: "auth.reset.sent", bundle: .lody))
         self.emailField.isHidden = true
-        self.cancelButton.isHidden = true
         self.submit.titleText = String(localized: "auth.reset.done", bundle: .lody)
       } catch {
         guard let self, self.generation == id, !Task.isCancelled else { return }
-        self.message.text = (error as? AuthFailure)?.message ?? String(localized: "auth.reset.failed", bundle: .lody)
-        self.message.textColor = LoginPalette.danger
+        self.show((error as? AuthFailure)?.message ?? String(localized: "auth.reset.failed", bundle: .lody), error: true)
       }
       guard let self, self.generation == id else { return }
       self.task = nil
@@ -132,8 +115,8 @@ final class PasswordResetController: UIViewController {
     submit.setWorking(busy)
   }
 
-  private func show(_ key: String, error: Bool = false) {
-    message.text = String(localized: String.LocalizationValue(key), bundle: .lody)
+  private func show(_ text: String, error: Bool = false) {
+    message.attributedText = firstRunText(text, .body, alignment: .natural)
     message.textColor = error ? LoginPalette.danger : LoginPalette.secondaryLabel
   }
 }

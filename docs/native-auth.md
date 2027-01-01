@@ -22,8 +22,8 @@ installed) carries an ink edge and says "Last used" to VoiceOver; the method bei
 a spinner. Choosing email pauses the jellyfish and replaces the providers with a top-aligned form
 that stays in place as the keyboard opens. It follows web's sign-in / create-account form
 (create account applies web's letters-and-digits,
-8-character rule), and a sent verification link (`AuthSnapshot.verificationSent`) replaces the form
-with web's "Next steps" panel. Page, text and border colours are the app's own tokens (`LoginPalette`),
+8-character rule) without its description lines, and a sent verification link
+(`AuthSnapshot.verificationSent`) replaces the form with web's "Next steps" text and its two actions. Page, text and border colours are the app's own tokens (`LoginPalette`),
 so the first-run pages after it match; fields are outlined, the filled button is a 48 pt capsule, and
 other controls keep 44 pt touch targets. Provider marks live in `App/Icons.xcassets`.
 

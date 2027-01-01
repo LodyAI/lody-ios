@@ -77527,7 +77527,7 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La connexion avec Google n'est pas configurée pour cette version. Contactez l'assistance."
+            "value": "La connexion avec Google n’est pas configurée pour cette version. Contactez l’assistance."
           }
         },
         "ru": {
@@ -77631,7 +77631,7 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Envoyer l'e-mail de réinitialisation"
+            "value": "Envoyer l’e-mail de réinitialisation"
           }
         },
         "ru": {
@@ -77787,7 +77787,7 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La réinitialisation du mot de passe n'est pas prise en charge pour les backends locaux ou hors production. Aucun e-mail de réinitialisation n'a été demandé."
+            "value": "La réinitialisation du mot de passe n’est pas prise en charge pour les backends locaux ou hors production. Aucun e-mail de réinitialisation n’a été demandé."
           }
         },
         "ru": {
@@ -77839,7 +77839,7 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible d'envoyer l'e-mail de réinitialisation. Veuillez réessayer."
+            "value": "Impossible d’envoyer l’e-mail de réinitialisation. Veuillez réessayer."
           }
         },
         "ru": {
@@ -79304,7 +79304,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "すべてのコーディングエージェントを\nひとつのワークスペースに"
+            "value": "すべてのエージェントを\nひとつのワークスペースに"
           }
         },
         "ko": {
@@ -79344,43 +79344,43 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Codex、Claude Code 等，都运行在你自己的电脑上。"
+            "value": "Codex、Claude Code 等，\n都运行在你自己的电脑上。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Codex、Claude Code 等，都在你自己的電腦上執行。"
+            "value": "Codex、Claude Code 等，\n都在你自己的電腦上執行。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Codex や Claude Code などを、自分のマシンで。"
+            "value": "Codex や Claude Code などを、\n自分のマシンで。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Codex, Claude Code 등을 내 컴퓨터에서 실행하세요."
+            "value": "Codex, Claude Code 등을\n내 컴퓨터에서 실행하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Codex, Claude Code y más, en tus propias máquinas."
+            "value": "Codex, Claude Code y más,\nen tus propias máquinas."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Codex, Claude Code et d’autres, sur vos propres machines."
+            "value": "Codex, Claude Code et d’autres,\nsur vos propres machines."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Codex, Claude Code и другие — на ваших компьютерах."
+            "value": "Codex, Claude Code и другие —\nна ваших компьютерах."
           }
         }
       }
@@ -79754,43 +79754,43 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Authenticating..."
+            "value": "Authenticating…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在认证..."
+            "value": "正在认证…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在驗證..."
+            "value": "正在驗證…"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "認証中..."
+            "value": "認証中…"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "인증 중..."
+            "value": "인증 중…"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Autenticando..."
+            "value": "Autenticando…"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Authentification..."
+            "value": "Authentification…"
           }
         },
         "ru": {
@@ -79836,7 +79836,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Iniciar sesión con correo electrónico"
+            "value": "Iniciar sesión\ncon correo electrónico"
           }
         },
         "fr": {
@@ -79849,58 +79849,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вход по email"
-          }
-        }
-      }
-    },
-    "auth.login.emailDescription": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use your email address and password to continue."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请输入你的邮箱地址和密码。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請輸入電子郵件地址與密碼以繼續。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メールアドレスとパスワードを入力して続行してください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "계속하려면 이메일 주소와 비밀번호를 입력하세요."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usa tu dirección de correo electrónico y contraseña para continuar."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Utilisez votre adresse e-mail et votre mot de passe pour continuer."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Введите адрес электронной почты и пароль, чтобы продолжить."
           }
         }
       }
@@ -79953,58 +79901,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Создайте аккаунт"
-          }
-        }
-      }
-    },
-    "auth.login.createDescription": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use your email and a password to get started."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用邮箱和密码即可开始。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用電子郵件和密碼即可開始使用。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メールアドレスとパスワードを設定して始めましょう。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "시작하려면 이메일과 비밀번호를 입력하세요."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usa tu correo electrónico y una contraseña para empezar."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Utilisez votre adresse e-mail et un mot de passe pour commencer."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Укажите email и пароль, чтобы начать."
           }
         }
       }
@@ -80269,58 +80165,6 @@
         }
       }
     },
-    "auth.login.passwordPlaceholder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "At least 8 characters"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "至少 8 个字符"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "至少 8 個字元"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "8文字以上"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "8자 이상 입력"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Al menos 8 caracteres"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Au moins 8 caractères"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Минимум 8 символов"
-          }
-        }
-      }
-    },
     "auth.login.passwordCreatePlaceholder": {
       "localizations": {
         "en": {
@@ -80534,49 +80378,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sign in with email"
+            "value": "Sign in"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用邮箱登录"
+            "value": "登录"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用電子郵件登入"
+            "value": "登入"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メールアドレスでサインイン"
+            "value": "サインイン"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이메일로 로그인"
+            "value": "로그인"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Iniciar sesión con correo electrónico"
+            "value": "Iniciar sesión"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Se connecter par e-mail"
+            "value": "Se connecter"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Войти по email"
+            "value": "Войти"
           }
         }
       }
@@ -80638,43 +80482,43 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Creating account..."
+            "value": "Creating account…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在创建账号..."
+            "value": "正在创建账号…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在建立帳號..."
+            "value": "正在建立帳號…"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "アカウントを作成中..."
+            "value": "アカウントを作成中…"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "계정 생성 중..."
+            "value": "계정 생성 중…"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Creando cuenta..."
+            "value": "Creando cuenta…"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Création du compte..."
+            "value": "Création du compte…"
           }
         },
         "ru": {
@@ -80690,7 +80534,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Don't have an account?"
+            "value": "Don’t have an account?"
           }
         },
         "zh-Hans": {
@@ -80789,58 +80633,6 @@
         }
       }
     },
-    "auth.login.signInLink": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign in"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登入"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "サインイン"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "로그인"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Iniciar sesión"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se connecter"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Войти"
-          }
-        }
-      }
-    },
     "auth.login.resendVerification": {
       "localizations": {
         "en": {
@@ -80889,58 +80681,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отправить подтверждение повторно"
-          }
-        }
-      }
-    },
-    "auth.login.resend": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resend"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新发送"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新寄送"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "再送"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "다시 보내기"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reenviar"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Renvoyer"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отправить снова"
           }
         }
       }
@@ -81038,65 +80778,13 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "S'il s'agit d'un nouveau compte par e-mail, un lien de vérification a été envoyé à %@.\nSi vous avez déjà utilisé Google, GitHub, Apple ou Discord avec cette adresse, connectez-vous via ce fournisseur ou définissez un mot de passe."
+            "value": "S’il s’agit d’un nouveau compte par e-mail, un lien de vérification a été envoyé à %@.\nSi vous avez déjà utilisé Google, GitHub, Apple ou Discord avec cette adresse, connectez-vous via ce fournisseur ou définissez un mot de passe."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Если это новый аккаунт с email, мы отправили ссылку для подтверждения на %@.\nЕсли вы ранее использовали Google, GitHub, Apple или Discord с этим адресом, войдите через соответствующий сервис или задайте пароль."
-          }
-        }
-      }
-    },
-    "auth.login.newEmailAccount": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Creating a new email account?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在创建新的邮箱账号？"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "要建立新的電子郵件帳號嗎？"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新しくメールアカウントを作成しますか？"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "새 이메일 계정을 만드시나요?"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Vas a crear una cuenta de correo nueva?"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vous créez un nouveau compte par e-mail ?"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Создаёте новый аккаунт с email?"
           }
         }
       }
@@ -81149,58 +80837,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Задать или сбросить пароль"
-          }
-        }
-      }
-    },
-    "auth.login.backToOptions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back to sign-in options"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "返回登录选项"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "返回登入選項"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "サインイン方法の選択に戻る"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "로그인 옵션으로 돌아가기"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Volver a las opciones de inicio de sesión"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retour aux options de connexion"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "К способам входа"
           }
         }
       }
@@ -81298,7 +80934,7 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Conditions d'utilisation"
+            "value": "Conditions d’utilisation"
           }
         },
         "ru": {
@@ -81731,49 +81367,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enter your account email. Complete password reset using the secure website linked in the email."
+            "value": "We’ll email you a link to choose a new password."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入账户邮箱，并通过邮件中的安全网站链接完成密码重置。"
+            "value": "我们会把设置新密码的链接发到你的邮箱。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請輸入你的帳號電子郵件，並透過郵件中的安全網站連結完成重設密碼。"
+            "value": "我們會將設定新密碼的連結寄到你的信箱。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "アカウントのメールアドレスを入力してください。メール内の安全なWebサイトのリンクからパスワードのリセットを完了できます。"
+            "value": "新しいパスワードを設定するためのリンクをメールでお送りします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "계정 이메일을 입력하세요. 이메일에 포함된 보안 웹사이트 링크를 통해 비밀번호 재설정을 완료할 수 있습니다."
+            "value": "새 비밀번호를 설정할 수 있는 링크를 이메일로 보내드립니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ingresa el correo electrónico de tu cuenta. Completa el restablecimiento de contraseña mediante el sitio web seguro enlazado en el correo."
+            "value": "Te enviaremos un enlace para elegir una contraseña nueva."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saisissez l'adresse e-mail de votre compte. Terminez la réinitialisation du mot de passe sur le site web sécurisé indiqué dans l'e-mail."
+            "value": "Nous vous enverrons un lien pour choisir un nouveau mot de passe."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Укажите email вашего аккаунта. Завершите сброс пароля на защищённом сайте по ссылке из письма."
+            "value": "Мы отправим ссылку для создания нового пароля."
           }
         }
       }

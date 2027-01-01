@@ -12,7 +12,6 @@ enum LoginPalette {
   static let danger = UIColor.systemRed
   static let dangerFill = UIColor.systemRed.withAlphaComponent(0.06)
   static let dangerEdge = UIColor.systemRed.withAlphaComponent(0.3)
-  static let mutedCircle = LodyUIColor.fillSecondary
 }
 
 @MainActor
@@ -21,9 +20,7 @@ enum LoginType {
     UIFontMetrics(forTextStyle: style).scaledFont(for: .systemFont(ofSize: size, weight: weight))
   }
 
-  static var description: UIFont { font(15, .regular, style: .subheadline) }
-  static var control: UIFont { font(15, .medium, style: .body) }
-  static var fieldLabel: UIFont { font(14, .regular, style: .footnote) }
+  static var control: UIFont { font(16, .medium, style: .body) }
   static var field: UIFont { font(16, .regular, style: .body) }
   static var small: UIFont { font(13, .regular, style: .footnote) }
   static var smallStrong: UIFont { font(13, .medium, style: .footnote) }
@@ -33,14 +30,13 @@ enum LoginType {
 /// An empty title makes an icon-only button; its caller sets the accessibility label.
 @MainActor
 final class LoginButton: UIButton {
-  enum Variant { case primary, secondary, ghost }
+  enum Variant { case primary, secondary }
 
   static let height: CGFloat = 44
 
   let variant: Variant
   private let mark = UIImageView()
   private let title = UILabel()
-  private let trailing = UIStackView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let row = UIStackView()
 
@@ -64,20 +60,14 @@ final class LoginButton: UIButton {
     title.adjustsFontForContentSizeCategory = true
     title.lineBreakMode = .byTruncatingTail
     title.textAlignment = .center
-    trailing.axis = .horizontal
-    trailing.spacing = 6
-    trailing.alignment = .center
-    trailing.setContentHuggingPriority(.required, for: .horizontal)
-    trailing.setContentCompressionResistancePriority(.required, for: .horizontal)
-    trailing.isHidden = true
     spinner.hidesWhenStopped = true
     row.axis = .horizontal
     row.alignment = .center
     row.spacing = 8
     row.isUserInteractionEnabled = false
     row.translatesAutoresizingMaskIntoConstraints = false
-    // Spinner, label and trailing mark sit together in the middle.
-    [spinner, mark, title, trailing].forEach(row.addArrangedSubview)
+    // Spinner and label sit together in the middle.
+    [spinner, mark, title].forEach(row.addArrangedSubview)
     addSubview(row)
     NSLayoutConstraint.activate([
       row.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
@@ -100,13 +90,6 @@ final class LoginButton: UIButton {
       title.text = newValue
       accessibilityLabel = newValue
     }
-  }
-
-  func setTrailing(_ view: UIView?) {
-    trailing.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    if let view { trailing.addArrangedSubview(view) }
-    trailing.isHidden = view == nil
-    paint()
   }
 
   /// An icon-only button swaps its mark for the spinner; a titled one shows both.
@@ -146,14 +129,10 @@ final class LoginButton: UIButton {
       layer.borderWidth = isLastUsed ? LodyStroke.strong : LodyStroke.default
       layer.borderColor = (isLastUsed ? LoginPalette.label : LoginPalette.separator).resolvedColor(with: traitCollection).cgColor
       ink = LoginPalette.label
-    case .ghost:
-      backgroundColor = isHighlighted ? LoginPalette.pressedFill : .clear
-      ink = isHighlighted ? LoginPalette.label : LoginPalette.secondaryLabel
     }
     title.textColor = ink
     mark.tintColor = ink
     spinner.color = ink
-    trailing.arrangedSubviews.compactMap { $0 as? UIImageView }.forEach { $0.tintColor = ink.withAlphaComponent(0.8) }
     alpha = isEnabled ? 1 : 0.5
   }
 }
@@ -168,7 +147,7 @@ final class LoginField: UIView {
     super.init(frame: .zero)
     let stack = UIStackView(arrangedSubviews: [label, field])
     stack.axis = .vertical
-    stack.spacing = LodySpacing.sm
+    stack.spacing = LodySpacing.xs
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
     NSLayoutConstraint.activate([
@@ -178,7 +157,7 @@ final class LoginField: UIView {
       stack.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
     label.text = text
-    label.font = LoginType.fieldLabel
+    label.font = LoginType.small
     label.adjustsFontForContentSizeCategory = true
     label.textColor = LoginPalette.secondaryLabel
     label.isAccessibilityElement = false
