@@ -124901,31 +124901,31 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recovery password"
+            "value": "復旧パスワード"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recovery password"
+            "value": "복구 비밀번호"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recovery password"
+            "value": "Contraseña de recuperación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recovery password"
+            "value": "Mot de passe de récupération"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recovery password"
+            "value": "Пароль восстановления"
           }
         }
       }
@@ -124936,49 +124936,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm recovery password"
+            "value": "Enter it again"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认恢复密码"
+            "value": "再次输入"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "確認復原密碼"
+            "value": "再次輸入"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm recovery password"
+            "value": "もう一度入力"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm recovery password"
+            "value": "다시 입력"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm recovery password"
+            "value": "Introdúcela de nuevo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm recovery password"
+            "value": "Saisissez-le à nouveau"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm recovery password"
+            "value": "Введите ещё раз"
           }
         }
       }
@@ -124989,7 +124989,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwords do not match."
+            "value": "The passwords don’t match."
           }
         },
         "zh-Hans": {
@@ -125007,31 +125007,31 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwords do not match."
+            "value": "パスワードが一致しません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwords do not match."
+            "value": "비밀번호가 일치하지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwords do not match."
+            "value": "Las contraseñas no coinciden."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwords do not match."
+            "value": "Les mots de passe ne correspondent pas."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwords do not match."
+            "value": "Пароли не совпадают."
           }
         }
       }
