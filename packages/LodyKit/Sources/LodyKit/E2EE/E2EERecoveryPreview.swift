@@ -36,6 +36,7 @@ final class E2EERecoveryPreview {
         .init(workspaceId: "ws-side", name: "Side Project", covered: false, backedUp: false),
       ]
     )
+    if scenario == .replacing { plan.workspaces[0].backupMissing = true }
   }
 
   func makeModel(backend: DataRuntimeBackendKind = .webview) -> E2EERecoveryModel {
@@ -47,9 +48,10 @@ final class E2EERecoveryPreview {
     switch params.operation {
     case .vaultPlan:
       result.vaultPlan = plan
-    case .vaultSetup:
-      if !plan.hasVault {
+    case .vaultSetup, .vaultReplace, .vaultContinueReplacement:
+      if !plan.hasVault || params.operation != .vaultSetup {
         plan.hasVault = true
+        plan.replacing = false
         plan.hasPassword = params.method == .password
         plan.passkeyCount = params.method == .passkey ? 1 : 0
         plan.hasFile = params.method == .file

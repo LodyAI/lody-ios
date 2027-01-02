@@ -283,7 +283,8 @@ struct E2EELostAccessView: View {
         String(localized: model.isChecking ? "e2ee.gate.refreshing" : "e2ee.gate.refreshButton", bundle: .lody),
         busy: model.isChecking, id: "e2ee-lost-check", action: model.checkAgain
       )
-      plain("e2ee.away.ask.whoCanHelp", id: "e2ee-lost-help", action: model.showHelp)
+      // Checking only waits for another device. Another backup may hold the key.
+      plain("e2ee.away.in.tryAnother", id: "e2ee-lost-try-another", action: model.tryAgain)
     case .notIncluded:
       if let other = model.outcomes.first(where: { $0.outcome == .restored }) {
         openButton(other.name, other.workspaceId)

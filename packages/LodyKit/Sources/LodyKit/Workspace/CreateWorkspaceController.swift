@@ -87,7 +87,7 @@ final class CreateWorkspaceModel: ObservableObject {
   private let createEncryptedAction: @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult
   private let makeRecovery: @MainActor (_ workspaceId: String, _ name: String) -> E2EERecoverySetupModel?
   let onStandardComplete: @MainActor (AuthWorkspace) -> Void
-  let onEncryptedComplete: @MainActor () -> Void
+  let onEncryptedComplete: @MainActor (String, E2EERecoverySetupModel.Outcome) -> Void
 
   init(
     initialKind: WorkspaceCreationKind = .standard,
@@ -99,7 +99,7 @@ final class CreateWorkspaceModel: ObservableObject {
     createEncryptedAction: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult = { _ in throw CancellationError() },
     makeRecovery: @escaping @MainActor (_ workspaceId: String, _ name: String) -> E2EERecoverySetupModel? = { _, _ in nil },
     onStandardComplete: @escaping @MainActor (AuthWorkspace) -> Void,
-    onEncryptedComplete: @escaping @MainActor () -> Void = {}
+    onEncryptedComplete: @escaping @MainActor (String, E2EERecoverySetupModel.Outcome) -> Void = { _, _ in }
   ) {
     self.allowEncrypted = allowEncrypted
     self.kind = allowEncrypted ? initialKind : .standard
@@ -241,10 +241,10 @@ final class CreateWorkspaceModel: ObservableObject {
         name: name, slug: requested, resumeOnly: availability?.canCreateFree == false ? true : nil
       ))
       guard let recovery = makeRecovery(result.workspaceId, name) else {
-        onEncryptedComplete()
+        onEncryptedComplete(result.workspaceId, .skipped)
         return false
       }
-      recovery.onDone = { [weak self] in self?.finish() }
+      recovery.onFinish = { [weak self] outcome in self?.onEncryptedComplete(result.workspaceId, outcome) }
       self.recovery = recovery
       step = .recovery
       onStepChanged?(.recovery)
@@ -267,12 +267,6 @@ final class CreateWorkspaceModel: ObservableObject {
       }
     }
     return false
-  }
-
-  /// Opens the new workspace, with recovery or without it.
-  func finish() {
-    guard step == .recovery else { return }
-    onEncryptedComplete()
   }
 }
 
@@ -308,7 +302,7 @@ struct CreateWorkspaceView: View {
         formView.transition(.e2eeSwap)
       case .recovery:
         if let recovery = model.recovery {
-          E2EERecoverySetupView(model: recovery, onSkip: model.finish).modifier(E2EEStateTransition())
+          E2EERecoverySetupView(model: recovery).modifier(E2EEStateTransition())
         }
       }
     }
@@ -637,7 +631,6 @@ final class CreateWorkspaceController: UIViewController {
   private let previewAvailability: WorkspaceCreationAvailability?
   private let previewBackup: E2EERecoveryPreview.Scenario
   private var model: CreateWorkspaceModel!
-  private lazy var filePicker = E2EERecoveryFilePicker(previewMode: previewMode)
   private var hostingController: UIHostingController<CreateWorkspaceView>?
   private var initialAccountId: String?
   private var authObserver: NSObjectProtocol?
@@ -679,6 +672,7 @@ final class CreateWorkspaceController: UIViewController {
     let isPreview = previewMode
     let isHomeFixture = !isPreview && NativeHomeFixture.active
     initialAccountId = AuthSession.shared.snapshot.account?.user.id
+    let generation = LocalStore.shared.generation
     let resolvedPreviewAvailability = previewAvailability
       ?? WorkspaceCreationAvailability(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
 
@@ -751,15 +745,16 @@ final class CreateWorkspaceController: UIViewController {
             safetyNumber: "48291 03745 91824 65012 37489 10293"
           )
         }
-        let runtime = try DataRuntime.requireCurrent()
-        if params.resumeOnly == true {
-          guard runtime.backendKind == .webview, runtime.userId == self?.initialAccountId else {
-            throw DataRuntime.notReady
-          }
-        }
-        return try await runtime.performE2EE(
+        guard let account = self?.initialAccountId, AuthSession.shared.snapshot.account?.user.id == account,
+              generation == LocalStore.shared.generation else { throw DataRuntime.notReady }
+        let runtime = try DataRuntime.requireCurrent(user: account)
+        if params.resumeOnly == true, runtime.backendKind != .webview { throw DataRuntime.notReady }
+        let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeCreateWorkspace.self, params, timeout: RuntimeContract.Calls.E2eeCreateWorkspace.timeout
         )
+        guard AuthSession.shared.snapshot.account?.user.id == account,
+              generation == LocalStore.shared.generation else { throw DataRuntime.notReady }
+        return result
       },
       makeRecovery: { [weak self] workspaceId, name in
         self?.recoverySetup(workspaceId: workspaceId, name: name, fixture: isPreview || isHomeFixture)
@@ -775,7 +770,14 @@ final class CreateWorkspaceController: UIViewController {
         }
         self?.close()
       },
-      onEncryptedComplete: { [weak self] in self?.close() }
+      onEncryptedComplete: { [weak self] id, outcome in
+        guard let self else { return }
+        if !isPreview, !isHomeFixture, let account = initialAccountId,
+           AuthSession.shared.snapshot.account?.user.id == account, generation == LocalStore.shared.generation {
+          HomeRecovery.created(userId: account, workspaceId: id, outcome: outcome)
+        }
+        close()
+      }
     )
     model.onStepChanged = { [weak self] _ in
       self?.syncNavigationChrome()
@@ -865,40 +867,28 @@ final class CreateWorkspaceController: UIViewController {
   private func recoverySetup(workspaceId: String, name: String, fixture: Bool) -> E2EERecoverySetupModel {
     let recovery = E2EERecoverySetupModel(
       workspaceName: name,
-      recovery: fixture ? E2EERecoveryPreview(previewBackup).makeModel() : .live(workspaceId: workspaceId)
+      recovery: fixture ? E2EERecoveryPreview(previewBackup).makeModel() : .live(workspaceId: workspaceId, forSetup: true)
     )
-    recovery.chooseFile = { [weak self] action in
-      guard let self else { return }
-      filePicker.choose(
-        from: self,
-        completion: { file in
-          action.draft.openFile = file
-          // An older file that its own password locks has no place on this page.
-          guard action.canSubmit else {
-            return action.setError(String(localized: "e2ee.recovery.error.invalidInput", bundle: .lody))
-          }
-          Task { await action.submit() }
-        },
-        onError: { action.setError($0) }
-      )
-    }
+    recovery.presentFiles(from: self, preview: fixture)
+    let account = initialAccountId
+    let generation = LocalStore.shared.generation
     if !fixture {
-      E2EERecoveryFileSaver.shared.presenter = self
       recovery.prepare = {
-        guard let runtime = DataRuntime.current, await runtime.becomesReady(workspaceId) else { return }
+        guard let account, let runtime = try? DataRuntime.requireCurrent(workspace: workspaceId, user: account),
+              await runtime.becomesReady(workspaceId) else { return }
         // The backup is made from the open workspace.
         for _ in 0..<100 where !E2EESessionStore.shared.isUnlocked(workspaceId) {
+          guard runtime.workspace == workspaceId, runtime.userId == account, generation == LocalStore.shared.generation else { return }
           try? await Task.sleep(nanoseconds: 100_000_000)
         }
       }
     }
-    let account = initialAccountId
     Task { @MainActor in
       if !fixture {
         await AuthSession.shared.restore()
-        if let account, AuthSession.shared.snapshot.account?.user.id == account {
-          CatalogSession.shared.selectWorkspace(workspaceId)
-        }
+        guard let account, AuthSession.shared.snapshot.account?.user.id == account,
+              generation == LocalStore.shared.generation else { return }
+        CatalogSession.shared.selectWorkspace(workspaceId)
       }
       await recovery.load()
     }

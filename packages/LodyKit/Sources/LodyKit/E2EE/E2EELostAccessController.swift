@@ -47,7 +47,7 @@ final class E2EELostAccessController: UIViewController, LodyPageCloseInterceptor
       useDevice: { [weak self] in
         guard let self else { return }
         let id = model.workspaceId
-        leave { E2EEPairingController.presentScanner(workspaceId: id) }
+        leave { E2EEPairingController.presentJoin(workspaceId: id) }
       },
       open: { [weak self] id in
         if self?.previewMode == false { CatalogSession.shared.selectWorkspace(id) }
@@ -164,6 +164,7 @@ enum E2EELostAccessPreview {
         team: { _ in WorkspaceTeam(members: alone ? [people[0]] : people, invitations: []) },
         userId: { "me" },
         isUnlocked: { _ in false },
+        isAwaitingKeys: { _ in false },
         requestUnlock: { _ in },
         isChecking: { _ in false }
       )

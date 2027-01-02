@@ -605,6 +605,149 @@ test('one opened backup restores every workspace, and one that fails keeps none 
   });
 });
 
+test('a workspace counts as not backed up only when its identity is known and the backup lacks it', async () => {
+  const accountId = 'k97rvpass000003';
+  const upstream = await loadUpstreamE2ee();
+  const unavailable = 'e2ee_cloud_unavailable';
+  const notBackedUp = 'e2ee_recovery_workspace_not_backed_up';
+
+  /** Backs up the named workspaces with one file, beside one that has no backup. */
+  const makeAccount = async (...names) => {
+    const env = makeCloudRecoveryEnv(accountId, upstream);
+    const phone = (bridge) => {
+      const session = new E2eeSessionController(bridge);
+      session.setServiceLocator('https://lody.ai');
+      const deps = { session, bridge, getAccountId: () => accountId };
+      return {
+        recovery: createE2eeManagementController(deps).handlers.e2eeRecovery,
+        create:
+          createE2eeOnboardingController(deps).handlers.e2eeCreateWorkspace,
+      };
+    };
+    const bridge = env.makeDeviceBridge();
+    let fileBase64;
+    bridge.saveFile = async (file) => {
+      fileBase64 = file.dataBase64;
+      return { ok: true };
+    };
+    const old = phone(bridge);
+    const ids = {};
+    for (const name of [...names, 'Lacking']) {
+      ids[name] = (await old.create({ name })).workspaceId;
+      if (name === 'Lacking') continue;
+      const backedUp = await old.recovery({
+        operation: 'vaultSetup',
+        workspaceId: ids[name],
+        method: 'file',
+        ...(fileBase64 ? { fileBase64 } : {}),
+      });
+      assert.equal(backedUp.ok, true, backedUp.errorCode);
+    }
+
+    /** A new phone. The directory gives no genesis for `unlisted`, and the ledgers of
+     * `unreadable` cannot be read. Both can change between attempts. */
+    return ({ unlisted = [], unreadable = [] }) => {
+      const fresh = env.makeDeviceBridge();
+      const cloud = fresh.cloud.bind(fresh);
+      const conditions = { unlisted, unreadable };
+      const among = (list, id) => list.some((name) => ids[name] === id);
+      fresh.cloud = async (params) => {
+        if (
+          params.path === 'e2eeWorkspaces:history' &&
+          among(conditions.unreadable, params.args.workspaceId)
+        ) {
+          return { ok: false, errorCode: unavailable };
+        }
+        const reply = await cloud(params);
+        if (params.path !== 'e2eeMembers:workspaces') return reply;
+        return {
+          ok: true,
+          value: reply.value.map(({ genesisHash, ...row }) =>
+            among(conditions.unlisted, row.id) ? row : { ...row, genesisHash },
+          ),
+        };
+      };
+      const { recovery } = phone(fresh);
+      const restore = async (name, includeOthers = true) => {
+        const result = await recovery({
+          operation: 'vaultRestore',
+          workspaceId: ids[name],
+          method: 'file',
+          fileBase64,
+          ...(includeOthers ? { includeOthers } : {}),
+        });
+        return {
+          errorCode: result.errorCode,
+          outcomes: Object.fromEntries(
+            (result.restoreOutcomes ?? []).map((row) => [
+              row.name,
+              row.outcome,
+            ]),
+          ),
+        };
+      };
+      return { conditions, restore };
+    };
+  };
+
+  const two = await makeAccount('First', 'Second');
+
+  // The backup has the workspace, but nothing says which entry is its own.
+  const interrupted = two({ unlisted: ['First'], unreadable: ['First'] });
+  assert.deepEqual(await interrupted.restore('First'), {
+    errorCode: unavailable,
+    outcomes: { First: 'failed', Second: 'restored', Lacking: 'notBackedUp' },
+  });
+  // The same phone finishes once the ledger can be read.
+  interrupted.conditions.unreadable = [];
+  assert.deepEqual(await interrupted.restore('First'), {
+    errorCode: undefined,
+    outcomes: { First: 'restored', Lacking: 'notBackedUp' },
+  });
+
+  const alone = two({ unlisted: ['First'], unreadable: ['First'] });
+  assert.equal((await alone.restore('First', false)).errorCode, unavailable);
+
+  // The workspaces that come along are told apart in the same way.
+  const along = two({
+    unlisted: ['Second', 'Lacking'],
+    unreadable: ['Lacking'],
+  });
+  assert.deepEqual(await along.restore('First'), {
+    errorCode: undefined,
+    outcomes: { First: 'restored', Second: 'restored', Lacking: 'failed' },
+  });
+
+  // Once the genesis is known, from the directory or the ledger, its absence is certain.
+  for (const conditions of [
+    { unreadable: ['Lacking'] },
+    { unlisted: ['Lacking'] },
+  ]) {
+    assert.deepEqual(await two(conditions).restore('Lacking'), {
+      errorCode: notBackedUp,
+      outcomes: {
+        Lacking: 'notBackedUp',
+        First: 'restored',
+        Second: 'restored',
+      },
+    });
+  }
+
+  // The only entry of a backup is not taken for the workspace that was asked for.
+  const one = await makeAccount('First');
+  assert.deepEqual(
+    await one({ unlisted: ['First', 'Lacking'] }).restore('Lacking'),
+    {
+      errorCode: notBackedUp,
+      outcomes: { Lacking: 'notBackedUp', First: 'restored' },
+    },
+  );
+  assert.deepEqual(
+    await one({ unlisted: ['First', 'Lacking'] }).restore('First', false),
+    { errorCode: undefined, outcomes: { First: 'restored' } },
+  );
+});
+
 test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recovery File & locator/tamper security checks', async () => {
   const accountId = 'k97g8est000002';
   const locator = 'https://selfhost.lody.example';

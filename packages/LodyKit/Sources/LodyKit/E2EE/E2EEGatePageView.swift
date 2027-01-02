@@ -23,6 +23,7 @@ final class E2EEGatePageView: UIView {
   private var secondaryAction: (@MainActor () -> Void)?
 
   var onTypeCode: (() -> Void)?
+  var onShowCode: (() -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -141,6 +142,11 @@ final class E2EEGatePageView: UIView {
     content.setCustomSpacing(8, after: heading)
     content.setCustomSpacing(28, after: explanation)
     content.addArrangedSubview(UIHostingConfiguration { E2EEStepsView(steps: steps) }.margins(.all, 0).makeContentView())
+    let showCode = UIButton(configuration: Self.quiet(E2EEGuide.text("e2ee.pairing.requesterShowCodeHeader")))
+    showCode.accessibilityIdentifier = "e2ee-gate-show-code-button"
+    showCode.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    showCode.addAction(UIAction { [weak self] _ in self?.onShowCode?() }, for: .primaryActionTriggered)
+    content.addArrangedSubview(showCode)
   }
 
   func showNotice(

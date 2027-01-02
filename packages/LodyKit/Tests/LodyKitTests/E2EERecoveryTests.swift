@@ -56,6 +56,102 @@ final class E2EERecoveryTests: XCTestCase {
     XCTAssertEqual(E2EEBackupStatus(lost, in: existing), .notBackedUp)
   }
 
+  func testHomeOffersOnlyKnownMissingRecoveryInTheActiveEncryptedWorkspace() async {
+    let team = AuthWorkspace(id: "team", name: "Team", slug: nil, image: nil, contentMode: .e2ee)
+    var state = SessionListState(userId: "alice", workspaceId: team.id, workspaces: [team])
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+    var backup = E2EERecoveryPreview(.empty)
+    let home = HomeRecovery(source: source, preview: { _ in backup })
+    func read() async {
+      let loaded = expectation(description: "read active recovery plan")
+      home.changed = { loaded.fulfill() }
+      home.update(state, visible: true)
+      await fulfillment(of: [loaded], timeout: 5)
+      home.changed = nil
+    }
+
+    await read()
+    XCTAssertTrue(home.needed)
+    HomeRecovery.created(userId: "alice", workspaceId: team.id, outcome: .skipped)
+    XCTAssertTrue(home.needed)
+    state.catalog.machineIds = ["office"]
+    await read()
+    XCTAssertTrue(home.needed)
+    HomeRecovery.created(userId: "bob", workspaceId: team.id, outcome: .backedUp)
+    HomeRecovery.created(userId: "alice", workspaceId: "other", outcome: .backedUp)
+    XCTAssertTrue(home.needed)
+    HomeRecovery.created(userId: "alice", workspaceId: team.id, outcome: .backedUp)
+    XCTAssertFalse(home.needed)
+
+    backup = E2EERecoveryPreview(.existing)
+    state.userId = "bob"
+    await read()
+    XCTAssertFalse(home.needed, "Untested does not mean missing")
+    backup = E2EERecoveryPreview(.replacing)
+    home.invalidate()
+    await read()
+    XCTAssertTrue(home.needed)
+    state.workspaces = []
+    home.update(state, visible: false)
+    XCTAssertFalse(home.needed)
+  }
+
+  func testSetupWithNoUsableMethodNeedsExplicitReplacementAndKeepsRefusalsInPlace() async throws {
+    let unavailable = plan(hasPassword: false, passkeys: 1, passkeySupported: false)
+    let recovery = E2EERecoveryModel(workspaceId: "this", canOpen: { true }) { request in
+      if request.operation == .vaultPlan { return Result(ok: true, vaultPlan: unavailable) }
+      XCTAssertEqual(request.operation, .vaultReplace)
+      XCTAssertEqual(request.compromised, false)
+      return Result(ok: false, errorCode: "e2ee_recovery_conflict")
+    }
+    let setup = E2EERecoverySetupModel(workspaceName: "This", recovery: recovery)
+    setup.onFinish = { _ in XCTFail("A refused replacement never protects the workspace") }
+    await setup.load()
+    XCTAssertTrue(setup.hasNoMethod)
+    XCTAssertEqual(setup.action?.draft.action, .backUp)
+    setup.openReplacement()
+    let action = try XCTUnwrap(setup.action)
+    XCTAssertEqual(action.draft.action, .replace)
+    action.draft.newMethod = .password
+    action.draft.newPassword = "new passphrase"
+    action.draft.confirmPassword = action.draft.newPassword
+    await action.submit()
+    await setup.load()
+    XCTAssertTrue(setup.action === action)
+    XCTAssertEqual(action.error, E2EERecoveryMessage.text(code: "e2ee_recovery_conflict"))
+    XCTAssertTrue(action.canSubmit)
+  }
+
+  func testSetupResumesInsteadOfStartingOverAndChecksThisWorkspaceAfterwards() async throws {
+    var current = plan(replacing: true)
+    let recovery = E2EERecoveryModel(workspaceId: "this", canOpen: { true }) { request in
+      if request.operation == .vaultPlan { return Result(ok: true, vaultPlan: current) }
+      XCTAssertEqual(request.operation, .vaultContinueReplacement)
+      current.replacing = false
+      current.workspaces[0].backupMissing = true
+      return Result(ok: true, backedUpWorkspaceIds: ["a"])
+    }
+    let setup = E2EERecoverySetupModel(workspaceName: "This", recovery: recovery)
+    var result: E2EERecoverySetupModel.Outcome?
+    setup.onFinish = { result = $0 }
+    await setup.load()
+    XCTAssertNil(setup.action)
+    XCTAssertEqual(setup.replacement, .continueReplacement)
+    setup.openReplacement()
+    let resume = try XCTUnwrap(setup.action)
+    XCTAssertTrue(resume.draft.opensBackup)
+    resume.draft.openMethod = .password
+    resume.draft.openPassword = "replacement password"
+    await resume.submit()
+    await setup.load()
+    XCTAssertNil(result)
+    XCTAssertEqual(setup.action?.draft.action, .backUp)
+    current.workspaces[0].backupMissing = nil
+    current.workspaces[0].backedUp = true
+    await setup.load()
+    XCTAssertEqual(result, .backedUp)
+  }
+
   func testAReplacementNamesTheWorkspacesThatStopIt() async throws {
     let refused = Result(ok: false, errorCode: "e2ee_recovery_workspace_missing", missingWorkspaceNames: ["Research"])
     var replace = draft(.replace, plan())

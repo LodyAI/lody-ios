@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import LodyCore
 import UIKit
@@ -103,7 +102,7 @@ final class CreateWorkspaceTests: XCTestCase {
     standardOnly.kind = .encrypted
     XCTAssertEqual(standardOnly.kind, .standard)
 
-    var opened = 0
+    var outcome: E2EERecoverySetupModel.Outcome?
     let model = CreateWorkspaceModel(
       initialKind: .encrypted,
       allowEncrypted: true,
@@ -117,7 +116,10 @@ final class CreateWorkspaceTests: XCTestCase {
         E2EERecoverySetupModel(workspaceName: name, recovery: E2EERecoveryPreview(.empty).makeModel())
       },
       onStandardComplete: { _ in XCTFail() },
-      onEncryptedComplete: { opened += 1 }
+      onEncryptedComplete: { id, result in
+        XCTAssertEqual(id, Self.encryptedWorkspace.workspaceId)
+        outcome = result
+      }
     )
     model.workspaceName = " New Team "
     await model.loadAvailability()
@@ -126,25 +128,25 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertFalse(model.isSubmitting)
 
     model.availability = .init(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
-    model.finish()
-    XCTAssertEqual(opened, 0, "There is no workspace to open yet")
+    XCTAssertNil(model.recovery)
+    XCTAssertNil(outcome)
     model.submit()
     await settle(model)
     XCTAssertEqual(model.step, .recovery)
-    XCTAssertEqual(opened, 0)
+    XCTAssertNil(outcome)
 
     // Creating the last free workspace does not stop its recovery.
     model.availability = blocked
-    model.finish()
-    XCTAssertEqual(opened, 1)
+    model.recovery?.skip()
+    XCTAssertEqual(outcome, .skipped)
   }
 
   @MainActor
   func testRecoverySetupBacksUpTheNewWorkspace() async throws {
     let setup = E2EERecoverySetupModel(workspaceName: "New Team", recovery: E2EERecoveryPreview(.empty).makeModel())
-    let done = expectation(description: "backed up")
-    setup.onDone = { done.fulfill() }
-    try await ready(setup)
+    var outcomes: [E2EERecoverySetupModel.Outcome] = []
+    setup.onFinish = { outcomes.append($0) }
+    await setup.load()
     XCTAssertEqual(setup.methods, [.passkey, .password, .file])
     XCTAssertEqual(setup.method, .passkey)
 
@@ -156,15 +158,27 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertFalse(action.canSubmit)
     action.draft.confirmPassword = "secret-passphrase"
     await action.submit()
-    await fulfillment(of: [done], timeout: 5)
+    await setup.load()
+    setup.skip()
+    XCTAssertEqual(outcomes, [.backedUp])
   }
 
   @MainActor
   func testRecoverySetupOpensTheBackupTheAccountHas() async throws {
     let setup = E2EERecoverySetupModel(workspaceName: "New Team", recovery: E2EERecoveryPreview(.existing).makeModel())
-    try await ready(setup)
+    await setup.load()
     XCTAssertEqual(setup.action?.draft.opensBackup, true)
     XCTAssertEqual(setup.methods, [.password], "Only the ways that backup has are offered")
+    let original = try XCTUnwrap(setup.action)
+    original.draft.openPassword = "not the right one"
+    setup.openReplacement()
+    let replacement = try XCTUnwrap(setup.action)
+    XCTAssertEqual(replacement.draft.action, .replace)
+    XCTAssertFalse(replacement.draft.compromised)
+    XCTAssertTrue(replacement.draft.openPassword.isEmpty)
+    setup.back()
+    XCTAssertEqual(setup.action?.draft.action, .backUp)
+    XCTAssertEqual(setup.action?.draft.openPassword, "")
   }
 
   @MainActor
@@ -186,7 +200,7 @@ final class CreateWorkspaceTests: XCTestCase {
           throw URLError(.notConnectedToInternet)
         },
         onStandardComplete: { _ in XCTFail() },
-        onEncryptedComplete: { XCTFail() }
+        onEncryptedComplete: { _, _ in XCTFail() }
       )
       model.workspaceName = "New Team"
       for current in [nil, 1] {
@@ -224,7 +238,7 @@ final class CreateWorkspaceTests: XCTestCase {
         throw DataRuntime.failure("free_workspace_limit_reached", "Limit reached")
       },
       onStandardComplete: { _ in XCTFail() },
-      onEncryptedComplete: { XCTFail() }
+      onEncryptedComplete: { _, _ in XCTFail() }
     )
     model.workspaceName = "Another Team"
     await model.resolveHandle()
@@ -359,15 +373,14 @@ final class CreateWorkspaceTests: XCTestCase {
       return .init(ok: false, recoveryFileB64: "AA==", fileName: "a.lodyrecovery", errorCode: "e2ee_recovery_file_cancelled")
     }
     let setup = E2EERecoverySetupModel(workspaceName: "New Team", recovery: recovery)
-    setup.onDone = { XCTFail("The file is the only way into that backup") }
-    try await ready(setup)
+    setup.onFinish = { _ in XCTFail("The file is the only way into that backup") }
+    await setup.load()
     setup.pick(.file)
     let action = try XCTUnwrap(setup.action)
     await action.submit()
     await setup.load()
     XCTAssertEqual(recovery.status, .backedUp)
-    for _ in 0..<5 { await Task.yield() }
-    try await Task.sleep(nanoseconds: 50_000_000)
+    setup.openReplacement()
     XCTAssertTrue(setup.action === action)
     XCTAssertTrue(action.hasPendingSaveFile)
   }
@@ -402,16 +415,6 @@ final class CreateWorkspaceTests: XCTestCase {
   private func settle(_ model: CreateWorkspaceModel) async {
     for _ in 0..<50 where model.isSubmitting { await Task.yield() }
     XCTAssertFalse(model.isSubmitting)
-  }
-
-  /// Waits for the setup to read the backup and offer a way.
-  @MainActor
-  private func ready(_ setup: E2EERecoverySetupModel) async throws {
-    let offered = expectation(description: "offered")
-    let watch = setup.$action.first { $0 != nil }.sink { _ in offered.fulfill() }
-    await setup.load()
-    await fulfillment(of: [offered], timeout: 5)
-    withExtendedLifetime(watch) {}
   }
 
   @MainActor

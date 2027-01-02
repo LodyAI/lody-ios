@@ -187,8 +187,10 @@ extension E2EERecoveryDraft.Action {
   }
 }
 
-private struct E2EERecoveryActionView: View {
+struct E2EERecoveryActionView: View {
   @ObservedObject var model: E2EERecoveryActionModel
+  let back: (() -> Void)?
+  @State private var confirmsReplacement = false
   @State private var removing: RuntimeContract.E2eeRecoveryPasskeySummary?
   /// The choices whose rows are on screen. They follow the draft once the old rows have faded,
   /// because a list fades leaving and arriving rows over each other.
@@ -198,8 +200,9 @@ private struct E2EERecoveryActionView: View {
   @FocusState private var confirmingPassword: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  init(model: E2EERecoveryActionModel) {
+  init(model: E2EERecoveryActionModel, back: (() -> Void)? = nil) {
     self.model = model
+    self.back = back
     _shown = State(initialValue: Choices(model.draft))
     _footerChoices = State(initialValue: Choices(model.draft))
   }
@@ -359,7 +362,26 @@ private struct E2EERecoveryActionView: View {
       ) {
         // An error takes the button's place and moves it down, where the keyboard would hide both.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        Task { await model.submit() }
+        if back != nil, !model.hasPendingSaveFile {
+          confirmsReplacement = true
+        } else {
+          Task { await model.submit() }
+        }
+      }
+      .alert(model.draft.action.title, isPresented: $confirmsReplacement) {
+        Button(String(localized: "common.cancel", bundle: .lody), role: .cancel) {}
+        Button(model.draft.action.submitTitle, role: .destructive) { Task { await model.submit() } }
+      } message: {
+        let scope = String(localized: "e2ee.recovery.replaceFooter", bundle: .lody)
+        let warning = String(localized: "e2ee.recovery.replaceCompromisedFooter", bundle: .lody)
+        Text(model.draft.compromised ? "\(scope)\n\n\(warning)" : scope)
+      }
+      if let back {
+        Button(action: back) {
+          Text(String(localized: "common.back", bundle: .lody)).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("e2ee-recovery-back")
       }
     }
   }

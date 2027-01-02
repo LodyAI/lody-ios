@@ -1283,77 +1283,70 @@ async function restoreFromVault(
             return yield* Effect.fail({ code: 'workspace-not-backed-up' });
           }
 
-          // Map each vault entry reference to a workspaceId.
           const targets: {
             readonly workspaceId: string;
             readonly reference: any;
           }[] = [];
-          const namedGenesis = remoteWorkspaces.find(
-            ({ id }) => id === params.workspaceId,
-          )?.genesisHash;
-          for (const ref of references) {
-            const genLower = String(ref.genesis ?? '').toLowerCase();
-            const matched = remoteWorkspaces.find(
-              (ws) => ws.genesisHash?.toLowerCase() === genLower,
+          const entriesOf = (genesis: string) =>
+            references.filter(
+              (ref) =>
+                String(ref.genesis ?? '').toLowerCase() ===
+                genesis.toLowerCase(),
             );
-            if (params.workspaceId) {
-              if (matched && matched.id === params.workspaceId) {
-                targets.push({
-                  workspaceId: params.workspaceId,
-                  reference: ref,
-                });
-              } else if (!matched && !namedGenesis && references.length === 1) {
-                targets.push({
-                  workspaceId: params.workspaceId,
-                  reference: ref,
-                });
-              }
-            } else if (matched) {
-              targets.push({ workspaceId: matched.id, reference: ref });
-            }
-          }
-
-          if (targets.length === 0 && params.workspaceId) {
-            // Fallback: check ledger genesis for the explicitly requested workspaceId.
-            const fetched = yield* Effect.tryPromise({
-              try: () =>
-                fetchAndVerifyWorkspaceLedger(deps.bridge, upstream, {
-                  workspaceId: params.workspaceId!,
-                }),
-              catch: (err) => err,
-            });
-            if (fetched.ok) {
-              const ref = references.find(
-                (r) =>
-                  String(r.genesis ?? '').toLowerCase() ===
-                  fetched.genesisHash.toLowerCase(),
-              );
-              if (ref) {
-                targets.push({
-                  workspaceId: params.workspaceId,
-                  reference: ref,
-                });
-              }
-            }
-          }
-
-          if (params.workspaceId && targets.length === 0) {
-            failure = { code: 'workspace-not-backed-up' };
-            outcomes.set(params.workspaceId, 'notBackedUp');
-          }
-          for (const { id, genesisHash } of others) {
+          const wanted: readonly RecoveryWorkspace[] = params.workspaceId
+            ? [
+                remoteWorkspaces.find(
+                  ({ id }) => id === params.workspaceId,
+                ) ?? {
+                  id: params.workspaceId,
+                  name: params.workspaceId,
+                },
+                ...others,
+              ]
+            : remoteWorkspaces;
+          for (const { id, genesisHash } of wanted) {
+            const named = id === params.workspaceId;
             // Each membership has its own entry, and only the current one still works.
-            const matching = references.filter(
-              (ref) => String(ref.genesis ?? '').toLowerCase() === genesisHash,
-            );
+            let matching = genesisHash ? entriesOf(genesisHash) : [];
+            if (matching.length === 0 && (named || !genesisHash)) {
+              const ledger = yield* Effect.result(
+                Effect.tryPromise({
+                  try: async () => {
+                    const fetched = await fetchAndVerifyWorkspaceLedger(
+                      deps.bridge,
+                      upstream,
+                      { workspaceId: id },
+                    );
+                    if (!fetched.ok) {
+                      throw new ContractError(fetched.errorCode, true);
+                    }
+                    return fetched.genesisHash;
+                  },
+                  catch: (err) => err,
+                }),
+              );
+              if (ledger._tag === 'Success') {
+                matching = entriesOf(ledger.success);
+              } else if (!genesisHash) {
+                // Nothing says which entry would be its own, so the backup may have it.
+                outcomes.set(id, 'failed');
+                if (named || !params.workspaceId) failure ??= ledger.failure;
+                continue;
+              }
+            }
             for (const reference of matching) {
               targets.push({ workspaceId: id, reference });
             }
-            if (matching.length === 0) outcomes.set(id, 'notBackedUp');
+            if (matching.length === 0 && params.workspaceId) {
+              outcomes.set(id, 'notBackedUp');
+              if (named) failure = { code: 'workspace-not-backed-up' };
+            }
           }
           if (targets.length === 0) {
             if (params.includeOthers) return;
-            return yield* Effect.fail({ code: 'workspace-not-backed-up' });
+            return yield* Effect.fail(
+              failure ?? { code: 'workspace-not-backed-up' },
+            );
           }
 
           const restoreTarget = Effect.fnUntraced(function* ({

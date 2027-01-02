@@ -18,6 +18,7 @@ final class E2EEGateStateView: UIView {
   var workspaceName: String?
   var onPairDevice: (() -> Void)?
   var onTypeCode: (() -> Void)?
+  var onShowCode: (() -> Void)?
   var onImportRecovery: (() -> Void)?
   var onReplaceCheckpoint: (() -> Void)?
   var onOpenAppStore: (() -> Void)?
@@ -45,6 +46,7 @@ final class E2EEGateStateView: UIView {
     page.translatesAutoresizingMaskIntoConstraints = false
     page.isHidden = true
     page.onTypeCode = { [weak self] in self?.onTypeCode?() }
+    page.onShowCode = { [weak self] in self?.onShowCode?() }
     for view in [emptyView, page] {
       addSubview(view)
       NSLayoutConstraint.activate([
@@ -270,8 +272,9 @@ final class E2EEGateStateView: UIView {
 
   /// Wires default native shell actions for a live workspace gate.
   func wireDefaultNavigation(workspaceId: String, from presenter: UIViewController) {
-    onPairDevice = { E2EEPairingController.presentScanner(workspaceId: workspaceId) }
-    onTypeCode = { E2EEPairingController.presentScanner(workspaceId: workspaceId, typing: true) }
+    onPairDevice = { E2EEPairingController.presentJoin(workspaceId: workspaceId) }
+    onTypeCode = { E2EEPairingController.presentJoin(workspaceId: workspaceId, entry: .type) }
+    onShowCode = { E2EEPairingController.presentJoin(workspaceId: workspaceId, entry: .show) }
     onImportRecovery = { E2EELostAccessController.present(workspaceId: workspaceId) }
     onReplaceCheckpoint = { [weak presenter] in
       guard let presenter else { return }

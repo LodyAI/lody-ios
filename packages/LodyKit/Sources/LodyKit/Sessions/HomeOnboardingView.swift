@@ -10,6 +10,8 @@ final class HomeOnboardingView: UIView {
   var share: (([Any], UIView) -> Void)?
   var pairingDismissed: (() -> Void)?
   let pairing: HomeMachinePairing
+  let recoveryButton = HomeRecovery.button()
+  private let addDevice: (() -> Void)?
   private let stack = UIStackView()
   private let commandPill = UIButton(type: .system)
   private lazy var commandShare = Self.iconButton(.share, label: Self.text("home.onboarding.shareCommand"))
@@ -32,8 +34,9 @@ final class HomeOnboardingView: UIView {
 
   private var downloadURL: String { Self.text("home.onboarding.downloadUrl") }
 
-  init(frame: CGRect, pairing: HomeMachinePairing) {
+  init(frame: CGRect, pairing: HomeMachinePairing, addDevice: (() -> Void)? = nil) {
     self.pairing = pairing
+    self.addDevice = addDevice
     super.init(frame: frame)
     backgroundColor = LodyUIColor.bgBase
     scrollView.alwaysBounceVertical = true
@@ -96,7 +99,8 @@ final class HomeOnboardingView: UIView {
     title.accessibilityTraits = .header
     let description = Self.label(Self.text("home.onboarding.description"), style: .bodySmall, color: LodyUIColor.textSecondary)
     for label in [title, description] { label.textAlignment = .center }
-    let column = UIStackView(arrangedSubviews: [badge, title, description])
+    Self.setMinimumHeight(recoveryButton)
+    let column = UIStackView(arrangedSubviews: [badge, title, description, recoveryButton])
     column.axis = .vertical
     column.alignment = .center
     column.spacing = LodySpacing.sm
@@ -216,7 +220,7 @@ final class HomeOnboardingView: UIView {
     return column
   }
 
-  private static func numberedRow(_ number: Int, _ text: String) -> UIView {
+  private static func numberedRow(_ number: Int, _ text: String, action: (() -> Void)? = nil) -> UIView {
     let badgeLabel = Self.label("\(number)", style: .micro, color: LodyUIColor.textSecondary)
     badgeLabel.textAlignment = .center
     badgeLabel.backgroundColor = LodyUIColor.fillTertiary
@@ -234,6 +238,21 @@ final class HomeOnboardingView: UIView {
       badgeLabel.trailingAnchor.constraint(equalTo: badge.trailingAnchor),
       badgeLabel.bottomAnchor.constraint(lessThanOrEqualTo: badge.bottomAnchor),
     ])
+    if let action {
+      let button = UIButton(type: .system)
+      button.setTitle(text, for: .normal)
+      button.titleLabel?.font = LodyTextStyle.subhead.uiFont
+      button.titleLabel?.adjustsFontForContentSizeCategory = true
+      button.tintColor = LodyUIColor.accentFg
+      button.contentHorizontalAlignment = .leading
+      button.accessibilityIdentifier = "home-add-device"
+      button.addAction(UIAction { _ in action() }, for: .primaryActionTriggered)
+      setMinimumHeight(button)
+      let row = UIStackView(arrangedSubviews: [badge, button])
+      row.spacing = LodySpacing.sm + 2
+      row.alignment = .center
+      return row
+    }
     let label = Self.label(text, style: .footnote, color: LodyUIColor.textSecondary)
     label.accessibilityLabel = "\(number). \(text)"
     let row = UIStackView(arrangedSubviews: [badge, label])
@@ -252,7 +271,10 @@ final class HomeOnboardingView: UIView {
     title.alignment = .center
     (title.arrangedSubviews.last as? UILabel)?.accessibilityTraits = .header
     let steps = UIStackView(arrangedSubviews: hints.enumerated().map { index, key -> UIView in
-      hints.count == 1
+      if key == "home.onboarding.desktopEncryptedStep.add", let addDevice {
+        return Self.numberedRow(index + 1, Self.text("e2ee.security.addDeviceButton"), action: addDevice)
+      }
+      return hints.count == 1
         ? Self.label(Self.text(key), style: .footnote, color: LodyUIColor.textSecondary)
         : Self.numberedRow(index + 1, Self.text(key))
     })

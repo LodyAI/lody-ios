@@ -178,7 +178,7 @@ enum LodyNativePages {
       return E2EEPairingController(initialMode: mode, previewMode: true)
     },
     "e2ee-pairing-type-preview": { _ in
-      E2EEPairingController(scansToJoin: true, typesCode: true, previewMode: true)
+      E2EEPairingController(joinEntry: .type, previewMode: true)
     },
     "e2ee-pairing-review-preview": { params in
       let page = E2EEPairingController(initialMode: .approver, previewMode: true)
@@ -189,7 +189,7 @@ enum LodyNativePages {
       page.model.startApproverWithCode()
       return page
     },
-    "e2ee-pairing-scan-preview": { _ in E2EEPairingController(scansToJoin: true, previewMode: true) },
+    "e2ee-pairing-scan-preview": { _ in E2EEPairingController(joinEntry: .scan, previewMode: true) },
     "e2ee-pairing-revoked-preview": { _ in E2EEPairingController(previewMode: true, previewRevoked: true) },
     "e2ee-machine-offer": { params in
       E2EEMachineOfferController(workspaceId: params["workspaceId"] as? String ?? "")

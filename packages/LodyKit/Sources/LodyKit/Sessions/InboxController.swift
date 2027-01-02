@@ -1,9 +1,13 @@
+import LodyDesignSystem
 import UIKit
 
 @MainActor
 final class InboxController: UIViewController {
   let list = SessionListView()
   let source: SessionSource
+  private lazy var recovery = HomeRecovery(source: source)
+  private let recoveryButton = HomeRecovery.button()
+  private lazy var recoveryHeight = recoveryButton.heightAnchor.constraint(equalToConstant: 0)
   private let activeFilterBar = HomeActiveFilterBar()
   private let e2eeGateView = E2EEGateStateView()
   private let chrome = InboxChrome()
@@ -171,14 +175,25 @@ final class InboxController: UIViewController {
     list.chats.onReferenceDragLeave = { HomeController.current?.uncoverConversationForDrop() }
     list.onboardingDismissed = { [weak self] in self?.render(onlyIfContentChanged: true) }
     view.addSubview(list)
+    recovery.changed = { [weak self] in self?.render(onlyIfContentChanged: true) }
+    list.setupRecovery = { [weak self] in self?.recovery.open() }
+    recoveryButton.addAction(UIAction { [weak self] _ in self?.recovery.open() }, for: .primaryActionTriggered)
+    recoveryButton.translatesAutoresizingMaskIntoConstraints = false
+    recoveryButton.contentHorizontalAlignment = .leading
+    view.addSubview(recoveryButton)
     activeFilterBar.translatesAutoresizingMaskIntoConstraints = false
     activeFilterBar.isHidden = true
     view.addSubview(activeFilterBar)
     NSLayoutConstraint.activate([
+      recoveryButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      recoveryButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: LodyLayout.listEdgeX),
+      recoveryButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -LodyLayout.listEdgeX),
+      recoveryHeight,
       activeFilterBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       activeFilterBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      activeFilterBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      activeFilterBar.topAnchor.constraint(equalTo: recoveryButton.bottomAnchor),
     ])
+    LodyScrollEdges.shape(recoveryButton, around: list.chats.collection, edge: .top)
     LodyScrollEdges.shape(activeFilterBar, around: list.chats.collection, edge: .top)
     wireFilterBar()
     e2eeGateView.frame = view.bounds
@@ -191,6 +206,7 @@ final class InboxController: UIViewController {
         MainActor.assumeIsolated {
           if name == UIApplication.willResignActiveNotification || name == UIApplication.didEnterBackgroundNotification {
             self?.renderingPaused = true
+            if name == UIApplication.didEnterBackgroundNotification { self?.recovery.invalidate() }
             self?.catalogPaint?.cancel()
             self?.catalogPaint = nil
             self?.countdownTimer?.invalidate()
@@ -225,6 +241,7 @@ final class InboxController: UIViewController {
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     leaving = true
+    recovery.invalidate()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -259,11 +276,8 @@ final class InboxController: UIViewController {
   func render(onlyIfContentChanged: Bool = false, coalesceCatalog: Bool = false) {
     guard isViewLoaded else { return }
     // A hidden tab defers drawing, but must retire the old account's request immediately.
-    if (leaving || renderingPaused) && pairing == nil {
-      needsRender = true
-      return
-    }
     let state = source.state
+    recovery.update(state, visible: !leaving && !renderingPaused)
     let scope = PairingScope(state)
     let locked = scope?.mode == .e2ee && source === SessionSource.live && !E2EESessionStore.shared.isUnlocked(state.workspaceId)
     if let active = pairing, active.scope != scope || locked {
@@ -358,7 +372,12 @@ final class InboxController: UIViewController {
     }
     let connect: @MainActor () -> Void = { [weak self] in self?.firstRun?.present() }
     list.setFirstRunGuide(plaintextGuide && traitCollection.horizontalSizeClass != .regular ? connect : nil)
-    if list.setOnboarding(showGuide && !plaintextGuide ? pairing?.model : nil) {
+    let needsRecovery = recovery.needed && term.isEmpty && !archived && !list.chats.selectingArchive
+    recoveryButton.isHidden = !needsRecovery || showGuide
+    recoveryHeight.constant = recoveryButton.isHidden ? 0 : LodySize.touchTarget
+    if list.setOnboarding(showGuide && !plaintextGuide ? pairing?.model : nil, needsRecovery: needsRecovery, addDevice: { [weak self] in
+      if let scope { self?.addDevice(in: scope) }
+    }) {
       LodyScrollEdges.bind(list.scrollView, to: self)
       chrome.attachScrollEdge(list.scrollView)
     }
@@ -694,6 +713,19 @@ final class InboxController: UIViewController {
     return pairing?.model.keepsGuide == true
   }
 
+  private func addDevice(in scope: PairingScope) {
+    guard scope.mode == .e2ee, PairingScope(source.state) == scope else { return }
+    let preview = source !== SessionSource.live
+    if !preview {
+      guard AuthSession.shared.snapshot.account?.user.id == scope.userId,
+            E2EESessionStore.shared.isUnlocked(scope.workspaceId) else { return }
+    }
+    LodyShell.shared.pushNative(
+      E2EEPairingController(initialMode: .approver, workspaceId: scope.workspaceId, previewMode: preview),
+      title: String(localized: "e2ee.security.addDeviceButton", bundle: .lody), from: self
+    )
+  }
+
   private func listPlaceholder(_ state: SessionListState, filter: HomeChatFilter) -> String {
     if source === SessionSource.live, let workspace = AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == state.workspaceId }) {
       switch workspace.resolvedMode {
@@ -751,7 +783,7 @@ final class InboxController: UIViewController {
     let visible = !hidden && model.isActive
     activeFilterBar.apply(model)
     activeFilterBar.isHidden = !visible
-    list.chats.topAccessoryHeight = visible ? HomeActiveFilterBar.height : 0
+    list.chats.topAccessoryHeight = recoveryHeight.constant + (visible ? HomeActiveFilterBar.height : 0)
   }
 
   func presentFilterSheet(initialTab: HomeFilterTab) {

@@ -185149,49 +185149,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "I can’t open %1$@ on any device. In Lody, open Settings → Members and remove %2$@. Then invite me again and send me the new link."
+            "value": "I can’t open %1$@ on any device. In Lody on a computer, open Settings → Members and remove %2$@. Then invite me again and send me the new link."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "我在所有设备上都打不开 %1$@ 了。麻烦在 Lody 里打开“设置 → 成员”，移除 %2$@，然后重新邀请我，把新链接发给我。"
+            "value": "我在所有设备上都打不开 %1$@ 了。麻烦在电脑上的 Lody 里打开“设置 → 成员”，移除 %2$@，然后重新邀请我，把新链接发给我。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "我在所有裝置上都打不開 %1$@ 了。麻煩在 Lody 裡開啟「設定 → 成員」，移除 %2$@，然後重新邀請我，把新連結傳給我。"
+            "value": "我在所有裝置上都打不開 %1$@ 了。麻煩在電腦上的 Lody 裡開啟「設定 → 成員」，移除 %2$@，然後重新邀請我，把新連結傳給我。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "どのデバイスでも %1$@ を開けません。Lody で「設定」→「メンバー」を開き、%2$@ を削除してください。そのあともう一度招待して、新しいリンクを送ってください。"
+            "value": "どのデバイスでも %1$@ を開けません。コンピュータの Lody で「設定」→「メンバー」を開き、%2$@ を削除してください。そのあともう一度招待して、新しいリンクを送ってください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "어떤 기기에서도 %1$@을(를) 열 수 없어요. Lody에서 설정 → 멤버를 열고 %2$@을(를) 제거해 주세요. 그런 다음 저를 다시 초대하고 새 링크를 보내 주세요."
+            "value": "어떤 기기에서도 %1$@을(를) 열 수 없어요. 컴퓨터의 Lody에서 설정 → 멤버를 열고 %2$@을(를) 제거해 주세요. 그런 다음 저를 다시 초대하고 새 링크를 보내 주세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No puedo abrir %1$@ en ningún dispositivo. En Lody, abre Configuración → Miembros y quita a %2$@. Luego invítame de nuevo y envíame el enlace nuevo."
+            "value": "No puedo abrir %1$@ en ningún dispositivo. En Lody, en una computadora, abre Configuración → Miembros y quita a %2$@. Luego invítame de nuevo y envíame el enlace nuevo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Je ne peux ouvrir %1$@ sur aucun appareil. Dans Lody, ouvrez Paramètres → Membres et retirez %2$@. Ensuite, invitez-moi à nouveau et envoyez-moi le nouveau lien."
+            "value": "Je ne peux ouvrir %1$@ sur aucun appareil. Dans Lody sur un ordinateur, ouvrez Paramètres → Membres et retirez %2$@. Ensuite, invitez-moi à nouveau et envoyez-moi le nouveau lien."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Я не могу открыть пространство %1$@ ни на одном устройстве. В Lody откройте Настройки → Участники и удалите %2$@. Затем пригласите меня снова и пришлите новую ссылку."
+            "value": "Я не могу открыть пространство %1$@ ни на одном устройстве. В Lody на компьютере откройте Настройки → Участники и удалите %2$@. Затем пригласите меня снова и пришлите новую ссылку."
           }
         }
       }
@@ -186517,6 +186517,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "Показать текстовый код"
+          }
+        }
+      }
+    },
+    "e2ee.openHere.code.install": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That code only installs Lody. On the computer, click “My phone already has Lody”, then scan the new code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个码只用来安装 Lody。请在电脑上点“我的手机已经装了 Lody”，再扫描新出现的码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個 QR 碼只用來安裝 Lody。請在電腦上按「我的手機已經安裝 Lody」，再掃描新出現的代碼。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコードは Lody のインストール用です。コンピューターで「スマートフォンに Lody はもう入っています」をクリックしてから、新しいコードを読み取ってください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 코드는 Lody 설치용이에요. 컴퓨터에서 “휴대전화에 이미 Lody가 있어요”를 클릭한 다음 새 코드를 스캔하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ese código solo instala Lody. En el ordenador, haz clic en «Mi teléfono ya tiene Lody» y escanea el código nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce code sert seulement à installer Lody. Sur l’ordinateur, cliquez sur « Mon téléphone a déjà Lody », puis scannez le nouveau code."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот код только устанавливает Lody. На компьютере нажмите «На телефоне уже есть Lody» и отсканируйте новый код."
           }
         }
       }

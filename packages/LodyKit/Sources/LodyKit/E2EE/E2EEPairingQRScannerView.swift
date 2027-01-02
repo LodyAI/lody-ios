@@ -29,6 +29,12 @@ enum E2EEPairingQRPayload {
     return prefix + normalized
   }
 
+  static func installsLody(_ payload: String) -> Bool {
+    guard let url = URL(string: payload.trimmingCharacters(in: .whitespacesAndNewlines)),
+          let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme), url.host != nil else { return false }
+    return url.lastPathComponent == "download"
+  }
+
   static func code(in payload: String) -> String? {
     let text = payload.trimmingCharacters(in: .whitespacesAndNewlines)
     guard text.lowercased().hasPrefix(prefix) else { return nil }
@@ -79,7 +85,7 @@ struct E2EEPairingQRScannerView: View {
   let onClose: () -> Void
   let onTypeCode: () -> Void
   @State private var access = E2EEScannerAccess.current
-  @State private var wrongCode = false
+  @State private var wrongCode: String?
   @Environment(\.scenePhase) private var scenePhase
 
   init(
@@ -158,7 +164,7 @@ struct E2EEPairingQRScannerView: View {
 
   private var caption: some View {
     VStack(spacing: 12) {
-      Text(wrongCode ? String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody) : hint)
+      Text(wrongCode ?? hint)
         .font(.subheadline)
         .multilineTextAlignment(.center)
         .foregroundStyle(.primary)
@@ -184,11 +190,12 @@ struct E2EEPairingQRScannerView: View {
   /// One frame can hold several QR codes, so any pairing code among them counts.
   private func read(_ payloads: [String]) -> Bool {
     if payloads.contains(where: onScanned) { return true }
-    if !wrongCode {
-      wrongCode = true
-      UIAccessibility.post(
-        notification: .announcement, argument: String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody)
-      )
+    let message = payloads.contains(where: E2EEPairingQRPayload.installsLody)
+      ? String(localized: "e2ee.openHere.code.install", bundle: .lody)
+      : String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody)
+    if wrongCode != message {
+      wrongCode = message
+      UIAccessibility.post(notification: .announcement, argument: message)
     }
     return false
   }

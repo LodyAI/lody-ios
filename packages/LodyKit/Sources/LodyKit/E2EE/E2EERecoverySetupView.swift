@@ -1,19 +1,39 @@
 import LodyCore
 import SwiftUI
 
-/// The step after creating an encrypted workspace. What is at stake comes first, then what to do.
+/// What is at stake comes first, then what to do.
 struct E2EERecoverySetupView: View {
   @ObservedObject var model: E2EERecoverySetupModel
-  let onSkip: () -> Void
+  @State private var confirmsDiscard = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
+    Group {
+      if let action = model.action, action.draft.action != .backUp {
+        E2EERecoveryActionView(model: action) {
+          if action.hasPendingSaveFile { confirmsDiscard = true } else { model.back() }
+        }
+      } else {
+        setup
+      }
+    }
+    .alert(E2EEGuide.text("e2ee.recovery.unsavedFileTitle"), isPresented: $confirmsDiscard) {
+      Button(E2EEGuide.text("e2ee.recovery.saveFileButton")) { Task { await model.action?.submit() } }
+      Button(E2EEGuide.text("e2ee.recovery.discardFileButton"), role: .destructive, action: model.skip)
+    } message: {
+      Text(E2EEGuide.text("e2ee.recovery.unsavedFileBody"))
+    }
+  }
+
+  private var setup: some View {
     ScrollView {
       Group {
         if let action = model.action, !model.isReplacing, !model.cannotAdd, !model.hasNoMethod, let method = model.method {
-          E2EERecoverySetupForm(model: model, action: action, method: method, onSkip: onSkip)
-            .id("\(method.rawValue)-\(action.draft.opensBackup)")
-            .transition(.e2eeSwap)
+          E2EERecoverySetupForm(model: model, action: action, method: method) {
+            if action.hasPendingSaveFile { confirmsDiscard = true } else { model.skip() }
+          }
+          .id("\(method.rawValue)-\(action.draft.opensBackup)")
+          .transition(.e2eeSwap)
         } else {
           waiting
         }
@@ -30,29 +50,47 @@ struct E2EERecoverySetupView: View {
   private var waiting: some View {
     VStack(alignment: .leading, spacing: 16) {
       E2EESetupHeading(title: E2EEGuide.text("e2ee.setup.title"))
-      if model.isReplacing {
-        Text(E2EEGuide.text("e2ee.setup.replacing", model.workspaceName))
-      } else if model.cannotAdd {
-        Text(E2EEGuide.text("e2ee.setup.addElsewhere", model.workspaceName))
-      } else if model.hasNoMethod {
-        Text(E2EEGuide.text("e2ee.recovery.noUsableMethod"))
-      } else if let error = model.loadError {
+      if let error = model.loadError {
         Text(error).accessibilityIdentifier("e2ee-setup-load-error")
         Button { Task { await model.load() } } label: {
           Text(String(localized: "common.retry", bundle: .lody)).fontWeight(.semibold).frame(maxWidth: .infinity)
         }
         .buttonStyle(LodyProminentButtonStyle(minHeight: 50, cornerRadius: 14))
         .accessibilityIdentifier("e2ee-setup-retry")
+      } else if model.isReplacing {
+        Text(E2EEGuide.text("e2ee.recovery.replacingFooter"))
+        E2EESetupReplacement(model: model)
+      } else if model.hasNoMethod {
+        Text(E2EEGuide.text("e2ee.recovery.noUsableMethod"))
+        E2EESetupReplacement(model: model)
+      } else if model.cannotAdd {
+        Text(E2EEGuide.text("e2ee.setup.addElsewhere", model.workspaceName))
+        if model.methods.count == 1 { E2EESetupReplacement(model: model) }
       } else {
         HStack(spacing: 10) {
           ProgressView()
           Text(E2EEGuide.text("e2ee.setup.preparing", model.workspaceName)).foregroundStyle(.secondary)
         }
       }
-      E2EESetupSkip(action: onSkip)
+      E2EESetupSkip(action: model.skip)
     }
     .font(.subheadline)
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct E2EESetupReplacement: View {
+  @ObservedObject var model: E2EERecoverySetupModel
+
+  var body: some View {
+    if let replacement = model.replacement {
+      Button(action: model.openReplacement) {
+        Text(replacement.title).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+      }
+      .font(.callout)
+      .foregroundStyle(Color(uiColor: .lodyInk))
+      .accessibilityIdentifier("e2ee-setup-replacement")
+    }
   }
 }
 
@@ -86,9 +124,8 @@ private struct E2EERecoverySetupForm: View {
   @ObservedObject var model: E2EERecoverySetupModel
   @ObservedObject var action: E2EERecoveryActionModel
   let method: RecoveryAuthMethod
-  let onSkip: () -> Void
+  let skip: () -> Void
   @State private var submitted = false
-  @State private var confirmsDiscard = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// The account already has a backup, which only has to include this workspace.
@@ -125,17 +162,11 @@ private struct E2EERecoverySetupForm: View {
         .disabled(action.isBusy || (adding && method == .password && !action.canSubmit))
         .accessibilityIdentifier("e2ee-setup-continue")
         otherMethods
-        E2EESetupSkip { if action.hasPendingSaveFile { confirmsDiscard = true } else { onSkip() } }
-          .disabled(action.isBusy && method == .file)
+        if adding, model.methods.count == 1 { E2EESetupReplacement(model: model).disabled(action.isBusy) }
+        E2EESetupSkip(action: skip).disabled(action.isBusy)
       }
     }
     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: action.error)
-    .alert(E2EEGuide.text("e2ee.recovery.unsavedFileTitle"), isPresented: $confirmsDiscard) {
-      Button(E2EEGuide.text("e2ee.recovery.saveFileButton")) { Task { await action.submit() } }
-      Button(E2EEGuide.text("e2ee.recovery.discardFileButton"), role: .destructive, action: onSkip)
-    } message: {
-      Text(E2EEGuide.text("e2ee.recovery.unsavedFileBody"))
-    }
     .onChange(of: action.refusals) { _ in UINotificationFeedbackGenerator().notificationOccurred(.error) }
   }
 

@@ -1581,27 +1581,22 @@ final class E2EEPairingController: UIViewController {
   let model: E2EEPairingModel
   private var hostingController: UIHostingController<E2EEPairingView>?
   private let previewMode: Bool
-  /// Opened to scan: the scanner comes up first and only joining is offered, until the scanned code
-  /// turns out to be a new device's own.
-  private let scansToJoin: Bool
-  private let typesCode: Bool
-  private var offeredScanner = false
+  enum JoinEntry { case scan, type, show }
+  private let joinEntry: JoinEntry?
   private var joining: AnyCancellable?
 
   init(
     initialMode: E2EEPairingModel.Mode = .requester,
     workspaceId: String? = nil,
     initialCode: String? = nil,
-    scansToJoin: Bool = false,
-    typesCode: Bool = false,
+    joinEntry: JoinEntry? = nil,
     previewMode: Bool = false,
     previewRevoked: Bool = false
   ) {
     self.previewMode = previewMode
-    self.scansToJoin = scansToJoin
-    self.typesCode = typesCode
+    self.joinEntry = joinEntry
     // A link only prefills the manual form. Never pass it to the auto-submit QR path.
-    let pendingCode = initialCode ?? (previewMode ? nil : E2EESessionStore.shared.consumePendingPairing()?.code)
+    let pendingCode = initialCode ?? (previewMode || joinEntry == .show ? nil : E2EESessionStore.shared.consumePendingPairing()?.code)
     self.model = E2EEPairingModel(
       initialMode: initialMode,
       workspaceId: workspaceId,
@@ -1619,13 +1614,12 @@ final class E2EEPairingController: UIViewController {
   isolated deinit { model.closed() }
 
   /// Without a workspace the request covers every encrypted workspace this device cannot open yet.
-  /// `typing` opens the same page on the code field instead of the camera.
-  static func presentScanner(workspaceId: String? = nil, typing: Bool = false) {
+  static func presentJoin(workspaceId: String? = nil, entry: JoinEntry = .scan) {
     let preview = NativeHomeFixture.active
-    let code = preview ? nil : LodyApplication.shared.consumePairingCode()
+    let code = preview || entry == .show ? nil : LodyApplication.shared.consumePairingCode()
     LodyShell.shared.presentNative(
       E2EEPairingController(
-        workspaceId: workspaceId, initialCode: code, scansToJoin: true, typesCode: typing || code != nil,
+        workspaceId: workspaceId, initialCode: code, joinEntry: entry,
         previewMode: preview
       ),
       title: String(localized: "e2ee.pairing.title", bundle: .lody)
@@ -1636,7 +1630,7 @@ final class E2EEPairingController: UIViewController {
     super.viewDidLoad()
     view.backgroundColor = .systemGroupedBackground
     let hosting = UIHostingController(rootView: E2EEPairingView(
-      model: model, offersAddDevice: !scansToJoin, codeOpen: model.mode == .requester && (typesCode || !model.codeInput.isEmpty)
+      model: model, offersAddDevice: joinEntry == nil, codeOpen: model.mode == .requester && (joinEntry == .type || !model.codeInput.isEmpty)
     ))
     hosting.view.backgroundColor = .clear
     hosting.view.translatesAutoresizingMaskIntoConstraints = false
@@ -1676,8 +1670,7 @@ final class E2EEPairingController: UIViewController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    guard scansToJoin, !offeredScanner else { return }
-    offeredScanner = true
+    guard let joinEntry, joining == nil else { return }
     // Only an open page finishes joining, so a stray swipe must not close it; the close button still does.
     joining = model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
       MainActor.assumeIsolated {
@@ -1685,7 +1678,12 @@ final class E2EEPairingController: UIViewController {
         self.navigationController?.isModalInPresentation = self.model.isJoining
       }
     }
-    if model.codeInput.isEmpty, !typesCode { model.scan(.requester) }
+    guard model.codeInput.isEmpty else { return }
+    switch joinEntry {
+    case .scan: model.scan(.requester)
+    case .show: model.startRequesterShowingCode()
+    case .type: break
+    }
   }
 
   override func viewWillDisappear(_ animated: Bool) {

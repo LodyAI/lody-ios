@@ -13,6 +13,7 @@ final class E2EELostAccessModel: ObservableObject {
     var team: @MainActor (String) async throws -> WorkspaceTeam
     var userId: @MainActor () -> String?
     var isUnlocked: @MainActor (String) -> Bool
+    var isAwaitingKeys: @MainActor (String) -> Bool
     var requestUnlock: @MainActor (String) -> Void
     var isChecking: @MainActor (String) -> Bool
 
@@ -22,6 +23,7 @@ final class E2EELostAccessModel: ObservableObject {
         team: { id in try await AuthSession.shared.team { try await $0.team(token: $1, workspaceId: id) } },
         userId: { AuthSession.shared.snapshot.account?.user.id },
         isUnlocked: { E2EESessionStore.shared.isUnlocked($0) },
+        isAwaitingKeys: { E2EESessionStore.shared.state(for: $0)?.kind == .awaitingKeys },
         requestUnlock: { E2EESessionStore.shared.requestUnlock(workspaceId: $0) },
         isChecking: { E2EESessionStore.shared.refreshingWorkspaceIds.contains($0) }
       )
@@ -137,7 +139,11 @@ final class E2EELostAccessModel: ObservableObject {
     guard opening == nil else { return }
     opening = method
     error = nil
-    defer { opening = nil }
+    defer {
+      opening = nil
+      // The workspace may have opened during the attempt, however the attempt itself ended.
+      sync()
+    }
     var params = draft(method).request(workspaceId: workspaceId)
     params.includeOthers = true
     do {
@@ -145,7 +151,8 @@ final class E2EELostAccessModel: ObservableObject {
       if let outcomes = result.restoreOutcomes, !outcomes.isEmpty {
         show(outcomes)
       } else if result.ok {
-        show([own(.restored)])
+        // The Rust runtime reports no outcomes; only the workspace's state says that a key is missing.
+        show([own(service.isAwaitingKeys(workspaceId) ? .awaitingKeys : .restored)])
       } else if result.errorCode == "e2ee_recovery_workspace_not_backed_up" {
         show([own(.notBackedUp)])
       } else {
@@ -167,8 +174,22 @@ final class E2EELostAccessModel: ObservableObject {
     .init(workspaceId: workspaceId, name: workspace, outcome: outcome)
   }
 
-  private func show(_ outcomes: [Outcome]) {
-    self.outcomes = outcomes
+  /// Attempts add up: a retry leaves out what already opened, and a backup that lacks a workspace
+  /// says nothing about one that has it. So each workspace keeps the furthest it got.
+  private func add(_ results: [Outcome]) {
+    let order: [RuntimeContract.E2eeRecoveryRestoredWorkspaceOutcome] = [.notBackedUp, .failed, .awaitingKeys, .restored]
+    func progress(_ item: Outcome) -> Int { order.firstIndex(of: item.outcome) ?? 0 }
+    for result in results {
+      if let index = outcomes.firstIndex(where: { $0.workspaceId == result.workspaceId }) {
+        if progress(result) >= progress(outcomes[index]) { outcomes[index] = result }
+      } else {
+        outcomes.append(result)
+      }
+    }
+  }
+
+  private func show(_ results: [Outcome]) {
+    add(results)
     password = ""
     file = nil
     switch outcomes.first(where: { $0.workspaceId == workspaceId })?.outcome {
@@ -183,6 +204,7 @@ final class E2EELostAccessModel: ObservableObject {
   /// The workspace may open meanwhile: its key arrives, or another device lets this phone in.
   func sync() {
     guard opening == nil, standing != .opened, service.isUnlocked(workspaceId) else { return }
+    error = nil
     password = ""
     file = nil
     outcomes = [own(.restored)] + outcomes.filter { $0.workspaceId != workspaceId }
@@ -192,7 +214,8 @@ final class E2EELostAccessModel: ObservableObject {
 
   func checkAgain() { service.requestUnlock(workspaceId) }
 
-  func tryAgain() { trail = [.ask] }
+  /// Going back from the other ways shows again what came back so far.
+  func tryAgain() { trail = [.restored, .ask] }
 
   // MARK: People
 
