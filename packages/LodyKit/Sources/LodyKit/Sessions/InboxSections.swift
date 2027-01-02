@@ -57,7 +57,7 @@ enum InboxSections {
     let attention = SessionRows.conversationAttention(catalog.sessions, indexed: indexed)
     let todayStart = todayStartMs(now: now)
     var buckets: [String: [SessionRows.Family]] = [:]
-    for family in SessionRows.tree(visible, indexed: indexed) {
+    for family in SessionRows.tree(visible, indexed: indexed, parents: catalog.statusView?.parents) {
       buckets[group(family.session, todayStart: todayStart), default: []].append(family)
     }
     return groups.compactMap { id in
@@ -742,7 +742,7 @@ enum InboxSections {
       return row
     }
     let sessions = catalog.sessions.filter { snippets[$0.id] != nil }.sorted(by: SessionRows.byActivity)
-    let rows = SessionRows.treeRows(sessions, all: catalog.sessions) { session in
+    let rows = SessionRows.treeRows(sessions, all: catalog.sessions, parents: catalog.statusView?.parents) { session in
       var row = SessionRows.row(session, projectName: place(session, names), now: now)
       row.highlight = query
       if let snippet = snippets[session.id] ?? nil {

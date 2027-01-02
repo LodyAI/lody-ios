@@ -97,6 +97,7 @@ struct SessionItem: Equatable, Sendable {
   }
   var openedBySessionId: String?
   var openedByRootSessionId: String?
+  /// An absent field inherits the opener. Explicit null (detached) suppresses both opener fields.
   var parentConversationId: String?
   var detached = false
   var childSessionPlacement: String?
@@ -169,7 +170,7 @@ struct SessionItem: Equatable, Sendable {
 
   /// An explicit null detaches even when the immutable opener remains. Tabs own their receipts.
   var isAttachedConversation: Bool {
-    parentSessionId == nil && !detached && (parentConversationId ?? openedBySessionId) != nil
+    parentSessionId == nil && logicalParentId != nil
   }
 
   /// The message time that drives unread (shared `resolveSessionEffectiveUnreadAt`).
@@ -186,6 +187,18 @@ struct SessionItem: Equatable, Sendable {
 }
 
 extension SessionItem {
+  var logicalParentId: String? {
+    detached ? nil : parentConversationId ?? openedBySessionId
+  }
+
+  /// Runtime parents omit roots. Without that map only legacy rows may try the recorded root.
+  func familyParent(parents: [String: String]?, resolve: (String) -> String?) -> String? {
+    if !archived, let parents { return parents[id].flatMap(resolve) }
+    if let parent = logicalParentId.flatMap(resolve) { return parent }
+    guard !detached, parentConversationId == nil else { return nil }
+    return openedByRootSessionId.flatMap(resolve)
+  }
+
   /// The latest finished turn failed and has not been closed, archived, or viewed yet
   /// (web `hasUnseenFailedLatestTurn`). A later handled or canceled turn moves
   /// `lastHandledUserMsgId` on, and viewing writes `lastSeenFailedUserMsgId`.

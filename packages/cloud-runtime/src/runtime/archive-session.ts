@@ -1,4 +1,8 @@
 import type { Flock, Value } from '@loro-dev/flock-wasm/base64';
+import {
+  normalizeSessionRowId,
+  resolveLogicalParentRowId,
+} from '../protocol/lody-shared/status-view/index.ts';
 import { projectRows } from '../protocol/catalog.ts';
 import { planPullRequestUnlink } from '../protocol/pull-request.ts';
 import {
@@ -56,6 +60,7 @@ function sessionIdFromRoom(room: string) {
 export type LifecycleSessionInfo = {
   id: string;
   parentSessionId?: string;
+  parentConversationId?: string | null;
   openedBySessionId?: string;
   openedByRootSessionId?: string;
 };
@@ -72,18 +77,30 @@ function lifecycleSessionIds(
   sessions?: readonly LifecycleSessionInfo[],
 ) {
   const childrenByOwner = new Map<string, string[]>();
-  const addChild = (owner: unknown, id: string) => {
+  function addSession(
+    id: string,
+    fields: Omit<LifecycleSessionInfo, 'id'>,
+    exists: (id: string) => boolean,
+  ) {
+    const tabOwner = normalizeSessionRowId(fields.parentSessionId);
+    let owner = tabOwner ?? resolveLogicalParentRowId(fields);
+    if (
+      !tabOwner &&
+      fields.parentConversationId !== null &&
+      !normalizeSessionRowId(fields.parentConversationId) &&
+      (!owner || !exists(owner))
+    ) {
+      owner = normalizeSessionRowId(fields.openedByRootSessionId) ?? undefined;
+    }
     if (typeof owner !== 'string' || !owner || owner === id) return;
     const list = childrenByOwner.get(owner);
     if (list) list.push(id);
     else childrenByOwner.set(owner, [id]);
-  };
+  }
   if (sessions) {
-    for (const session of sessions) {
-      addChild(session.parentSessionId, session.id);
-      addChild(session.openedBySessionId, session.id);
-      addChild(session.openedByRootSessionId, session.id);
-    }
+    const ids = new Set(sessions.map((session) => session.id));
+    const exists = (id: string) => ids.has(id);
+    for (const session of sessions) addSession(session.id, session, exists);
   } else {
     const activeRooms = new Set<string>();
     for (const row of flock.scan({
@@ -120,14 +137,13 @@ function lifecycleSessionIds(
         else fields[row.key[2]] = row.value;
       }
     }
+    const exists = (id: string) => activeRooms.has(`session-${id}`);
     for (const room of activeRooms) {
       const id = sessionIdFromRoom(room);
       if (!id) continue;
       const fields = fieldsByRoom.get(room);
       if (!fields) continue;
-      addChild(fields.parentSessionId, id);
-      addChild(fields.openedBySessionId, id);
-      addChild(fields.openedByRootSessionId, id);
+      addSession(id, fields, exists);
     }
   }
   const result: string[] = [];

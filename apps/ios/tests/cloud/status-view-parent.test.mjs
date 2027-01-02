@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Flock } from '@loro-dev/flock-wasm/base64';
+import { encodeFrame } from '../../../../packages/cloud-runtime/src/frames.ts';
+import {
+  catalogImportCheckpoint,
+  importCatalogUpdates,
+} from '../../../../packages/cloud-runtime/src/runtime/catalog-sync.ts';
 import { projectRows } from '../../../../packages/cloud-runtime/src/protocol/catalog.ts';
 import {
   catalogStatusView,
@@ -271,6 +276,11 @@ test('set parent writes the field row (null detaches) and needs manage on both c
     session('b', { openedBySessionId: 'a' }),
     session('x'),
   ];
+  for (const item of all) {
+    flock.set(['e', 'session-' + item.id], true);
+    flock.set(['m', 'session-' + item.id], item);
+  }
+  flock.commit();
   const src = sources(all);
   assert.equal(await applyParentConversation(src, meta, 'b', 'x'), 1);
   assert.equal(flock.get(['m', 'session-b', 'parentConversationId']), 'x');
@@ -279,6 +289,9 @@ test('set parent writes the field row (null detaches) and needs manage on both c
   // Flock's JSON codec (flock-wasm 0.6.1+) preserves explicit null values
   // across importJson rather than misreading them as tombstones.
   assert.equal(flock.get(['m', 'session-b', 'parentConversationId']), null);
+  const rows = projectRows(flock.scan(), 'meta').sessions;
+  assert.equal(rows.find((s) => s.id === 'b').parentConversationId, null);
+  assert.deepEqual(catalogStatusView(sources(rows)).parents, {});
   const update = JSON.parse(new TextDecoder().decode(appended[1].subarray(4)));
   const [entry] = Object.values(update.entries);
   assert.ok('d' in entry && entry.d === null);
@@ -295,4 +308,105 @@ test('set parent writes the field row (null detaches) and needs manage on both c
     /forbidden/,
   );
   assert.equal(appended.length, 2);
+});
+
+function receive(flock, entries) {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ version: 0, entries }),
+  );
+  return importCatalogUpdates(
+    flock,
+    encodeFrame(bytes),
+    catalogImportCheckpoint(new AbortController().signal),
+  );
+}
+
+test('catalog frames preserve null clocks and metadata through reparent, replay and restart', async () => {
+  const flock = new Flock('reader');
+  const key = ['m', 'session-b', 'parentConversationId'];
+  const other = ['m', 'session-c', 'parentConversationId'];
+  const field = JSON.stringify(key);
+  const batches = [];
+  flock.subscribe(({ source, events }) =>
+    batches.push([source, events.length]),
+  );
+  const initial = {
+    [field]: { c: '100,3,web,2', d: null, m: { tag: 'original' } },
+    [JSON.stringify(other)]: { c: '100,1,web,2', d: null },
+    '["title"]': { c: '100,2,web,2', d: 'title' },
+    '["deleted"]': { c: '100,0,web,2' },
+  };
+  await receive(flock, initial);
+  assert.deepEqual(flock.exportJson().entries, initial);
+  assert.deepEqual(batches, [['import_json', 4]]);
+  assert.equal(flock.get(key), null);
+  assert.equal(flock.get(other), null);
+  await receive(flock, { [field]: { c: '100,4,web,2', d: 'p2' } });
+  await receive(flock, initial);
+  assert.equal(flock.get(key), 'p2');
+  assert.deepEqual(batches, [
+    ['import_json', 4],
+    ['import_json', 1],
+  ]);
+  await receive(flock, { [field]: { c: '100,1000000000,web,2', d: null } });
+  const restored = new Flock('restored');
+  restored.importFile(flock.exportFile());
+  assert.equal(restored.get(key), null);
+  assert.equal(restored.getEntry(key).clock.logicalCounter, 1_000_000_000);
+  assert.equal(restored.get(['deleted']), undefined);
+});
+
+test('a rejected catalog frame publishes no partial detach', async () => {
+  const flock = new Flock('reader');
+  flock.put(['existing'], 'kept');
+  flock.commit();
+  const before = flock.exportJson();
+  const batches = [];
+  flock.subscribe((batch) => batches.push(batch));
+  for (const invalid of [
+    { c: 'broken', d: null },
+    { c: 'broken', d: true },
+    { c: '101,0,peer', d: null, m: 'bad-meta' },
+  ]) {
+    await assert.rejects(
+      receive(flock, {
+        '["parent"]': { c: '100,0,peer', d: null },
+        '["next"]': invalid,
+      }),
+    );
+    assert.deepEqual(flock.exportJson(), before);
+    assert.deepEqual(batches, []);
+  }
+});
+
+test('Flock imports preserve effective nulls after async hooks, string import and fromJson', async () => {
+  const bundle = {
+    version: 0,
+    entries: {
+      '["detach"]': { c: '100,0,p', d: 'old' },
+      '["attach"]': { c: '101,0,p', d: null },
+      '["skip"]': { c: '102,0,p', d: null },
+    },
+  };
+  const flock = new Flock('reader');
+  const calls = [];
+  await flock.importJson({
+    bundle,
+    hooks: {
+      async preprocess({ key }, payload) {
+        calls.push(key[0]);
+        if (key[0] === 'skip') return { accept: false, reason: 'skip' };
+        return { data: payload.data === null ? 'new' : null };
+      },
+    },
+  });
+  assert.deepEqual(calls, ['detach', 'attach', 'skip']);
+  assert.equal(flock.get(['detach']), null);
+  assert.equal(flock.get(['attach']), 'new');
+  assert.equal(flock.getEntry(['skip']), undefined);
+  assert.equal(bundle.entries['["detach"]'].d, 'old');
+  const parsed = new Flock('parsed');
+  parsed.importJsonStr(JSON.stringify(bundle));
+  assert.equal(parsed.get(['attach']), null);
+  assert.equal(Flock.fromJson(bundle, 'copy').get(['attach']), null);
 });

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Presentation only: precise opened-by edges connect conversations; containment owns Tabs.
+/// Presentation only: logical parent edges connect conversations; containment owns Tabs.
 /// Missing precise openers never fall back to openedByRootSessionId.
 enum SessionRelations {
   struct Row: Equatable {
@@ -65,11 +65,11 @@ enum SessionRelations {
       return id
     }
     guard let top = root(current) else { return false }
-    if let parent = root(indexed[top]?.openedBySessionId), parent != top {
+    if let parent = root(indexed[top]?.logicalParentId), parent != top {
       return true
     }
     for item in indexed.values where item.parentSessionId == nil && item.id != top {
-      if root(item.openedBySessionId) == top { return true }
+      if root(item.logicalParentId) == top { return true }
     }
     return false
   }
@@ -87,14 +87,14 @@ enum SessionRelations {
     }
     guard var top = root(current) else { return Tree(rows: []) }
     var walked: Set<String> = [top]
-    while let parent = root(indexed[top]?.openedBySessionId), walked.insert(parent).inserted { top = parent }
+    while let parent = root(indexed[top]?.logicalParentId), walked.insert(parent).inserted { top = parent }
     let sorted = live.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     var tabs: [String: [SessionItem]] = [:]
     var children: [String: [SessionItem]] = [:]
     for item in sorted {
       if let parent = item.parentSessionId {
         if !item.isTabClosed || item.id == current { tabs[parent, default: []].append(item) }
-      } else if let parent = root(item.openedBySessionId) {
+      } else if let parent = root(item.logicalParentId) {
         children[parent, default: []].append(item)
       }
     }

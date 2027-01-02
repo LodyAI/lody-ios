@@ -12,6 +12,7 @@ async function runtimeFixture({
   serverOffset,
   streamHead,
   workspaceMissing = false,
+  openedBySessionId,
   failAppend = () => false,
   beforeAppend = undefined,
   serverTime = () => Date.now() + serverOffset,
@@ -22,7 +23,7 @@ async function runtimeFixture({
   meta.set(['m', 'machine-m1'], { name: 'Mac', ownerUserId: 'u1' });
   for (const [id, fields] of [
     // Quiet for a day on the device clock, eleven days on the server's.
-    ['recent', { lastMessageAt: now - DAY }],
+    ['recent', { lastMessageAt: now - DAY, openedBySessionId }],
     ['other', { lastMessageAt: now + serverOffset - 60_000 }],
   ]) {
     meta.set(['e', `session-${id}`], true);
@@ -315,6 +316,46 @@ async function runtimeFixture({
     },
   };
 }
+
+test(
+  'setParentConversation publishes a standalone row immediately after detach',
+  { timeout: 30_000 },
+  async (t) => {
+    const runtime = await runtimeFixture({
+      signal: t.signal,
+      serverOffset: 0,
+      openedBySessionId: 'other',
+    });
+    try {
+      await runtime.call('hello', { protocol: 1, gen: 1 });
+      await runtime.call('start', {
+        workspaceId: 'w1',
+        userId: 'u1',
+        active: true,
+      });
+      const ready = await runtime.catalog((c) => c.statusView?.sectionsLoaded);
+      assert.equal(ready.statusView.parents.recent, 'other');
+      const reply = await runtime.call('setParentConversation', {
+        workspaceId: 'w1',
+        sessionId: 'recent',
+        parentConversationId: null,
+      });
+      assert.equal(reply.kind, 'result');
+      const catalog = runtime.catalogs.at(-1);
+      assert.equal(
+        catalog.sessions.find((s) => s.id === 'recent').parentConversationId,
+        null,
+      );
+      assert.deepEqual(catalog.statusView.parents, {});
+      assert.ok(
+        catalog.statusView.team.focus.some((row) => row.id === 'recent'),
+      );
+    } finally {
+      await runtime.call('setActive', { active: false });
+      runtime.dispose();
+    }
+  },
+);
 
 test(
   'the runtime publishes the Status view on the server clock and applies commands to both Flocks',
