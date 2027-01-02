@@ -127215,49 +127215,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Turn on the camera for Lody in this phone’s settings, then come back."
+            "value": "Turn on the camera for Lody in this device’s settings, then come back."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在手机设置中允许 Lody 使用相机，然后回到这里。"
+            "value": "请在这台设备的设置中允许 Lody 使用相机，然后回到这里。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請在手機的「設定」中允許 Lody 使用相機，然後回到這裡。"
+            "value": "請在這台裝置的「設定」中允許 Lody 使用相機，然後回到這裡。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このスマートフォンの設定で Lody のカメラをオンにしてから、戻ってきてください。"
+            "value": "このデバイスの設定で Lody のカメラをオンにしてから、戻ってきてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 휴대전화의 설정에서 Lody의 카메라 접근을 켠 다음 돌아오세요."
+            "value": "이 기기의 설정에서 Lody의 카메라 접근을 켠 다음 돌아오세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Activa la cámara para Lody en los ajustes de este teléfono y vuelve."
+            "value": "Activa la cámara para Lody en los ajustes de este dispositivo y vuelve."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Autorisez l’appareil photo pour Lody dans les réglages de ce téléphone, puis revenez."
+            "value": "Autorisez l’appareil photo pour Lody dans les réglages de cet appareil, puis revenez."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Разрешите Lody доступ к камере в настройках телефона и вернитесь."
+            "value": "Разрешите Lody доступ к камере в настройках этого устройства и вернитесь."
           }
         }
       }

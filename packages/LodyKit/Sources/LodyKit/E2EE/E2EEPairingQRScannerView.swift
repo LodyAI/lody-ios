@@ -59,7 +59,7 @@ enum E2EEScannerAccess: Equatable {
     of(AVCaptureDevice.authorizationStatus(for: .video), hasCamera: AVCaptureDevice.default(for: .video) != nil)
   }
 
-  /// Why there is no camera picture, and that the code can be typed instead.
+  /// Why there is no camera picture.
   var message: String? {
     switch self {
     case .asking, .allowed: nil
@@ -95,6 +95,13 @@ struct E2EEPairingQRScannerView: View {
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
             Button(String(localized: "common.cancel", bundle: .lody), action: onClose)
+              .tint(access == .allowed ? .white : nil)
+          }
+          // Before iOS 26 a bar without a background ignores the dark scheme, and the title stays black.
+          if access == .allowed {
+            ToolbarItem(placement: .principal) {
+              Text(String(localized: "e2ee.pairing.scanTitle", bundle: .lody)).font(.headline).foregroundStyle(.white)
+            }
           }
         }
     }
