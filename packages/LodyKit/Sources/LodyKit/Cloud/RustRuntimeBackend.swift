@@ -267,6 +267,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash, activate: true)
   }
 
+  func startInviteAccount(owner: String, userId: String) {
+    guard workspace == nil, client == nil else { return }
+    lastLockTarget = nil
+    pendingRouteSwitch = nil
+    startClient(workspace: nil, owner: owner, userId: userId, genesisHash: nil, activate: false)
+  }
+
   /// A revoked phone can still ask to pair. Never restore custody or attach
   /// the old workspace just to send that request.
   func prepareLockedClientIfNeeded() {
@@ -277,7 +284,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   private func startClient(
-    workspace: String,
+    workspace: String?,
     owner: String,
     userId: String,
     genesisHash: String?,
@@ -285,11 +292,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     activate: Bool
   ) {
     releaseClient(entering: activate ? .starting : .lockedForPairing)
-    let mode = modePins.mode(workspace)
-    guard mode != .unknown else {
-      stop(owner: nil)
-      return
-    }
     let accountId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !accountId.isEmpty else {
       publish(.failed, reason: "missing_account_id")
@@ -311,6 +313,16 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.userId = userId
 
     let scope = generation
+    guard let workspace else {
+      openAndStartClient(workspace: nil, userId: userId, accountRepoURL: accountRepoURL,
+        mode: nil, genesis: nil, streamsSyncURL: BackendEnvironment.streamsSync, activate: false, scope: scope)
+      return
+    }
+    let mode = modePins.mode(workspace)
+    guard mode != .unknown else {
+      stop(owner: nil)
+      return
+    }
     let genesis: String?
     do {
       let supplied = genesisHash.flatMap { $0.isEmpty ? nil : $0 }
@@ -377,10 +389,10 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   private func openAndStartClient(
-    workspace: String,
+    workspace: String?,
     userId: String,
     accountRepoURL: URL,
-    mode: WorkspaceContentMode,
+    mode: WorkspaceContentMode?,
     genesis: String?,
     streamsSyncURL: String,
     activate: Bool,
@@ -430,6 +442,12 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         passkeyBridge: passkey,
         eventListener: listener
       )
+      self.authBridge = auth
+      self.kekBridge = kek
+      self.passkeyBridge = passkey
+      self.eventListener = listener
+      // With no initial workspace, UniFFI can submit and claim an invitation without attaching a Repo.
+      guard let workspace, let mode else { return }
       try nextClient.setWorkspaceReadOnly(
         WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace) == true
       )
@@ -451,10 +469,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         try modePins.requirePlaintext(workspace)
         try nextClient.verifyPlaintextWorkspace(workspaceId: workspace)
       }
-      self.authBridge = auth
-      self.kekBridge = kek
-      self.passkeyBridge = passkey
-      self.eventListener = listener
       let linked = MobileLodyClientFactory.isRustLinked ? 1 : 0
       let forbidden = DataRuntimeDiagnostics.webViewForbidden ? 1 : 0
       Self.logger.notice("Rust runtime linked=\(linked) forbidWebView=\(forbidden) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount) issuer=\(config.authIssuerUrl, privacy: .public) encrypted=\(genesis != nil)")
@@ -615,6 +629,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     activation?.cancel()
     activation = nil
     cancelKeyExport()
+    authBridge?.retire()
     client?.setTodayEventListener(listener: nil)
     if let client {
       do {
@@ -1223,14 +1238,20 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
 private final class HostAuthBridge: MobileAuthBridge, @unchecked Sendable {
   private let tokenProvider: @Sendable (String) throws -> String?
+  private let lock = NSLock()
+  private var retired = false
 
   init(tokenProvider: @escaping @Sendable (String) throws -> String?) {
     self.tokenProvider = tokenProvider
   }
 
+  // An outstanding UniFFI call must never pick up the next sign-in's Keychain credential.
+  func retire() { lock.withLock { retired = true } }
+
   func currentAuthToken(serverId: String) throws -> String? {
     do {
-      return try tokenProvider(serverId)
+      let token = try tokenProvider(serverId)
+      return lock.withLock { retired ? nil : token }
     } catch {
       throw MobileClientError.failed(code: "unauthorized", message: error.localizedDescription)
     }

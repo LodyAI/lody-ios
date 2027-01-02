@@ -74,6 +74,7 @@ import {
   E2eeSaveFileResult,
   E2eeStateEvent,
   E2eeStatusParams,
+  StartInviteAccountParams,
 } from './e2ee.ts';
 import { GitHubMentionsParams, GitHubMentionsResult } from './github.ts';
 import { GitHostsParams, GitHostsResult } from './git-hosts.ts';
@@ -691,6 +692,11 @@ export const runtimeCalls = {
     params: E2eeInviteCreateParams,
     result: E2eeInviteCreateResult,
     timeoutMs: 45_000,
+  },
+  startInviteAccount: {
+    params: StartInviteAccountParams,
+    result: Empty,
+    timeoutMs: 10_000,
   },
   e2eeInviteJoin: {
     params: E2eeInviteJoinParams,

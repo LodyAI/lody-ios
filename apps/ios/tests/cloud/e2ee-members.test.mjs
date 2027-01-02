@@ -19,7 +19,36 @@ import {
   verifyWorkspaceExecutionIntent,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-transport.ts';
 import { createE2eeMemberService } from '../../../../packages/cloud-runtime/src/runtime/e2ee-members.ts';
+import { registerE2ee } from '../../../../packages/cloud-runtime/src/runtime/handlers/e2ee.ts';
 import * as upstream from '../../../../packages/cloud-runtime/src/runtime/upstream-e2ee.js';
+
+function inviteAccount(bridge, accountId) {
+  const e2ee = new E2eeSessionController(bridge);
+  const state = { userId: '', workspace: '' };
+  const calls = {};
+  registerE2ee({
+    e2ee,
+    state,
+    channel: {
+      handle(method, handler) {
+        calls[method] = handler;
+      },
+      request(method, params) {
+        if (method === 'e2eeCustody') return bridge.custody(params);
+        assert.equal(method, 'e2eeCloud');
+        assert.notEqual(params.path, 'e2eeContent:contentStreamsToken');
+        return bridge.cloud(params);
+      },
+      emit: (_, event) => bridge.emitState(event),
+    },
+  });
+  calls.startInviteAccount({ accountId });
+  assert.throws(() => calls.startInviteAccount({ accountId: 'different' }), {
+    code: 'account_changed',
+  });
+  assert.deepEqual(state, { userId: accountId, workspace: '' });
+  return { calls, e2ee };
+}
 
 function makeCustodyStore() {
   const keks = new Map();
@@ -982,7 +1011,6 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
     () =>
       onboarding.handlers.e2eeCreateWorkspace({
         name: 'Acme Encrypted',
-        recoveryPassword: 'strong-recovery-password-1',
       }),
     /network_lost/,
   );
@@ -1008,7 +1036,6 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
     () =>
       onboarding.handlers.e2eeCreateWorkspace({
         name: 'Different Workspace',
-        recoveryPassword: 'strong-recovery-password-1',
         resumeOnly: true,
       }),
     /free_workspace_limit_reached/,
@@ -1019,12 +1046,11 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
   const result = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Acme Encrypted',
     resumeOnly: true,
-    recoveryPassword: 'strong-recovery-password-1',
   });
   assert.equal(createCalls.length, 2);
   assert.equal(result.workspaceId, 'ws_created_idempotent_1');
-  assert.ok(result.recoveryBundleJson);
-  assert.ok(result.recoveryFileName);
+  // Without a password there is no file to save: the account's backup comes next.
+  assert.equal(result.recoveryBundleJson, undefined);
 
   // Pending intent must be cleared once finalized, and workspace custody slot must be sealed & unlocked.
   assert.equal(
@@ -1042,6 +1068,36 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
   const unlocked = session.requireUnlocked(result.workspaceId);
   assert.equal(unlocked.deviceId, result.deviceId);
   assert.equal(unlocked.genesisHash, result.genesisHash);
+});
+
+test('a workspace whose handle the service refuses leaves no saved request behind', async () => {
+  const custody = makeCustodyStore();
+  const slugs = [];
+  let errorCode = 'workspace_slug_taken';
+  const bridge = {
+    custody: (p) => custody.handle(p),
+    async cloud({ args }) {
+      slugs.push(args.slug);
+      return { ok: false, status: 409, errorCode };
+    },
+    emitState() {},
+  };
+  const { handlers } = createE2eeOnboardingController({
+    session: new E2eeSessionController(bridge),
+    bridge,
+    getAccountId: () => 'k97create000002',
+  });
+  const saved = () =>
+    [...custody.slots.keys()].filter((key) => key.includes('create.pending'));
+  const create = () =>
+    handlers.e2eeCreateWorkspace({ name: 'Acme', slug: 'acme' });
+  await assert.rejects(create, /workspace_slug_taken/);
+  assert.deepEqual(saved(), []);
+  // Any other failure may hide a workspace that was made.
+  errorCode = 'e2ee_cloud_failed';
+  await assert.rejects(create, /e2ee_cloud_failed/);
+  assert.equal(saved().length, 1);
+  assert.deepEqual(slugs, ['acme', 'acme']);
 });
 
 test('P1-2: join request persists pending identity before submit and reuses exact keys & requestId on retry after lost response', async () => {
@@ -1230,27 +1286,23 @@ test('P1-3: refresh queries e2eeMembers:claim and clears stale pending custody w
     },
     emitState() {},
   };
-  const inviteeE2ee = new E2eeSessionController(inviteeBridge);
-  // Set active account on session controller by selecting a different plaintext workspace.
-  inviteeE2ee.onScopeChange('ws_other_plain', 'k97b0brej000001', 'plaintext');
-  const inviteeMembers = createE2eeMemberService({
-    bridge: inviteeBridge,
-    e2ee: inviteeE2ee,
-    getAccountId: () => 'k97b0brej000001',
-    loadUpstream: async () => upstream,
-  });
+  const { calls: inviteeMembers } = inviteAccount(
+    inviteeBridge,
+    'k97b0brej000001',
+  );
 
   await inviteeMembers.e2eeInviteJoin({ inviteToken: invite.inviteUrl });
 
-  // While still pending, refresh stays awaiting_approval.
-  const stillPending = await inviteeE2ee.refreshWorkspace(workspaceId);
+  // Returning to a fresh invitation view must resume the sealed request without resubmitting it.
+  const { calls } = inviteAccount(inviteeBridge, 'k97b0brej000001');
+  const stillPending = await calls.e2eeRefresh({ workspaceId });
   assert.equal(stillPending.state, 'awaiting_approval');
   assert.equal(claimCalls.length, 1);
   assert.deepEqual(claimCalls[0], { workspaceId, requestId: 'req_reject_1' });
 
   // Once admin rejects, refresh reports revoked with reason 'member_join_rejected' and clears custody!
   claimState = { state: 'rejected', expiresAt: Date.now() + 60_000 };
-  const rejected = await inviteeE2ee.refreshWorkspace(workspaceId);
+  const rejected = await calls.e2eeRefresh({ workspaceId });
   assert.equal(rejected.state, 'revoked');
   assert.equal(rejected.reason, 'member_join_rejected');
   assert.equal(
@@ -1271,9 +1323,9 @@ test('P1-3: refresh queries e2eeMembers:claim and clears stale pending custody w
   );
 
   // Expired join request reports revoked with reason 'member_join_expired'.
-  await inviteeMembers.e2eeInviteJoin({ inviteToken: invite.inviteUrl });
+  await calls.e2eeInviteJoin({ inviteToken: invite.inviteUrl });
   claimState = { state: 'pending', expiresAt: Date.now() - 10_000 };
-  const expired = await inviteeE2ee.refreshWorkspace(workspaceId);
+  const expired = await calls.e2eeRefresh({ workspaceId });
   assert.equal(expired.state, 'revoked');
   assert.equal(expired.reason, 'member_join_expired');
 });
@@ -1638,14 +1690,10 @@ test('BLOCKER 3: mailbox key installation clears pending join slot and re-openin
     cloud: cloudHandler,
     emitState: (ev) => emitted.push(ev),
   };
-  const inviteeE2ee = new E2eeSessionController(inviteeBridge);
-  inviteeE2ee.onScopeChange('ws_plain_other', 'k97mbx000000001', 'plaintext');
-  const inviteeMembers = createE2eeMemberService({
-    bridge: inviteeBridge,
-    e2ee: inviteeE2ee,
-    getAccountId: () => 'k97mbx000000001',
-    loadUpstream: async () => upstream,
-  });
+  const { calls: inviteeMembers, e2ee: inviteeE2ee } = inviteAccount(
+    inviteeBridge,
+    'k97mbx000000001',
+  );
 
   const invite = await adminMembers.e2eeInviteCreate({
     workspaceId,
@@ -1654,6 +1702,8 @@ test('BLOCKER 3: mailbox key installation clears pending join slot and re-openin
   const joined = await inviteeMembers.e2eeInviteJoin({
     inviteToken: invite.inviteUrl,
   });
+  assert.equal(inviteeE2ee.currentWorkspaceId, '');
+  assert.equal(inviteeE2ee.isPinnedEncrypted(workspaceId), false);
   await adminMembers.e2eeInviteDecide({
     workspaceId,
     requestId: joined.requestId,
@@ -1661,8 +1711,10 @@ test('BLOCKER 3: mailbox key installation clears pending join slot and re-openin
   });
 
   // Invitee refreshes and installs epoch 0 key via mailbox.
-  const unlockedEvent = await inviteeE2ee.refreshWorkspace(workspaceId);
+  const unlockedEvent = await inviteeMembers.e2eeRefresh({ workspaceId });
   assert.equal(unlockedEvent.state, 'unlocked');
+  assert.equal(inviteeE2ee.currentWorkspaceId, '');
+  assert.throws(() => inviteeE2ee.requireUnlocked(workspaceId));
 
   // Pending join slot must be cleared on mailbox installation.
   assert.equal(

@@ -40,7 +40,7 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
     self.runtime = runtime
   }
 
-  var callsReady: Bool { runtime.health.ready && runtime.contractReady && runtime.channel != nil }
+  var callsReady: Bool { runtime.workspace != nil && runtime.health.ready && runtime.contractReady && runtime.channel != nil }
 
   func performRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double?, e2ee: Bool) async throws -> C.Result {
     guard callsReady, let channel = runtime.channel else {
@@ -61,7 +61,7 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
   }
 
   func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, operation: String?) {
-    guard runtime.contractReady, let channel = runtime.channel else { return }
+    guard runtime.workspace != nil, runtime.contractReady, let channel = runtime.channel else { return }
     Task { @MainActor in _ = try? await channel.call(call, params) }
   }
 
@@ -114,7 +114,7 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
   }
 
   func ensureSession(_ id: String) async throws {
-    guard let channel = runtime.channel else { throw RuntimeFailure(code: "not_ready", retryable: true) }
+    guard runtime.workspace != nil, let channel = runtime.channel else { throw RuntimeFailure(code: "not_ready", retryable: true) }
     _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
   }
 
@@ -197,6 +197,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var grantWaiters: [String] = []
   var channel: RuntimeChannel?
   var contractReady = false
+  private var webViewStarted = false
   private var handshakeDeferred = false
   var githubTasks: [String: Task<Void, Never>] = [:]
   var shareTasks: [String: Task<Void, Never>] = [:]
@@ -208,6 +209,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var health = RuntimeHealth()
   private var pingPending = false
   var workspace: String?
+  private(set) var invitationIsCurrent: (@MainActor () -> Bool)?
+  private var hasScope: Bool { workspace != nil || invitationIsCurrent != nil }
   private var workspaceGenesisHash: String?
   var owner = ""
   var generation = 0
@@ -468,12 +471,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   func enterBackground() {
-    guard workspace != nil else { return }
+    guard hasScope else { return }
     lifecycleCoordinator.handleDidEnterBackground(owner: owner, generation: generation)
   }
 
   func resumeFromBackground() {
-    guard workspace != nil, backgrounded else { return }
+    guard hasScope, backgrounded else { return }
     lifecycleCoordinator.handleForegroundSignal(owner: owner, generation: generation)
     applyBackendPreference()
   }
@@ -532,7 +535,59 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     start(workspace: workspace, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
   }
 
+  /// Borrow the catalog's runtime if present. Otherwise the invite page owns only an account;
+  /// a membership update can replace it through normal workspace startup at any time.
+  func performInvitation<C: RuntimeCall>(
+    _ call: C.Type, _ params: C.Params, accountId: String, owner inviteOwner: String,
+    manual: Bool, isCurrent: @escaping @MainActor () -> Bool
+  ) async throws -> C.Result {
+    guard C.method == RuntimeContract.Calls.E2eeInviteJoin.method || C.method == RuntimeContract.Calls.E2eeRefresh.method,
+          isCurrent(), !accountId.isEmpty, !backgrounded, !isBackgroundedProvider(), !Task.isCancelled else { throw Self.notReady }
+    if !hasScope {
+      invitationIsCurrent = isCurrent
+      userId = accountId
+      owner = inviteOwner
+      health = RuntimeHealth()
+      if let rust = activeBackend as? RustRuntimeBackend {
+        generation += 1
+        rust.startInviteAccount(owner: owner, userId: accountId)
+        guard rust.isStarted else { stop(); throw Self.notReady }
+      } else {
+        DataRuntimeDiagnostics.requireWebViewAllowed()
+        build(reason: "invitation")
+      }
+      lifecycleCoordinator.bindScope(owner: owner, generation: generation)
+    }
+    func current() -> Bool {
+      isCurrent() && userId == accountId && (workspace != nil || owner == inviteOwner) && !backgrounded && !Task.isCancelled
+    }
+    guard current() else { throw Self.notReady }
+    if backendKind == .webview {
+      if restartLimitReached, manual {
+        health = RuntimeHealth()
+        build(reason: "manual_retry")
+      }
+      // Hello alone does not bind the account used by join and the inactive ledger check.
+      let deadline = now + 20
+      while !webViewStarted {
+        guard current(), webView != nil, now < deadline else { throw Self.notReady }
+        try await Task.sleep(for: .milliseconds(100))
+      }
+    }
+    guard current() else { throw Self.notReady }
+    let scope = generation
+    let result: C.Result
+    if workspace == nil, let channel {
+      result = try await channel.call(call, params)
+    } else {
+      result = try await activeBackend.performRuntimeCall(call, params, timeout: nil, e2ee: true)
+    }
+    guard current(), generation == scope else { throw Self.notReady }
+    return result
+  }
+
   func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
+    if self.workspace == nil, hasScope { stop() }
     if !hasCustomBackend {
       let targetKind = backendKindResolver()
       if activeBackend.kind != targetKind {
@@ -600,6 +655,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     activeBackend.stop(owner: owner)
     resetCatalogDecoder()
     disarmTimer()
+    invitationIsCurrent = nil
     workspace = nil
     workspaceGenesisHash = nil
     self.owner = ""
@@ -642,6 +698,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     publish("stopped", reason: "unsubscribe")
   }
 
+  /// Waits for a runtime that is starting on this workspace, for at most 20 seconds.
+  func becomesReady(_ wsId: String) async -> Bool {
+    let deadline = now + 20
+    while !activeBackend.callsReady {
+      guard workspace == wsId, !backgrounded, !restartLimitReached, now < deadline else { return false }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    return workspace == wsId
+  }
+
   /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
@@ -656,12 +722,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       health = RuntimeHealth()
       build(reason: "manual_retry")
     }
-    let deadline = now + 20
-    while !(health.ready && contractReady) {
-      guard workspace == wsId, !backgrounded, !restartLimitReached, now < deadline else { return }
-      try? await Task.sleep(nanoseconds: 100_000_000)
-    }
-    guard workspace == wsId else { return }
+    guard await becomesReady(wsId) else { return }
     // The outcome arrives as `e2eeStateChanged`.
     _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
   }
@@ -770,13 +831,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     onMachinePresence?(owner, nil)
   }
   private func build(reason: String) {
-    guard activeBackend.kind == .webview, workspace != nil else { return }
+    guard activeBackend.kind == .webview, hasScope else { return }
     disposeView(); lastStartReason = reason; generation += 1; sessionLiveInGeneration = []; lifecycleCoordinator.syncScope(owner: owner, generation: generation); health.started(at: now); acknowledgements = 0
     let view = RuntimeDocument.makeWebView(handler: self, delegate: self)
     // A signature drift silently drops the optional policy witness, and with it the navigation guard.
     assert(responds(to: #selector(webView(_:decidePolicyFor:decisionHandler:) as (WKWebView, WKNavigationAction, @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) -> Void)))
     webView = view
-    observeStreamsPath(view)
+    if workspace != nil { observeStreamsPath(view) }
     attachToHostWindow(view)
     publish("starting", reason: reason)
     armTimer()
@@ -844,6 +905,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     disarmTimer()
     grantTask?.cancel(); grantTask = nil; grantWaiters.removeAll(); prefetchedGrant = nil
     channel?.close("runtime_replaced"); channel = nil; contractReady = false; handshakeDeferred = false
+    webViewStarted = false
     githubTasks.values.forEach { $0.cancel() }; githubTasks.removeAll()
     shareTasks.values.forEach { $0.cancel() }; shareTasks.removeAll()
     e2eeCloudTasks.values.forEach { $0.cancel() }; e2eeCloudTasks.removeAll()
@@ -876,7 +938,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     return windows.first(where: \.isKeyWindow) ?? windows.first
   }
   func recover(_ reason: String) {
-    guard activeBackend.kind == .webview, workspace != nil else { return }
+    guard activeBackend.kind == .webview, hasScope else { return }
     recordRuntime("runtime_recover", phase: phase, reason: reason, extra: ["hasView": String(webView != nil)])
     if backgrounded { disposeView(); publish("background", reason: reason); return }
     var newlyQuarantinedSessionId: String?
@@ -949,7 +1011,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
     switch type {
     case "ready":
-      guard !health.ready, workspace != nil else { return }
+      guard !health.ready, hasScope else { return }
       health.acknowledged(at: now)
       publish("syncing", reason: "runtime_ready")
       handshake(view)
@@ -1336,6 +1398,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       if case .success(let hello) = outcome, hello.protocol == RuntimeContract.version,
          Set(RuntimeContract.runtimeMethods).isSubset(of: hello.methods) {
         self.contractReady = true
+        if self.workspace == nil {
+          let started = try? await channel.call(RuntimeContract.Calls.StartInviteAccount.self, .init(accountId: self.userId))
+          guard self.webView === view, self.channel === channel else { return }
+          guard started != nil else { self.recover("start_failed"); return }
+          self.health.startupCompleted()
+          self.webViewStarted = true
+          return
+        }
         self.sendStreamsPath()
         self.startRuntime(view)
         return
@@ -1385,6 +1455,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       guard let self, let view, self.webView === view, self.channel === channel else { return }
       guard started else { self.recover("start_failed"); return }
       self.health.startupCompleted()
+      self.webViewStarted = true
       self.restoreSessions()
     }
   }
@@ -1496,6 +1567,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   private func handle(_ event: RuntimeContract.Event) {
+    // An invitation's unverified offer must not publish a mode pin or unlock native content.
+    guard workspace != nil else { return }
     switch event {
     case .catalog:
       requestCatalogBaseline()

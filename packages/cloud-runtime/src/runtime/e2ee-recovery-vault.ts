@@ -1,14 +1,18 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect, Layer } from 'effect';
+import type { z } from 'zod';
+import type { E2eeRecoveryRestoredWorkspace } from '../contract/e2ee.ts';
 import { ContractError } from './channel.ts';
 import {
   base64ToBytes,
   bytesToBase64,
   bytesToHex,
   fetchAndVerifyWorkspaceLedger,
+  hasEpochKeys,
   hexToBytes,
   loadUpstreamE2ee,
   normalizeRecoveryServiceLocator,
+  openCustodySlot,
   readFreshEpochKey,
   sealCustodySlot,
   sealEpochEnvelopeForRecipient,
@@ -29,6 +33,7 @@ import {
   withJournaledWorkspaces,
   withReplaceableWorkspaces,
   type OpenedWorkspace,
+  type RecoveryWorkspace,
 } from './e2ee-recovery-workspaces.ts';
 
 function formatSafetyNumber(deviceIdBytes: Uint8Array): string {
@@ -1149,23 +1154,57 @@ export async function handleVaultSetup(
   }
 }
 
+type VaultRestoreParams = VaultUnlockParams & {
+  readonly workspaceId?: string;
+  readonly includeOthers?: boolean;
+};
+
+type RestoredWorkspace = z.infer<typeof E2eeRecoveryRestoredWorkspace>;
+
+/** The account's other workspaces that this phone holds no keys for. One whose saved keys
+ * cannot be read is left alone, because a restore would write over them. */
+async function workspacesToRestoreToo(
+  deps: RecoveryVaultDeps,
+  workspaces: readonly RecoveryWorkspace[],
+  workspaceId: string,
+) {
+  const missing = await Promise.all(
+    workspaces
+      .filter(({ id }) => id !== workspaceId)
+      .map(async (workspace) => {
+        try {
+          const stored = await openCustodySlot(
+            deps.bridge,
+            deps.accountId,
+            workspace.id,
+          );
+          return hasEpochKeys(stored) ? [] : [workspace];
+        } catch {
+          return [];
+        }
+      }),
+  );
+  return missing.flat();
+}
+
 /**
  * Unlocks an existing cloud Recovery Vault (created on Web, Desktop, CLI, or iOS)
  * with either a Recovery Password or a binary `vault-v1` Recovery File, admits the
  * device that `prepareRestoreIdentity` saved beforehand via upstream `prepareVaultRestore` +
  * `makeWorkspaceRecovery.restoreFromRecovery`, installs recovered epoch keys into
- * Keychain custody, and unlocks the workspace(s).
+ * Keychain custody, and unlocks the named
+ * workspace. The others open from custody when the person chooses them.
  */
 export function handleVaultRestore(
   deps: RecoveryVaultDeps,
-  params: VaultUnlockParams & { readonly workspaceId?: string },
+  params: VaultRestoreParams,
 ) {
   return oneRestoreAtATime(deps.bridge, () => restoreFromVault(deps, params));
 }
 
 async function restoreFromVault(
   deps: RecoveryVaultDeps,
-  params: VaultUnlockParams & { readonly workspaceId?: string },
+  params: VaultRestoreParams,
 ) {
   const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const upstream = await loadUpstreamE2ee();
@@ -1185,7 +1224,17 @@ async function restoreFromVault(
     const remoteWorkspaces = await queryE2eeWorkspaces(deps.bridge);
     const repState = await queryReplacementState(deps.bridge);
 
+    const others =
+      params.workspaceId && params.includeOthers
+        ? await workspacesToRestoreToo(
+            deps,
+            remoteWorkspaces,
+            params.workspaceId,
+          )
+        : [];
     const restoredIds: string[] = [];
+    const outcomes = new Map<string, RestoredWorkspace['outcome']>();
+    let failure: unknown;
     let primaryWorkspaceId = params.workspaceId;
     let primaryGenesisHash: string | undefined;
 
@@ -1234,62 +1283,76 @@ async function restoreFromVault(
             return yield* Effect.fail({ code: 'workspace-not-backed-up' });
           }
 
-          // Map each vault entry reference to a workspaceId.
           const targets: {
             readonly workspaceId: string;
             readonly reference: any;
           }[] = [];
-          for (const ref of references) {
-            const genLower = String(ref.genesis ?? '').toLowerCase();
-            const matched = remoteWorkspaces.find(
-              (ws) => ws.genesisHash?.toLowerCase() === genLower,
+          const entriesOf = (genesis: string) =>
+            references.filter(
+              (ref) =>
+                String(ref.genesis ?? '').toLowerCase() ===
+                genesis.toLowerCase(),
             );
-            if (params.workspaceId) {
-              if (matched && matched.id === params.workspaceId) {
-                targets.push({
-                  workspaceId: params.workspaceId,
-                  reference: ref,
-                });
-              } else if (!matched && references.length === 1) {
-                targets.push({
-                  workspaceId: params.workspaceId,
-                  reference: ref,
-                });
-              }
-            } else if (matched) {
-              targets.push({ workspaceId: matched.id, reference: ref });
-            }
-          }
-
-          if (targets.length === 0 && params.workspaceId) {
-            // Fallback: check ledger genesis for the explicitly requested workspaceId.
-            const fetched = yield* Effect.tryPromise({
-              try: () =>
-                fetchAndVerifyWorkspaceLedger(deps.bridge, upstream, {
-                  workspaceId: params.workspaceId!,
+          const wanted: readonly RecoveryWorkspace[] = params.workspaceId
+            ? [
+                remoteWorkspaces.find(
+                  ({ id }) => id === params.workspaceId,
+                ) ?? {
+                  id: params.workspaceId,
+                  name: params.workspaceId,
+                },
+                ...others,
+              ]
+            : remoteWorkspaces;
+          for (const { id, genesisHash } of wanted) {
+            const named = id === params.workspaceId;
+            // Each membership has its own entry, and only the current one still works.
+            let matching = genesisHash ? entriesOf(genesisHash) : [];
+            if (matching.length === 0 && (named || !genesisHash)) {
+              const ledger = yield* Effect.result(
+                Effect.tryPromise({
+                  try: async () => {
+                    const fetched = await fetchAndVerifyWorkspaceLedger(
+                      deps.bridge,
+                      upstream,
+                      { workspaceId: id },
+                    );
+                    if (!fetched.ok) {
+                      throw new ContractError(fetched.errorCode, true);
+                    }
+                    return fetched.genesisHash;
+                  },
+                  catch: (err) => err,
                 }),
-              catch: (err) => err,
-            });
-            if (fetched.ok) {
-              const ref = references.find(
-                (r) =>
-                  String(r.genesis ?? '').toLowerCase() ===
-                  fetched.genesisHash.toLowerCase(),
               );
-              if (ref) {
-                targets.push({
-                  workspaceId: params.workspaceId,
-                  reference: ref,
-                });
+              if (ledger._tag === 'Success') {
+                matching = entriesOf(ledger.success);
+              } else if (!genesisHash) {
+                // Nothing says which entry would be its own, so the backup may have it.
+                outcomes.set(id, 'failed');
+                if (named || !params.workspaceId) failure ??= ledger.failure;
+                continue;
               }
             }
+            for (const reference of matching) {
+              targets.push({ workspaceId: id, reference });
+            }
+            if (matching.length === 0 && params.workspaceId) {
+              outcomes.set(id, 'notBackedUp');
+              if (named) failure = { code: 'workspace-not-backed-up' };
+            }
           }
-
           if (targets.length === 0) {
-            return yield* Effect.fail({ code: 'workspace-not-backed-up' });
+            if (params.includeOthers) return;
+            return yield* Effect.fail(
+              failure ?? { code: 'workspace-not-backed-up' },
+            );
           }
 
-          for (const { workspaceId, reference } of targets) {
+          const restoreTarget = Effect.fnUntraced(function* ({
+            workspaceId,
+            reference,
+          }: (typeof targets)[number]) {
             const identity = yield* Effect.tryPromise({
               try: () =>
                 prepareRestoreIdentity({
@@ -1510,7 +1573,7 @@ async function restoreFromVault(
               ) {
                 result = yield* admit();
               }
-              if (result.outcome !== 'Committed') continue;
+              if (result.outcome !== 'Committed') return;
 
               // Fetch final verified ledger including our newly admitted personal device.
               const finalLedger = yield* Effect.tryPromise({
@@ -1524,7 +1587,7 @@ async function restoreFromVault(
                   }),
                 catch: (err) => err,
               });
-              if (!finalLedger.ok) continue;
+              if (!finalLedger.ok) return;
 
               const newDeviceIdHex = bytesToHex(keySet.deviceId);
               const safetyNumber = formatSafetyNumber(keySet.deviceId);
@@ -1615,9 +1678,14 @@ async function restoreFromVault(
                 }),
               );
 
-              if (epochEnvelopes.has(finalLedger.epoch)) {
-                deps.session.installUnlockedMaterial(baseMaterial);
-                installed = true;
+              const hasCurrentKey = epochEnvelopes.has(finalLedger.epoch);
+              if (hasCurrentKey) {
+                // The session holds the keys of one workspace, so another one restored
+                // along with the named one would take its place.
+                if (!params.workspaceId || workspaceId === params.workspaceId) {
+                  deps.session.installUnlockedMaterial(baseMaterial);
+                  installed = true;
+                }
               } else if (
                 !identity.installed ||
                 deps.session.getStatus(workspaceId).state !== 'unlocked'
@@ -1633,6 +1701,13 @@ async function restoreFromVault(
               }
 
               restoredIds.push(workspaceId);
+              outcomes.set(
+                workspaceId,
+                hasCurrentKey ||
+                  deps.session.getStatus(workspaceId).state === 'unlocked'
+                  ? 'restored'
+                  : 'awaitingKeys',
+              );
               if (!primaryWorkspaceId) primaryWorkspaceId = workspaceId;
               if (!primaryGenesisHash) {
                 primaryGenesisHash = finalLedger.genesisHash;
@@ -1645,16 +1720,39 @@ async function restoreFromVault(
               }
               recoveredKeys.dispose();
             }
+          });
+          for (const target of targets) {
+            if (restoredIds.includes(target.workspaceId)) continue;
+            // One workspace that fails keeps none of the others from opening.
+            const attempt = yield* Effect.result(restoreTarget(target));
+            if (restoredIds.includes(target.workspaceId)) continue;
+            outcomes.set(target.workspaceId, 'failed');
+            if (attempt._tag === 'Failure') failure ??= attempt.failure;
           }
         }).pipe(Effect.provide(vaultLayer)),
       ) as Effect.Effect<void, unknown, never>,
     );
 
-    if (restoredIds.length === 0) {
+    const names = new Map(remoteWorkspaces.map(({ id, name }) => [id, name]));
+    const restoreOutcomes: RestoredWorkspace[] = [...outcomes].map(
+      ([workspaceId, outcome]) => ({
+        workspaceId,
+        name: names.get(workspaceId) ?? workspaceId,
+        outcome,
+      }),
+    );
+    if (
+      restoredIds.length === 0 ||
+      (params.workspaceId && !restoredIds.includes(params.workspaceId))
+    ) {
       return {
         ok: false,
         ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
-        errorCode: 'e2ee_recovery_failed',
+        errorCode: failure
+          ? mapRecoveryVaultErrorCode(failure)
+          : 'e2ee_recovery_failed',
+        restoredWorkspaceIds: restoredIds,
+        restoreOutcomes,
       };
     }
 
@@ -1663,6 +1761,7 @@ async function restoreFromVault(
       ...(primaryWorkspaceId ? { workspaceId: primaryWorkspaceId } : {}),
       ...(primaryGenesisHash ? { genesisHash: primaryGenesisHash } : {}),
       restoredWorkspaceIds: restoredIds,
+      restoreOutcomes,
       summary: `Restored ${restoredIds.length} workspace(s)`,
     };
   } catch (err) {

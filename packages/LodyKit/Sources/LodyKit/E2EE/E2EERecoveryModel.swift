@@ -26,7 +26,10 @@ extension DataRuntime {
     let createsBackup = params.operation == .vaultSetup || params.operation == .vaultReplace
     let makesFile = params.operation == .vaultSaveFile || (createsBackup && params.method == .file && params.fileBase64 == nil)
     let saving = makesFile ? RuntimeContract.HostCalls.E2eeSaveFile.timeout : 0
-    let result = try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving)
+    // Other workspaces come back with the same backup, one after another.
+    let encrypted = AuthSession.shared.snapshot.account?.workspaces.filter { $0.resolvedMode == .e2ee }.count ?? 0
+    let others = params.includeOthers == true ? max(0, encrypted - 1) : 0
+    let result = try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving + 30 * Double(others))
     if result.ok, let dataBase64 = result.recoveryFileB64, !dataBase64.isEmpty {
       let fileName = result.fileName.flatMap { $0.isEmpty ? nil : $0 } ?? "lody-recovery.lodyrecovery"
       let saved = await saveRecoveryFile(.init(fileName: fileName, dataBase64: dataBase64))
@@ -71,8 +74,12 @@ final class E2EERecoveryModel: ObservableObject {
   let workspaceId: String?
   private let backend: @MainActor () -> DataRuntimeBackendKind
   var canManageVault: Bool { backend().canManageRecoveryVault }
+  /// The Rust runtime only makes a first backup.
+  var canAddToBackup: Bool { backend() == .webview }
   private let perform: Perform
   private let canOpen: @MainActor () -> Bool
+  /// Setup and Home consume the plan alone; only the full Recovery page reads security events.
+  var onPlanRead: (@MainActor () -> Void)?
   private var needsReload = false
   private var reading: Task<Void, Never>?
 
@@ -87,17 +94,38 @@ final class E2EERecoveryModel: ObservableObject {
     canOpenWorkspace = canOpen()
   }
 
-  static func live(workspaceId: String?) -> E2EERecoveryModel {
-    E2EERecoveryModel(
+  static func live(workspaceId: String?, forSetup: Bool = false) -> E2EERecoveryModel {
+    let userId = AuthSession.shared.snapshot.account?.user.id
+    let generation = LocalStore.shared.generation
+    @MainActor func current() -> Bool {
+      guard let userId, AuthSession.shared.snapshot.account?.user.id == userId,
+            LocalStore.shared.generation == generation else { return false }
+      guard forSetup else { return true }
+      let state = SessionSource.live.state
+      return state.userId == userId && state.workspaceId == workspaceId && state.workspace?.resolvedMode == .e2ee
+        && E2EESessionStore.shared.isUnlocked(state.workspaceId)
+    }
+    return E2EERecoveryModel(
       workspaceId: workspaceId,
       backend: { DataRuntime.current?.backendKind ?? DataRuntime.resolvedDefaultBackendKind() },
       canOpen: {
-        guard let workspaceId else { return false }
+        guard let workspaceId, current() else { return false }
         return E2EESessionStore.shared.isUnlocked(workspaceId)
       },
       perform: { params in
-        let runtime = try DataRuntime.requireCurrent()
-        return try await runtime.performRecovery(params)
+        guard current() else { throw DataRuntime.notReady }
+        let runtime = try DataRuntime.requireCurrent(workspace: forSetup ? workspaceId : nil, user: userId)
+        let revision = runtime.generation
+        @MainActor func stillCurrent() -> Bool {
+          current() && runtime === DataRuntime.current && revision == runtime.generation
+            && (!forSetup || runtime.workspace == workspaceId)
+        }
+        let result = try await runtime.performRecovery(params) { file in
+          guard stillCurrent() else { return .init(ok: false, errorCode: "e2ee_workspace_locked") }
+          return await E2EERecoveryFileSaver.shared.execute(file)
+        }
+        guard stillCurrent() else { throw DataRuntime.notReady }
+        return result
       }
     )
   }
@@ -143,18 +171,23 @@ final class E2EERecoveryModel: ObservableObject {
       needsReload = false
       do {
         let result = try await perform(.init(operation: .vaultPlan, workspaceId: workspaceId))
-        if let plan = result.vaultPlan { self.plan = plan }
         if !result.ok {
           loadError = E2EERecoveryMessage.text(code: result.errorCode)
-        } else if result.vaultPlan == nil {
-          loadError = E2EERecoveryMessage.text(code: "e2ee_recovery_storage")
-        } else {
+        } else if let plan = result.vaultPlan {
+          self.plan = plan
           loadError = nil
+        } else {
+          loadError = E2EERecoveryMessage.text(code: "e2ee_recovery_storage")
         }
       } catch {
         loadError = E2EERecoveryMessage.text(for: error)
       }
-      if loadError == nil, let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
+      canOpenWorkspace = canOpen()
+      if let onPlanRead {
+        if !needsReload { onPlanRead() }
+      } else if loadError == nil, let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents {
+        events = recent
+      }
     }
     reading = nil
   }
@@ -172,6 +205,10 @@ final class E2EERecoveryModel: ObservableObject {
       draft: E2EERecoveryDraft(action: action, plan: plan, deviceName: UIDevice.current.name),
       workspaceId: workspaceId,
       perform: perform,
+      saveFile: { [canOpen] file in
+        guard canOpen() else { return .init(ok: false, errorCode: "e2ee_workspace_locked") }
+        return await E2EERecoveryFileSaver.shared.execute(file)
+      },
       finished: { [weak self] notice in
         guard let self else { return }
         self.notice = notice

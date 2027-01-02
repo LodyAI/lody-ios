@@ -89,6 +89,17 @@ final class AuthSession {
     let attempt: Int
   }
 
+  /// An invitation belongs to this sign-in, including across a workspace-list refresh.
+  struct InviteAccount: Equatable {
+    let id: String
+    let attempt: Int
+  }
+
+  var inviteAccount: InviteAccount? {
+    guard !busy, localReady, let id = account?.user.id, !id.isEmpty else { return nil }
+    return InviteAccount(id: id, attempt: attempt)
+  }
+
   private var state: AuthState = .starting
   private var account: AuthAccount? { state.session?.account }
   private var credential: String? { state.session?.credential }
@@ -328,9 +339,9 @@ final class AuthSession {
     return response.valueJSON
   }
 
-  func createWorkspace(name: String) async throws -> AuthWorkspace {
+  func createWorkspace(name: String, handle: String? = nil) async throws -> AuthWorkspace {
     let fence = try requireSignedIn()
-    var created = try await api.createWorkspace(token: fence.credential, name: name)
+    var created = try await api.createWorkspace(token: fence.credential, name: name, slug: handle)
     guard self.fence == fence else { throw CancellationError() }
     if let classified = try? await api.workspaceModes(token: fence.credential, workspaces: [created]).rows,
        let matched = classified.first(where: { $0.id == created.id }) {

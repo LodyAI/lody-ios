@@ -162,6 +162,9 @@ export async function makeKeyServer() {
     };
   };
   const handlers = {
+    'e2eeMembers:workspaces': () => [
+      { id: WORKSPACE, name: 'Workspace', genesisHash: server.genesisHash },
+    ],
     'e2eeWorkspaces:history': history,
     'e2eeContent:contentStreamsToken': (args) => {
       deviceOf(args);

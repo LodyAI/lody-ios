@@ -152,6 +152,35 @@ final class S5OnboardingTests: XCTestCase {
     XCTAssertNil(form.model.pairingSessionId)
   }
 
+  func testPastedInvitationRetriesWithoutReenteringSecretAndWaitsForAdmission() async {
+    var offline = true
+    let service = E2EEInviteJoinService(join: { params in
+      if offline { throw DataRuntime.notReady }
+      XCTAssertEqual(params.inviteToken, "invite_1")
+      XCTAssertEqual(params.shareSecret, "synthetic")
+      return .init(requestId: "request", workspaceId: "workspace", status: "committed")
+    })
+    let model = E2EEInviteJoinViewModel(pendingInvite: nil, service: service, pollIntervalNanoseconds: 0)
+    model.inviteLinkInput = "https://lody.ai/join/invite_1#s=synthetic"
+    await model.submit()
+    XCTAssertEqual(model.phase, .form)
+    XCTAssertTrue(model.inviteLinkInput.isEmpty)
+    XCTAssertTrue(model.hasSecret)
+    XCTAssertEqual(model.errorMessage, String(localized: "permission.error.send", bundle: .lody))
+
+    offline = false
+    await model.submit()
+    XCTAssertFalse(model.hasSecret)
+    XCTAssertNil(model.errorMessage)
+    XCTAssertEqual(model.phase, .waiting(requestId: "request", workspaceId: "workspace", safetyNumber: nil))
+    model.applyStatusEvent(.init(workspaceId: "workspace", state: .awaitingKeys, safetyNumber: "123"))
+    await model.refreshStatus()
+    XCTAssertEqual(model.phase, .waiting(requestId: "request", workspaceId: "workspace", safetyNumber: "123"))
+    model.pause()
+    model.applyStatusEvent(.init(workspaceId: "workspace", state: .unlocked))
+    XCTAssertEqual(model.phase, .waiting(requestId: "request", workspaceId: "workspace", safetyNumber: "123"))
+  }
+
   func testIncompatibleLocalDataOffersPairAndRecovery() {
     let gate = E2EEGateStateView(frame: .zero)
     var actions: [String] = []

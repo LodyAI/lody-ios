@@ -4,10 +4,11 @@ import UIKit
 /// Liquid Glass on iOS 26 and later; the system thin material before it.
 @MainActor
 enum LodyGlass {
-  static func effect(interactive: Bool = false) -> UIVisualEffect {
+  static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
     guard #available(iOS 26.0, *) else { return UIBlurEffect(style: .systemThinMaterial) }
     let glass = UIGlassEffect(style: .regular)
     glass.isInteractive = interactive
+    glass.tintColor = tint
     return glass
   }
 
@@ -94,11 +95,22 @@ extension UIBarButtonItem.Style {
 extension View {
   /// `glassEffect` on iOS 26; the thin material in the same shape before it.
   @ViewBuilder
-  func lodyGlass(interactive: Bool = false, in shape: some Shape) -> some View {
+  func lodyGlass(interactive: Bool = false, tint: Color? = nil, in shape: some Shape) -> some View {
     if #available(iOS 26.0, *) {
-      glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+      glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
     } else {
       background(.thinMaterial, in: shape)
+    }
+  }
+
+  /// Actions that stay at the bottom while the page scrolls beneath them. The hard edge keeps plain
+  /// text actions legible on iOS 26; earlier systems cover the page with `ground`.
+  @ViewBuilder
+  func lodyBottomBar(ground: Color, @ViewBuilder content: () -> some View) -> some View {
+    if #available(iOS 26.0, *) {
+      modifier(LodyBottomBar(bar: content()))
+    } else {
+      safeAreaInset(edge: .bottom) { content().background(ground) }
     }
   }
 
@@ -113,28 +125,77 @@ extension View {
   }
 }
 
+@available(iOS 26.0, *)
+private struct LodyBottomBar<Bar: View>: ViewModifier {
+  let bar: Bar
+  @State private var fits = true
+
+  func body(content: Content) -> some View {
+    content
+      .safeAreaBar(edge: .bottom) { bar }
+      .scrollEdgeEffectStyle(.hard, for: .bottom)
+      // The edge draws a line, which a page that never passes under the bar does not need.
+      .scrollEdgeEffectHidden(fits, for: .bottom)
+      .onScrollGeometryChange(for: Bool.self) { geometry in
+        geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom <= geometry.containerSize.height
+      } action: { _, now in fits = now }
+  }
+}
+
 /// The filled primary button, like `UIButton.Configuration.lodyProminent`. `.borderedProminent`
 /// always draws white titles, and the Ink tint is near-white in dark mode.
 struct LodyProminentButtonStyle: ButtonStyle {
+  var minHeight: CGFloat = 44
+  var cornerRadius: CGFloat = 10
+
   func makeBody(configuration: Configuration) -> some View {
-    Face(configuration: configuration)
+    Face(configuration: configuration, minHeight: minHeight, cornerRadius: cornerRadius)
   }
 
+  private struct Face: View {
+    @Environment(\.isEnabled) private var isEnabled
+    let configuration: Configuration
+    let minHeight: CGFloat
+    let cornerRadius: CGFloat
+
+    var body: some View {
+      configuration.label
+        .padding(.horizontal, 14)
+        .frame(minHeight: minHeight)
+        .foregroundStyle(Color(uiColor: isEnabled ? LodyAccent.foregroundColor : .secondaryLabel))
+        .background(
+          Color(uiColor: isEnabled ? LodyAccent.color : .tertiarySystemFill),
+          in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
+        .contentShape(Rectangle())
+        .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+  }
+}
+
+/// `LodyProminentButtonStyle` for a button that floats above scrolling content. Buttons inside a page
+/// or a card stay solid.
+struct LodyFloatingProminentButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    if #available(iOS 26.0, *) {
+      Face(configuration: configuration)
+    } else {
+      LodyProminentButtonStyle().makeBody(configuration: configuration)
+    }
+  }
+
+  @available(iOS 26.0, *)
   private struct Face: View {
     @Environment(\.isEnabled) private var isEnabled
     let configuration: Configuration
 
     var body: some View {
       configuration.label
-        .padding(.horizontal, 14)
-        .frame(minHeight: 44)
+        .padding(.horizontal, 20)
+        .frame(minHeight: 50)
         .foregroundStyle(Color(uiColor: isEnabled ? LodyAccent.foregroundColor : .secondaryLabel))
-        .background(
-          Color(uiColor: isEnabled ? LodyAccent.color : .tertiarySystemFill),
-          in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-        .contentShape(Rectangle())
-        .opacity(configuration.isPressed ? 0.7 : 1)
+        .contentShape(Capsule())
+        .glassEffect(isEnabled ? .regular.tint(Color(uiColor: LodyAccent.color)).interactive() : .regular, in: Capsule())
     }
   }
 }

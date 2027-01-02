@@ -7,12 +7,46 @@ enum WorkspaceCreationKind: String, CaseIterable, Sendable {
   case encrypted
 }
 
+/// What the form asks about a handle. Pages without the field leave it out.
+struct WorkspaceHandleService {
+  let accountId: String
+  /// Nil when it could not be checked; creating then decides.
+  let isAvailable: @MainActor (String) async -> Bool?
+  /// Whether this phone still holds an unfinished request for this name and handle.
+  var hasPending: @MainActor (_ name: String, _ handle: String?) async -> Bool = { _, _ in false }
+}
+
 /// The host decides which creation options the current runtime supports.
 @MainActor
 final class CreateWorkspaceModel: ObservableObject {
   enum Step: Equatable {
     case form
-    case recovery(RuntimeContract.E2eeCreateWorkspaceResult)
+    case recovery
+  }
+
+  /// What the handle follows from. An answer to an earlier one is not shown.
+  struct HandleInput: Equatable {
+    var name: String
+    var typed: String?
+    var encrypted: Bool
+  }
+
+  enum HandleState: Equatable {
+    case checking
+    case free
+    /// Creating decides.
+    case unknown
+    /// An earlier request for it was interrupted, and creating goes on with that one.
+    case pending
+    case refused(WorkspaceHandle.Problem)
+  }
+
+  private struct HandleAnswer {
+    var input: HandleInput
+    var handle: String
+    /// What the request names. Older versions of the app left it out.
+    var requested: String?
+    var state: HandleState
   }
 
   let allowEncrypted: Bool
@@ -23,10 +57,9 @@ final class CreateWorkspaceModel: ObservableObject {
       }
     }
   }
-  let requiresRecoveryPassword: Bool
   @Published var workspaceName = ""
-  @Published var recoveryPassword = ""
-  @Published var confirmPassword = ""
+  /// Nil while the handle follows the name.
+  @Published var typedHandle: String?
   @Published var availability: WorkspaceCreationAvailability?
   @Published var isCheckingAvailability = false
   @Published var isSubmitting = false {
@@ -37,107 +70,122 @@ final class CreateWorkspaceModel: ObservableObject {
     }
   }
   @Published var errorMessage: String?
-  @Published var step: Step = .form
-  @Published var recoverySaved = false
+  @Published private(set) var step: Step = .form
+  /// Set once an encrypted workspace exists.
+  private(set) var recovery: E2EERecoverySetupModel?
 
   var onStepChanged: (@MainActor (Step) -> Void)?
   var onSubmittingChanged: (@MainActor (Bool) -> Void)?
   var onStandardFailed: (@MainActor (String) -> Void)?
 
-  @Published private var pendingSlot: String?
-  private let hasPendingCreation: @MainActor (String) async -> Bool
+  @Published private var answer: HandleAnswer?
+  /// What creating found taken, whatever the check says.
+  private var refusedHandles: Set<String> = []
+  private let handles: WorkspaceHandleService?
   private let checkAvailability: @MainActor () async -> WorkspaceCreationAvailability?
-  private let createStandardAction: @MainActor (String) async throws -> AuthWorkspace
+  private let createStandardAction: @MainActor (String, String?) async throws -> AuthWorkspace
   private let createEncryptedAction: @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult
-  let onExportRecovery: @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void
+  private let makeRecovery: @MainActor (_ workspaceId: String, _ name: String) -> E2EERecoverySetupModel?
   let onStandardComplete: @MainActor (AuthWorkspace) -> Void
-  let onEncryptedComplete: @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
+  let onEncryptedComplete: @MainActor (String, E2EERecoverySetupModel.Outcome) -> Void
 
   init(
-    requiresRecoveryPassword: Bool = true,
     initialKind: WorkspaceCreationKind = .standard,
     allowEncrypted: Bool = false,
     initialAvailability: WorkspaceCreationAvailability? = nil,
     checkAvailability: @escaping @MainActor () async -> WorkspaceCreationAvailability? = { nil },
-    hasPendingCreation: @escaping @MainActor (String) async -> Bool = { _ in false },
-    createStandardAction: @escaping @MainActor (String) async throws -> AuthWorkspace,
-    createEncryptedAction: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult,
-    onExportRecovery: @escaping @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void,
+    handles: WorkspaceHandleService? = nil,
+    createStandardAction: @escaping @MainActor (String, String?) async throws -> AuthWorkspace,
+    createEncryptedAction: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult = { _ in throw CancellationError() },
+    makeRecovery: @escaping @MainActor (_ workspaceId: String, _ name: String) -> E2EERecoverySetupModel? = { _, _ in nil },
     onStandardComplete: @escaping @MainActor (AuthWorkspace) -> Void,
-    onEncryptedComplete: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
+    onEncryptedComplete: @escaping @MainActor (String, E2EERecoverySetupModel.Outcome) -> Void = { _, _ in }
   ) {
-    self.requiresRecoveryPassword = requiresRecoveryPassword
     self.allowEncrypted = allowEncrypted
     self.kind = allowEncrypted ? initialKind : .standard
     self.availability = initialAvailability
     self.checkAvailability = checkAvailability
-    self.hasPendingCreation = hasPendingCreation
+    self.handles = handles
     self.createStandardAction = createStandardAction
     self.createEncryptedAction = createEncryptedAction
-    self.onExportRecovery = onExportRecovery
+    self.makeRecovery = makeRecovery
     self.onStandardComplete = onStandardComplete
     self.onEncryptedComplete = onEncryptedComplete
   }
 
-  // Only the WebView can replay an existing sealed request. Billing's pendingWorkspace
-  // is not a request identifier and never authorizes a new creation.
-  var pendingSlotToCheck: String? {
-    guard availability?.canCreateFree == false, kind == .encrypted else { return nil }
-    let name = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-    return name.isEmpty ? nil : E2EEKeychain.pendingCreationSlot(name: name)
+  private var trimmedName: String { workspaceName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  var handleInput: HandleInput {
+    HandleInput(name: trimmedName, typed: typedHandle, encrypted: kind == .encrypted)
   }
 
-  func checkPendingCreation() async {
-    pendingSlot = nil
-    guard let slot = pendingSlotToCheck, await hasPendingCreation(slot),
-          !Task.isCancelled, slot == pendingSlotToCheck else { return }
-    pendingSlot = slot
+  private var currentAnswer: HandleAnswer? { answer?.input == handleInput ? answer : nil }
+
+  /// Nil while there is nothing to say about it.
+  var handleState: HandleState? {
+    guard let handles, !shownHandle(handles).isEmpty else { return nil }
+    return currentAnswer?.state ?? .checking
   }
 
-  var canResume: Bool {
-    pendingSlot != nil && pendingSlot == pendingSlotToCheck
+  var handle: String { handles.map(shownHandle) ?? "" }
+
+  private func shownHandle(_ handles: WorkspaceHandleService) -> String {
+    typedHandle ?? currentAnswer?.handle
+      ?? WorkspaceHandle.suggestions(name: trimmedName, accountId: handles.accountId).first ?? ""
   }
 
+  /// Finds a handle for what was typed. A suggestion that is taken gives way to the next one; a
+  /// handle someone typed stays and says what is wrong with it.
+  func resolveHandle() async {
+    guard let handles else { return }
+    let input = handleInput
+    let candidates = input.typed.map { [$0] } ?? WorkspaceHandle.suggestions(name: input.name, accountId: handles.accountId)
+    guard let first = candidates.first, !first.isEmpty else {
+      answer = nil
+      return
+    }
+    func settle(_ handle: String, requested: String?, _ state: HandleState) {
+      answer = HandleAnswer(input: input, handle: handle, requested: requested, state: state)
+    }
+    // An interrupted request goes on first. Its own finished workspace makes a handle look taken.
+    if input.encrypted {
+      let known: [String?] = (input.typed == nil ? [nil] : []) + candidates.filter { !refusedHandles.contains($0) }
+      for requested in known where await handles.hasPending(input.name, requested) {
+        if !Task.isCancelled, input == handleInput { settle(requested ?? first, requested: requested, .pending) }
+        return
+      }
+    }
+    var refusal = WorkspaceHandle.Problem.unavailable
+    for candidate in candidates {
+      if let problem = WorkspaceHandle.problem(candidate) {
+        refusal = problem
+        continue
+      }
+      let free = refusedHandles.contains(candidate) ? false : await handles.isAvailable(candidate)
+      guard !Task.isCancelled, input == handleInput else { return }
+      if free != false { return settle(candidate, requested: candidate, free == nil ? .unknown : .free) }
+      refusal = .unavailable
+    }
+    settle(first, requested: first, .refused(refusal))
+  }
+
+  var canResume: Bool { currentAnswer?.state == .pending }
+
+  /// Only an interrupted request may go on past the limit; the billing reply never says which.
   var isBlockedByLimit: Bool {
     availability?.canCreateFree == false && !canResume
   }
 
-  static func normalizedPassword(_ raw: String) -> String {
-    raw.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  var normalizedRecoveryPassword: String {
-    Self.normalizedPassword(recoveryPassword)
-  }
-
-  var normalizedConfirmPassword: String {
-    Self.normalizedPassword(confirmPassword)
-  }
-
-  var passwordTooShort: Bool {
-    allowEncrypted
-      && kind == .encrypted
-      && !normalizedRecoveryPassword.isEmpty
-      && normalizedRecoveryPassword.unicodeScalars.count < E2EERecoveryDraft.passwordLength
-  }
-
-  var passwordMismatch: Bool {
-    allowEncrypted
-      && kind == .encrypted
-      && !normalizedRecoveryPassword.isEmpty
-      && !normalizedConfirmPassword.isEmpty
-      && normalizedRecoveryPassword != normalizedConfirmPassword
-  }
-
   var canSubmit: Bool {
-    let trimmed = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !isSubmitting, !isBlockedByLimit else { return false }
-    if !allowEncrypted || kind == .standard { return true }
-    if requiresRecoveryPassword || !normalizedRecoveryPassword.isEmpty || !normalizedConfirmPassword.isEmpty {
-      guard normalizedRecoveryPassword.unicodeScalars.count >= E2EERecoveryDraft.passwordLength else { return false }
-      return normalizedRecoveryPassword == normalizedConfirmPassword
+    !trimmedName.isEmpty && !isSubmitting && !isBlockedByLimit && isHandleUsable
+  }
+
+  private var isHandleUsable: Bool {
+    guard handles != nil else { return true }
+    switch handleState {
+    case .free, .unknown, .pending: return true
+    case .checking, .refused, nil: return false
     }
-    return false
   }
 
   func loadAvailability() async {
@@ -151,7 +199,8 @@ final class CreateWorkspaceModel: ObservableObject {
 
   func submit() {
     guard canSubmit else { return }
-    let name = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = trimmedName
+    let requested = currentAnswer?.requested
     isSubmitting = true
     errorMessage = nil
 
@@ -159,7 +208,7 @@ final class CreateWorkspaceModel: ObservableObject {
       Task { @MainActor in
         defer { isSubmitting = false }
         do {
-          let created = try await createStandardAction(name)
+          let created = try await createStandardAction(name, requested)
           onStandardComplete(created)
         } catch {
           if let failure = error as? AuthFailure,
@@ -170,64 +219,65 @@ final class CreateWorkspaceModel: ObservableObject {
             errorMessage = String(localized: "workspace.create.failed", bundle: .lody)
           }
           if let errorMessage { onStandardFailed?(errorMessage) }
+          // Someone else may have taken the handle meanwhile.
+          await resolveHandle()
         }
       }
       return
     }
 
-    let params = RuntimeContract.E2eeCreateWorkspaceParams(
-      name: name, recoveryPassword: normalizedRecoveryPassword, resumeOnly: canResume ? true : nil
-    )
     Task { @MainActor in
       defer { isSubmitting = false }
-      do {
-        let result = try await createEncryptedAction(params)
-        recoveryPassword = ""
-        confirmPassword = ""
-        step = .recovery(result)
-        onStepChanged?(.recovery(result))
-      } catch {
-        let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
-        if code == "free_workspace_limit_reached" {
-          pendingSlot = nil
-          errorMessage = isBlockedByLimit ? nil : String(localized: "workspace.create.freeLimitGeneric", bundle: .lody)
-        } else {
-          // A late availability reply may have arrived before the runtime saved its request.
-          if isBlockedByLimit { await checkPendingCreation() }
-          if !isBlockedByLimit {
-            errorMessage = E2EERecoveryMessage.text(for: error) ?? String(localized: "workspace.create.failed", bundle: .lody)
-          }
+      while await createEncrypted(name: name) {}
+    }
+  }
+
+  /// True when the handle was refused and another suggestion is ready. Nobody chose the refused
+  /// one, so the next is tried at once.
+  private func createEncrypted(name: String) async -> Bool {
+    let requested = currentAnswer?.requested
+    do {
+      let result = try await createEncryptedAction(.init(
+        name: name, slug: requested, resumeOnly: availability?.canCreateFree == false ? true : nil
+      ))
+      guard let recovery = makeRecovery(result.workspaceId, name) else {
+        onEncryptedComplete(result.workspaceId, .skipped)
+        return false
+      }
+      recovery.onFinish = { [weak self] outcome in self?.onEncryptedComplete(result.workspaceId, outcome) }
+      self.recovery = recovery
+      step = .recovery
+      onStepChanged?(.recovery)
+    } catch {
+      let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
+      if let requested, WorkspaceHandle.isRefusal(code) {
+        refusedHandles.insert(requested)
+        await resolveHandle()
+        return typedHandle == nil && !isBlockedByLimit && isHandleUsable
+      }
+      if code == "free_workspace_limit_reached" {
+        answer?.state = .unknown
+        errorMessage = isBlockedByLimit ? nil : String(localized: "workspace.create.freeLimitGeneric", bundle: .lody)
+      } else {
+        // The request is saved before it is sent, so the next try goes on with it.
+        await resolveHandle()
+        if !isBlockedByLimit {
+          errorMessage = E2EERecoveryMessage.text(for: error) ?? String(localized: "workspace.create.failed", bundle: .lody)
         }
       }
     }
-  }
-
-  func exportRecoveryFile() {
-    guard case .recovery(let result) = step,
-          let json = result.recoveryBundleJson else { return }
-    errorMessage = nil
-    let fileName = result.recoveryFileName ?? "lody-recovery-\(String(result.workspaceId.prefix(8))).lodykey.json"
-    onExportRecovery(json, fileName) { [weak self] saveResult in
-      guard let self else { return }
-      if saveResult.ok {
-        self.recoverySaved = true
-        self.errorMessage = nil
-      } else if saveResult.errorCode == "e2ee_recovery_file_cancelled" {
-        self.errorMessage = nil
-      } else {
-        self.errorMessage = E2EERecoveryMessage.text(code: saveResult.errorCode ?? "e2ee_recovery_file_failed")
-      }
-    }
-  }
-
-  func finish() {
-    guard case .recovery(let result) = step, recoverySaved else { return }
-    onEncryptedComplete(result)
+    return false
   }
 }
 
 struct CreateWorkspaceView: View {
   @ObservedObject var model: CreateWorkspaceModel
+  @State private var showsAbout = false
+  @FocusState private var editsHandle: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  /// For blocks that push the ones below them down, so Reduce Motion changes them at once.
+  private var pushing: Animation? { reduceMotion ? nil : .smooth(duration: 0.3) }
 
   private var trimmedName: String {
     model.workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -240,28 +290,23 @@ struct CreateWorkspaceView: View {
 
   private var submitTitle: String {
     if model.canResume { return String(localized: "common.retry", bundle: .lody) }
-    if model.allowEncrypted && model.kind == .encrypted {
-      return String(localized: "e2ee.create.submitButton", bundle: .lody)
-    }
-    return String(localized: "workspace.create.submitButton", bundle: .lody)
-  }
-
-  private var recoverySaveButtonTitle: String {
-    if model.recoverySaved {
-      return String(localized: "e2ee.create.recoverySavedButton", bundle: .lody)
-    }
-    return String(localized: "e2ee.create.saveRecoveryButton", bundle: .lody)
+    if model.isSubmitting { return E2EEGuide.text("workspace.create.submitting", trimmedName) }
+    if trimmedName.isEmpty { return String(localized: "workspace.create.submitButton", bundle: .lody) }
+    return E2EEGuide.text("workspace.create.submitNamed", trimmedName)
   }
 
   var body: some View {
-    Group {
+    ZStack {
       switch model.step {
       case .form:
-        formView
-      case .recovery(let result):
-        recoveryView(result)
+        formView.transition(.e2eeSwap)
+      case .recovery:
+        if let recovery = model.recovery {
+          E2EERecoverySetupView(model: recovery).modifier(E2EEStateTransition())
+        }
       }
     }
+    .animation(.smooth(duration: 0.3), value: model.step)
     .background(Color(uiColor: .lodyGround).ignoresSafeArea())
   }
 
@@ -289,7 +334,7 @@ struct CreateWorkspaceView: View {
         // Name input card
         VStack(alignment: .leading, spacing: 8) {
           Text(String(localized: "workspace.create.nameSection", bundle: .lody))
-            .font(.system(size: 13, weight: .medium))
+            .font(.footnote.weight(.medium))
             .foregroundStyle(Color(uiColor: .lodySecondary))
             .padding(.leading, 2)
 
@@ -300,7 +345,7 @@ struct CreateWorkspaceView: View {
               prompt: Text(String(localized: "workspace.create.namePlaceholder", bundle: .lody))
                 .foregroundColor(Color(uiColor: .placeholderText))
             )
-            .font(.system(size: 16))
+            .font(.callout)
             .foregroundStyle(Color(uiColor: .lodyInk))
             .tint(Color(uiColor: .lodyAccent))
             .textInputAutocapitalization(.words)
@@ -317,7 +362,7 @@ struct CreateWorkspaceView: View {
                 model.workspaceName = ""
               } label: {
                 Image(systemName: "xmark.circle.fill")
-                  .font(.system(size: 16))
+                  .font(.callout)
                   .foregroundStyle(Color(uiColor: .tertiaryLabel))
               }
               .buttonStyle(.plain)
@@ -335,49 +380,10 @@ struct CreateWorkspaceView: View {
           )
         }
 
+        handleSection
+
         if model.allowEncrypted {
-          VStack(alignment: .leading, spacing: 10) {
-            Text(String(localized: "workspace.create.typeSection", bundle: .lody))
-              .font(.system(size: 13, weight: .medium))
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-              .padding(.leading, 2)
-
-            Picker(
-              String(localized: "workspace.create.typeLabel", bundle: .lody),
-              selection: $model.kind
-            ) {
-              Text(String(localized: "workspace.create.typeStandard", bundle: .lody))
-                .tag(WorkspaceCreationKind.standard)
-              Text(String(localized: "workspace.create.typeEncrypted", bundle: .lody))
-                .tag(WorkspaceCreationKind.encrypted)
-            }
-            .pickerStyle(.segmented)
-            .disabled(model.isSubmitting)
-            .accessibilityIdentifier("workspace-create-mode-picker")
-
-            if model.kind == .encrypted {
-              HStack(spacing: 12) {
-                Image(systemName: "lock.shield.fill")
-                  .font(.title2)
-                  .foregroundStyle(Color(uiColor: .lodyAccent))
-                  .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                  Text(String(localized: "e2ee.create.bannerTitle", bundle: .lody))
-                    .font(.headline)
-                    .foregroundStyle(Color(uiColor: .lodyInk))
-                  Text(String(localized: "e2ee.create.bannerBody", bundle: .lody))
-                    .font(.footnote)
-                    .foregroundStyle(Color(uiColor: .lodySecondary))
-                }
-              }
-              .padding(12)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                  .fill(Color(uiColor: .tertiarySystemFill))
-              )
-            }
-          }
+          accessSection
         }
 
         if model.isBlockedByLimit, let availability = model.availability {
@@ -402,65 +408,7 @@ struct CreateWorkspaceView: View {
               .fill(Color.orange.opacity(0.14))
           )
           .accessibilityIdentifier("workspace-create-limit-notice")
-        }
-
-        if model.allowEncrypted && model.kind == .encrypted {
-          VStack(alignment: .leading, spacing: 8) {
-            Text(model.requiresRecoveryPassword
-              ? String(localized: "e2ee.create.requiredPassword", bundle: .lody)
-              : String(localized: "e2ee.create.recoverySection", bundle: .lody))
-              .font(.system(size: 13, weight: .medium))
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-              .padding(.leading, 2)
-
-            SecureField(
-              "",
-              text: $model.recoveryPassword,
-              prompt: Text(String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody))
-                .foregroundColor(Color(uiColor: .placeholderText))
-            )
-            .font(.system(size: 16))
-            .foregroundStyle(Color(uiColor: .lodyInk))
-            .disabled(model.isSubmitting)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 46)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(uiColor: .separator), lineWidth: 0.5))
-            .accessibilityIdentifier("workspace-create-password-field")
-
-            SecureField(
-              "",
-              text: $model.confirmPassword,
-              prompt: Text(String(localized: "e2ee.create.confirmPasswordPlaceholder", bundle: .lody))
-                .foregroundColor(Color(uiColor: .placeholderText))
-            )
-            .font(.system(size: 16))
-            .foregroundStyle(Color(uiColor: .lodyInk))
-            .disabled(model.isSubmitting)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 46)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(uiColor: .separator), lineWidth: 0.5))
-            .accessibilityIdentifier("workspace-create-confirm-field")
-
-            if model.passwordTooShort {
-              Text(
-                String.localizedStringWithFormat(
-                  String(localized: "e2ee.create.passwordTooShort", bundle: .lody),
-                  E2EERecoveryDraft.passwordLength
-                )
-              )
-              .font(.footnote)
-              .foregroundStyle(Color.red)
-              .accessibilityIdentifier("workspace-create-password-too-short")
-            }
-
-            if model.passwordMismatch {
-              Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody))
-                .font(.footnote)
-                .foregroundStyle(Color.red)
-            }
-          }
+          .transition(.opacity)
         }
 
         if let error = model.errorMessage {
@@ -470,117 +418,193 @@ struct CreateWorkspaceView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .accessibilityIdentifier("workspace-create-error")
+            .transition(.opacity)
         }
 
         Button(action: model.submit) {
-          HStack(spacing: 8) {
-            if model.isSubmitting {
-              ProgressView()
-                .tint(Color(uiColor: .systemBackground))
-            }
-            Text(submitTitle)
-              .font(.system(size: 16, weight: .semibold))
-          }
-          .foregroundStyle(model.canSubmit ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
-          .frame(maxWidth: .infinity, minHeight: 50)
-          .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-              .fill(model.canSubmit ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiarySystemFill))
-          )
+          E2EEBusyLabel(title: submitTitle, busy: model.isSubmitting)
+            .font(.callout.weight(.semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 12)
+            .foregroundStyle(model.canSubmit ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(
+              RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(model.canSubmit ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiarySystemFill))
+            )
         }
         .buttonStyle(.plain)
         .disabled(!model.canSubmit)
+        .animation(.smooth(duration: 0.3), value: model.isSubmitting)
         .accessibilityIdentifier("workspace-create-submit-button")
       }
       .padding(.horizontal, 20)
       .padding(.bottom, 28)
+      .animation(pushing, value: model.kind)
+      .animation(pushing, value: model.isBlockedByLimit)
+      .animation(pushing, value: model.errorMessage)
     }
+    .onChange(of: model.kind) { _ in UISelectionFeedbackGenerator().selectionChanged() }
     .scrollDismissesKeyboard(.interactively)
-    .task(id: model.pendingSlotToCheck) { await model.checkPendingCreation() }
-  }
-
-  private func recoveryView(_ result: RuntimeContract.E2eeCreateWorkspaceResult) -> some View {
-    ScrollView {
-      VStack(spacing: 16) {
-        VStack(alignment: .leading, spacing: 8) {
-          Label(
-            String(localized: "e2ee.create.recoveryRequiredTitle", bundle: .lody),
-            systemImage: "key.fill"
-          )
-          .font(.headline)
-          .foregroundStyle(Color(uiColor: .lodyInk))
-          Text(String(localized: "e2ee.create.recoveryRequiredBody", bundle: .lody))
-            .font(.footnote)
-            .foregroundStyle(Color(uiColor: .lodySecondary))
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-
-        VStack(alignment: .leading, spacing: 10) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "e2ee.create.safetyNumberLabel", bundle: .lody))
-              .font(.caption)
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-            Text(result.safetyNumber)
-              .font(.system(.callout, design: .monospaced))
-              .foregroundStyle(Color(uiColor: .lodyInk))
-              .accessibilityIdentifier("workspace-create-safety-number")
-          }
-          VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "e2ee.create.genesisLabel", bundle: .lody))
-              .font(.caption)
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-            Text(String(result.genesisHash.prefix(24)) + "…")
-              .font(.system(.caption, design: .monospaced))
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-          }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-
-        Button(action: model.exportRecoveryFile) {
-          HStack(spacing: 8) {
-            Image(systemName: model.recoverySaved ? "checkmark.circle.fill" : "square.and.arrow.up")
-              .foregroundStyle(model.recoverySaved ? Color.green : Color(uiColor: .lodyAccent))
-            Text(recoverySaveButtonTitle)
-              .font(.system(size: 16, weight: .semibold))
-              .foregroundStyle(Color(uiColor: .lodyInk))
-          }
-          .frame(maxWidth: .infinity, minHeight: 48)
-          .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("workspace-create-save-recovery-button")
-
-        if let error = model.errorMessage {
-          Text(error)
-            .font(.footnote)
-            .foregroundStyle(Color.red)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 4)
-            .accessibilityIdentifier("workspace-create-recovery-error")
-        }
-
-        Button(action: model.finish) {
-          Text(String(localized: "e2ee.create.doneButton", bundle: .lody))
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(model.recoverySaved ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(
-              RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(model.recoverySaved ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiarySystemFill))
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!model.recoverySaved)
-        .accessibilityIdentifier("workspace-create-done-button")
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 16)
+    .task(id: model.handleInput) {
+      // Typing pauses before it is checked.
+      try? await Task.sleep(nanoseconds: 350_000_000)
+      if !Task.isCancelled { await model.resolveHandle() }
     }
   }
+
+  private var handleProblem: WorkspaceHandle.Problem? {
+    if case .refused(let problem) = model.handleState { return problem }
+    return nil
+  }
+
+  private var handleSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 6) {
+        Text(String(localized: "workspace.create.handle.label", bundle: .lody))
+        Spacer(minLength: 12)
+        ZStack(alignment: .trailing) {
+          switch model.handleState {
+          case .checking: ProgressView().controlSize(.mini).transition(.opacity)
+          case .free:
+            Label(String(localized: "workspace.create.handle.available", bundle: .lody), systemImage: "checkmark.circle")
+              .foregroundStyle(Color.green)
+              .transition(.opacity)
+          case .refused(let problem):
+            Text(problem.text).foregroundStyle(Color.red).transition(.opacity)
+              .accessibilityIdentifier("workspace-create-handle-problem")
+          case .unknown, .pending, nil: EmptyView()
+          }
+        }
+        .frame(minHeight: 16)
+        .animation(.smooth(duration: 0.2), value: model.handleState)
+      }
+      .font(.footnote.weight(.medium))
+      .foregroundStyle(Color(uiColor: .lodySecondary))
+      .padding(.horizontal, 2)
+
+      TextField(
+        "",
+        text: Binding(
+          get: { model.handle },
+          // Focus alone writes the same text back, which is not typing.
+          set: { if $0 != model.handle { model.typedHandle = WorkspaceHandle.typed($0) } }
+        ),
+        prompt: Text(verbatim: "my-workspace").foregroundColor(Color(uiColor: .placeholderText))
+      )
+      .font(.system(.callout, design: .monospaced))
+      .foregroundStyle(Color(uiColor: .lodyInk))
+      .tint(Color(uiColor: .lodyAccent))
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .keyboardType(.asciiCapable)
+      .submitLabel(.done)
+      .disabled(model.isSubmitting)
+      .focused($editsHandle)
+      .onChange(of: editsHandle) { editing in
+        // Left empty, it follows the name again.
+        if !editing, model.typedHandle?.isEmpty == true { model.typedHandle = nil }
+      }
+      .e2eeField()
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(handleProblem == nil ? Color(uiColor: .separator) : Color.red, lineWidth: 0.5)
+      )
+      .accessibilityLabel(String(localized: "workspace.create.handle.label", bundle: .lody))
+      .accessibilityIdentifier("workspace-create-handle-field")
+    }
+  }
+
+  private var accessSection: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Text(String(localized: "workspace.create.typeSection", bundle: .lody))
+          .font(.footnote.weight(.medium))
+        Button { showsAbout = true } label: {
+          Image(systemName: "info.circle")
+            .font(.footnote)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(-12)
+        .accessibilityLabel(String(localized: "workspace.create.aboutLabel", bundle: .lody))
+        .accessibilityIdentifier("workspace-create-about")
+        .popover(isPresented: $showsAbout) {
+          Text(String(localized: "workspace.create.about", bundle: .lody))
+            .font(.subheadline)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(16)
+            .frame(width: 280)
+            .presentationCompactAdaptation(.popover)
+        }
+        Spacer(minLength: 12)
+        Text(String(localized: "workspace.create.permanent", bundle: .lody))
+          .font(.footnote)
+      }
+      .foregroundStyle(Color(uiColor: .lodySecondary))
+      .padding(.leading, 2)
+
+      VStack(spacing: 0) {
+        kindRow(.standard, symbol: "cloud")
+        kindRow(.encrypted, symbol: "lock")
+      }
+      .background(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(Color(uiColor: .tertiarySystemFill))
+      )
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel(String(localized: "workspace.create.typeSection", bundle: .lody))
+      .accessibilityIdentifier("workspace-create-mode-picker")
+    }
+  }
+
+  private func kindRow(_ kind: WorkspaceCreationKind, symbol: String) -> some View {
+    let selected = model.kind == kind
+    let title = kind == .encrypted
+      ? String(localized: "workspace.create.typeEncrypted", bundle: .lody)
+      : String(localized: "workspace.create.typeStandard", bundle: .lody)
+    let detail = kind == .encrypted
+      ? String(localized: "workspace.create.encryptedDescription", bundle: .lody)
+      : String(localized: "workspace.create.standardDescription", bundle: .lody)
+    return Button { model.kind = kind } label: {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 8) {
+            Image(systemName: symbol).frame(width: 20).accessibilityHidden(true)
+            Text(title)
+          }
+          .font(.body.weight(.medium))
+          .foregroundStyle(Color(uiColor: .lodyInk))
+          VStack(alignment: .leading, spacing: 2) {
+            Text(detail).foregroundStyle(Color(uiColor: .lodySecondary))
+            if kind == .encrypted {
+              Text(String(localized: "workspace.create.noRecovery", bundle: .lody))
+                .foregroundStyle(Color(uiColor: .lodyInk))
+            }
+          }
+          .font(.subheadline)
+          .multilineTextAlignment(.leading)
+          .padding(.leading, 28)
+        }
+        Spacer(minLength: 0)
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+          .font(.title2)
+          .foregroundStyle(selected ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiaryLabel))
+          .modifier(E2EESymbolReplace())
+          .animation(.smooth(duration: 0.3), value: selected)
+          .accessibilityHidden(true)
+      }
+      .padding(14)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(model.isSubmitting)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityIdentifier("workspace-create-kind-\(kind.rawValue)")
+  }
+
 }
 
 /// Sheet controller presenting workspace creation on an opaque `.lodyGround` surface.
@@ -605,6 +629,7 @@ final class CreateWorkspaceController: UIViewController {
   private let allowEncrypted: Bool
   private let previewMode: Bool
   private let previewAvailability: WorkspaceCreationAvailability?
+  private let previewBackup: E2EERecoveryPreview.Scenario
   private var model: CreateWorkspaceModel!
   private var hostingController: UIHostingController<CreateWorkspaceView>?
   private var initialAccountId: String?
@@ -620,12 +645,14 @@ final class CreateWorkspaceController: UIViewController {
     initialKind: WorkspaceCreationKind = .standard,
     allowEncrypted: Bool = CreateWorkspaceController.encryptionAvailable,
     previewMode: Bool = false,
-    previewAvailability: WorkspaceCreationAvailability? = nil
+    previewAvailability: WorkspaceCreationAvailability? = nil,
+    previewBackup: E2EERecoveryPreview.Scenario = .empty
   ) {
     self.initialKind = allowEncrypted ? initialKind : .standard
     self.allowEncrypted = allowEncrypted
     self.previewMode = previewMode
     self.previewAvailability = previewAvailability
+    self.previewBackup = previewBackup
     super.init(nibName: nil, bundle: nil)
     title = String(localized: "workspace.create.title", bundle: .lody)
   }
@@ -645,11 +672,11 @@ final class CreateWorkspaceController: UIViewController {
     let isPreview = previewMode
     let isHomeFixture = !isPreview && NativeHomeFixture.active
     initialAccountId = AuthSession.shared.snapshot.account?.user.id
+    let generation = LocalStore.shared.generation
     let resolvedPreviewAvailability = previewAvailability
       ?? WorkspaceCreationAvailability(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
 
     model = CreateWorkspaceModel(
-      requiresRecoveryPassword: true,
       initialKind: initialKind,
       allowEncrypted: allowEncrypted,
       initialAvailability: (isPreview || isHomeFixture) ? resolvedPreviewAvailability : nil,
@@ -659,20 +686,28 @@ final class CreateWorkspaceController: UIViewController {
         }
         return await WorkspaceBilling.workspaceCreationAvailability()
       },
-      hasPendingCreation: { [weak self] slot in
-        guard !isPreview, !isHomeFixture, let account = self?.initialAccountId,
-              let runtime = try? DataRuntime.requireCurrent(user: account),
-              runtime.backendKind == .webview else { return false }
-        return await Task.detached {
-          (try? E2EEKeychain.shared.readSlot(accountId: account, workspaceId: nil, slot: slot)) != nil
-        }.value
-      },
-      createStandardAction: { name in
+      handles: .init(
+        accountId: initialAccountId ?? "",
+        isAvailable: { handle in
+          if isPreview || isHomeFixture { return handle != "workspace" }
+          return await WorkspaceBilling.isHandleAvailable(handle)
+        },
+        hasPending: { [weak self] name, handle in
+          guard !isPreview, !isHomeFixture, let account = self?.initialAccountId,
+                let runtime = try? DataRuntime.requireCurrent(user: account),
+                runtime.backendKind == .webview else { return false }
+          let slot = E2EEKeychain.pendingCreationSlot(name: name, handle: handle)
+          return await Task.detached {
+            (try? E2EEKeychain.shared.readSlot(accountId: account, workspaceId: nil, slot: slot)) != nil
+          }.value
+        }
+      ),
+      createStandardAction: { name, handle in
         if isPreview {
           return AuthWorkspace(
             id: "ws-standard-preview",
             name: name,
-            slug: AuthAPI.makeWorkspaceSlug(name: name, randomSuffix: { "preview" }),
+            slug: handle,
             image: nil,
             contentMode: .plaintext
           )
@@ -683,35 +718,46 @@ final class CreateWorkspaceController: UIViewController {
           return AuthWorkspace(
             id: createdId,
             name: name,
-            slug: AuthAPI.makeWorkspaceSlug(name: name, randomSuffix: { "fixture" }),
+            slug: handle,
             image: nil,
             contentMode: .plaintext
           )
         }
-        return try await AuthSession.shared.createWorkspace(name: name)
+        let known = Set(AuthSession.shared.snapshot.account?.workspaces.map(\.id) ?? [])
+        do {
+          return try await AuthSession.shared.createWorkspace(name: name, handle: handle)
+        } catch {
+          // Without an answer it may have been made, and a retry would then make another one.
+          guard (error as? AuthFailure)?.code == nil, !(error is CancellationError), let handle else { throw error }
+          await AuthSession.shared.restore()
+          let made = AuthSession.shared.snapshot.account?.workspaces.first { $0.slug == handle && !known.contains($0.id) }
+          guard let made else { throw error }
+          return made
+        }
       },
       createEncryptedAction: { [weak self] params in
         if isPreview || isHomeFixture {
-          let previewWorkspaceId = "ws-e2ee-preview"
+          let previewWorkspaceId = E2EERecoveryPreview.workspaceId
           return RuntimeContract.E2eeCreateWorkspaceResult(
             workspaceId: previewWorkspaceId,
             genesisHash: String(repeating: "a1b2c3d4", count: 8),
             deviceId: String(repeating: "e5f60718", count: 8),
-            safetyNumber: "48291 03745 91824 65012 37489 10293",
-            recoveryBundleJson: "{\"v\":2,\"kind\":\"lody-e2ee-recovery-bundle\",\"cipher\":{\"alg\":\"AES-256-GCM\"}}",
-            recoveryFileName: "lody-recovery-\(String(previewWorkspaceId.prefix(8))).lodykey.json"
+            safetyNumber: "48291 03745 91824 65012 37489 10293"
           )
         }
-        let runtime = try DataRuntime.requireCurrent()
-        if params.resumeOnly == true {
-          guard runtime.backendKind == .webview, runtime.userId == self?.initialAccountId else {
-            throw DataRuntime.notReady
-          }
-        }
-        return try await runtime.performE2EE(RuntimeContract.Calls.E2eeCreateWorkspace.self, params)
+        guard let account = self?.initialAccountId, AuthSession.shared.snapshot.account?.user.id == account,
+              generation == LocalStore.shared.generation else { throw DataRuntime.notReady }
+        let runtime = try DataRuntime.requireCurrent(user: account)
+        if params.resumeOnly == true, runtime.backendKind != .webview { throw DataRuntime.notReady }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeCreateWorkspace.self, params, timeout: RuntimeContract.Calls.E2eeCreateWorkspace.timeout
+        )
+        guard AuthSession.shared.snapshot.account?.user.id == account,
+              generation == LocalStore.shared.generation else { throw DataRuntime.notReady }
+        return result
       },
-      onExportRecovery: { [weak self] json, fileName, completion in
-        self?.presentRecoveryExport(json: json, fileName: fileName, completion: completion)
+      makeRecovery: { [weak self] workspaceId, name in
+        self?.recoverySetup(workspaceId: workspaceId, name: name, fixture: isPreview || isHomeFixture)
       },
       onStandardComplete: { [weak self] created in
         // Closed while it was being created: the workspace is listed, but the user has moved on.
@@ -724,18 +770,13 @@ final class CreateWorkspaceController: UIViewController {
         }
         self?.close()
       },
-      onEncryptedComplete: { [weak self] result in
-        if !isPreview && !isHomeFixture {
-          let createdWorkspaceId = result.workspaceId
-          let initial = self?.initialAccountId
-          Task { @MainActor in
-            await AuthSession.shared.restore()
-            if let initial, AuthSession.shared.snapshot.account?.user.id == initial {
-              CatalogSession.shared.selectWorkspace(createdWorkspaceId)
-            }
-          }
+      onEncryptedComplete: { [weak self] id, outcome in
+        guard let self else { return }
+        if !isPreview, !isHomeFixture, let account = initialAccountId,
+           AuthSession.shared.snapshot.account?.user.id == account, generation == LocalStore.shared.generation {
+          HomeRecovery.created(userId: account, workspaceId: id, outcome: outcome)
         }
-        self?.close()
+        close()
       }
     )
     model.onStepChanged = { [weak self] _ in
@@ -761,11 +802,7 @@ final class CreateWorkspaceController: UIViewController {
     }
 
     if previewMode {
-      if model.requiresRecoveryPassword {
-        model.recoveryPassword = "preview-password"
-        model.confirmPassword = model.recoveryPassword
-      }
-      model.workspaceName = (allowEncrypted && initialKind == .encrypted) ? "Quantum Team" : "Design Studio"
+      model.workspaceName = (allowEncrypted && initialKind == .encrypted) ? "Acme" : "Design Studio"
     }
 
     let hosting = UIHostingController(rootView: CreateWorkspaceView(model: model))
@@ -802,7 +839,7 @@ final class CreateWorkspaceController: UIViewController {
     } else {
       lockedInRecovery = false
     }
-    // Creating an encrypted workspace answers with a recovery file that exists nowhere else.
+    // Recovery is left by its own buttons, so putting it off is a choice.
     let creatingEncrypted = model?.isSubmitting == true && model?.kind == .encrypted
     let locked = lockedInRecovery || creatingEncrypted
     isModalInPresentation = locked
@@ -826,23 +863,35 @@ final class CreateWorkspaceController: UIViewController {
     }
   }
 
-  private func presentRecoveryExport(
-    json: String,
-    fileName: String,
-    completion: @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void
-  ) {
-    if previewMode {
-      completion(.init(ok: true))
-      return
+  /// The new workspace opens behind the sheet, and its session makes the backup.
+  private func recoverySetup(workspaceId: String, name: String, fixture: Bool) -> E2EERecoverySetupModel {
+    let recovery = E2EERecoverySetupModel(
+      workspaceName: name,
+      recovery: fixture ? E2EERecoveryPreview(previewBackup).makeModel() : .live(workspaceId: workspaceId, forSetup: true)
+    )
+    recovery.presentFiles(from: self, preview: fixture)
+    let account = initialAccountId
+    let generation = LocalStore.shared.generation
+    if !fixture {
+      recovery.prepare = {
+        guard let account, let runtime = try? DataRuntime.requireCurrent(workspace: workspaceId, user: account),
+              await runtime.becomesReady(workspaceId) else { return }
+        // The backup is made from the open workspace.
+        for _ in 0..<100 where !E2EESessionStore.shared.isUnlocked(workspaceId) {
+          guard runtime.workspace == workspaceId, runtime.userId == account, generation == LocalStore.shared.generation else { return }
+          try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+      }
     }
-    let data = Data(json.utf8)
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      let result = await E2EERecoveryFileSaver.shared.execute(
-        .init(fileName: fileName, dataBase64: data.base64EncodedString()),
-        from: self
-      )
-      completion(result)
+    Task { @MainActor in
+      if !fixture {
+        await AuthSession.shared.restore()
+        guard let account, AuthSession.shared.snapshot.account?.user.id == account,
+              generation == LocalStore.shared.generation else { return }
+        CatalogSession.shared.selectWorkspace(workspaceId)
+      }
+      await recovery.load()
     }
+    return recovery
   }
 }

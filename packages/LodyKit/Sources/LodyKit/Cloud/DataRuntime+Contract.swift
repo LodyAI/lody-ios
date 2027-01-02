@@ -59,8 +59,9 @@ extension DataRuntime {
     return try await perform(C.self, params(workspace, userId), timeout: timeout)
   }
 
-  /// Invokes an E2EE 0.21 runtime call (allowed during onboarding/pairing even before a workspace is active).
+  /// Pairing can run before attachment, but a client owned only by an invitation is not shared.
   func performE2EE<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double? = 30) async throws -> C.Result {
-    try await activeBackend.performRuntimeCall(call, params, timeout: timeout, e2ee: true)
+    guard workspace != nil else { throw Self.notReady }
+    return try await activeBackend.performRuntimeCall(call, params, timeout: timeout, e2ee: true)
   }
 }

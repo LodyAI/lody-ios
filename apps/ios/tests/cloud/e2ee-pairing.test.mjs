@@ -88,24 +88,6 @@ function makeTestHarness(cloudImpl) {
   return { bridge, session, onboarding, slots, cloudCalls, events };
 }
 
-test('e2eeCreateWorkspace rejects missing or blank recoveryPassword before creating workspace', async () => {
-  const { onboarding, cloudCalls } = makeTestHarness(async () => ({
-    ok: false,
-    errorCode: 'unexpected',
-  }));
-  for (const recoveryPassword of [undefined, '', '   \n\t  ']) {
-    await assert.rejects(
-      () =>
-        onboarding.handlers.e2eeCreateWorkspace({
-          name: 'No Password',
-          recoveryPassword,
-        }),
-      { code: 'e2ee_recovery_password_required' },
-    );
-  }
-  assert.equal(cloudCalls.length, 0);
-});
-
 test('e2eeCreateWorkspace signs real upstream genesis, seals KEK custody, and exports encrypted recovery bundle', async () => {
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol } = upstream;
@@ -203,6 +185,14 @@ test('e2eePairApprove only marks autoPairId approved when discovery record match
           .toBytes(),
       );
       return { ok: true, value: { workspaceId: 'ws-autopair-1' } };
+    }
+    if (params.path === 'e2eeMembers:workspaces') {
+      return {
+        ok: true,
+        value: [
+          { id: 'ws-autopair-1', name: 'Acme', genesisHash: wsGenesisHash },
+        ],
+      };
     }
     if (params.path === 'e2eeAccountPairing:submit') {
       relaySessions.set(params.args.lookupId, {
@@ -357,6 +347,12 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
           .toBytes(),
       );
       return { ok: true, value: { workspaceId: 'ws-pair-1' } };
+    }
+    if (params.path === 'e2eeMembers:workspaces') {
+      return {
+        ok: true,
+        value: [{ id: 'ws-pair-1', name: 'Acme', genesisHash: wsGenesisHash }],
+      };
     }
     if (params.path === 'e2eeWorkspaces:history') {
       const tipBytes = hexToBytes(recordsHex[recordsHex.length - 1]);

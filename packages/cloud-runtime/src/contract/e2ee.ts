@@ -230,6 +230,10 @@ export const E2eeStatusParams = z
   })
   .meta({ id: 'E2eeStatusParams' });
 
+export const StartInviteAccountParams = z
+  .object({ accountId: z.string().min(1) })
+  .meta({ id: 'StartInviteAccountParams' });
+
 export const E2eeCreateWorkspaceParams = z
   .object({
     name: z.string().min(1),
@@ -268,6 +272,10 @@ export const E2eePairStartResult = z
     qrPayload: z.string().optional(),
     safetyNumber: z.string().optional(),
     deviceLabel: z.string().optional(),
+    /** Requested workspaces this device holds keys for, once a request arrived. */
+    approvableWorkspaceIds: z.array(z.string()).optional(),
+    /** How many more it asks for that this device cannot approve. */
+    otherWorkspaceCount: z.number().int().nonnegative().optional(),
   })
   .meta({ id: 'E2eePairStartResult' });
 
@@ -288,6 +296,10 @@ export const E2eePairPollResult = z
     /** Approved workspaces this device has not installed, once it has installed another one. */
     unfinishedWorkspaceIds: z.array(z.string()).optional(),
     errorCode: z.string().optional(),
+    /** Requested workspaces this device holds keys for, once a request arrived. */
+    approvableWorkspaceIds: z.array(z.string()).optional(),
+    /** How many more it asks for that this device cannot approve. */
+    otherWorkspaceCount: z.number().int().nonnegative().optional(),
   })
   .meta({ id: 'E2eePairPollResult' });
 
@@ -297,6 +309,8 @@ export const E2eePairApproveParams = z
     pairingCode: z.string().min(1).optional(),
     attemptId: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
+    /** Approves exactly these of `approvableWorkspaceIds`; absent, only `workspaceId`. */
+    workspaceIds: z.array(z.string().min(1)).min(1).optional(),
     /** `false` declines a request, or withdraws the one this device sent. */
     approve: z.boolean(),
     /** Optional 32-hex `e2eeAutomaticPairing` discovery id to mark `'approved'` ONLY after cryptographic admission succeeds. */
@@ -308,8 +322,12 @@ export const E2eePairApproveResult = z
   .object({
     ok: z.boolean(),
     status: z.string().min(1),
+    /** Chosen workspaces that failed while others were approved. The request stays open, so
+     * the same call approves them again. */
+    unapprovedWorkspaceIds: z.array(z.string()).optional(),
   })
   .meta({ id: 'E2eePairApproveResult' });
+export type E2eePairApproveResult = z.output<typeof E2eePairApproveResult>;
 
 export const E2eeMachineOfferParams = z
   .object({
@@ -609,6 +627,16 @@ export const E2eeRecoveryVaultPlan = z
   })
   .meta({ id: 'E2eeRecoveryVaultPlan' });
 
+/** What a restore came to for one workspace. */
+export const E2eeRecoveryRestoredWorkspace = z
+  .object({
+    workspaceId: z.string().min(1),
+    name: z.string(),
+    /** `awaitingKeys`: this device is let in, but the backup lacked the newest key. */
+    outcome: z.enum(['restored', 'awaitingKeys', 'notBackedUp', 'failed']),
+  })
+  .meta({ id: 'E2eeRecoveryRestoredWorkspace' });
+
 export const E2eeRecoveryParams = z
   .object({
     operation: z.enum([
@@ -639,6 +667,8 @@ export const E2eeRecoveryParams = z
     passkeyLabel: z.string().optional(),
     entryId: z.string().optional(),
     compromised: z.boolean().optional(),
+    /** vaultRestore: also restore the account's other workspaces this device cannot open. */
+    includeOthers: z.boolean().optional(),
     cursor: z.string().optional(),
     limit: z.number().int().positive().max(50).optional(),
   })
@@ -657,6 +687,8 @@ export const E2eeRecoveryResult = z
     errorCode: z.string().optional(),
     vaultPlan: E2eeRecoveryVaultPlan.optional(),
     restoredWorkspaceIds: z.array(z.string()).optional(),
+    /** Set once the backup was opened, also when the named workspace was not restored. */
+    restoreOutcomes: z.array(E2eeRecoveryRestoredWorkspace).optional(),
     backedUpWorkspaceIds: z.array(z.string()).optional(),
     passkeys: z.array(E2eeRecoveryPasskeySummary).optional(),
     pendingPasskeyRemovals: z.array(E2eeRecoveryPasskeySummary).optional(),

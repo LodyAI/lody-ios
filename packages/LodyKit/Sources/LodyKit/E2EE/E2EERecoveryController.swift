@@ -243,7 +243,7 @@ private extension RecoveryAuthMethod {
 }
 
 /// The user's personal recovery backup. It opens with a passkey, a recovery password or a recovery
-/// file; restoring also reads the `.lodykey.json` files written when a workspace is created on iOS.
+/// file; restoring also reads the `.lodykey.json` files earlier versions wrote at creation.
 @MainActor
 final class E2EERecoveryController: UIViewController {
   private let model: E2EERecoveryModel
@@ -272,6 +272,9 @@ final class E2EERecoveryController: UIViewController {
 
   private func open(_ action: E2EERecoveryDraft.Action) {
     guard model.canManageVault else { return }
+    if action == .restore, !previewMode, let workspaceId = model.workspaceId {
+      return E2EELostAccessController.present(workspaceId: workspaceId)
+    }
     LodyShell.shared.presentNative(
       E2EERecoveryActionController(model: model.makeAction(action), previewMode: previewMode),
       title: action.title

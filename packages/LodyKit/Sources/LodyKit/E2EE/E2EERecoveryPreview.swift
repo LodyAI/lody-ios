@@ -26,7 +26,7 @@ final class E2EERecoveryPreview {
       replacing: scenario == .replacing,
       hasPassword: hasVault,
       hasFile: false,
-      passkeyCount: 0,
+      passkeyCount: scenario == .locked ? 1 : 0,
       passkeyUnconfirmed: false,
       passkeySupported: true,
       workspaces: [
@@ -36,20 +36,22 @@ final class E2EERecoveryPreview {
         .init(workspaceId: "ws-side", name: "Side Project", covered: false, backedUp: false),
       ]
     )
+    if scenario == .replacing { plan.workspaces[0].backupMissing = true }
   }
 
   func makeModel(backend: DataRuntimeBackendKind = .webview) -> E2EERecoveryModel {
     E2EERecoveryModel(workspaceId: Self.workspaceId, backend: { backend }, canOpen: { self.opened }, perform: { try await self.perform($0) })
   }
 
-  private func perform(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
+  func perform(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
     var result = RuntimeContract.E2eeRecoveryResult(ok: true)
     switch params.operation {
     case .vaultPlan:
       result.vaultPlan = plan
-    case .vaultSetup:
-      if !plan.hasVault {
+    case .vaultSetup, .vaultReplace, .vaultContinueReplacement:
+      if !plan.hasVault || params.operation != .vaultSetup {
         plan.hasVault = true
+        plan.replacing = false
         plan.hasPassword = params.method == .password
         plan.passkeyCount = params.method == .passkey ? 1 : 0
         plan.hasFile = params.method == .file

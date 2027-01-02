@@ -14,6 +14,7 @@ final class SessionListView: UIView {
   /// Presents the first-run guide's share sheet.
   var shareOnboarding: (([Any], UIView) -> Void)?
   var onboardingDismissed: (() -> Void)?
+  var setupRecovery: (() -> Void)?
   var forwarded: ((String, [String: Any]) -> Void)?
   var selectedSessionId: String {
     get { chats.selectedRowId }
@@ -60,13 +61,15 @@ final class SessionListView: UIView {
 
   /// Replaces the empty Chats list with the first-run guide; returns whether the scroll view changed.
   @discardableResult
-  func setOnboarding(_ pairing: HomeMachinePairing?) -> Bool {
+  func setOnboarding(_ pairing: HomeMachinePairing?, needsRecovery: Bool, addDevice: @escaping () -> Void) -> Bool {
+    defer { onboarding?.recoveryButton.isHidden = !needsRecovery }
     guard pairing !== onboarding?.pairing else { return false }
     onboarding?.pairing.setVisible(false)
     onboarding?.removeFromSuperview()
     onboarding = nil
     if let pairing {
-      let guide = HomeOnboardingView(frame: bounds, pairing: pairing)
+      let guide = HomeOnboardingView(frame: bounds, pairing: pairing, addDevice: addDevice)
+      guide.recoveryButton.addAction(UIAction { [weak self] _ in self?.setupRecovery?() }, for: .primaryActionTriggered)
       guide.share = { [weak self] items, source in self?.shareOnboarding?(items, source) }
       guide.pairingDismissed = { [weak self] in self?.onboardingDismissed?() }
       addSubview(guide)

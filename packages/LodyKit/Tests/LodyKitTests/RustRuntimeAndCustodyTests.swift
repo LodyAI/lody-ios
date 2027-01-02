@@ -827,6 +827,49 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     try await waitForBridge { removed == ["ws"] }
   }
 
+  func testFirstInvitationUsesOnlyAccountUntilCatalogTakesOwnership() async throws {
+    let dir = makeTempDirectory()
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    let invite = RuntimeClientProbe(), catalog = RuntimeClientProbe()
+    invite.runtimeReplies = [
+      "e2eeInviteJoin": #"{"requestId":"request","workspaceId":"invited","status":"pending"}"#,
+      "e2eeRefresh": #"{"workspaceId":"invited","state":"unlocked"}"#,
+    ]
+    var clients = [invite, catalog]
+    let runtime = DataRuntime(localStore: makeRuntimeStore(in: dir, file: "local.sqlite"),
+      preferredBackend: .rust, rustClientFactory: { config in
+        XCTAssertNil(config.initialWorkspaceId)
+        XCTAssertEqual(config.userId, "user")
+        return clients.removeFirst()
+      }, isBackgroundedProvider: { false }, modePins: pins)
+    defer { runtime.stop() }
+    let joined = try await runtime.performInvitation(RuntimeContract.Calls.E2eeInviteJoin.self,
+      .init(inviteToken: "token"), accountId: "user", owner: "invite", manual: true) { true }
+    XCTAssertEqual(joined.requestId, "request")
+    XCTAssertNil(runtime.workspace)
+    XCTAssertFalse(runtime.activeBackend.callsReady)
+    XCTAssertTrue(invite.started)
+    do {
+      _ = try await runtime.performInvitation(RuntimeContract.Calls.E2eeRefresh.self,
+        .init(workspaceId: joined.workspaceId), accountId: "other", owner: "invite", manual: false) { true }
+      XCTFail("A different account cannot read this request")
+    } catch { XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "not_ready") }
+    let event = try await runtime.performInvitation(RuntimeContract.Calls.E2eeRefresh.self,
+      .init(workspaceId: joined.workspaceId), accountId: "user", owner: "invite", manual: false) { true }
+    XCTAssertEqual(event.state, .unlocked)
+    XCTAssertEqual(pins.mode(joined.workspaceId), .unknown)
+    XCTAssertTrue(invite.commandActions.isEmpty)
+    XCTAssertNil(runtime.workspace)
+
+    try pins.observe(joined.workspaceId, mode: .e2ee, genesis: String(repeating: "b", count: 64))
+    runtime.start(workspace: joined.workspaceId, owner: "catalog", userId: "user")
+    runtime.stop(owner: "invite")
+    XCTAssertFalse(invite.started)
+    XCTAssertTrue(catalog.started)
+    XCTAssertEqual(runtime.workspace, joined.workspaceId)
+    XCTAssertEqual(catalog.commandActions.first, "pin_security_mode")
+  }
+
   func testRevocationDiscardsGrantOwnerButAllowsPairingOnAFreshLockedClient() async throws {
     let dir = makeTempDirectory()
     let id = UUID().uuidString

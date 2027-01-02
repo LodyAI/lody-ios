@@ -356,6 +356,47 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
+  func testAllowingADeviceSendsOnlyTheChosenWorkspacesAndRetriesTheRest() async {
+    var sent: [RuntimeContract.E2eePairApproveParams] = []
+    let model = E2EEPairingModel(initialMode: .approver, workspaceId: "ws-open", previewMode: false)
+    model.performPairStart = { _ in
+      .init(pairingSessionId: "lookup", status: "request_received", deviceLabel: "New Mac",
+            approvableWorkspaceIds: ["ws-a", "ws-b", "ws-c"], otherWorkspaceCount: 1)
+    }
+    model.performPairApprove = { params in
+      sent.append(params)
+      if sent.count == 1 { throw DataRuntime.failure("timeout", "") }
+      return .init(ok: true, status: "approved", unapprovedWorkspaceIds: sent.count == 2 ? ["ws-c"] : nil)
+    }
+    model.approverCodeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    model.startApproverWithCode()
+    await waitUntilIdle(model)
+    XCTAssertEqual(model.chosen, ["ws-a", "ws-b", "ws-c"], "Everything it asks for starts chosen")
+    XCTAssertEqual(model.otherWorkspaceCount, 1)
+    XCTAssertNil(model.decisionParams(sessionId: "lookup", approve: false).workspaceIds)
+
+    model.toggle("ws-b")
+    model.decideApprover(approve: true)
+    await waitUntilIdle(model)
+    XCTAssertEqual(sent.last?.workspaceIds, ["ws-a", "ws-c"])
+    XCTAssertEqual(
+      model.outcome, .partlyApproved(unfinished: ListFormatter.localizedString(byJoining: ["ws-a", "ws-c"])),
+      "Some of it may be signed, so the choice cannot change"
+    )
+
+    model.decideApprover(approve: true)
+    await waitUntilIdle(model)
+    XCTAssertEqual(sent.last?.workspaceIds, ["ws-a", "ws-c"])
+    XCTAssertEqual(model.outcome, .partlyApproved(unfinished: "ws-c"))
+
+    model.decideApprover(approve: true)
+    await waitUntilIdle(model)
+    XCTAssertEqual(sent.last?.workspaceIds, ["ws-c"])
+    XCTAssertEqual(sent.last?.pairingSessionId, "lookup")
+    XCTAssertEqual(model.outcome, .approved)
+  }
+
+  @MainActor
   func testAUsedPairingCodeAsksForANewOneInsteadOfARetry() {
     let model = E2EEPairingModel(previewMode: true)
     model.codeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
@@ -490,6 +531,11 @@ final class E2EEFoundationTests: XCTestCase {
     let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
     XCTAssertEqual(E2EEPairingQRPayload.code(in: "lody://pair/" + code), code)
     XCTAssertEqual(E2EEPairingQRPayload.code(in: "LODY://PAIR/7h4k-9m2p-q8r5-s3t6-v1w4-x9y2-z5a8\n"), code)
+    for install in ["https://lody.ai/download/", "https://lody.ai/zh/download/"] {
+      XCTAssertTrue(E2EEPairingQRPayload.installsLody(install))
+      XCTAssertNil(E2EEPairingQRPayload.code(in: install))
+    }
+    XCTAssertFalse(E2EEPairingQRPayload.installsLody("lody://pair/" + code))
     for other in ["", code, "https://lody.ai/pair/" + code, "lody://session/" + code, "lody://pair/", "lody://pair/7H4K",
                   "lody://pair/" + code + "0", "lody://pair/" + code.replacingOccurrences(of: "7", with: "U")] {
       XCTAssertNil(E2EEPairingQRPayload.code(in: other), other)
@@ -511,19 +557,20 @@ final class E2EEFoundationTests: XCTestCase {
   func testScanToJoinConsumesPendingCodeOnceWithoutSubmitting() {
     let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
     E2EESessionStore.shared.receivePendingPairing(code: code)
-    let scanner = E2EEPairingController(workspaceId: "ws", scansToJoin: true)
+    XCTAssertTrue(E2EEPairingController(workspaceId: "ws", joinEntry: .show).model.codeInput.isEmpty)
+    let scanner = E2EEPairingController(workspaceId: "ws", joinEntry: .scan)
     XCTAssertNil(E2EESessionStore.shared.pendingPairing)
     XCTAssertEqual(scanner.model.codeInput, code)
     XCTAssertEqual(scanner.model.status, "idle")
     XCTAssertNil(scanner.model.pairingSessionId)
-    XCTAssertTrue(E2EEPairingController(scansToJoin: true).model.codeInput.isEmpty)
+    XCTAssertTrue(E2EEPairingController(joinEntry: .scan).model.codeInput.isEmpty)
   }
 
   @MainActor
   func testPreviewLeavesACodeFromASystemLinkAlone() {
     E2EESessionStore.shared.receivePendingPairing(code: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
     defer { _ = E2EESessionStore.shared.consumePendingPairing() }
-    _ = E2EEPairingController(scansToJoin: true, previewMode: true)
+    _ = E2EEPairingController(joinEntry: .scan, previewMode: true)
     XCTAssertNotNil(E2EESessionStore.shared.pendingPairing)
   }
 

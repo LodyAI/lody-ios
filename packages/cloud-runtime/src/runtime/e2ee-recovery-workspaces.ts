@@ -103,7 +103,8 @@ async function openStoredWorkspace(
 
 export type OpenedWorkspace = Awaited<ReturnType<typeof openStoredWorkspace>>;
 
-async function withOpened<T>(
+/** Opens each workspace beside the app's own session, and closes them all when `use` ends. */
+export async function withOpenedWorkspaces<T>(
   scope: RecoveryScope,
   workspaces: readonly RecoveryWorkspace[],
   use: (opened: readonly OpenedWorkspace[]) => Promise<T>,
@@ -157,7 +158,7 @@ export async function withReplaceableWorkspaces<T>(
   use: (opened: readonly OpenedWorkspace[]) => Promise<T>,
 ): Promise<T> {
   const workspaces = await queryE2eeWorkspaces(scope.bridge);
-  return withOpened(scope, workspaces, async (opened) => {
+  return withOpenedWorkspaces(scope, workspaces, async (opened) => {
     const missing = await Promise.all(
       opened
         .filter(({ state }) => state !== 'unlocked')
@@ -194,7 +195,7 @@ export async function withJournaledWorkspaces<T>(
     ({ genesisHash }) =>
       journaled.size > 0 && (!genesisHash || journaled.has(genesisHash)),
   );
-  return withOpened(scope, involved, async (opened) => {
+  return withOpenedWorkspaces(scope, involved, async (opened) => {
     const missing = opened.filter(
       ({ state }) => state !== 'unlocked' && !CANNOT_SIGN.has(state),
     );

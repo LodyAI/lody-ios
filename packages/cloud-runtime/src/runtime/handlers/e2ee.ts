@@ -60,6 +60,15 @@ export function registerE2ee(
     ...members,
     ...extensions,
   };
+  channel.handle('startInviteAccount', ({ accountId }) => {
+    if (!ctx.e2ee) return failClosed();
+    if (ctx.state.workspace || ctx.state.userId) {
+      throw new ContractError('account_changed');
+    }
+    ctx.e2ee.bindInviteAccount(accountId);
+    ctx.state.userId = accountId;
+    return {};
+  });
   channel.handle('e2eeStatus', async ({ workspaceId }) => {
     if (ctx.e2ee) return ctx.e2ee.getStatus(workspaceId);
     return { workspaceId, state: 'plaintext' as const };

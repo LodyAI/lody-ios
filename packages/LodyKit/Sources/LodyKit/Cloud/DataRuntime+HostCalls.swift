@@ -3,6 +3,25 @@ import UIKit
 
 extension DataRuntime {
   func handle(_ id: String, _ request: RuntimeContract.HostRequest) {
+    if workspace == nil {
+      // A link is not a workspace grant. Only join custody, claim and key delivery are needed.
+      guard invitationIsCurrent?() == true else {
+        channel?.fail(id: id, method: request.method, code: "account_changed")
+        return
+      }
+      switch request {
+      case .e2eeCustody(.getOrCreateKek), .e2eeCustody(.readSlot), .e2eeCustody(.writeSlot), .e2eeCustody(.deleteSlot):
+        break
+      case .e2eeCloud(.convex(let call)) where [
+        "e2eeMembers:preview", "e2eeMembers:submit", "e2eeMembers:claim", "e2eeWorkspaces:history",
+        "e2eeEpochStaging:readGroup", "e2eeMailbox:fetch", "e2eeMailbox:report", "e2eeMailbox:repair",
+      ].contains(call.path):
+        break
+      default:
+        channel?.fail(id: id, method: request.method, code: "workspace_required")
+        return
+      }
+    }
     switch request {
     case .grant:
       grantWaiters.append(id)
@@ -95,15 +114,21 @@ extension DataRuntime {
     }
     let user = userId, scope = generation, activeWorkspace = workspace
     e2eeCloudTasks[id] = Task { [weak self] in
+      guard !Task.isCancelled, let self, self.channel === channel, self.generation == scope, self.userId == user else { return }
+      guard activeWorkspace != nil || self.invitationIsCurrent?() == true else {
+        self.e2eeCloudTasks.removeValue(forKey: id)
+        channel.fail(id: id, method: Call.method, code: "account_changed")
+        return
+      }
       let result = await E2EECloud.execute(params)
-      guard !Task.isCancelled, let self, self.channel === channel else { return }
+      guard !Task.isCancelled, self.channel === channel else { return }
       self.e2eeCloudTasks.removeValue(forKey: id)
       if !result.ok, case .convex(let convex) = params {
         DiagnosticsStore.shared.record("e2ee", "cloud_failed", fields: [
           "e2eePath": convex.path, "e2eeCode": result.errorCode ?? "",
         ])
       }
-      guard self.userId == user else {
+      guard self.userId == user, activeWorkspace != nil || self.invitationIsCurrent?() == true else {
         channel.fail(id: id, method: Call.method, code: "account_changed")
         return
       }

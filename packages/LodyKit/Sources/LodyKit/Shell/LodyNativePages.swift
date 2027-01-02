@@ -70,6 +70,9 @@ enum LodyNativePages {
     "machines-empty-preview": { _ in MachinesPreview.make(scenario: "empty") },
     "machines-many-preview": { _ in MachinesPreview.make(scenario: "many") },
     "e2ee-invite-join": { _ in E2EEInviteJoinController() },
+    "e2ee-invite-join-preview": { params in
+      E2EEInviteJoinPreview.make(scenario: params["scenario"] as? String ?? "accept")
+    },
     "e2ee-approval": { params in
       E2EEApprovalController(workspaceId: params["workspaceId"] as? String ?? "")
     },
@@ -157,6 +160,9 @@ enum LodyNativePages {
       if scenario == "encrypted" {
         return CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true)
       }
+      if scenario == "encrypted-existing" {
+        return CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true, previewBackup: .existing)
+      }
       return CreateWorkspaceController(initialKind: .standard, previewMode: true)
     },
     "e2ee-pairing": { params in
@@ -171,7 +177,19 @@ enum LodyNativePages {
       let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
       return E2EEPairingController(initialMode: mode, previewMode: true)
     },
-    "e2ee-pairing-scan-preview": { _ in E2EEPairingController(scansToJoin: true, previewMode: true) },
+    "e2ee-pairing-type-preview": { _ in
+      E2EEPairingController(joinEntry: .type, previewMode: true)
+    },
+    "e2ee-pairing-review-preview": { params in
+      let page = E2EEPairingController(initialMode: .approver, previewMode: true)
+      if params["partly"] as? Bool == true {
+        page.model.performPairApprove = { _ in .init(ok: true, status: "approved", unapprovedWorkspaceIds: ["studio"]) }
+      }
+      page.model.approverCodeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+      page.model.startApproverWithCode()
+      return page
+    },
+    "e2ee-pairing-scan-preview": { _ in E2EEPairingController(joinEntry: .scan, previewMode: true) },
     "e2ee-pairing-revoked-preview": { _ in E2EEPairingController(previewMode: true, previewRevoked: true) },
     "e2ee-machine-offer": { params in
       E2EEMachineOfferController(workspaceId: params["workspaceId"] as? String ?? "")
@@ -187,6 +205,9 @@ enum LodyNativePages {
     },
     "e2ee-recovery": { params in
       E2EERecoveryController(workspaceId: params["workspaceId"] as? String)
+    },
+    "e2ee-lost-access-preview": { params in
+      E2EELostAccessPreview.make(scenario: params["scenario"] as? String ?? "alone")
     },
     "e2ee-recovery-preview": { _ in E2EERecoveryController(preview: .existing) },
     "e2ee-recovery-rust-preview": { _ in E2EERecoveryController(preview: .existing, previewBackend: .rust) },

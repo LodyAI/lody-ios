@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeLedgerHistory","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","streamsPath","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","widgetCatalog","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeLedgerHistory","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","startInviteAccount","statusViewCommand","streamsPath","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","todayResolveImage","turnDiff","unlinkPullRequest","widgetCatalog","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -5585,13 +5585,15 @@ extension RuntimeContract {
     public var pairingCode: String?
     public var attemptId: String?
     public var workspaceId: String?
+    public var workspaceIds: [String]?
     public var approve: Bool
     public var autoPairId: String?
-    public init(pairingSessionId: String? = nil, pairingCode: String? = nil, attemptId: String? = nil, workspaceId: String? = nil, approve: Bool, autoPairId: String? = nil) {
+    public init(pairingSessionId: String? = nil, pairingCode: String? = nil, attemptId: String? = nil, workspaceId: String? = nil, workspaceIds: [String]? = nil, approve: Bool, autoPairId: String? = nil) {
       self.pairingSessionId = pairingSessionId
       self.pairingCode = pairingCode
       self.attemptId = attemptId
       self.workspaceId = workspaceId
+      self.workspaceIds = workspaceIds
       self.approve = approve
       self.autoPairId = autoPairId
     }
@@ -5601,6 +5603,7 @@ extension RuntimeContract {
       self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
       self.attemptId = try c.decodeIfPresent(String.self, forKey: Key("attemptId"))
       self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.workspaceIds = try c.decodeIfPresent([String].self, forKey: Key("workspaceIds"))
       self.approve = try c.decode(Bool.self, forKey: Key("approve"))
       self.autoPairId = try c.decodeIfPresent(String.self, forKey: Key("autoPairId"))
     }
@@ -5610,6 +5613,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
       try c.encodeIfPresent(self.attemptId, forKey: Key("attemptId"))
       try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.workspaceIds, forKey: Key("workspaceIds"))
       try c.encode(self.approve, forKey: Key("approve"))
       try c.encodeIfPresent(self.autoPairId, forKey: Key("autoPairId"))
     }
@@ -5618,19 +5622,23 @@ extension RuntimeContract {
   public struct E2eePairApproveResult: Codable, Sendable, Equatable {
     public var ok: Bool
     public var status: String
-    public init(ok: Bool, status: String) {
+    public var unapprovedWorkspaceIds: [String]?
+    public init(ok: Bool, status: String, unapprovedWorkspaceIds: [String]? = nil) {
       self.ok = ok
       self.status = status
+      self.unapprovedWorkspaceIds = unapprovedWorkspaceIds
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.ok = try c.decode(Bool.self, forKey: Key("ok"))
       self.status = try c.decode(String.self, forKey: Key("status"))
+      self.unapprovedWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("unapprovedWorkspaceIds"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.ok, forKey: Key("ok"))
       try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.unapprovedWorkspaceIds, forKey: Key("unapprovedWorkspaceIds"))
     }
   }
 
@@ -5687,7 +5695,9 @@ extension RuntimeContract {
     public var completedWorkspaceId: String?
     public var unfinishedWorkspaceIds: [String]?
     public var errorCode: String?
-    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, unfinishedWorkspaceIds: [String]? = nil, errorCode: String? = nil) {
+    public var approvableWorkspaceIds: [String]?
+    public var otherWorkspaceCount: Int?
+    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, unfinishedWorkspaceIds: [String]? = nil, errorCode: String? = nil, approvableWorkspaceIds: [String]? = nil, otherWorkspaceCount: Int? = nil) {
       self.pairingSessionId = pairingSessionId
       self.status = status
       self.safetyNumber = safetyNumber
@@ -5695,6 +5705,8 @@ extension RuntimeContract {
       self.completedWorkspaceId = completedWorkspaceId
       self.unfinishedWorkspaceIds = unfinishedWorkspaceIds
       self.errorCode = errorCode
+      self.approvableWorkspaceIds = approvableWorkspaceIds
+      self.otherWorkspaceCount = otherWorkspaceCount
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5705,6 +5717,8 @@ extension RuntimeContract {
       self.completedWorkspaceId = try c.decodeIfPresent(String.self, forKey: Key("completedWorkspaceId"))
       self.unfinishedWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("unfinishedWorkspaceIds"))
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
+      self.approvableWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("approvableWorkspaceIds"))
+      self.otherWorkspaceCount = try c.decodeIfPresent(Int.self, forKey: Key("otherWorkspaceCount"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5715,6 +5729,8 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.completedWorkspaceId, forKey: Key("completedWorkspaceId"))
       try c.encodeIfPresent(self.unfinishedWorkspaceIds, forKey: Key("unfinishedWorkspaceIds"))
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
+      try c.encodeIfPresent(self.approvableWorkspaceIds, forKey: Key("approvableWorkspaceIds"))
+      try c.encodeIfPresent(self.otherWorkspaceCount, forKey: Key("otherWorkspaceCount"))
     }
   }
 
@@ -5761,13 +5777,17 @@ extension RuntimeContract {
     public var qrPayload: String?
     public var safetyNumber: String?
     public var deviceLabel: String?
-    public init(pairingSessionId: String, status: String, pairingCode: String? = nil, qrPayload: String? = nil, safetyNumber: String? = nil, deviceLabel: String? = nil) {
+    public var approvableWorkspaceIds: [String]?
+    public var otherWorkspaceCount: Int?
+    public init(pairingSessionId: String, status: String, pairingCode: String? = nil, qrPayload: String? = nil, safetyNumber: String? = nil, deviceLabel: String? = nil, approvableWorkspaceIds: [String]? = nil, otherWorkspaceCount: Int? = nil) {
       self.pairingSessionId = pairingSessionId
       self.status = status
       self.pairingCode = pairingCode
       self.qrPayload = qrPayload
       self.safetyNumber = safetyNumber
       self.deviceLabel = deviceLabel
+      self.approvableWorkspaceIds = approvableWorkspaceIds
+      self.otherWorkspaceCount = otherWorkspaceCount
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5777,6 +5797,8 @@ extension RuntimeContract {
       self.qrPayload = try c.decodeIfPresent(String.self, forKey: Key("qrPayload"))
       self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
       self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
+      self.approvableWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("approvableWorkspaceIds"))
+      self.otherWorkspaceCount = try c.decodeIfPresent(Int.self, forKey: Key("otherWorkspaceCount"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5786,6 +5808,8 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.qrPayload, forKey: Key("qrPayload"))
       try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
       try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
+      try c.encodeIfPresent(self.approvableWorkspaceIds, forKey: Key("approvableWorkspaceIds"))
+      try c.encodeIfPresent(self.otherWorkspaceCount, forKey: Key("otherWorkspaceCount"))
     }
   }
 
@@ -6013,9 +6037,10 @@ extension RuntimeContract {
     public var passkeyLabel: String?
     public var entryId: String?
     public var compromised: Bool?
+    public var includeOthers: Bool?
     public var cursor: String?
     public var limit: Int?
-    public init(operation: E2eeRecoveryParamsOperation, workspaceId: String? = nil, bundleJson: String? = nil, fileBase64: String? = nil, password: String? = nil, newPassword: String? = nil, method: E2eeRecoveryParamsMethod? = nil, serviceLocator: String? = nil, passkeyLabel: String? = nil, entryId: String? = nil, compromised: Bool? = nil, cursor: String? = nil, limit: Int? = nil) {
+    public init(operation: E2eeRecoveryParamsOperation, workspaceId: String? = nil, bundleJson: String? = nil, fileBase64: String? = nil, password: String? = nil, newPassword: String? = nil, method: E2eeRecoveryParamsMethod? = nil, serviceLocator: String? = nil, passkeyLabel: String? = nil, entryId: String? = nil, compromised: Bool? = nil, includeOthers: Bool? = nil, cursor: String? = nil, limit: Int? = nil) {
       self.operation = operation
       self.workspaceId = workspaceId
       self.bundleJson = bundleJson
@@ -6027,6 +6052,7 @@ extension RuntimeContract {
       self.passkeyLabel = passkeyLabel
       self.entryId = entryId
       self.compromised = compromised
+      self.includeOthers = includeOthers
       self.cursor = cursor
       self.limit = limit
     }
@@ -6043,6 +6069,7 @@ extension RuntimeContract {
       self.passkeyLabel = try c.decodeIfPresent(String.self, forKey: Key("passkeyLabel"))
       self.entryId = try c.decodeIfPresent(String.self, forKey: Key("entryId"))
       self.compromised = try c.decodeIfPresent(Bool.self, forKey: Key("compromised"))
+      self.includeOthers = try c.decodeIfPresent(Bool.self, forKey: Key("includeOthers"))
       self.cursor = try c.decodeIfPresent(String.self, forKey: Key("cursor"))
       self.limit = try c.decodeIfPresent(Int.self, forKey: Key("limit"))
     }
@@ -6059,6 +6086,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.passkeyLabel, forKey: Key("passkeyLabel"))
       try c.encodeIfPresent(self.entryId, forKey: Key("entryId"))
       try c.encodeIfPresent(self.compromised, forKey: Key("compromised"))
+      try c.encodeIfPresent(self.includeOthers, forKey: Key("includeOthers"))
       try c.encodeIfPresent(self.cursor, forKey: Key("cursor"))
       try c.encodeIfPresent(self.limit, forKey: Key("limit"))
     }
@@ -6083,6 +6111,36 @@ extension RuntimeContract {
     }
   }
 
+  public enum E2eeRecoveryRestoredWorkspaceOutcome: String, Codable, Sendable, Equatable, CaseIterable {
+    case restored = "restored"
+    case awaitingKeys = "awaitingKeys"
+    case notBackedUp = "notBackedUp"
+    case failed = "failed"
+  }
+
+  public struct E2eeRecoveryRestoredWorkspace: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var name: String
+    public var outcome: E2eeRecoveryRestoredWorkspaceOutcome
+    public init(workspaceId: String, name: String, outcome: E2eeRecoveryRestoredWorkspaceOutcome) {
+      self.workspaceId = workspaceId
+      self.name = name
+      self.outcome = outcome
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.outcome = try c.decode(E2eeRecoveryRestoredWorkspaceOutcome.self, forKey: Key("outcome"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encode(self.outcome, forKey: Key("outcome"))
+    }
+  }
+
   public struct E2eeRecoveryResult: Codable, Sendable, Equatable {
     public var ok: Bool
     public var workspaceId: String?
@@ -6095,6 +6153,7 @@ extension RuntimeContract {
     public var errorCode: String?
     public var vaultPlan: E2eeRecoveryVaultPlan?
     public var restoredWorkspaceIds: [String]?
+    public var restoreOutcomes: [E2eeRecoveryRestoredWorkspace]?
     public var backedUpWorkspaceIds: [String]?
     public var passkeys: [E2eeRecoveryPasskeySummary]?
     public var pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]?
@@ -6102,7 +6161,7 @@ extension RuntimeContract {
     public var securityEventsDisabled: Bool?
     public var replacementOutcome: String?
     public var missingWorkspaceNames: [String]?
-    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, vaultId: String? = nil, bundleJson: String? = nil, recoveryFileB64: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
+    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, vaultId: String? = nil, bundleJson: String? = nil, recoveryFileB64: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, restoreOutcomes: [E2eeRecoveryRestoredWorkspace]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
       self.ok = ok
       self.workspaceId = workspaceId
       self.genesisHash = genesisHash
@@ -6114,6 +6173,7 @@ extension RuntimeContract {
       self.errorCode = errorCode
       self.vaultPlan = vaultPlan
       self.restoredWorkspaceIds = restoredWorkspaceIds
+      self.restoreOutcomes = restoreOutcomes
       self.backedUpWorkspaceIds = backedUpWorkspaceIds
       self.passkeys = passkeys
       self.pendingPasskeyRemovals = pendingPasskeyRemovals
@@ -6135,6 +6195,7 @@ extension RuntimeContract {
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
       self.vaultPlan = try c.decodeIfPresent(E2eeRecoveryVaultPlan.self, forKey: Key("vaultPlan"))
       self.restoredWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("restoredWorkspaceIds"))
+      self.restoreOutcomes = try c.decodeIfPresent([E2eeRecoveryRestoredWorkspace].self, forKey: Key("restoreOutcomes"))
       self.backedUpWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("backedUpWorkspaceIds"))
       self.passkeys = try c.decodeIfPresent([E2eeRecoveryPasskeySummary].self, forKey: Key("passkeys"))
       self.pendingPasskeyRemovals = try c.decodeIfPresent([E2eeRecoveryPasskeySummary].self, forKey: Key("pendingPasskeyRemovals"))
@@ -6156,6 +6217,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
       try c.encodeIfPresent(self.vaultPlan, forKey: Key("vaultPlan"))
       try c.encodeIfPresent(self.restoredWorkspaceIds, forKey: Key("restoredWorkspaceIds"))
+      try c.encodeIfPresent(self.restoreOutcomes, forKey: Key("restoreOutcomes"))
       try c.encodeIfPresent(self.backedUpWorkspaceIds, forKey: Key("backedUpWorkspaceIds"))
       try c.encodeIfPresent(self.passkeys, forKey: Key("passkeys"))
       try c.encodeIfPresent(self.pendingPasskeyRemovals, forKey: Key("pendingPasskeyRemovals"))
@@ -16426,6 +16488,21 @@ extension RuntimeContract {
     }
   }
 
+  public struct StartInviteAccountParams: Codable, Sendable, Equatable {
+    public var accountId: String
+    public init(accountId: String) {
+      self.accountId = accountId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+    }
+  }
+
   public enum StartParamsWorkspaceMode: String, Codable, Sendable, Equatable, CaseIterable {
     case plaintext = "plaintext"
     case e2ee = "e2ee"
@@ -19671,6 +19748,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum StartInviteAccount: RuntimeCall {
+      public typealias Params = RuntimeContract.StartInviteAccountParams
+      public typealias Result = RuntimeContract.Empty
+      public static let method = "startInviteAccount"
+      public static let timeout: Double = 10
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .startInviteAccount(let result) = value { return result }
+        return nil
+      }
+    }
     public enum StatusViewCommand: RuntimeCall {
       public typealias Params = RuntimeContract.StatusViewCommandParams
       public typealias Result = RuntimeContract.StatusViewCommandResult
@@ -19974,6 +20061,7 @@ extension RuntimeContract {
     case setTabClosed(RuntimeContract.Empty)
     case snoozePresets(RuntimeContract.SnoozePresetsResult)
     case start(RuntimeContract.Empty)
+    case startInviteAccount(RuntimeContract.Empty)
     case statusViewCommand(RuntimeContract.StatusViewCommandResult)
     case streamsPath(RuntimeContract.Empty)
     case todayAppendSession(RuntimeContract.TodayAppendSessionResult)
@@ -20170,6 +20258,7 @@ extension RuntimeContract {
         case "setTabClosed": message = .result(id: id, .setTabClosed(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "snoozePresets": message = .result(id: id, .snoozePresets(try c.decode(RuntimeContract.SnoozePresetsResult.self, forKey: Key("payload"))))
         case "start": message = .result(id: id, .start(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "startInviteAccount": message = .result(id: id, .startInviteAccount(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "statusViewCommand": message = .result(id: id, .statusViewCommand(try c.decode(RuntimeContract.StatusViewCommandResult.self, forKey: Key("payload"))))
         case "streamsPath": message = .result(id: id, .streamsPath(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "todayAppendSession": message = .result(id: id, .todayAppendSession(try c.decode(RuntimeContract.TodayAppendSessionResult.self, forKey: Key("payload"))))

@@ -458,6 +458,11 @@
       "timeoutMs": 10000
     },
     "start": { "params": "StartParams", "result": "Empty", "timeoutMs": 10000 },
+    "startInviteAccount": {
+      "params": "StartInviteAccountParams",
+      "result": "Empty",
+      "timeoutMs": 10000
+    },
     "statusViewCommand": {
       "params": "StatusViewCommandParams",
       "result": "StatusViewCommandResult",
@@ -3250,6 +3255,11 @@
         "pairingCode": { "type": "string", "minLength": 1 },
         "attemptId": { "type": "string", "minLength": 1 },
         "workspaceId": { "type": "string", "minLength": 1 },
+        "workspaceIds": {
+          "minItems": 1,
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
         "approve": { "type": "boolean" },
         "autoPairId": { "type": "string", "minLength": 1 }
       },
@@ -3259,7 +3269,11 @@
       "type": "object",
       "properties": {
         "ok": { "type": "boolean" },
-        "status": { "type": "string", "minLength": 1 }
+        "status": { "type": "string", "minLength": 1 },
+        "unapprovedWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
       },
       "required": ["ok", "status"]
     },
@@ -3294,7 +3308,16 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "errorCode": { "type": "string" }
+        "errorCode": { "type": "string" },
+        "approvableWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "otherWorkspaceCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       },
       "required": ["pairingSessionId", "status"]
     },
@@ -3317,7 +3340,16 @@
         "pairingCode": { "type": "string" },
         "qrPayload": { "type": "string" },
         "safetyNumber": { "type": "string" },
-        "deviceLabel": { "type": "string" }
+        "deviceLabel": { "type": "string" },
+        "approvableWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "otherWorkspaceCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       },
       "required": ["pairingSessionId", "status"]
     },
@@ -3452,6 +3484,7 @@
         "passkeyLabel": { "type": "string" },
         "entryId": { "type": "string" },
         "compromised": { "type": "boolean" },
+        "includeOthers": { "type": "boolean" },
         "cursor": { "type": "string" },
         "limit": { "type": "integer", "exclusiveMinimum": 0, "maximum": 50 }
       },
@@ -3464,6 +3497,18 @@
         "label": { "type": "string" }
       },
       "required": ["entryId", "label"]
+    },
+    "E2eeRecoveryRestoredWorkspace": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "outcome": {
+          "type": "string",
+          "enum": ["restored", "awaitingKeys", "notBackedUp", "failed"]
+        }
+      },
+      "required": ["workspaceId", "name", "outcome"]
     },
     "E2eeRecoveryResult": {
       "type": "object",
@@ -3481,6 +3526,10 @@
         "restoredWorkspaceIds": {
           "type": "array",
           "items": { "type": "string" }
+        },
+        "restoreOutcomes": {
+          "type": "array",
+          "items": { "$ref": "E2eeRecoveryRestoredWorkspace" }
         },
         "backedUpWorkspaceIds": {
           "type": "array",
@@ -8150,6 +8199,11 @@
         "presets": { "type": "array", "items": { "$ref": "SnoozePreset" } }
       },
       "required": ["nowMs", "presets"]
+    },
+    "StartInviteAccountParams": {
+      "type": "object",
+      "properties": { "accountId": { "type": "string", "minLength": 1 } },
+      "required": ["accountId"]
     },
     "StartParams": {
       "type": "object",

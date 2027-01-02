@@ -522,6 +522,19 @@ export async function openCustodySlot(
   }
 }
 
+type StoredDevice = NonNullable<Awaited<ReturnType<typeof openCustodySlot>>>;
+
+/** Whether this phone's saved device can read the workspace. */
+export function hasEpochKeys(
+  stored: StoredDevice | undefined,
+): stored is StoredDevice {
+  return (
+    stored !== undefined &&
+    Object.keys({ ...stored.epochKeysBase64, ...stored.epochEnvelopes })
+      .length > 0
+  );
+}
+
 export type VerifiedLedgerFetchResult =
   | {
       readonly ok: true;
@@ -1180,6 +1193,14 @@ export class E2eeSessionController {
   /** True while waiting for approval, a key or the network, never for a refusal. */
   isRetryable(workspaceId: string): boolean {
     return this.retryable && this.activeWorkspaceId === workspaceId;
+  }
+
+  /** A fresh invite-only view can check a pending claim without activating its workspace. */
+  bindInviteAccount(accountId: string): void {
+    if (!accountId || this.activeAccountId || this.activeWorkspaceId) {
+      throw new ContractError('account_changed');
+    }
+    this.activeAccountId = accountId;
   }
 
   /** User-requested attempt; joins one already running. */

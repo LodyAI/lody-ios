@@ -1309,6 +1309,253 @@ test('withdrawing by pairingCode or attemptId cancels slow or timed-out e2eePair
   );
 });
 
+test('one Allow lets a new device into every chosen workspace', async (t) => {
+  const { e2eeProtocol } = await loadUpstreamE2ee();
+  const accountId = 'k97manyacc0001';
+  const { env, devices } = pairingDevices(accountId, [
+    'phone',
+    'laptop',
+    'other',
+  ]);
+  const [phone, laptop, other] = devices;
+  const create = (device, name) =>
+    device.pairing.e2eeCreateWorkspace({
+      name,
+      recoveryPassword: 'test-recovery-password',
+    });
+  const acme = await create(phone, 'Acme');
+  const studio = await create(phone, 'Studio');
+  const lab = await create(phone, 'Lab');
+  await create(other, 'Elsewhere');
+  const open = await create(phone, 'Open');
+  const length = ({ workspaceId }) =>
+    env.workspaces.get(workspaceId).recordsHex.length;
+  const before = [acme, studio, lab, open].map(length);
+
+  const shown = await laptop.pairing.e2eePairStart({ mode: 'requester' });
+  const incoming = await phone.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId: open.workspaceId,
+    pairingCode: shown.qrPayload,
+  });
+  assert.deepEqual(
+    incoming.approvableWorkspaceIds.toSorted(),
+    [acme, studio, lab, open].map((item) => item.workspaceId).toSorted(),
+  );
+  assert.equal(incoming.otherWorkspaceCount, 1);
+  assert.deepEqual([acme, studio, lab, open].map(length), before);
+
+  const approve = (chosen) =>
+    phone.pairing.e2eePairApprove({
+      pairingSessionId: incoming.pairingSessionId,
+      workspaceId: open.workspaceId,
+      workspaceIds: chosen.map((item) => item.workspaceId),
+      approve: true,
+    });
+  await assert.rejects(approve([acme, { workspaceId: 'ws-unasked' }]), {
+    code: 'e2ee_pairing_workspace_not_in_request',
+  });
+  assert.equal(length(acme), before[0]);
+
+  // Studio cannot be reached at first. Acme goes ahead, and Allow again adds only Studio.
+  const { cloud } = phone.bridge;
+  phone.bridge.cloud = async (params) =>
+    params.path === 'e2eeWorkspaces:appendRecord' &&
+    params.args.workspaceId === studio.workspaceId
+      ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+      : cloud(params);
+  const partly = await approve([studio, acme]);
+  assert.deepEqual(partly.unapprovedWorkspaceIds, [studio.workspaceId]);
+  const admitted = length(acme);
+  assert.ok(admitted > before[0]);
+  phone.bridge.cloud = cloud;
+  const rest = await approve([studio, acme]);
+  assert.equal(rest.unapprovedWorkspaceIds, undefined);
+  assert.equal(length(acme), admitted, 'Acme is not signed twice');
+
+  // Nothing but the chosen workspaces changed, and the open one is still open.
+  assert.equal(length(lab), before[2]);
+  assert.equal(length(open), before[3]);
+  assert.equal(phone.session.currentWorkspaceId, open.workspaceId);
+  const { approvals } = env.pairingSessions.get(shown.pairingSessionId);
+  const rows = approvals.map(({ approvalHex }) =>
+    e2eeProtocol
+      .decodePairingApproval(hexToBytes(approvalHex))
+      .success.rows.map((row) => bytesToHex(row.genesis)),
+  );
+  assert.deepEqual(rows, [[acme.genesisHash], [studio.genesisHash]]);
+
+  // The laptop goes on looking for the workspaces nobody allowed. That must not outlast this.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const joined = await laptop.pairing.e2eePairPoll({
+    pairingSessionId: shown.pairingSessionId,
+  });
+  assert.equal(joined.status, 'completed');
+  for (const { workspaceId, genesisHash } of [acme, studio]) {
+    const opened = await laptop.session.activateWorkspace(
+      workspaceId,
+      accountId,
+      genesisHash,
+    );
+    assert.equal(opened.state, 'unlocked');
+  }
+});
+
+test('workspaces allowed together arrive in one approval', async () => {
+  const { e2eeProtocol } = await loadUpstreamE2ee();
+  const { env, devices } = pairingDevices('k97manyacc0002', [
+    'phone',
+    'laptop',
+  ]);
+  const [phone, laptop] = devices;
+  const made = [];
+  for (const name of ['One', 'Two', 'Three']) {
+    made.push(
+      await phone.pairing.e2eeCreateWorkspace({
+        name,
+        recoveryPassword: 'test-recovery-password',
+      }),
+    );
+  }
+  const shown = await laptop.pairing.e2eePairStart({ mode: 'requester' });
+  const incoming = await phone.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId: made[2].workspaceId,
+    pairingCode: shown.qrPayload,
+  });
+  await phone.pairing.e2eePairApprove({
+    pairingSessionId: incoming.pairingSessionId,
+    workspaceIds: incoming.approvableWorkspaceIds,
+    approve: true,
+  });
+  const { approvals } = env.pairingSessions.get(shown.pairingSessionId);
+  assert.equal(approvals.length, 1);
+  const { rows } = e2eeProtocol.decodePairingApproval(
+    hexToBytes(approvals[0].approvalHex),
+  ).success;
+  assert.deepEqual(
+    rows.map((row) => bytesToHex(row.genesis)),
+    made.map((item) => item.genesisHash).toSorted(),
+  );
+  const joined = await laptop.pairing.e2eePairPoll({
+    pairingSessionId: shown.pairingSessionId,
+  });
+  assert.equal(joined.status, 'completed');
+  assert.equal(joined.unfinishedWorkspaceIds, undefined);
+});
+
+test('an approval whose reply was lost is finished, never taken back', async () => {
+  const { env, devices } = pairingDevices('k97manyacc0003', [
+    'phone',
+    'laptop',
+  ]);
+  const [phone, laptop] = devices;
+  const made = [];
+  for (const name of ['One', 'Two']) {
+    made.push(
+      await phone.pairing.e2eeCreateWorkspace({
+        name,
+        recoveryPassword: 'test-recovery-password',
+      }),
+    );
+  }
+  const length = ({ workspaceId }) =>
+    env.workspaces.get(workspaceId).recordsHex.length;
+  const shown = await laptop.pairing.e2eePairStart({ mode: 'requester' });
+  const start = () =>
+    phone.pairing.e2eePairStart({
+      mode: 'approver',
+      workspaceId: made[1].workspaceId,
+      pairingCode: shown.qrPayload,
+    });
+
+  // A list that cannot be read is an error, never "this phone opens none of them".
+  const { cloud } = phone.bridge;
+  phone.bridge.cloud = async (params) =>
+    params.path === 'e2eeMembers:workspaces'
+      ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+      : cloud(params);
+  await assert.rejects(start(), { code: 'e2ee_cloud_unavailable' });
+  phone.bridge.cloud = cloud;
+
+  const { pairingSessionId, approvableWorkspaceIds } = await start();
+  const decide = (approve) =>
+    phone.pairing.e2eePairApprove({
+      pairingSessionId,
+      approve,
+      ...(approve ? { workspaceIds: approvableWorkspaceIds } : {}),
+    });
+  let publications = 0;
+  phone.bridge.cloud = async (params) => {
+    const reply = await cloud(params);
+    if (params.path !== 'e2eeAccountPairing:publish') return reply;
+    publications += 1;
+    if (publications === 1) throw new Error('reply lost');
+    return reply;
+  };
+  await assert.rejects(decide(true), /reply lost/);
+  const signed = made.map(length);
+  await assert.rejects(decide(false), {
+    code: 'e2ee_account_pairing_conflict',
+  });
+
+  // Two presses share one approval, and one more after it still gets its result.
+  const [first, second] = await Promise.all([decide(true), decide(true)]);
+  assert.equal(first.status, 'approved');
+  assert.deepEqual(second, first);
+  assert.equal(publications, 2);
+  assert.deepEqual(await decide(true), { ok: true, status: 'approved' });
+  assert.deepEqual(made.map(length), signed);
+  const joined = await laptop.pairing.e2eePairPoll({
+    pairingSessionId: shown.pairingSessionId,
+  });
+  assert.equal(joined.status, 'completed');
+  assert.equal(joined.unfinishedWorkspaceIds, undefined);
+});
+
+test('a request the service no longer lists can still be finished', async () => {
+  const { env, devices } = pairingDevices('k97manyacc0004', [
+    'phone',
+    'laptop',
+  ]);
+  const [phone, laptop] = devices;
+  const create = (name) =>
+    phone.pairing.e2eeCreateWorkspace({
+      name,
+      recoveryPassword: 'test-recovery-password',
+    });
+  const one = await create('One');
+  const two = await create('Two');
+  const shown = await laptop.pairing.e2eePairStart({ mode: 'requester' });
+  const incoming = await phone.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId: two.workspaceId,
+    pairingCode: shown.qrPayload,
+  });
+  const approve = () =>
+    phone.pairing.e2eePairApprove({
+      pairingSessionId: incoming.pairingSessionId,
+      workspaceIds: [one.workspaceId, two.workspaceId],
+      approve: true,
+    });
+  const { cloud } = phone.bridge;
+  phone.bridge.cloud = async (params) =>
+    params.path === 'e2eeWorkspaces:appendRecord' &&
+    params.args.workspaceId === two.workspaceId
+      ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+      : cloud(params);
+  assert.deepEqual((await approve()).unapprovedWorkspaceIds, [two.workspaceId]);
+  phone.bridge.cloud = async (params) =>
+    params.path === 'e2eeAccountPairing:read'
+      ? { ok: true, status: 200, value: null }
+      : cloud(params);
+  assert.equal((await approve()).unapprovedWorkspaceIds, undefined);
+  assert.equal(
+    env.pairingSessions.get(shown.pairingSessionId).approvals.length,
+    2,
+  );
+});
+
 test('only the request that was shown can be approved', async () => {
   const { env, devices } = pairingDevices('k97shwnacc0001', ['pc', 'a', 'b']);
   const [approver, shownPhone, otherPhone] = devices;

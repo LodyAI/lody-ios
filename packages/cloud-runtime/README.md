@@ -10,6 +10,15 @@ rules. Catalog projection accepts fallback labels. The mobile facade supplies it
 current locale; the isolated runtime retains its existing English defaults.
 Mobile attachment drafts and the durable send scheduler remain mobile-owned.
 
+On iOS, accepting an invitation before selecting a workspace starts only the
+signed-in account. After `hello`, `startInviteAccount` binds a fresh WebView for
+`e2eeInviteJoin` and `e2eeRefresh`; the Rust client starts with no initial
+workspace. Neither opens content streams. An inactive refresh verifies admission
+and keys without activating the workspace. Once membership is listed, the catalog
+replaces this temporary runtime through normal, mode-checked startup. Closing
+the sheet releases only its own runtime; reopening it in the same sign-in can
+resume the last pending request without keeping the link.
+
 `scripts/build.mjs` exports `buildDataRuntime(output)`. It builds a local-only
 HTML document with the existing CSP and inline WASM and copies dependency license
 text alongside it. Platform builders supply their own output directory.

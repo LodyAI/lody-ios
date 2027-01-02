@@ -1,18 +1,24 @@
 import LodyCore
 import UIKit
 
-/// Unified 5-state security gate view built on `LodyEmptyConfiguration` /
-/// `LodyEmptyStateView` (iOS 16.4+ compatible). Renders `locked`,
-/// `awaiting_approval`, `awaiting_keys`, `revoked`, and `upgrade_required`
-/// without obstructing the top workspace-switcher capsule.
+/// Unified 5-state security gate view (iOS 16.4+ compatible). `E2EEGatePageView`
+/// renders `locked`, `awaiting_approval`, `awaiting_keys`, `revoked`, and
+/// `upgrade_required` without obstructing the top workspace-switcher capsule;
+/// `LodyEmptyStateView` renders the wait before the first report.
 @MainActor
 final class E2EEGateStateView: UIView {
-  private let emptyView: LodyEmptyStateView
+  private let emptyView = LodyEmptyStateView()
+  private let page = E2EEGatePageView()
   private let observers = NotificationObservers()
   private var state: E2EEWorkspaceState?
+  private var shown: (workspaceId: String, content: [String])?
 
   var store = E2EESessionStore.shared
+  /// Only the preview names its workspace itself.
+  var workspaceName: String?
   var onPairDevice: (() -> Void)?
+  var onTypeCode: (() -> Void)?
+  var onShowCode: (() -> Void)?
   var onImportRecovery: (() -> Void)?
   var onReplaceCheckpoint: (() -> Void)?
   var onOpenAppStore: (() -> Void)?
@@ -21,14 +27,12 @@ final class E2EEGateStateView: UIView {
   static let appStoreURL = URL(string: "https://apps.apple.com/search?term=Lody")!
 
   init(state: E2EEWorkspaceState) {
-    self.emptyView = LodyEmptyStateView(configuration: Self.configuration(for: state, handlers: nil))
     super.init(frame: .zero)
     setup()
     apply(state: state)
   }
 
   override init(frame: CGRect) {
-    self.emptyView = LodyEmptyStateView(configuration: LodyEmptyConfiguration())
     super.init(frame: frame)
     setup()
   }
@@ -39,13 +43,19 @@ final class E2EEGateStateView: UIView {
   private func setup() {
     backgroundColor = .clear
     emptyView.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(emptyView)
-    NSLayoutConstraint.activate([
-      emptyView.topAnchor.constraint(equalTo: topAnchor),
-      emptyView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      emptyView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      emptyView.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
+    page.translatesAutoresizingMaskIntoConstraints = false
+    page.isHidden = true
+    page.onTypeCode = { [weak self] in self?.onTypeCode?() }
+    page.onShowCode = { [weak self] in self?.onShowCode?() }
+    for view in [emptyView, page] {
+      addSubview(view)
+      NSLayoutConstraint.activate([
+        view.topAnchor.constraint(equalTo: topAnchor),
+        view.leadingAnchor.constraint(equalTo: leadingAnchor),
+        view.trailingAnchor.constraint(equalTo: trailingAnchor),
+        view.bottomAnchor.constraint(equalTo: bottomAnchor),
+      ])
+    }
     observers.observe(.lodyE2EERefreshDidChange) { [weak self] in
       guard let self, let state = self.state else { return }
       self.apply(state: state)
@@ -55,10 +65,62 @@ final class E2EEGateStateView: UIView {
   func apply(state: E2EEWorkspaceState) {
     self.state = state
     accessibilityIdentifier = "e2ee-gate-\(state.kind.rawValue)"
-    emptyView.accessibilityIdentifier = "e2ee-gate-empty-\(state.kind.rawValue)"
-    emptyView.configuration = Self.configuration(
+    page.accessibilityIdentifier = "e2ee-gate-empty-\(state.kind.rawValue)"
+    let configuration = Self.configuration(
       for: state, handlers: self,
       refreshing: store.refreshingWorkspaceIds.contains(state.workspaceId)
+    )
+    // Only what the page shows: the safety code is on it while the request waits for approval.
+    let safetyNumber = state.kind == .awaitingApproval ? state.safetyNumber : nil
+    let content = [configuration.text ?? "", configuration.secondaryText ?? "", safetyNumber ?? ""]
+    show(content, workspaceId: state.workspaceId) { self.render(state, configuration) }
+  }
+
+  /// Fades to other content for the same workspace while the gate is on screen. The owner
+  /// applies the state on every render, so the same content updates in place.
+  private func show(_ content: [String], workspaceId: String, update: @escaping () -> Void) {
+    let changes = shown?.workspaceId == workspaceId && shown?.content != content
+    shown = (workspaceId, content)
+    guard changes, window != nil, !isHidden, let old = snapshotView(afterScreenUpdates: false) else {
+      update()
+      return
+    }
+    UIView.performWithoutAnimation {
+      update()
+      layoutIfNeeded()
+    }
+    old.isUserInteractionEnabled = false
+    old.accessibilityElementsHidden = true
+    addSubview(old)
+    UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+      old.alpha = 0
+    } completion: { _ in
+      old.removeFromSuperview()
+    }
+    page.enterContent()
+  }
+
+  private func render(_ state: E2EEWorkspaceState, _ configuration: LodyEmptyConfiguration) {
+    emptyView.isHidden = true
+    page.isHidden = configuration.text == nil
+    guard configuration.text != nil else { return }
+    let workspace = workspaceName ?? E2EEGuide.workspace(state.workspaceId)
+    if Self.offersPairing(state) {
+      page.showSteps(
+        title: E2EEGuide.text("e2ee.open.title", workspace),
+        steps: E2EEGuide.findCodeSteps(workspace: workspace),
+        configuration: configuration
+      )
+      return
+    }
+    var safetyCode: (caption: String, code: String)?
+    if state.kind == .awaitingApproval, let code = state.safetyNumber, !code.isEmpty {
+      safetyCode = (E2EEGuide.text("e2ee.safetyNumber.readOut", workspace), code)
+    }
+    page.showNotice(
+      configuration,
+      secondaryId: state.kind == .upgradeRequired ? "e2ee-gate-refresh-button" : "e2ee-gate-recovery-button",
+      safetyCode: safetyCode
     )
   }
 
@@ -71,7 +133,11 @@ final class E2EEGateStateView: UIView {
     state = nil
     accessibilityIdentifier = "e2ee-gate-unlocking"
     emptyView.accessibilityIdentifier = "e2ee-gate-empty-unlocking"
-    emptyView.configuration = Self.unlockingConfiguration()
+    show(["unlocking"], workspaceId: workspaceId) {
+      self.page.isHidden = true
+      self.emptyView.isHidden = false
+      self.emptyView.configuration = Self.unlockingConfiguration()
+    }
   }
 
   static func unlockingConfiguration() -> LodyEmptyConfiguration {
@@ -87,22 +153,37 @@ final class E2EEGateStateView: UIView {
     return state.map { configuration(for: $0, handlers: nil) }?.text ?? unlockingConfiguration().text ?? ""
   }
 
+  /// This device's keys no longer open the workspace, so it is let in again like a locked one.
+  private static func isIncompatible(_ state: E2EEWorkspaceState) -> Bool {
+    let rawReason = state.reason ?? ""
+    let reason = reasonCode(state)
+    let legacySwitchMessage = "This device needs pairing or Recovery Vault restore after switching engines."
+    return (state.kind == .error || state.kind == .locked)
+      && (reason == "localdataincompatible"
+        || reason == "e2eelocaldataincompatible"
+        || rawReason == legacySwitchMessage
+        || rawReason.lowercased().contains("local_data_incompatible"))
+  }
+
+  private static func reasonCode(_ state: E2EEWorkspaceState) -> String? {
+    (state.reason ?? "").split(separator: ":").first?.lowercased().replacingOccurrences(of: "_", with: "")
+  }
+
+  /// Whether the way forward is another device, so the page shows how to find its code.
+  private static func offersPairing(_ state: E2EEWorkspaceState) -> Bool {
+    isIncompatible(state) || (state.kind == .locked && reasonCode(state) != "sealingheld")
+  }
+
   static func configuration(
     for state: E2EEWorkspaceState,
     handlers: E2EEGateStateView?,
     refreshing: Bool = false
   ) -> LodyEmptyConfiguration {
     var config = LodyEmptyConfiguration()
-    let rawReason = state.reason ?? ""
-    let reason = rawReason.split(separator: ":").first?.lowercased().replacingOccurrences(of: "_", with: "")
-    let legacySwitchMessage = "This device needs pairing or Recovery Vault restore after switching engines."
-    let incompatible = (state.kind == .error || state.kind == .locked)
-      && (reason == "localdataincompatible"
-        || reason == "e2eelocaldataincompatible"
-        || rawReason == legacySwitchMessage
-        || rawReason.lowercased().contains("local_data_incompatible"))
+    let workspace = handlers?.workspaceName ?? E2EEGuide.workspace(state.workspaceId)
+    let incompatible = isIncompatible(state)
     switch incompatible ? .locked : state.kind {
-    case .locked where !incompatible && reason == "sealingheld":
+    case .locked where !incompatible && reasonCode(state) == "sealingheld":
       config.image = UIImage(systemName: "lock.rotation")
       config.text = String(localized: "e2ee.gate.sealingHeld.title", bundle: .lody)
       config.secondaryText = String(localized: "e2ee.gate.sealingHeld.body", bundle: .lody)
@@ -113,7 +194,7 @@ final class E2EEGateStateView: UIView {
       config.text = String(localized: "e2ee.gate.locked.title", bundle: .lody)
       config.secondaryText = incompatible
         ? String(localized: "e2ee.gate.incompatible", bundle: .lody)
-        : String(localized: "e2ee.gate.locked.body", bundle: .lody)
+        : E2EEGuide.text("e2ee.gate.locked.body", workspace)
       config.button.title = String(localized: "e2ee.gate.locked.pairButton", bundle: .lody)
       config.buttonAction = { [weak handlers] in handlers?.onPairDevice?() }
       config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)
@@ -122,22 +203,15 @@ final class E2EEGateStateView: UIView {
     case .awaitingApproval:
       config.image = UIImage(systemName: "person.badge.clock.fill")
       config.text = String(localized: "e2ee.gate.awaitingApproval.title", bundle: .lody)
-      if let safety = state.safetyNumber, !safety.isEmpty {
-        config.secondaryText = String.localizedStringWithFormat(
-          String(localized: "e2ee.gate.awaitingApproval.bodyWithSafety", bundle: .lody),
-          safety
-        )
-      } else {
-        config.secondaryText = String(localized: "e2ee.gate.awaitingApproval.body", bundle: .lody)
-      }
+      config.secondaryText = E2EEGuide.text("e2ee.gate.awaitingApproval.body", workspace)
       applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
       config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)
       config.secondaryButtonAction = { [weak handlers] in handlers?.onImportRecovery?() }
 
     case .awaitingKeys:
       config.image = UIImage(systemName: "key.horizontal.fill")
-      config.text = String(localized: "e2ee.gate.awaitingKeys.title", bundle: .lody)
-      config.secondaryText = String(localized: "e2ee.gate.awaitingKeys.body", bundle: .lody)
+      config.text = E2EEGuide.text("e2ee.gate.awaitingKeys.title", workspace)
+      config.secondaryText = E2EEGuide.text("e2ee.gate.awaitingKeys.body", workspace)
       applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
       config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)
       config.secondaryButtonAction = { [weak handlers] in handlers?.onImportRecovery?() }
@@ -145,7 +219,7 @@ final class E2EEGateStateView: UIView {
     case .revoked:
       config.image = UIImage(systemName: "exclamationmark.shield.fill")
       config.text = String(localized: "e2ee.gate.revoked.title", bundle: .lody)
-      config.secondaryText = String(localized: "e2ee.gate.revoked.body", bundle: .lody)
+      config.secondaryText = E2EEGuide.text("e2ee.gate.revoked.body", workspace)
       config.button.title = String(localized: "e2ee.gate.revoked.replaceButton", bundle: .lody)
       config.buttonAction = { [weak handlers] in handlers?.onReplaceCheckpoint?() }
       config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)
@@ -198,15 +272,10 @@ final class E2EEGateStateView: UIView {
 
   /// Wires default native shell actions for a live workspace gate.
   func wireDefaultNavigation(workspaceId: String, from presenter: UIViewController) {
-    onPairDevice = { E2EEPairingController.presentScanner(workspaceId: workspaceId) }
-    onImportRecovery = { [weak presenter] in
-      guard let presenter else { return }
-      LodyShell.shared.pushNative(
-        E2EERecoveryController(workspaceId: workspaceId),
-        title: String(localized: "e2ee.recovery.title", bundle: .lody),
-        from: presenter
-      )
-    }
+    onPairDevice = { E2EEPairingController.presentJoin(workspaceId: workspaceId) }
+    onTypeCode = { E2EEPairingController.presentJoin(workspaceId: workspaceId, entry: .type) }
+    onShowCode = { E2EEPairingController.presentJoin(workspaceId: workspaceId, entry: .show) }
+    onImportRecovery = { E2EELostAccessController.present(workspaceId: workspaceId) }
     onReplaceCheckpoint = { [weak presenter] in
       guard let presenter else { return }
       LodyShell.shared.pushNative(
@@ -262,6 +331,7 @@ final class E2EEGatePreviewController: UIViewController {
     segmented.addTarget(self, action: #selector(didChangeSegment), for: .valueChanged)
 
     gateView.translatesAutoresizingMaskIntoConstraints = false
+    gateView.workspaceName = "Acme"
     gateView.wireDefaultNavigation(workspaceId: Self.workspaceId, from: self)
     // Production refresh path with an attempt that changes nothing.
     let store = E2EESessionStore(pins: .shared)

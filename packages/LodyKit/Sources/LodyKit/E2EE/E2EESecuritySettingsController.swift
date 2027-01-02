@@ -1069,7 +1069,7 @@ final class E2EESecuritySettingsController: UIViewController {
       rootView: E2EESecuritySettingsView(
         model: model,
         canOpen: { isPreview || E2EESessionStore.shared.isUnlocked(wsId) },
-        onJoin: { E2EEPairingController.presentScanner(workspaceId: wsId) },
+        onJoin: { E2EEPairingController.presentJoin(workspaceId: wsId) },
         onOpenRecovery: { [weak self] in
           guard let self else { return }
           LodyShell.shared.pushNative(
