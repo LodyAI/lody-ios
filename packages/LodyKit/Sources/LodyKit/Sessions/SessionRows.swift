@@ -419,6 +419,9 @@ enum DirectoryTabs {
   struct Projection: Equatable, Sendable {
     let rootId: String
     let open: [SessionItem]
+    /// Open Side Chats of the conversation, listed apart from its Tabs.
+    let sideChats: [SessionItem]
+    /// Closed Tabs and Side Chats; restoring either brings it back where it was.
     let closed: [SessionItem]
   }
 
@@ -426,7 +429,7 @@ enum DirectoryTabs {
     let parentById = parentIndex(all)
     let owner = rootId(for: current.id, parentById: parentById)
     var family: [SessionItem] = []
-    for item in all where !item.archived && item.childSessionPlacement != "side-panel" && item.machineId == current.machineId {
+    for item in all where !item.archived && item.machineId == current.machineId {
       let itemRoot = parentById[item.id] == nil ? item.id : rootId(for: item.id, parentById: parentById)
       if itemRoot == owner {
         family.append(item)
@@ -439,15 +442,18 @@ enum DirectoryTabs {
       return left.id < right.id
     }
     var open: [SessionItem] = []
+    var sideChats: [SessionItem] = []
     var closed: [SessionItem] = []
     for item in family {
       if item.isTabClosed {
         closed.append(item)
+      } else if item.isSideChat {
+        sideChats.append(item)
       } else {
         open.append(item)
       }
     }
-    return Projection(rootId: owner, open: open, closed: closed)
+    return Projection(rootId: owner, open: open, sideChats: sideChats, closed: closed)
   }
 
   static func sessions(current: SessionItem, all: [SessionItem]) -> [SessionItem] {

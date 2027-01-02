@@ -156,6 +156,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var sessionId: String?
   private var sessionHistoryStart: Int?
   private var sessionHistoryAnchorId: String?
+  /// How far watched conversations under the open one had paged back, so returning keeps the place.
+  private var coveredHistory: [String: (start: Int?, anchorId: String?)] = [:]
   private(set) var sessionSnapshot: (generation: Int, json: String)?
   private(set) var retainedSessions: [String] = []
   private var sessionWatchers = SessionSubscriptions()
@@ -615,6 +617,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionHistoryStart = nil
     sessionHistoryAnchorId = nil
     sessionSnapshot = nil
+    coveredHistory = [:]
     retainedSessions = []
     reservedSessions = []
     reserveScope = UUID()
@@ -1190,7 +1193,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     openSession(id)
   }
   func openSession(_ id: String) {
-    if sessionId != id { sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; overflowReported = nil }
+    if sessionId != id {
+      if let sessionId, sessionWatchers.contains(sessionId) {
+        coveredHistory[sessionId] = (sessionHistoryStart, sessionHistoryAnchorId)
+      }
+      let covered = coveredHistory.removeValue(forKey: id)
+      sessionHistoryStart = covered?.start
+      sessionHistoryAnchorId = covered?.anchorId
+      sessionSnapshot = nil
+      overflowReported = nil
+    }
     sessionId = id
     if quarantinedSessions.contains(id) {
       emitStatus(["sessionId": id, "session": Self.overflowSessionPayload])
@@ -1217,6 +1229,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     ContentStore.shared.clear(session: id)
     MarkdownInlineMediaCache.shared.clear(session: id)
     retainedSessions.removeAll { $0 == id }
+    coveredHistory[id] = nil
     if let workspace, !userId.isEmpty {
       flushPendingSessionWrite(for: SessionCacheKey(userId: userId, workspace: workspace, id: id))
     }

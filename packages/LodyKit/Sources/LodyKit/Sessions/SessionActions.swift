@@ -292,8 +292,11 @@ final class SessionActions {
     let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     switch write {
     case .tabClosed(let closed):
-      _ = try await runtime.workspaceCall(RuntimeContract.Calls.SetTabClosed.self) { workspace, _ in
+      let result = try await runtime.workspaceCall(RuntimeContract.Calls.SetTabClosed.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, closed: closed)
+      }
+      if result.agentStopped == false {
+        LodyToastOverlay.shared.show(message: String(localized: "session.sideChat.stopFailed", bundle: .lody), kind: .warning)
       }
     case .archive(let archived):
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.ArchiveSession.self) { workspace, _ in

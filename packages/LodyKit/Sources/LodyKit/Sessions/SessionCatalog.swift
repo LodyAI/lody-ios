@@ -167,6 +167,12 @@ struct SessionItem: Equatable, Sendable {
     return createdAt.isEmpty ? .nan : Self.parse(createdAt) ?? .nan
   }
 
+  /// A Side Chat of the conversation that contains it: no list row and no Tab.
+  var isSideChat: Bool { childSessionPlacement == "side-panel" }
+
+  /// The conversation this one sits under, by the same rule as `isAttachedConversation`.
+  var logicalParentId: String? { detached ? nil : parentConversationId ?? openedBySessionId }
+
   /// An explicit null detaches even when the immutable opener remains. Tabs own their receipts.
   var isAttachedConversation: Bool {
     parentSessionId == nil && !detached && (parentConversationId ?? openedBySessionId) != nil

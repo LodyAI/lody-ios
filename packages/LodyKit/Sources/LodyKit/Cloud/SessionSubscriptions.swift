@@ -3,6 +3,8 @@
 struct SessionSubscriptions {
   private var counts: [String: Int] = [:]
 
+  func contains(_ id: String) -> Bool { counts[id] != nil }
+
   mutating func retain(_ id: String) { counts[id, default: 0] += 1 }
 
   mutating func release(_ id: String) -> Bool {

@@ -70,6 +70,8 @@ struct SessionFeedService {
   var watch: @MainActor (_ sessionId: String, _ receive: @escaping @MainActor (SessionRuntimeEvent) -> Void) -> @MainActor () -> Void
   var reconnect: @MainActor (_ sessionId: String, _ recoverRestartLimit: Bool) -> Void
   var cached: @Sendable (_ userId: String, _ workspaceId: String, _ sessionId: String) -> String?
+  /// Whether the runtime still serves this conversation; it keeps one open at a time.
+  var isOpen: @MainActor (_ sessionId: String) -> Bool = { _ in true }
 
   static let live = SessionFeedService(
     watch: { sessionId, receive in
@@ -89,7 +91,8 @@ struct SessionFeedService {
       guard let data = try? JSONSerialization.data(withJSONObject: [userId, workspaceId, sessionId], options: .withoutEscapingSlashes)
       else { return nil }
       return try? LocalStore.shared.read("session:" + String(decoding: data, as: UTF8.self))
-    }
+    },
+    isOpen: { sessionId in DataRuntime.current.map { $0.sessionId == sessionId } ?? true }
   )
 }
 
@@ -217,6 +220,15 @@ final class SessionFeed {
     reconnectScheduler.rearm { [weak self] in
       self?.reconnect(recoverRestartLimit: true)
     }
+  }
+
+  /// Back on top of a page that had opened another conversation: reopen this one and keep the
+  /// shown transcript until its live snapshot arrives.
+  func resume() {
+    guard unwatch != nil, !state.overflow, !service.isOpen(sessionId) else { return }
+    // The runtime counts a reopened conversation's revisions from the start.
+    cursor = (-1, -1)
+    reconnect()
   }
 
   func reconnect(recoverRestartLimit: Bool = false) {

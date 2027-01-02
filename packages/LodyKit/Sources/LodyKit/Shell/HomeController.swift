@@ -27,7 +27,11 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   private var tabNavigations: [HomeTab: UINavigationController] = [:]
   private var compactTabsInstalled = false
   private var updatingTabContainer = false
+  /// The conversation on top of the detail column.
   private var session: SessionController?
+  /// The conversation under `session` while a Side Chat or related conversation is open over it.
+  private var covered: SessionController?
+  private weak var coveringPage: LodyPageController?
   private var scope = ""
   private var observers: [NSObjectProtocol] = []
   private var panelOpen = false
@@ -148,7 +152,10 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       }
     }
     observers.append(NotificationCenter.default.addObserver(forName: .lodyPageDidClose, object: nil, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated { self?.invalidateLayout() }
+      MainActor.assumeIsolated {
+        self?.settleCoveredSession()
+        self?.invalidateLayout()
+      }
       // The closing page is still leaving; present once it has gone.
       DispatchQueue.main.async { self?.inbox.firstRun?.update() }
     })
@@ -185,7 +192,16 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     let next = source.state
     updateTabsWorkspaceHeader(from: next)
     guard next.key != scope else {
-      if let session, !next.loading, !session.retainsSession(in: next) { clearSession() }
+      if let session, !next.loading {
+        let coveredGone = covered.map { !$0.retainsSession(in: next) } ?? false
+        if !session.retainsSession(in: next) {
+          if covered == nil || coveredGone { clearSession() } else { uncoverSession(animated: false) }
+        } else if coveredGone, let coveringPage {
+          covered = nil
+          self.coveringPage = nil
+          secondary.setViewControllers([coveringPage], animated: false)
+        }
+      }
       return
     }
     scope = next.key
@@ -211,7 +227,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   /// Clear only the initiating conversation when Archive optimistically returns to Home.
   func returnToList(from controller: SessionController) {
     guard session === controller, !panelOpen else { return }
-    clearSession()
+    if covered != nil { uncoverSession(animated: true) } else { clearSession() }
   }
   private enum CollapsedDetailClear {
     case idle
@@ -250,6 +266,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     let hadPanel = panelOpen
     leaveDetailDestination()
     session = nil
+    covered = nil
     // Clear inspector state before layoutColumns() runs split.hide(.inspector),
     // which otherwise transitions back to detailColumn and drops the pop to primary.
     if hadPanel { resetInspectorState() }
@@ -336,7 +353,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
 
   func isShowingSession(_ id: String) -> Bool {
     guard session?.sessionId == id, detailDestination == nil, !listInPopover, !panelOpen,
-          secondary.viewControllers.count == 1 else { return false }
+          secondary.viewControllers.count == (covered == nil ? 1 : 2) else { return false }
     if split.isCollapsed {
       return primaryHost.topViewController.map(isSplitSecondary) == true
     }
@@ -356,6 +373,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     collapsedClearRetries = 0
     if let next {
       session = next
+      covered = nil
       secondary.setViewControllers([page(next, title: "")], animated: false)
       updateBookSidebar()
     }
@@ -373,12 +391,77 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     leaveDetailDestination()
     if session?.sessionId != id {
       closePanel()
-      revealSession(SessionController(sessionId: id, findQuery: query, choice: choice, source: source))
+      if covered?.sessionId == id, query.isEmpty, choice == nil { return uncoverSession(animated: true) }
+      let next = SessionController(sessionId: id, findQuery: query, choice: choice, source: source)
+      revealSession(next)
+      coverOwner(of: next)
     } else {
       if !query.isEmpty { session?.find(query: query, keyboard: false) }
       revealSession()
     }
   }
+  /// Opens `id` over the conversation that opened it. One conversation covers another: opening a
+  /// second replaces the first, so a single Back always returns to the covered one.
+  func openSession(_ id: String, over controller: SessionController, switches: Bool) -> Bool {
+    guard session === controller, !listInPopover, detailDestination == nil, id != controller.sessionId,
+          source.state.catalog.session(id) != nil, let basePage = secondary.viewControllers.first else { return false }
+    if covered?.sessionId == id {
+      closePanel()
+      uncoverSession(animated: true)
+      return true
+    }
+    guard !switches else { return false }
+    closePanel()
+    let next = SessionController(sessionId: id, source: source)
+    let nextPage = page(next, title: "")
+    let replacing = covered != nil
+    if covered == nil { covered = controller }
+    session = next
+    coveringPage = nextPage
+    // Resigning first keeps the covered composer from reclaiming the keyboard on return.
+    controller.view.endEditing(true)
+    if replacing {
+      secondary.setViewControllers([basePage, nextPage], animated: false)
+    } else {
+      if secondary.viewControllers.count > 1 { secondary.popToViewController(basePage, animated: false) }
+      secondary.pushViewController(nextPage, animated: UIView.areAnimationsEnabled)
+    }
+    revealSession()
+    updateBookSidebar()
+    return true
+  }
+
+  /// A Side Chat opened from a link has its conversation underneath, where Back leads.
+  private func coverOwner(of controller: SessionController) {
+    let catalog = source.state.catalog
+    guard let item = catalog.session(controller.sessionId), item.isSideChat,
+          let owner = catalog.session(DirectoryTabs.root(item, all: catalog.sessions)), owner.id != item.id, !owner.archived,
+          let top = secondary.viewControllers.first as? LodyPageController else { return }
+    let base = SessionController(sessionId: owner.id, source: source)
+    covered = base
+    coveringPage = top
+    secondary.setViewControllers([page(base, title: ""), top], animated: false)
+    markListSelection()
+  }
+
+  private func uncoverSession(animated: Bool) {
+    guard covered != nil, let basePage = secondary.viewControllers.first else { return }
+    secondary.popToViewController(basePage, animated: animated && UIView.areAnimationsEnabled)
+    settleCoveredSession()
+  }
+
+  /// Back, the swipe and a closed page all leave the stack first; follow it.
+  private func settleCoveredSession() {
+    guard let base = covered else { return }
+    if let coveringPage, secondary.viewControllers.contains(coveringPage) { return }
+    session = base
+    covered = nil
+    // An open side panel belongs to the conversation that just left.
+    if panelOpen { closePanel() }
+    updateBookSidebar()
+    markListSelection()
+  }
+
   /// Opens a local draft Tab (Web draftTabs): no remote write until the first message is sent.
   func openDraftTab(_ draft: SessionItem, choice: ModelChoice? = nil) {
     if listInPopover {
@@ -396,7 +479,9 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   /// Only a list shown beside its conversation (iPad and unfolded iPhone Duo split) marks the open row.
   /// Compact Home pushes the conversation over the list, so returning must not leave a highlighted row.
   private func markListSelection() {
-    let id = compactTabsInstalled ? "" : session?.sessionId ?? ""
+    // A Side Chat has no row of its own, so its conversation stays marked.
+    let shown = session?.activeSession?.isSideChat == true ? covered ?? session : session
+    let id = compactTabsInstalled ? "" : shown?.sessionId ?? ""
     inbox.list.selectedSessionId = id
     Set(tabNavigations.values).union([primary]).flatMap(\.viewControllers).flatMap(\.children).compactMap { $0 as? ProjectController }.forEach { $0.list.selectedSessionId = id }
   }
@@ -729,6 +814,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       root.isTransferringNavigation = false
     }
     session = nil
+    covered = nil
     closePanel()
     markListSelection()
     selectedTab = destination

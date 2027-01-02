@@ -449,7 +449,7 @@
     },
     "setTabClosed": {
       "params": "SetTabClosedParams",
-      "result": "Empty",
+      "result": "SetTabClosedResult",
       "timeoutMs": 45000
     },
     "snoozePresets": {
@@ -3925,10 +3925,12 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "destination": { "$ref": "ForkSessionDestination" },
-        "acknowledgeDirtySource": { "type": "boolean" }
+        "acknowledgeDirtySource": { "type": "boolean" },
+        "targetPlacement": { "$ref": "ForkSessionPlacement" }
       },
       "required": ["workspaceId", "sourceSessionId", "sourceTurnId", "action"]
     },
+    "ForkSessionPlacement": { "type": "string", "enum": ["side-panel"] },
     "ForkSessionRejectReason": {
       "type": "string",
       "enum": [
@@ -7735,6 +7737,10 @@
         "closed": { "type": "boolean" }
       },
       "required": ["workspaceId", "sessionId", "closed"]
+    },
+    "SetTabClosedResult": {
+      "type": "object",
+      "properties": { "agentStopped": { "type": "boolean" } }
     },
     "ShareEntry": {
       "type": "object",
