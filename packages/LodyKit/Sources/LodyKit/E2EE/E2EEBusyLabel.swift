@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// The label of a button that can be busy. Both sides keep room for the spinner, so the title stays
-/// centred when it appears. The button animates it with `animation(_:value:)` on its busy state, so
-/// a title that follows typed text changes at once.
+/// centred when it appears. The button animates it with `animation(_:value:)` on its busy state.
 struct E2EEBusyLabel: View {
   let title: String
   let busy: Bool
@@ -13,9 +12,10 @@ struct E2EEBusyLabel: View {
         if busy { ProgressView().transition(.opacity) }
       }
       .frame(width: 20, height: 20)
-      // A new identity fades between titles; resizing one text would truncate it on the way.
+      // A new identity fades between the two titles; resizing one text would truncate it on the way.
+      // Only `busy` makes one, so a title that follows typed text changes at once.
       ZStack {
-        Text(title).id(title).transition(.e2eeSwap)
+        Text(title).id(busy).transition(.e2eeSwap)
       }
       Color.clear.frame(width: 20, height: 20)
     }
