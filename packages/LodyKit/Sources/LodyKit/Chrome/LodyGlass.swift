@@ -94,9 +94,9 @@ extension UIBarButtonItem.Style {
 extension View {
   /// `glassEffect` on iOS 26; the thin material in the same shape before it.
   @ViewBuilder
-  func lodyGlass(interactive: Bool = false, in shape: some Shape) -> some View {
+  func lodyGlass(interactive: Bool = false, tint: Color? = nil, in shape: some Shape) -> some View {
     if #available(iOS 26.0, *) {
-      glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+      glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
     } else {
       background(.thinMaterial, in: shape)
     }

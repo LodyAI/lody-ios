@@ -126420,49 +126420,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scan Pairing Code"
+            "value": "Scan QR code"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "扫描配对二维码"
+            "value": "扫描二维码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "掃描配對 QR Code"
+            "value": "掃描 QR 碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ペアリングコードをスキャン"
+            "value": "QR コードを読み取る"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "페어링 코드 스캔"
+            "value": "QR 코드 스캔"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Escanear código de vinculación"
+            "value": "Escanear código QR"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scanner le code d’association"
+            "value": "Scanner le code QR"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сканирование кода"
+            "value": "Сканировать QR-код"
           }
         }
       }
@@ -126473,49 +126473,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "On your computer, open the pairing code in Lody and scan it here."
+            "value": "Scan the QR code on your other device"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在电脑上的 Lody 中打开配对二维码，然后在这里扫描。"
+            "value": "扫描另一台设备上的二维码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在電腦上的 Lody 中開啟配對 QR Code，然後在這裡掃描。"
+            "value": "掃描另一台裝置上的 QR 碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "コンピュータのLodyでペアリングコードを表示し、ここでスキャンしてください。"
+            "value": "別のデバイスの QR コードを読み取ってください"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "컴퓨터의 Lody에서 페어링 코드를 열고 여기서 스캔하세요."
+            "value": "다른 기기의 QR 코드를 스캔하세요"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abre el código de vinculación en Lody en tu ordenador y escanéalo aquí."
+            "value": "Escanea el código QR de tu otro dispositivo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ouvrez le code d’association dans Lody sur votre ordinateur et scannez-le ici."
+            "value": "Scannez le code QR sur votre autre appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Откройте код сопряжения в Lody на компьютере и отсканируйте его здесь."
+            "value": "Отсканируйте QR-код на другом устройстве"
           }
         }
       }
@@ -127162,19 +127162,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Type the Code Instead"
+            "value": "Enter code instead"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "改为输入配对码"
+            "value": "改为输入码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "改為輸入配對碼"
+            "value": "改為輸入代碼"
           }
         },
         "ja": {
@@ -127192,19 +127192,19 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Escribir el código"
+            "value": "Introducir código en su lugar"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saisir plutôt le code"
+            "value": "Saisir le code à la place"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ввести код вручную"
+            "value": "Ввести код вместо сканирования"
           }
         }
       }
@@ -127215,49 +127215,102 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody can’t use the camera. Allow camera access in Settings to scan, or type the code instead."
+            "value": "Turn on the camera for Lody in this phone’s settings, then come back."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody 无法使用相机。请在设置中允许访问相机后扫码，或改为输入配对码。"
+            "value": "请在手机设置中允许 Lody 使用相机，然后回到这里。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody 無法使用相機。請在設定中允許取用相機後掃碼，或改為輸入配對碼。"
+            "value": "請在手機的「設定」中允許 Lody 使用相機，然後回到這裡。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lodyはカメラを使用できません。スキャンするには設定でカメラへのアクセスを許可するか、代わりにコードを入力してください。"
+            "value": "このスマートフォンの設定で Lody のカメラをオンにしてから、戻ってきてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody가 카메라를 사용할 수 없습니다. 스캔하려면 설정에서 카메라 접근을 허용하거나 대신 코드를 입력하세요."
+            "value": "이 휴대전화의 설정에서 Lody의 카메라 접근을 켠 다음 돌아오세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody no puede usar la cámara. Permite el acceso en Ajustes para escanear o escribe el código."
+            "value": "Activa la cámara para Lody en los ajustes de este teléfono y vuelve."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody ne peut pas utiliser l’appareil photo. Autorisez l’accès dans Réglages pour scanner, ou saisissez le code."
+            "value": "Autorisez l’appareil photo pour Lody dans les réglages de ce téléphone, puis revenez."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody не может использовать камеру. Разрешите доступ в Настройках или введите код вручную."
+            "value": "Разрешите Lody доступ к камере в настройках телефона и вернитесь."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.cameraTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody can’t use the camera"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 无法使用相机"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 無法使用相機"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody がカメラを使えません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody가 카메라를 사용할 수 없어요"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody no puede usar la cámara"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody ne peut pas utiliser l’appareil photo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody не может использовать камеру"
           }
         }
       }
@@ -127321,49 +127374,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This isn’t a Lody pairing code. On your computer, open the pairing code in Lody and scan that."
+            "value": "That isn’t a code from Lody. Scan the one on your computer’s screen."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这不是 Lody 配对码。请在电脑上的 Lody 中打开配对二维码，再扫描它。"
+            "value": "这不是 Lody 的码。请扫描电脑屏幕上的那个。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "這不是 Lody 配對碼。請在電腦上的 Lody 中開啟配對 QR Code，再掃描它。"
+            "value": "這不是 Lody 的代碼。請掃描電腦螢幕上的那一組。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "これはLodyのペアリングコードではありません。コンピュータのLodyでペアリングコードを表示し、それをスキャンしてください。"
+            "value": "これは Lody のコードではありません。コンピューターの画面に表示されたコードを読み取ってください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody 페어링 코드가 아닙니다. 컴퓨터의 Lody에서 페어링 코드를 열고 스캔하세요."
+            "value": "Lody 코드가 아니에요. 컴퓨터 화면에 표시된 코드를 스캔하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No es un código de vinculación de Lody. Abre el código de vinculación en Lody en tu ordenador y escanéalo."
+            "value": "Ese no es un código de Lody. Escanea el de la pantalla de tu ordenador."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ce n’est pas un code d’association Lody. Ouvrez le code d’association dans Lody sur votre ordinateur et scannez-le."
+            "value": "Ce n’est pas un code Lody. Scannez celui affiché sur l’écran de votre ordinateur."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Это не код сопряжения Lody. Откройте код сопряжения в Lody на компьютере и отсканируйте его."
+            "value": "Это не код Lody. Отсканируйте код на экране компьютера."
           }
         }
       }
@@ -127692,49 +127745,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Camera is unavailable on this device. Paste the 28-character pairing code instead."
+            "value": "This device has no camera Lody can use. Enter the code instead."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前设备相机不可用，请返回直接粘贴 28 位配对码。"
+            "value": "这台设备没有 Lody 可用的相机，请改为输入码。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此裝置無法使用相機，請改為直接貼上 28 位配對碼。"
+            "value": "這台裝置沒有 Lody 可用的相機，請改為輸入代碼。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Camera is unavailable on this device. Paste the 28-character pairing code instead."
+            "value": "このデバイスには Lody が使えるカメラがありません。代わりにコードを入力してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Camera is unavailable on this device. Paste the 28-character pairing code instead."
+            "value": "이 기기에는 Lody가 사용할 수 있는 카메라가 없습니다. 대신 코드를 입력하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Camera is unavailable on this device. Paste the 28-character pairing code instead."
+            "value": "Este dispositivo no tiene una cámara que Lody pueda usar. Introduce el código."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Camera is unavailable on this device. Paste the 28-character pairing code instead."
+            "value": "Cet appareil n’a pas d’appareil photo utilisable par Lody. Saisissez plutôt le code."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Camera is unavailable on this device. Paste the 28-character pairing code instead."
+            "value": "На этом устройстве нет камеры, доступной Lody. Введите код."
           }
         }
       }

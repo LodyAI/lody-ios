@@ -113,13 +113,27 @@ struct E2EEPairingQRScannerView: View {
     if access == .allowed {
       E2EEQRCameraRepresentable(onScanned: read)
         .ignoresSafeArea()
+        // White controls read on a dark picture, and the shade keeps them readable on a bright one.
+        .overlay(alignment: .top) {
+          LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
+            .frame(height: 140)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
         .overlay(alignment: .bottom) { caption }
+        .toolbarColorScheme(.dark, for: .navigationBar)
     } else if let message = access.message {
       VStack(spacing: 16) {
         Image(systemName: "camera.fill")
           .font(.largeTitle)
           .foregroundColor(.secondary)
           .accessibilityHidden(true)
+        if access == .denied {
+          Text(String(localized: "e2ee.pairing.cameraTitle", bundle: .lody))
+            .font(.title3.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
+        }
         Text(message)
           .multilineTextAlignment(.center)
           .foregroundColor(.secondary)
@@ -151,19 +165,22 @@ struct E2EEPairingQRScannerView: View {
       Text(wrongCode ? String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody) : hint)
         .font(.subheadline)
         .multilineTextAlignment(.center)
-        .foregroundColor(.white)
+        .foregroundStyle(.primary)
         .accessibilityIdentifier("e2ee-scanner-caption")
       Button(action: onClose) {
         Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody))
           .fontWeight(.semibold)
-          .foregroundColor(.white)
+          .foregroundStyle(Color.primary)
           .frame(minHeight: 44)
+          .contentShape(Rectangle())
       }
       .accessibilityIdentifier("e2ee-scanner-type-code")
     }
     .padding(.horizontal, 16)
     .padding(.top, 12)
-    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .lodyGlass(tint: .black.opacity(0.45), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    // The camera stays dark in either theme, and so does what floats on it.
+    .environment(\.colorScheme, .dark)
     .padding(.horizontal, 24)
     .padding(.bottom, 36)
   }
