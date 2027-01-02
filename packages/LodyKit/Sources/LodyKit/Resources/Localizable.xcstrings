@@ -126102,49 +126102,102 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Incoming Pairing Request"
+            "value": "Allow this device?"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "收到配对请求"
+            "value": "允许这台设备？"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "收到配對請求"
+            "value": "允許這台裝置？"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Incoming Pairing Request"
+            "value": "このデバイスを許可しますか？"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Incoming Pairing Request"
+            "value": "이 기기를 허용할까요?"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Incoming Pairing Request"
+            "value": "¿Permitir este dispositivo?"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Incoming Pairing Request"
+            "value": "Autoriser cet appareil ?"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Incoming Pairing Request"
+            "value": "Разрешить доступ этому устройству?"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.incomingTrust": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only if it’s in front of you."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅当这台设备在你面前时才允许。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅在這台裝置在你面前時才允許。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目の前にあるデバイスの場合のみ許可してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "눈앞에 있는 기기일 때만 허용하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo si lo tienes delante."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seulement s’il est devant vous."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Только если оно перед вами."
           }
         }
       }
@@ -126208,49 +126261,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Decline"
+            "value": "Don’t allow"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "拒绝"
+            "value": "不允许"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "拒絕"
+            "value": "不允許"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Decline"
+            "value": "許可しない"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Decline"
+            "value": "허용 안 함"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Decline"
+            "value": "No permitir"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Decline"
+            "value": "Ne pas autoriser"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Decline"
+            "value": "Не разрешать"
           }
         }
       }
@@ -126516,6 +126569,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "После одобрения новое устройство сможет открыть всё содержимое «%@», включая историю."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.approveScopeUnnamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new device can open everything in this workspace, including its history."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新设备可以查看这个工作区的全部内容，包括历史记录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新裝置可以查看這個工作區的全部內容，包括歷史記錄。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいデバイスは、履歴を含むこのワークスペースのすべての内容を開けます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 기기에서 기록을 포함한 이 워크스페이스의 모든 내용을 열 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El nuevo dispositivo podrá abrir todo el contenido de este espacio de trabajo, incluido el historial."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le nouvel appareil pourra ouvrir tout le contenu de cet espace de travail, y compris l’historique."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новое устройство сможет открыть всё содержимое этого рабочего пространства, включая историю."
           }
         }
       }
@@ -137444,49 +137550,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approve with Code"
+            "value": "Allow with code"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入或扫码批准"
+            "value": "输入或扫码允许"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "輸入或掃碼批准"
+            "value": "輸入或掃碼允許"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "コードで承認"
+            "value": "コードで許可"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "코드로 승인"
+            "value": "코드로 허용"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aprobar con código"
+            "value": "Permitir con código"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approuver avec un code"
+            "value": "Autoriser avec un code"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Подтвердить кодом"
+            "value": "Разрешить по коду"
           }
         }
       }
@@ -153960,49 +154066,102 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Name reported by the device"
+            "value": "Name from device (unverified)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "名称由该设备自报"
+            "value": "名称来自设备（未验证）"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "名稱由該裝置自行回報"
+            "value": "名稱來自裝置（未驗證）"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デバイスが報告した名前"
+            "value": "デバイスから取得した名前（未確認）"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "기기가 보고한 이름"
+            "value": "기기에서 가져온 이름 (미확인)"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nombre indicado por el dispositivo"
+            "value": "Nombre del dispositivo (sin verificar)"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nom indiqué par l'appareil"
+            "value": "Nom fourni par l’appareil (non vérifié)"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Имя, указанное устройством"
+            "value": "Имя с устройства (не проверено)"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.sameCode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If the other device also shows a safety code, it must match."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果另一台设备也显示安全码，请确认两边一致。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果另一台裝置也顯示安全碼，請確認兩邊一致。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "もう一方のデバイスにも安全コードが表示される場合は、一致することを確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 기기에도 안전 코드가 표시되면 두 코드가 같은지 확인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si el otro dispositivo también muestra un código de seguridad, debe coincidir."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si l’autre appareil affiche aussi un code de sécurité, les deux codes doivent être identiques."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если на другом устройстве тоже показан код безопасности, коды должны совпадать."
           }
         }
       }

@@ -769,9 +769,14 @@ private struct E2EEPairingView: View {
   /// Off where this device has no access yet, so it cannot add another one.
   let offersAddDevice: Bool
 
+  private var isReviewing: Bool {
+    model.mode == .approver && model.sessionMode == .approver && model.outcome == nil
+      && model.status == "request_received"
+  }
+
   var body: some View {
     Form {
-      if offersAddDevice {
+      if offersAddDevice, !isReviewing {
         Section {
           Picker(String(localized: "e2ee.pairing.modeLabel", bundle: .lody), selection: $model.mode) {
             Text(String(localized: "e2ee.pairing.modeJoin", bundle: .lody))
@@ -790,12 +795,14 @@ private struct E2EEPairingView: View {
           outcomeSection(outcome)
         } else if model.mode == .requester {
           waitingSection
-        } else if model.status == "request_received" {
+        } else if isReviewing {
           incomingRequestSection
         }
       }
 
-      if model.mode == .approver {
+      if isReviewing {
+        EmptyView()
+      } else if model.mode == .approver {
         approverSection
       } else if model.outcome != .joined {
         requesterSection
@@ -809,6 +816,18 @@ private struct E2EEPairingView: View {
             .accessibilityIdentifier("e2ee-pairing-error")
         }
       }
+    }
+    .lodyBottomBar(isActive: isReviewing, ground: Color(uiColor: .systemGroupedBackground)) {
+      if isReviewing {
+        approvalActions
+          .padding(.horizontal, 20)
+          .padding(.vertical, 8)
+      }
+    }
+    .onChange(of: isReviewing) { reviewing in
+      guard reviewing else { return }
+      // The typed code has done its job, and the keyboard would cover the decision.
+      UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
     .sheet(isPresented: $model.showScanner) {
       E2EEPairingQRScannerView(
@@ -918,45 +937,85 @@ private struct E2EEPairingView: View {
     return String(localized: "e2ee.pairing.allowOnComputer", bundle: .lody)
   }
 
+  @ViewBuilder
   private var incomingRequestSection: some View {
     Section {
-      if let label = model.peerDeviceLabel {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(label).font(.headline)
-          Text(String(localized: "e2ee.pairing.deviceClaimCaption", bundle: .lody))
-            .font(.caption)
-            .foregroundColor(.secondary)
+      VStack(alignment: .leading, spacing: 8) {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(model.peerDeviceLabel ?? String(localized: "e2ee.pairing.newDevice", bundle: .lody)).font(.headline)
+            if model.peerDeviceLabel != nil {
+              Text(String(localized: "e2ee.pairing.deviceClaimCaption", bundle: .lody))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
+          }
+        } icon: {
+          Image(systemName: "laptopcomputer.and.iphone").foregroundColor(.secondary)
+        }
+        if let safety = model.safetyNumber, !safety.isEmpty {
+          safetyCode(safety)
         }
       }
-      if let safety = model.safetyNumber {
-        Text(safety)
-          .font(.system(.callout, design: .monospaced))
+      .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+    } header: {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))
+          .font(.title3.weight(.semibold))
+          .foregroundStyle(Color(uiColor: .label))
+          .accessibilityAddTraits(.isHeader)
+        Text(String(localized: "e2ee.pairing.incomingTrust", bundle: .lody))
+          .font(.subheadline)
       }
+      .textCase(nil)
+    }
+    if let name = model.approvalWorkspaceName {
+      Section {
+        LabeledContent(String(localized: "common.workspace", bundle: .lody), value: name)
+      } footer: {
+        Text(String.localizedStringWithFormat(String(localized: "e2ee.pairing.approveScope", bundle: .lody), name))
+          .accessibilityIdentifier("e2ee-pairing-approve-scope")
+      }
+    } else {
+      Section {} footer: {
+        Text(String(localized: "e2ee.pairing.approveScopeUnnamed", bundle: .lody))
+          .accessibilityIdentifier("e2ee-pairing-approve-scope")
+      }
+    }
+  }
+
+  private var approvalActions: some View {
+    HStack(spacing: 12) {
+      Button {
+        model.decideApprover(approve: false)
+      } label: {
+        Text(String(localized: "e2ee.pairing.declineButton", bundle: .lody))
+          // The glass style adds its own padding; together they match the other button.
+          .frame(minHeight: 36)
+          .padding(.horizontal, 8)
+      }
+      .lodyGlassButtonStyle()
+      .accessibilityIdentifier("e2ee-pairing-decline-button")
       Button {
         model.decideApprover(approve: true)
       } label: {
         Text(String(localized: "e2ee.pairing.approveButton", bundle: .lody))
           .fontWeight(.semibold)
-          .frame(maxWidth: .infinity, minHeight: 44)
+          .frame(maxWidth: .infinity)
       }
-      .disabled(model.isBusy)
+      .buttonStyle(LodyFloatingProminentButtonStyle())
       .accessibilityIdentifier("e2ee-pairing-approve-button")
+    }
+    .disabled(model.isBusy)
+  }
 
-      Button(role: .destructive) {
-        model.decideApprover(approve: false)
-      } label: {
-        Text(String(localized: "e2ee.pairing.declineButton", bundle: .lody))
-          .frame(maxWidth: .infinity, minHeight: 44)
-      }
-      .disabled(model.isBusy)
-      .accessibilityIdentifier("e2ee-pairing-decline-button")
-    } header: {
-      Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))
-    } footer: {
-      if let name = model.approvalWorkspaceName {
-        Text(String.localizedStringWithFormat(String(localized: "e2ee.pairing.approveScope", bundle: .lody), name))
-          .accessibilityIdentifier("e2ee-pairing-approve-scope")
-      }
+  private func safetyCode(_ code: String) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(String(localized: "e2ee.pairing.sameCode", bundle: .lody))
+        .font(.footnote)
+        .foregroundColor(.secondary)
+      E2EESafetyCodeView(code: code)
+        .accessibilityIdentifier("e2ee-pairing-safety-number")
     }
   }
 
