@@ -2,12 +2,16 @@ import UIKit
 
 final class ChatFileCell: UICollectionViewListCell {
   static let headerHeight: CGFloat = 44
+  private static let horizontalInset: CGFloat = 14
 
   private let chrome = UIView()
   private let separator = UIView()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    // UIKit positions the disclosure and diff counts from the cell margins, not the content margins.
+    preservesSuperviewLayoutMargins = false
+    directionalLayoutMargins = .init(top: 0, leading: 0, bottom: 0, trailing: Self.horizontalInset)
     automaticallyUpdatesBackgroundConfiguration = false
     backgroundConfiguration = .clear()
     chrome.isUserInteractionEnabled = false
@@ -42,9 +46,9 @@ final class ChatFileCell: UICollectionViewListCell {
     super.layoutSubviews()
     chrome.frame = bounds
     separator.frame = CGRect(
-      x: 14,
+      x: Self.horizontalInset,
       y: bounds.height - 0.5,
-      width: max(0, bounds.width - 28),
+      width: max(0, bounds.width - 2 * Self.horizontalInset),
       height: 0.5
     )
   }
@@ -58,7 +62,7 @@ final class ChatFileCell: UICollectionViewListCell {
 
   static func headerContent(for text: String) -> UIListContentConfiguration {
     var content = UIListContentConfiguration.cell()
-    content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
+    content.directionalLayoutMargins = .init(top: 0, leading: horizontalInset, bottom: 0, trailing: horizontalInset)
     content.text = text
     content.textProperties.font = LodyDesign.font(.subheadline, size: 14.5, weight: .semibold)
     content.textProperties.color = .lodyInk
@@ -69,7 +73,7 @@ final class ChatFileCell: UICollectionViewListCell {
 
   static func rowContent(for path: String = "Filename") -> UIListContentConfiguration {
     var content = UIListContentConfiguration.cell()
-    content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
+    content.directionalLayoutMargins = .init(top: 0, leading: horizontalInset, bottom: 0, trailing: horizontalInset)
     content.attributedText = title(for: path)
     content.textProperties.font = LodyDesign.mono(12.5)
     content.textProperties.color = .lodyInk
