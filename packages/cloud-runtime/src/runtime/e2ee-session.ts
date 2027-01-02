@@ -1195,6 +1195,14 @@ export class E2eeSessionController {
     return this.retryable && this.activeWorkspaceId === workspaceId;
   }
 
+  /** A fresh invite-only view can check a pending claim without activating its workspace. */
+  bindInviteAccount(accountId: string): void {
+    if (!accountId || this.activeAccountId || this.activeWorkspaceId) {
+      throw new ContractError('account_changed');
+    }
+    this.activeAccountId = accountId;
+  }
+
   /** User-requested attempt; joins one already running. */
   async refreshWorkspace(
     workspaceId: string,

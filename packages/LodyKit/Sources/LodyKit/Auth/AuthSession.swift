@@ -89,6 +89,17 @@ final class AuthSession {
     let attempt: Int
   }
 
+  /// An invitation belongs to this sign-in, including across a workspace-list refresh.
+  struct InviteAccount: Equatable {
+    let id: String
+    let attempt: Int
+  }
+
+  var inviteAccount: InviteAccount? {
+    guard !busy, localReady, let id = account?.user.id, !id.isEmpty else { return nil }
+    return InviteAccount(id: id, attempt: attempt)
+  }
+
   private var state: AuthState = .starting
   private var account: AuthAccount? { state.session?.account }
   private var credential: String? { state.session?.credential }

@@ -230,6 +230,10 @@ export const E2eeStatusParams = z
   })
   .meta({ id: 'E2eeStatusParams' });
 
+export const StartInviteAccountParams = z
+  .object({ accountId: z.string().min(1) })
+  .meta({ id: 'StartInviteAccountParams' });
+
 export const E2eeCreateWorkspaceParams = z
   .object({
     name: z.string().min(1),

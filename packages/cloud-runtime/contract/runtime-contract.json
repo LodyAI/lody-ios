@@ -458,6 +458,11 @@
       "timeoutMs": 10000
     },
     "start": { "params": "StartParams", "result": "Empty", "timeoutMs": 10000 },
+    "startInviteAccount": {
+      "params": "StartInviteAccountParams",
+      "result": "Empty",
+      "timeoutMs": 10000
+    },
     "statusViewCommand": {
       "params": "StatusViewCommandParams",
       "result": "StatusViewCommandResult",
@@ -8194,6 +8199,11 @@
         "presets": { "type": "array", "items": { "$ref": "SnoozePreset" } }
       },
       "required": ["nowMs", "presets"]
+    },
+    "StartInviteAccountParams": {
+      "type": "object",
+      "properties": { "accountId": { "type": "string", "minLength": 1 } },
+      "required": ["accountId"]
     },
     "StartParams": {
       "type": "object",

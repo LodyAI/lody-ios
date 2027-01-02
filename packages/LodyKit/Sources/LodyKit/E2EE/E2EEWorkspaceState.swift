@@ -139,6 +139,8 @@ public final class E2EESessionStore {
     didSet { vault.setUnlocked(unlockedWorkspaceIds) }
   }
   public private(set) var pendingInvite: E2EEPendingInvite?
+  /// The last accepted request can be revisited without retaining the link or publishing a workspace pin.
+  var pendingJoin: (account: AuthSession.InviteAccount, receipt: RuntimeContract.E2eeInviteJoinResult)?
   public private(set) var pendingPairing: E2EEPendingPairing?
   public private(set) var pendingUnlockWorkspaceId: String?
   private var attachmentTokens: [String: (token: String, expiresAt: Date)] = [:]
@@ -350,6 +352,7 @@ public final class E2EESessionStore {
     openedWorkspaceIds.removeAll()
     attachmentTokens.removeAll()
     pendingInvite = nil
+    pendingJoin = nil
     pendingPairing = nil
     pendingUnlockWorkspaceId = nil
     if hadStates {

@@ -3,9 +3,15 @@ import SwiftUI
 import UIKit
 
 @MainActor
-struct E2EEInviteJoinService {
-  var join: @MainActor (RuntimeContract.E2eeInviteJoinParams) async throws -> RuntimeContract.E2eeInviteJoinResult
-  var status: @MainActor (String) async throws -> RuntimeContract.E2eeStateEvent
+final class E2EEInviteJoinService {
+  private var submit: (@MainActor (RuntimeContract.E2eeInviteJoinParams) async throws -> RuntimeContract.E2eeInviteJoinResult)?
+  private var check: (@MainActor (String) async throws -> RuntimeContract.E2eeStateEvent)?
+  private let owner = "invite-\(UUID().uuidString)"
+  private(set) var account: AuthSession.InviteAccount?
+  var visible = true
+  var isCurrent: Bool {
+    visible && (submit != nil || (account != nil && AuthSession.shared.inviteAccount == account))
+  }
 
   init(
     join: @escaping @MainActor (RuntimeContract.E2eeInviteJoinParams) async throws -> RuntimeContract.E2eeInviteJoinResult,
@@ -13,49 +19,39 @@ struct E2EEInviteJoinService {
       RuntimeContract.E2eeStateEvent(workspaceId: workspaceId, state: .awaitingApproval)
     }
   ) {
-    self.join = join
-    self.status = status
+    submit = join
+    check = status
   }
 
-  static var live: E2EEInviteJoinService {
-    E2EEInviteJoinService(
-      join: { params in
-        let runtime = try DataRuntime.requireCurrent()
-        return try await runtime.performE2EE(RuntimeContract.Calls.E2eeInviteJoin.self, params)
-      },
-      status: { workspaceId in
-        if let cached = E2EESessionStore.shared.state(for: workspaceId), cached.isUnlocked {
-          return RuntimeContract.E2eeStateEvent(
-            workspaceId: workspaceId,
-            state: .unlocked,
-            genesisHash: cached.genesisHash,
-            epoch: cached.epoch,
-            deviceId: cached.deviceId,
-            safetyNumber: cached.safetyNumber
-          )
-        }
-        let runtime = try DataRuntime.requireCurrent()
-        let event = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRefresh.self,
-          RuntimeContract.E2eeStatusParams(workspaceId: workspaceId)
-        )
-        switch event.state {
-        case .unlocked:
-          if runtime.workspace == workspaceId {
-            E2EESessionStore.shared.apply(event)
-          }
-        case .awaitingKeys, .revoked:
-          E2EESessionStore.shared.apply(event)
-        case .awaitingApproval:
-          if E2EESessionStore.shared.state(for: workspaceId)?.kind != .awaitingApproval {
-            E2EESessionStore.shared.apply(event)
-          }
-        case .plaintext, .locked, .upgradeRequired, .error:
-          break
-        }
-        return event
-      }
-    )
+  private init() { account = AuthSession.shared.inviteAccount }
+  static var live: E2EEInviteJoinService { E2EEInviteJoinService() }
+
+  func join(_ params: RuntimeContract.E2eeInviteJoinParams) async throws -> RuntimeContract.E2eeInviteJoinResult {
+    if let submit { return try await submit(params) }
+    guard let account else { throw DataRuntime.notReady }
+    return try await DataRuntime.requireCurrent().performInvitation(
+      RuntimeContract.Calls.E2eeInviteJoin.self, params, accountId: account.id, owner: owner, manual: true
+    ) { self.isCurrent }
+  }
+
+  func status(_ workspaceId: String, manual: Bool) async throws -> RuntimeContract.E2eeStateEvent {
+    if let check { return try await check(workspaceId) }
+    guard let account else { throw DataRuntime.notReady }
+    let runtime = try DataRuntime.requireCurrent()
+    let event = try await runtime.performInvitation(
+      RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: workspaceId),
+      accountId: account.id, owner: owner, manual: manual
+    ) { self.isCurrent }
+    guard event.workspaceId == workspaceId else { throw DataRuntime.notReady }
+    if runtime.workspace == workspaceId, event.state == .unlocked {
+      E2EESessionStore.shared.apply(event)
+    }
+    return event
+  }
+
+  func pause() {
+    visible = false
+    DataRuntime.current?.stop(owner: owner)
   }
 }
 
@@ -82,6 +78,8 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   var closePage: (@MainActor () -> Void)?
 
   private var pendingInvite: E2EEPendingInvite?
+  private var requestId: String?
+  private(set) var resumedRequest = false
   private let service: E2EEInviteJoinService
   private let pollIntervalNanoseconds: UInt64
   private var pollTask: Task<Void, Never>?
@@ -94,6 +92,11 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     self.pendingInvite = pendingInvite
     self.service = service
     self.pollIntervalNanoseconds = pollIntervalNanoseconds
+    if pendingInvite == nil, let account = service.account,
+       let pending = E2EESessionStore.shared.pendingJoin, pending.account == account {
+      resumedRequest = true
+      waitForApproval(pending.receipt)
+    }
   }
 
   /// Only the preview names a workspace and an account itself.
@@ -111,6 +114,8 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   var prefilledInviteId: String { pendingInvite?.inviteId ?? "" }
 
   var hasSecret: Bool { pendingInvite?.secret != nil }
+
+  var canOpenWorkspace: Bool { service.isCurrent && service.account != nil }
 
   var activeWorkspaceId: String? {
     switch phase {
@@ -143,18 +148,9 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   }
 
   func submit() async {
-    guard phase == .form else { return }
+    guard phase == .form, service.isCurrent else { return }
     errorMessage = nil
-    let params: RuntimeContract.E2eeInviteJoinParams
-    if let pending = pendingInvite {
-      params = RuntimeContract.E2eeInviteJoinParams(
-        workspaceId: pending.workspace,
-        inviteToken: pending.inviteId,
-        memberOffer: pending.offerJson,
-        shareSecret: pending.secret,
-        deviceLabel: UIDevice.current.name
-      )
-    } else {
+    if pendingInvite == nil {
       let trimmed = inviteLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else {
         errorMessage = String(localized: "e2ee.invite.join.emptyLink", bundle: .lody)
@@ -166,52 +162,66 @@ final class E2EEInviteJoinViewModel: ObservableObject {
         errorMessage = String(localized: "e2ee.invite.join.failed", bundle: .lody)
         return
       }
-      params = RuntimeContract.E2eeInviteJoinParams(
-        workspaceId: workspace,
-        inviteToken: inviteId,
-        memberOffer: offerJson,
-        shareSecret: secret,
-        deviceLabel: UIDevice.current.name
-      )
+      pendingInvite = E2EEPendingInvite(workspace: workspace, inviteId: inviteId, offerJson: offerJson, secret: secret)
     }
+    guard let pending = pendingInvite else { return }
     phase = .submitting
     do {
-      let result = try await service.join(params)
-      lastCheckedAt = nil
-      phase = .waiting(
-        requestId: result.requestId,
-        workspaceId: result.workspaceId,
-        safetyNumber: result.safetyNumber
-      )
+      let result = try await service.join(.init(
+        workspaceId: pending.workspace, inviteToken: pending.inviteId, memberOffer: pending.offerJson,
+        shareSecret: pending.secret, deviceLabel: UIDevice.current.name
+      ))
+      guard service.isCurrent, phase == .submitting else { return }
+      guard !result.workspaceId.isEmpty, pending.workspace == nil || pending.workspace == result.workspaceId else {
+        throw DataRuntime.notReady
+      }
+      pendingInvite = nil
+      if let account = service.account { E2EESessionStore.shared.pendingJoin = (account, result) }
+      waitForApproval(result)
       startPolling()
     } catch {
+      guard service.isCurrent, phase == .submitting else { return }
       phase = .form
-      errorMessage = String(localized: "e2ee.invite.join.failed", bundle: .lody)
+      let code = (error as? RuntimeFailure)?.code ?? (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
+      switch code {
+      case "e2ee_invalid_member_offer", "e2ee_invalid_invite_token", "e2ee_invite_unavailable":
+        pendingInvite = nil
+        errorMessage = String(localized: "e2ee.invite.join.failed", bundle: .lody)
+      default:
+        errorMessage = String(localized: "permission.error.send", bundle: .lody)
+      }
     }
   }
 
-  func refreshStatus() async {
-    guard isPollingPhase, let workspaceId = activeWorkspaceId, !isCheckingStatus else { return }
+  private func waitForApproval(_ result: RuntimeContract.E2eeInviteJoinResult) {
+    lastCheckedAt = nil
+    requestId = result.requestId
+    phase = .waiting(requestId: result.requestId, workspaceId: result.workspaceId, safetyNumber: result.safetyNumber)
+  }
+
+  func refreshStatus(manual: Bool = true) async {
+    guard service.isCurrent, isPollingPhase, let workspaceId = activeWorkspaceId, !isCheckingStatus else { return }
     isCheckingStatus = true
     defer { isCheckingStatus = false }
     do {
-      let event = try await service.status(workspaceId)
-      guard isPollingPhase, activeWorkspaceId == workspaceId else { return }
+      let event = try await service.status(workspaceId, manual: manual)
+      guard service.isCurrent, isPollingPhase, activeWorkspaceId == workspaceId else { return }
       lastCheckedAt = Date()
       applyStatusEvent(event)
     } catch {
-      guard isPollingPhase, activeWorkspaceId == workspaceId else { return }
+      guard service.isCurrent, isPollingPhase, activeWorkspaceId == workspaceId else { return }
       errorMessage = String(localized: "e2ee.invite.join.refreshFailed", bundle: .lody)
     }
   }
 
   func applyStatusEvent(_ event: RuntimeContract.E2eeStateEvent) {
-    guard isPollingPhase, let workspaceId = activeWorkspaceId, event.workspaceId == workspaceId else { return }
+    guard service.isCurrent, isPollingPhase, let workspaceId = activeWorkspaceId, event.workspaceId == workspaceId else { return }
     let existingSafety = activeSafetyNumber
     let resolvedSafety = event.safetyNumber.flatMap { $0.isEmpty ? nil : $0 } ?? existingSafety
     switch event.state {
     case .unlocked:
       stopPolling()
+      forgetRequest()
       errorMessage = nil
       phase = .approved(workspaceId: workspaceId)
     case .awaitingKeys:
@@ -219,11 +229,12 @@ final class E2EEInviteJoinViewModel: ObservableObject {
       phase = .awaitingKeys(workspaceId: workspaceId, safetyNumber: resolvedSafety)
     case .awaitingApproval:
       errorMessage = nil
-      if case .waiting(let requestId, _, _) = phase {
+      if let requestId {
         phase = .waiting(requestId: requestId, workspaceId: workspaceId, safetyNumber: resolvedSafety)
       }
     case .revoked:
       stopPolling()
+      forgetRequest()
       errorMessage = nil
       switch event.reason {
       case "member_join_rejected":
@@ -241,7 +252,8 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   }
 
   func syncFromSessionStore(_ store: E2EESessionStore = .shared) {
-    guard isPollingPhase, let workspaceId = activeWorkspaceId,
+    guard service.isCurrent, isPollingPhase, let workspaceId = activeWorkspaceId,
+          DataRuntime.current?.workspace == workspaceId, DataRuntime.current?.userId == service.account?.id,
           let state = store.state(for: workspaceId) else { return }
     let event = RuntimeContract.E2eeStateEvent(
       workspaceId: state.workspaceId,
@@ -262,18 +274,28 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   }
 
   func openApprovedWorkspace() async {
-    guard case .approved(let workspaceId) = phase, !isOpeningWorkspace else { return }
+    guard service.isCurrent, case .approved(let workspaceId) = phase, !isOpeningWorkspace else { return }
     isOpeningWorkspace = true
     errorMessage = nil
     defer { isOpeningWorkspace = false }
     let opened = await (openWorkspace?(workspaceId) ?? false)
-    if !opened {
+    if !opened, service.isCurrent {
       errorMessage = String(localized: "e2ee.invite.join.openWorkspaceFailed", bundle: .lody)
     }
   }
 
+  private func forgetRequest() {
+    if let pending = E2EESessionStore.shared.pendingJoin, pending.account == service.account,
+       pending.receipt.requestId == requestId, pending.receipt.workspaceId == activeWorkspaceId {
+      E2EESessionStore.shared.pendingJoin = nil
+    }
+    requestId = nil
+    resumedRequest = false
+  }
+
   func resetToForm() {
     stopPolling()
+    forgetRequest()
     pendingInvite = nil
     inviteLinkInput = ""
     errorMessage = nil
@@ -282,9 +304,16 @@ final class E2EEInviteJoinViewModel: ObservableObject {
   }
 
   func resumePollingIfNeeded() {
+    service.visible = true
     syncFromSessionStore()
     guard isPollingPhase, pollTask == nil else { return }
     startPolling()
+  }
+
+  func pause() {
+    stopPolling()
+    service.pause()
+    if phase == .submitting { phase = .form }
   }
 
   func stopPolling() {
@@ -299,8 +328,8 @@ final class E2EEInviteJoinViewModel: ObservableObject {
     pollTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(nanoseconds: interval)
-        guard !Task.isCancelled, let self, self.isPollingPhase else { return }
-        await self.refreshStatus()
+        guard !Task.isCancelled, let self, self.service.isCurrent, self.isPollingPhase else { return }
+        await self.refreshStatus(manual: false)
       }
     }
   }
@@ -342,7 +371,7 @@ private struct E2EEInviteJoinContentView: View {
       if stage == .approved { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     }
     .onAppear { model.resumePollingIfNeeded() }
-    .onDisappear { model.stopPolling() }
+    .onDisappear { model.pause() }
     .onReceive(NotificationCenter.default.publisher(for: .lodyE2EESessionStoreDidChange).receive(on: RunLoop.main)) { _ in
       model.syncFromSessionStore()
     }
@@ -464,10 +493,15 @@ private struct E2EEInviteJoinContentView: View {
   private var actions: some View {
     switch model.phase {
     case .form, .submitting:
+      let retry = model.errorMessage != nil && model.hasPrefilledInvite
       primaryButton(
-        String(localized: "e2ee.invite.join.submit", bundle: .lody), busy: model.phase == .submitting,
+        retry ? String(localized: "common.retry", bundle: .lody) : String(localized: "e2ee.invite.join.submit", bundle: .lody),
+        busy: model.phase == .submitting,
         id: "e2ee.invite.join.submit"
       ) { await model.submit() }
+      if retry {
+        plainButton("e2ee.invite.join.tryAgain", id: "e2ee.invite.join.tryAgain", action: model.resetToForm)
+      }
       plainButton("e2ee.invite.join.notNow", id: "e2ee.invite.join.notNow", action: model.leaveWaiting)
         .disabled(model.phase == .submitting)
 
@@ -478,6 +512,10 @@ private struct E2EEInviteJoinContentView: View {
           : String(localized: "e2ee.gate.refreshButton", bundle: .lody),
         busy: model.isCheckingStatus, id: "e2ee.invite.join.refresh"
       ) { await model.refreshStatus() }
+      if model.resumedRequest {
+        plainButton("e2ee.invite.join.tryAgain", id: "e2ee.invite.join.tryAgain", action: model.resetToForm)
+          .disabled(model.isCheckingStatus)
+      }
       plainButton("e2ee.invite.join.closeButton", id: "e2ee.invite.join.close", action: model.leaveWaiting)
 
     case .approved:
@@ -651,16 +689,14 @@ final class E2EEInviteJoinController: UIViewController {
     super.viewDidLoad()
     view.backgroundColor = .lodyGround
     model.openWorkspace = { [weak self] workspaceId in
-      let beforeAccountId = AuthSession.shared.snapshot.account?.user.id
+      guard self?.model.canOpenWorkspace == true else { return false }
       await AuthSession.shared.refreshWorkspaceModes()
-      guard let beforeAccountId,
+      guard let self, self.model.canOpenWorkspace,
             let account = AuthSession.shared.snapshot.account,
-            account.user.id == beforeAccountId,
-            account.workspaces.contains(where: { $0.id == workspaceId }) else {
+            account.workspaces.contains(where: { $0.id == workspaceId && $0.resolvedMode == .e2ee }) else {
         return false
       }
       CatalogSession.shared.selectWorkspace(workspaceId)
-      guard let self else { return true }
       LodyShell.shared.close(from: self)
       return true
     }
