@@ -642,6 +642,18 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     publish("stopped", reason: "unsubscribe")
   }
 
+  /// Waits until a workspace this device just created is open. A start may take 40 seconds, and the
+  /// state from before the switch already says unlocked. Time in the background does not count.
+  func waitUntilOpen(_ wsId: String) async {
+    for _ in 0..<450 {
+      guard workspace == wsId, !restartLimitReached else { return }
+      // Only the WebView reports the end of its start.
+      let started = activeBackend.callsReady && (backendKind == .rust || !health.isStarting)
+      if started, E2EESessionStore.shared.isUnlocked(wsId) { return }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+  }
+
   /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }

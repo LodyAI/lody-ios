@@ -6,6 +6,7 @@ public struct RuntimeHealth {
   private var suspendedAt: TimeInterval?
   private var startupDeadline: TimeInterval?
   private var restarts: [TimeInterval] = []
+  public var isStarting: Bool { startupDeadline != nil }
   public init() {}
   public mutating func started(at now: TimeInterval) {
     lastAck = now

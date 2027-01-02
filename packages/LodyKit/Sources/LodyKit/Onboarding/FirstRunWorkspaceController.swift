@@ -30,7 +30,6 @@ final class FirstRunWorkspaceController: UIViewController {
     model = CreateWorkspaceModel(
       createStandardAction: create,
       createEncryptedAction: { _ in throw CancellationError() },
-      onExportRecovery: { _, _, _ in },
       onStandardComplete: created,
       onEncryptedComplete: { _ in }
     )

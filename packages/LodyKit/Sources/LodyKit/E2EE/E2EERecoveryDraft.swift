@@ -158,7 +158,7 @@ struct E2EERecoveryDraft {
     return opensBackup && openMethod == .passkey ? 3 : 2
   }
 
-  /// A `.lodykey.json` file, written when a workspace is created on iOS, is locked with a password.
+  /// A `.lodykey.json` file, which earlier versions wrote when creating a workspace, is locked with a password.
   var fileNeedsPassword: Bool {
     guard openMethod == .file, let openFile,
           let bundle = try? JSONSerialization.jsonObject(with: openFile.data) as? [String: Any] else { return false }
