@@ -136426,7 +136426,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "На компьютере откройте пространство %@ в Lody"
+            "value": "Откройте пространство %@ на компьютере"
           }
         }
       }
@@ -136490,49 +136490,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose “Add a phone”"
+            "value": "Choose “Add a phone with a QR code”"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择“添加手机”"
+            "value": "选择“用二维码添加手机”"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "選擇「新增手機」"
+            "value": "選擇「用 QR 碼新增手機」"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "「スマートフォンを追加」を選ぶ"
+            "value": "「QR コードでスマートフォンを追加」を選ぶ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "“휴대전화 추가” 선택"
+            "value": "‘QR 코드로 휴대전화 추가’ 선택"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Elige «Agregar un teléfono»"
+            "value": "Elige «Agregar un teléfono con un código QR»"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choisissez « Ajouter un téléphone »"
+            "value": "Choisissez « Ajouter un téléphone avec un QR code »"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Выберите «Добавить телефон»"
+            "value": "Выберите «Добавить телефон по QR-коду»"
           }
         }
       }
