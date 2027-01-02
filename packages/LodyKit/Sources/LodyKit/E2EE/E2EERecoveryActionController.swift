@@ -186,8 +186,86 @@ extension E2EERecoveryDraft.Action {
 private struct E2EERecoveryActionView: View {
   @ObservedObject var model: E2EERecoveryActionModel
   @State private var removing: RuntimeContract.E2eeRecoveryPasskeySummary?
+  /// The choices whose rows are on screen. They follow the draft once the old rows have faded,
+  /// because a list fades leaving and arriving rows over each other.
+  @State private var shown: Choices
+  @State private var footerChoices: Choices
+  @State private var detailsVisible = true
+  @FocusState private var passwordField: PasswordField?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(model: E2EERecoveryActionModel) {
+    self.model = model
+    _shown = State(initialValue: Choices(model.draft))
+    _footerChoices = State(initialValue: Choices(model.draft))
+  }
+
+  private enum PasswordField { case new, confirm }
+
+  private struct Choices: Equatable {
+    var open: RecoveryAuthMethod?
+    var new: RecoveryAuthMethod
+
+    init(_ draft: E2EERecoveryDraft) {
+      open = draft.openMethod
+      new = draft.newMethod
+    }
+  }
+
+  /// The draft with the choices on screen, which decides the rows below them.
+  private var shownDraft: E2EERecoveryDraft { draft(with: shown) }
+
+  private func draft(with choices: Choices) -> E2EERecoveryDraft {
+    var draft = model.draft
+    draft.openMethod = choices.open
+    draft.newMethod = choices.new
+    return draft
+  }
+
+  /// Everything that adds or removes a row. Typed text is not part of it, so typing never animates.
+  private struct Rows: Equatable {
+    var listsPasskeys: Bool
+    var openMethod: RecoveryAuthMethod?
+    var newMethod: RecoveryAuthMethod
+    var shown: Choices
+    var footerChoices: Choices
+    var asksForPassword: Bool
+    var savesFile: Bool
+    var error: String?
+  }
+
+  private var rows: Rows {
+    Rows(
+      listsPasskeys: model.passkeys != nil,
+      openMethod: model.draft.openMethod,
+      newMethod: model.draft.newMethod,
+      shown: shown,
+      footerChoices: footerChoices,
+      asksForPassword: shownDraft.asksForPassword,
+      savesFile: model.hasPendingSaveFile,
+      error: model.error
+    )
+  }
 
   var body: some View {
+    ScrollViewReader { proxy in
+      form
+        .onChange(of: passwordField) { _ in showPasswordFields(proxy) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+          showPasswordFields(proxy)
+        }
+    }
+  }
+
+  /// Keeps both new password fields and the message below them above the keyboard, whichever has focus.
+  private func showPasswordFields(_ proxy: ScrollViewProxy) {
+    guard passwordField != nil else { return }
+    withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+      proxy.scrollTo("confirm-password", anchor: .center)
+    }
+  }
+
+  private var form: some View {
     Form {
       if let passkeys = model.passkeys {
         list(passkeys)
@@ -195,6 +273,9 @@ private struct E2EERecoveryActionView: View {
         fields
       }
     }
+    // A list moves its other rows to make room, so Reduce Motion changes them at once.
+    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: rows)
+    .task(id: Choices(model.draft)) { await showChoices() }
     .disabled(model.isBusy)
     .alert(
       String(localized: "e2ee.recovery.removePasskeyTitle", bundle: .lody),
@@ -208,6 +289,25 @@ private struct E2EERecoveryActionView: View {
     } message: { passkey in
       Text(String.localizedStringWithFormat(String(localized: "e2ee.recovery.removePasskeyBody", bundle: .lody), passkey.label))
     }
+  }
+
+  private func showChoices() async {
+    let choices = Choices(model.draft)
+    if shown != choices {
+      withAnimation(.easeOut(duration: 0.1)) { detailsVisible = false }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+      if Task.isCancelled { return }
+      // A list holds back a new footer while its rows move, so the footer changes a moment earlier.
+      footerChoices = choices
+      try? await Task.sleep(nanoseconds: 30_000_000)
+      if Task.isCancelled { return }
+      shown = choices
+      try? await Task.sleep(nanoseconds: 200_000_000)
+      if Task.isCancelled { return }
+    }
+    // An earlier change may have been undone before its rows moved.
+    footerChoices = choices
+    withAnimation(.easeOut(duration: 0.2)) { detailsVisible = true }
   }
 
   @ViewBuilder
@@ -252,6 +352,8 @@ private struct E2EERecoveryActionView: View {
         id: "e2ee-recovery-submit-button",
         enabled: model.canSubmit
       ) {
+        // An error takes the button's place and moves it down, where the keyboard would hide both.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         Task { await model.submit() }
       }
     }
@@ -267,14 +369,15 @@ private struct E2EERecoveryActionView: View {
           model.draft.openMethod = method
         }
       }
-      if model.draft.openMethod == .file {
+      if shown.open == .file {
         Button { model.pickFile() } label: {
           Text(model.draft.openFile?.name ?? String(localized: "e2ee.recovery.pickFileButton", bundle: .lody))
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
+        .opacity(detailsVisible ? 1 : 0)
         .accessibilityIdentifier("e2ee-recovery-pick-button")
       }
-      if model.draft.asksForPassword {
+      if shownDraft.asksForPassword {
         SecureField(
           model.draft.action == .setPassword
             ? String(localized: "e2ee.recovery.currentPassword", bundle: .lody)
@@ -283,6 +386,7 @@ private struct E2EERecoveryActionView: View {
         )
         .textContentType(.password)
         .frame(minHeight: 44)
+        .opacity(detailsVisible ? 1 : 0)
         .accessibilityIdentifier("e2ee-recovery-open-password-field")
       }
     } header: {
@@ -299,38 +403,60 @@ private struct E2EERecoveryActionView: View {
           }
         }
       }
-      if model.draft.settingUp == .passkey {
+      if shownDraft.settingUp == .passkey {
         TextField(String(localized: "e2ee.recovery.passkeyLabelPlaceholder", bundle: .lody), text: $model.draft.passkeyLabel)
           .frame(minHeight: 44)
+          .opacity(detailsVisible ? 1 : 0)
           .accessibilityIdentifier("e2ee-recovery-passkey-label")
       }
-      if model.draft.settingUp == .password {
+      if shownDraft.settingUp == .password {
         SecureField(String(localized: "e2ee.recovery.newPassword", bundle: .lody), text: $model.draft.newPassword)
           .textContentType(.newPassword)
           .frame(minHeight: 44)
+          .opacity(detailsVisible ? 1 : 0)
+          .focused($passwordField, equals: .new)
+          .submitLabel(.next)
+          .onSubmit { passwordField = .confirm }
           .accessibilityIdentifier("e2ee-recovery-new-password-field")
         SecureField(String(localized: "e2ee.create.confirmPasswordPlaceholder", bundle: .lody), text: $model.draft.confirmPassword)
           .textContentType(.newPassword)
           .frame(minHeight: 44)
+          .opacity(detailsVisible ? 1 : 0)
+          .focused($passwordField, equals: .confirm)
           .accessibilityIdentifier("e2ee-recovery-confirm-password-field")
+          .id("confirm-password")
       }
     } header: {
       Text(String(localized: "e2ee.recovery.setUpHeader", bundle: .lody))
     } footer: {
-      if model.draft.passwordMismatch {
-        Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody)).foregroundColor(.red)
-      } else if model.draft.settingUp == .password {
-        Text(String(localized: "e2ee.recovery.passwordHint", bundle: .lody))
-      } else if model.draft.settingUp == .file {
-        Text(String(localized: "e2ee.recovery.fileBody", bundle: .lody))
-      } else if let count = model.draft.passkeyConfirmations {
-        Text(
-          count == 3
-            ? String(localized: "e2ee.recovery.passkeyConfirmThrice", bundle: .lody)
-            : String(localized: "e2ee.recovery.passkeyConfirmTwice", bundle: .lody)
-        )
-        .accessibilityIdentifier("e2ee-recovery-passkey-confirmations")
+      setUpFooter.opacity(detailsVisible ? 1 : 0)
+    }
+  }
+
+  @ViewBuilder
+  private var setUpFooter: some View {
+    let draft = draft(with: footerChoices)
+    if draft.settingUp == .password {
+      let hint = Text(String(localized: "e2ee.recovery.passwordHint", bundle: .lody))
+      ZStack(alignment: .topLeading) {
+        // Keeps the hint's height, so the button stays still when the shorter error replaces it.
+        hint.hidden()
+        if model.draft.passwordMismatch {
+          Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody)).foregroundColor(.red).transition(.e2eeSwap)
+        } else {
+          hint.transition(.e2eeSwap)
+        }
       }
+      .animation(.smooth(duration: 0.3), value: model.draft.passwordMismatch)
+    } else if draft.settingUp == .file {
+      Text(String(localized: "e2ee.recovery.fileBody", bundle: .lody))
+    } else if let count = draft.passkeyConfirmations {
+      Text(
+        count == 3
+          ? String(localized: "e2ee.recovery.passkeyConfirmThrice", bundle: .lody)
+          : String(localized: "e2ee.recovery.passkeyConfirmTwice", bundle: .lody)
+      )
+      .accessibilityIdentifier("e2ee-recovery-passkey-confirmations")
     }
   }
 
@@ -348,7 +474,7 @@ private struct E2EERecoveryActionView: View {
       HStack {
         Label(method.title, systemImage: method.symbol).foregroundColor(.primary)
         Spacer()
-        if selected { Image(systemName: "checkmark").foregroundColor(.accentColor) }
+        if selected { Image(systemName: "checkmark").foregroundColor(.accentColor).transition(.e2eeSwap) }
       }
       .frame(minHeight: 44)
       .contentShape(Rectangle())
@@ -359,14 +485,14 @@ private struct E2EERecoveryActionView: View {
 
   private func primaryButton(_ title: String, id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      HStack(spacing: 8) {
-        if model.isBusy { ProgressView() }
-        Text(title).fontWeight(.semibold)
-      }
-      .frame(maxWidth: .infinity)
+      E2EEBusyLabel(title: title, busy: model.isBusy)
+        .fontWeight(.semibold)
+        .frame(maxWidth: .infinity)
     }
-    .buttonStyle(LodyProminentButtonStyle())
+    // The list rounds this row on its own, which would cut the corners of a squarer button.
+    .buttonStyle(LodyProminentButtonStyle(minHeight: 50, cornerRadius: 25))
     .disabled(!enabled || model.isBusy)
+    .animation(.smooth(duration: 0.3), value: model.isBusy)
     .listRowInsets(EdgeInsets())
     .listRowBackground(Color.clear)
     .accessibilityIdentifier(id)
