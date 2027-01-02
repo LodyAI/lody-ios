@@ -4,10 +4,11 @@ import UIKit
 /// Liquid Glass on iOS 26 and later; the system thin material before it.
 @MainActor
 enum LodyGlass {
-  static func effect(interactive: Bool = false) -> UIVisualEffect {
+  static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
     guard #available(iOS 26.0, *) else { return UIBlurEffect(style: .systemThinMaterial) }
     let glass = UIGlassEffect(style: .regular)
     glass.isInteractive = interactive
+    glass.tintColor = tint
     return glass
   }
 

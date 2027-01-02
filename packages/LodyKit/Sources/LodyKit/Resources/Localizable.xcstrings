@@ -128487,49 +128487,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device cannot open the local encryption data. Pair it again or restore access from your Recovery Vault."
+            "value": "The keys saved on this device can’t be used. Let it in again from a device that opens the workspace, or use recovery."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备无法读取本地加密数据。请重新配对，或从恢复保险库恢复访问。"
+            "value": "这台设备上保存的密钥无法使用。请用能打开工作区的设备重新放行它，或使用恢复方式。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此裝置無法讀取本機加密資料。請重新配對，或從復原保險庫還原存取權。"
+            "value": "這台裝置上儲存的金鑰無法使用。請用能開啟工作區的裝置重新放行它，或使用復原方式。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この端末ではローカルの暗号化データを開けません。再度ペアリングするか、復旧用保管庫から復元してください。"
+            "value": "このデバイスに保存されたキーは使えません。ワークスペースを開けるデバイスからもう一度許可するか、復元を使ってください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "로컬 암호화 데이터를 열 수 없습니다. 다시 페어링하거나 복구 보관함에서 복원하세요."
+            "value": "이 기기에 저장된 키를 사용할 수 없습니다. 워크스페이스를 열 수 있는 기기에서 다시 허용하거나 복구를 사용하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pueden abrir los datos cifrados locales. Vuelve a emparejar el dispositivo o restaura el acceso desde la bóveda de recuperación."
+            "value": "Las claves guardadas en este dispositivo no se pueden usar. Vuelve a dejarlo entrar desde otro que abra el espacio de trabajo o usa la recuperación."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible d’ouvrir les données chiffrées locales. Jumelez à nouveau l’appareil ou restaurez l’accès depuis le coffre de récupération."
+            "value": "Les clés enregistrées sur cet appareil sont inutilisables. Autorisez-le à nouveau depuis un appareil qui ouvre l’espace de travail, ou utilisez la récupération."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось открыть локальные данные шифрования. Повторите сопряжение или восстановите доступ из хранилища восстановления."
+            "value": "Сохранённые на этом устройстве ключи не подходят. Впустите его снова с устройства, где пространство открывается, или используйте восстановление."
           }
         }
       }
@@ -135477,6 +135477,59 @@
         }
       }
     },
+    "e2ee.safetyNumber.readOut": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read this code aloud only when someone from %@ calls to verify your request."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有 %@ 的成员来电核实你的申请时，才向对方读出这个码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有 %@ 的成員來電核實你的申請時，才向對方讀出這組代碼。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ のメンバーからリクエスト確認の電話があったときだけ、このコードを読み上げてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@의 멤버가 요청을 확인하려고 전화했을 때만 이 코드를 소리 내어 읽어 주세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lee este código en voz alta solo si alguien de %@ te llama para verificar tu solicitud."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ne lisez ce code à voix haute que si quelqu’un de %@ vous appelle pour vérifier votre demande."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прочитайте этот код вслух, только если вам звонит участник пространства %@, чтобы проверить ваш запрос."
+          }
+        }
+      }
+    },
     "e2ee.gate.previewTitle": {
       "extractionState": "manual",
       "localizations": {
@@ -135536,49 +135589,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted Workspace Locked"
+            "value": "This workspace isn’t open on this device yet"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密工作区已锁定"
+            "value": "这台设备还没打开这个工作区"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密工作區已鎖定"
+            "value": "這台裝置還沒開啟這個工作區"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted Workspace Locked"
+            "value": "このデバイスではまだこのワークスペースを開けません"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted Workspace Locked"
+            "value": "아직 이 기기에서 이 워크스페이스를 열 수 없어요"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted Workspace Locked"
+            "value": "Este espacio de trabajo aún no está abierto en este dispositivo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted Workspace Locked"
+            "value": "Cet espace de travail n’est pas encore ouvert sur cet appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted Workspace Locked"
+            "value": "Это рабочее пространство ещё не открыто на этом устройстве"
           }
         }
       }
@@ -135589,49 +135642,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "On your computer, open the pairing code in Lody and scan it here, or use your recovery file."
+            "value": "A device that opens %@ has to let this one in."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在电脑上的 Lody 中打开配对二维码并在这里扫描，或使用恢复文件。"
+            "value": "需要一台能打开 %@ 的设备来放行这台。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在電腦上的 Lody 中開啟配對 QR Code 並在這裡掃描，或使用復原檔案。"
+            "value": "需要一台能開啟 %@ 的裝置來放行這台。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "コンピュータのLodyでペアリングコードを表示してここでスキャンするか、復元ファイルを使用してください。"
+            "value": "%@ を開けるデバイスから、このデバイスを許可してもらう必要があります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "컴퓨터의 Lody에서 페어링 코드를 열고 여기서 스캔하거나 복구 파일을 사용하세요."
+            "value": "%@을(를) 열 수 있는 기기에서 이 기기를 허용해야 해요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abre el código de vinculación en Lody en tu ordenador y escanéalo aquí, o usa tu archivo de recuperación."
+            "value": "Un dispositivo que abra %@ tiene que dejar entrar a este."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ouvrez le code d’association dans Lody sur votre ordinateur et scannez-le ici, ou utilisez votre fichier de récupération."
+            "value": "Un appareil qui ouvre %@ doit autoriser celui-ci."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Откройте код сопряжения в Lody на компьютере и отсканируйте его здесь или используйте файл восстановления."
+            "value": "Впустить это устройство должно другое, на котором открывается пространство %@."
           }
         }
       }
@@ -135642,49 +135695,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scan Code on Computer"
+            "value": "Scan QR code"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "扫描电脑上的二维码"
+            "value": "扫描二维码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "掃描電腦上的 QR Code"
+            "value": "掃描 QR 碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "コンピュータのコードをスキャン"
+            "value": "QR コードを読み取る"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "컴퓨터의 코드 스캔"
+            "value": "QR 코드 스캔"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Escanear el código del ordenador"
+            "value": "Escanear código QR"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scanner le code de l’ordinateur"
+            "value": "Scanner le code QR"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сканировать код с компьютера"
+            "value": "Сканировать QR-код"
           }
         }
       }
@@ -135695,49 +135748,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import Recovery File"
+            "value": "View recovery options"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "导入恢复文件"
+            "value": "查看恢复方式"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "匯入復原檔案"
+            "value": "查看復原方式"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import Recovery File"
+            "value": "リカバリー方法を表示"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import Recovery File"
+            "value": "복구 옵션 보기"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import Recovery File"
+            "value": "Ver opciones de recuperación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import Recovery File"
+            "value": "Voir les options de récupération"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import Recovery File"
+            "value": "Посмотреть способы восстановления"
           }
         }
       }
@@ -135748,49 +135801,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "Waiting for approval"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待管理员批准"
+            "value": "等待批准"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待管理員批准"
+            "value": "等待核准"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "承認待ち"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "승인 대기 중"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "Esperando aprobación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "En attente d’autorisation"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "Ожидаем одобрения"
           }
         }
       }
@@ -135801,102 +135854,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "An administrator must verify and approve this device before encrypted workspace keys are shared."
+            "value": "An owner or admin can let you into %@."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要管理员核验并批准此设备后，才会分发加密工作区密钥。"
+            "value": "所有者或管理员可以批准你加入 %@。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要管理員核驗並批准此裝置後，才會分發加密工作區金鑰。"
+            "value": "擁有者或管理員可以核准你加入 %@。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "An administrator must verify and approve this device before encrypted workspace keys are shared."
+            "value": "オーナーまたは管理者が %@ への参加を許可できます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "An administrator must verify and approve this device before encrypted workspace keys are shared."
+            "value": "소유자나 관리자가 %@ 참여를 허용할 수 있어요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "An administrator must verify and approve this device before encrypted workspace keys are shared."
+            "value": "Un propietario o administrador puede dejarte entrar en %@."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "An administrator must verify and approve this device before encrypted workspace keys are shared."
+            "value": "Un propriétaire ou un administrateur peut vous donner accès à %@."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "An administrator must verify and approve this device before encrypted workspace keys are shared."
-          }
-        }
-      }
-    },
-    "e2ee.gate.awaitingApproval.bodyWithSafety": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share this safety number with your workspace admin to approve access:\n%@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请将此安全码提供给工作区管理员以核验批准：\n%@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請將此安全碼提供給工作區管理員以核驗並批准存取：\n%@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share this safety number with your workspace admin to approve access:\n%@"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share this safety number with your workspace admin to approve access:\n%@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share this safety number with your workspace admin to approve access:\n%@"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share this safety number with your workspace admin to approve access:\n%@"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share this safety number with your workspace admin to approve access:\n%@"
+            "value": "Впустить вас в пространство %@ может владелец или администратор."
           }
         }
       }
@@ -135907,49 +135907,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Encryption Keys"
+            "value": "Waiting for the key to %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待分发加密密钥"
+            "value": "正在等待 %@ 的密钥"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待加密金鑰"
+            "value": "正在等待 %@ 的金鑰"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Encryption Keys"
+            "value": "%@ のキーを待っています"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Encryption Keys"
+            "value": "%@의 키를 기다리는 중"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Encryption Keys"
+            "value": "Esperando la clave de %@"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Encryption Keys"
+            "value": "En attente de la clé pour %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Encryption Keys"
+            "value": "Ждём ключ пространства %@"
           }
         }
       }
@@ -135960,49 +135960,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your device is approved. Open any already-paired device to deliver the current epoch key."
+            "value": "Open Lody on a device that already opens %@. It sends the key by itself."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备已获批准。请打开任一已配对设备以自动分发当前 epoch 密钥。"
+            "value": "在已能打开 %@ 的设备上打开 Lody，它会自动发送密钥。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此裝置已獲批准。請開啟任一已配對的裝置以傳送目前的 epoch 金鑰。"
+            "value": "在已能開啟 %@ 的裝置上開啟 Lody，它會自動傳送金鑰。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your device is approved. Open any already-paired device to deliver the current epoch key."
+            "value": "すでに %@ を開けるデバイスで Lody を開いてください。キーは自動で送られます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your device is approved. Open any already-paired device to deliver the current epoch key."
+            "value": "이미 %@을(를) 열 수 있는 기기에서 Lody를 여세요. 키는 자동으로 전송됩니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your device is approved. Open any already-paired device to deliver the current epoch key."
+            "value": "Abre Lody en un dispositivo que ya abra %@. Enviará la clave automáticamente."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your device is approved. Open any already-paired device to deliver the current epoch key."
+            "value": "Ouvrez Lody sur un appareil qui ouvre déjà %@. Il envoie la clé tout seul."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your device is approved. Open any already-paired device to deliver the current epoch key."
+            "value": "Откройте Lody на устройстве, где уже открывается пространство %@. Ключ отправится сам."
           }
         }
       }
@@ -136013,49 +136013,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Device Access Revoked"
+            "value": "This device was removed from the workspace"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备访问权限已被撤销"
+            "value": "此设备已被移出工作区"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此裝置的存取權限已被撤銷"
+            "value": "此裝置已從工作區中移除"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Device Access Revoked"
+            "value": "このデバイスはワークスペースから削除されました"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Device Access Revoked"
+            "value": "이 기기가 워크스페이스에서 제거되었습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Device Access Revoked"
+            "value": "Este dispositivo fue eliminado del espacio de trabajo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Device Access Revoked"
+            "value": "Cet appareil a été retiré de l’espace de travail"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Device Access Revoked"
+            "value": "Это устройство удалено из рабочего пространства"
           }
         }
       }
@@ -136066,49 +136066,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device is no longer authorized for this workspace. Re-verify with a trusted device or recovery file to rejoin."
+            "value": "Its access was removed. Any device that still opens %@ can let it in again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备已不再具有该工作区的访问权限。请通过受信任设备或恢复文件重新核验加入。"
+            "value": "它的访问权限已经移除。任何仍能打开 %@ 的设备都可以重新放行它。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此裝置已不再具有此工作區的存取權限。請透過受信任的裝置或復原檔案重新驗證後加入。"
+            "value": "它的存取權已經移除。任何仍能開啟 %@ 的裝置都可以重新放行它。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device is no longer authorized for this workspace. Re-verify with a trusted device or recovery file to rejoin."
+            "value": "アクセス権が削除されました。まだ %@ を開けるデバイスなら、どれからでも再び許可できます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device is no longer authorized for this workspace. Re-verify with a trusted device or recovery file to rejoin."
+            "value": "이 기기의 접근 권한이 제거되었어요. 아직 %@을(를) 열 수 있는 기기라면 어느 기기에서든 다시 허용할 수 있어요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device is no longer authorized for this workspace. Re-verify with a trusted device or recovery file to rejoin."
+            "value": "Se le quitó el acceso. Cualquier dispositivo que todavía abra %@ puede volver a dejarlo entrar."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device is no longer authorized for this workspace. Re-verify with a trusted device or recovery file to rejoin."
+            "value": "Son accès a été retiré. Tout appareil qui ouvre encore %@ peut l’autoriser à nouveau."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device is no longer authorized for this workspace. Re-verify with a trusted device or recovery file to rejoin."
+            "value": "Его доступ отозван. Снова впустить его может любое устройство, на котором пространство %@ ещё открывается."
           }
         }
       }
@@ -136119,49 +136119,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rejoin Encrypted Workspace"
+            "value": "Pair this device again"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新加入加密工作区"
+            "value": "重新配对此设备"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新加入加密工作區"
+            "value": "重新配對此裝置"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rejoin Encrypted Workspace"
+            "value": "このデバイスを再度ペアリング"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rejoin Encrypted Workspace"
+            "value": "이 기기 다시 페어링"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rejoin Encrypted Workspace"
+            "value": "Vincular este dispositivo de nuevo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rejoin Encrypted Workspace"
+            "value": "Jumeler à nouveau cet appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rejoin Encrypted Workspace"
+            "value": "Привязать это устройство заново"
           }
         }
       }
@@ -136172,49 +136172,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update Required"
+            "value": "Update Lody"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要升级应用"
+            "value": "更新 Lody"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要更新 App"
+            "value": "更新 Lody"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update Required"
+            "value": "Lody をアップデート"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update Required"
+            "value": "Lody 업데이트"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update Required"
+            "value": "Actualiza Lody"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update Required"
+            "value": "Mettez Lody à jour"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update Required"
+            "value": "Обновите Lody"
           }
         }
       }
@@ -136225,49 +136225,420 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unlocking Encrypted Workspace…"
+            "value": "Opening the workspace…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在解锁加密工作区…"
+            "value": "正在打开工作区…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在解鎖加密工作區…"
+            "value": "正在開啟工作區…"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "暗号化ワークスペースのロックを解除中…"
+            "value": "ワークスペースを開いています…"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "암호화된 워크스페이스 잠금 해제 중…"
+            "value": "워크스페이스를 여는 중…"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Desbloqueando el espacio de trabajo cifrado…"
+            "value": "Abriendo el espacio de trabajo…"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Déverrouillage de l’espace de travail chiffré…"
+            "value": "Ouverture de l’espace de travail…"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Разблокировка зашифрованного рабочего пространства…"
+            "value": "Открываем пространство…"
+          }
+        }
+      }
+    },
+    "e2ee.open.unnamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the workspace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個工作區"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークスペース"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "este espacio de trabajo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cet espace de travail"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "без названия"
+          }
+        }
+      }
+    },
+    "e2ee.open.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open %@ on this device"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台设备上打开 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在這台裝置上開啟 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスで %@ を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서 %@ 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre %@ en este dispositivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrez %@ sur cet appareil"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте пространство %@ на этом устройстве"
+          }
+        }
+      }
+    },
+    "e2ee.open.step.computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On a computer, open %@ in Lody"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上用 Lody 打开 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在電腦上用 Lody 開啟 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンピューターの Lody で %@ を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터의 Lody에서 %@ 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En un ordenador, abre %@ en Lody"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sur un ordinateur, ouvrez %@ dans Lody"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На компьютере откройте пространство %@ в Lody"
+          }
+        }
+      }
+    },
+    "e2ee.open.step.signIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in as %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 %@ 登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以 %@ 登入。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ でサインインしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@(으)로 로그인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia sesión con %@."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connectez-vous avec %@."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Войдите под %@."
+          }
+        }
+      }
+    },
+    "e2ee.open.step.addPhone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose “Add a phone”"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择“添加手机”"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇「新增手機」"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「スマートフォンを追加」を選ぶ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“휴대전화 추가” 선택"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige «Agregar un teléfono»"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisissez « Ajouter un téléphone »"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите «Добавить телефон»"
+          }
+        }
+      }
+    },
+    "e2ee.open.step.scan": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Then scan its code with this device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再用这台设备扫描二维码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再用這台裝置掃描 QR 碼。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示されたコードをこのデバイスで読み取ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그런 다음 이 기기로 코드를 스캔하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Luego escanea el código con este dispositivo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scannez ensuite le code avec cet appareil."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Затем отсканируйте код этим устройством."
+          }
+        }
+      }
+    },
+    "e2ee.open.step.settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Settings → Encryption"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进入“设置 → 加密”"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前往「設定 → 加密」"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「設定」→「暗号化」を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정 → 암호화로 이동"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ve a Configuración → Cifrado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allez dans Paramètres → Chiffrement"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте «Настройки» → «Шифрование»"
           }
         }
       }
@@ -136278,49 +136649,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This workspace uses a newer E2EE protocol version. Update Lody to continue, or switch to another workspace."
+            "value": "This workspace uses a mode this version of Lody does not support. Update Lody to open it."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此工作区使用了更新的 E2EE 协议版本。请升级 Lody 后继续，或切换至其他健康工作区。"
+            "value": "这个工作区使用了当前版本 Lody 不支持的模式，请升级后再打开。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此工作區使用了較新版本的 E2EE 協定。請更新 Lody 後繼續，或切換至其他工作區。"
+            "value": "此工作區使用了此版本 Lody 不支援的模式。請更新 Lody 以開啟。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "This workspace uses a newer E2EE protocol version. Update Lody to continue, or switch to another workspace."
+            "value": "このワークスペースは、現在のバージョンの Lody ではサポートされていないモードを使用しています。開くには Lody をアップデートしてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "This workspace uses a newer E2EE protocol version. Update Lody to continue, or switch to another workspace."
+            "value": "이 워크스페이스는 현재 버전의 Lody에서 지원하지 않는 모드를 사용합니다. 열려면 Lody를 업데이트하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "This workspace uses a newer E2EE protocol version. Update Lody to continue, or switch to another workspace."
+            "value": "Este espacio de trabajo usa un modo que esta versión de Lody no admite. Actualiza Lody para abrirlo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "This workspace uses a newer E2EE protocol version. Update Lody to continue, or switch to another workspace."
+            "value": "Cet espace de travail utilise un mode que cette version de Lody ne prend pas en charge. Mettez à jour Lody pour l’ouvrir."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "This workspace uses a newer E2EE protocol version. Update Lody to continue, or switch to another workspace."
+            "value": "В этом рабочем пространстве используется режим, который данная версия Lody не поддерживает. Обновите Lody, чтобы открыть его."
           }
         }
       }
@@ -136331,49 +136702,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unable to Unlock Workspace"
+            "value": "Couldn’t open the workspace"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法解锁加密工作区"
+            "value": "无法打开工作区"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法解鎖加密工作區"
+            "value": "無法開啟工作區"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unable to Unlock Workspace"
+            "value": "ワークスペースを開けませんでした"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unable to Unlock Workspace"
+            "value": "워크스페이스를 열지 못했습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unable to Unlock Workspace"
+            "value": "No se pudo abrir el espacio de trabajo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unable to Unlock Workspace"
+            "value": "Impossible d’ouvrir l’espace de travail"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unable to Unlock Workspace"
+            "value": "Не удалось открыть пространство"
           }
         }
       }
@@ -136384,49 +136755,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check your connection and try refreshing. You can switch to another workspace at any time."
+            "value": "Check your connection and try again. You can switch to another workspace at any time."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请检查网络连接并重试刷新，随时可切换至其他工作区。"
+            "value": "请检查网络后重试。你可以随时切换到其他工作区。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請檢查網路連線並重新整理，你隨時可以切換至其他工作區。"
+            "value": "請檢查網路後重試。你可以隨時切換到其他工作區。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check your connection and try refreshing. You can switch to another workspace at any time."
+            "value": "接続を確認して、もう一度お試しください。いつでも別のワークスペースに切り替えられます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check your connection and try refreshing. You can switch to another workspace at any time."
+            "value": "연결을 확인하고 다시 시도하세요. 언제든지 다른 워크스페이스로 전환할 수 있습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check your connection and try refreshing. You can switch to another workspace at any time."
+            "value": "Comprueba tu conexión e inténtalo de nuevo. Puedes cambiar a otro espacio de trabajo en cualquier momento."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check your connection and try refreshing. You can switch to another workspace at any time."
+            "value": "Vérifiez votre connexion et réessayez. Vous pouvez changer d’espace de travail à tout moment."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check your connection and try refreshing. You can switch to another workspace at any time."
+            "value": "Проверьте подключение и попробуйте снова. Вы можете в любой момент перейти в другое пространство."
           }
         }
       }
@@ -136437,7 +136808,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Can’t Connect"
+            "value": "Can’t connect"
           }
         },
         "zh-Hans": {
@@ -136543,49 +136914,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refreshing…"
+            "value": "Checking…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在刷新…"
+            "value": "正在检查…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在重新整理…"
+            "value": "正在檢查…"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新中…"
+            "value": "確認しています…"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "새로 고치는 중…"
+            "value": "확인하는 중…"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Actualizando…"
+            "value": "Comprobando…"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Actualisation…"
+            "value": "Vérification…"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Обновление…"
+            "value": "Проверяем…"
           }
         }
       }
@@ -136596,49 +136967,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh Status"
+            "value": "Check again"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刷新状态"
+            "value": "重新检查"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新整理狀態"
+            "value": "重新檢查"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh Status"
+            "value": "再確認"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh Status"
+            "value": "다시 확인"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh Status"
+            "value": "Volver a comprobar"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh Status"
+            "value": "Vérifier à nouveau"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh Status"
+            "value": "Проверить снова"
           }
         }
       }
@@ -167133,43 +167504,43 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "前往 App Store 更新"
+            "value": "在 App Store 更新"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "前往 App Store 更新"
+            "value": "在 App Store 更新"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update in App Store"
+            "value": "App Store でアップデート"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update in App Store"
+            "value": "App Store에서 업데이트"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update in App Store"
+            "value": "Actualizar en el App Store"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update in App Store"
+            "value": "Mettre à jour dans l’App Store"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update in App Store"
+            "value": "Обновить в App Store"
           }
         }
       }
@@ -167180,49 +167551,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace Update in Progress"
+            "value": "Updating the workspace keys"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作区正在更新"
+            "value": "正在更新工作区密钥"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作區正在更新"
+            "value": "正在更新工作區金鑰"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace Update in Progress"
+            "value": "ワークスペースのキーを更新中"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace Update in Progress"
+            "value": "워크스페이스 키를 업데이트하는 중"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace Update in Progress"
+            "value": "Actualizando las claves del espacio de trabajo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace Update in Progress"
+            "value": "Mise à jour des clés de l’espace de travail"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace Update in Progress"
+            "value": "Обновляем ключи пространства"
           }
         }
       }
@@ -167233,49 +167604,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encryption keys are currently being sealed for this workspace. Try again shortly."
+            "value": "This usually doesn’t take long. Try again in a moment."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此工作区正在封装加密密钥，请稍后刷新重试。"
+            "value": "通常不需要很久，请稍后重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此工作區正在封裝加密金鑰，請稍後重新整理重試。"
+            "value": "通常不需要很久，請稍後重試。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encryption keys are currently being sealed for this workspace. Try again shortly."
+            "value": "通常はすぐに終わります。しばらくしてからもう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encryption keys are currently being sealed for this workspace. Try again shortly."
+            "value": "보통 오래 걸리지 않습니다. 잠시 후 다시 시도하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encryption keys are currently being sealed for this workspace. Try again shortly."
+            "value": "No suele tardar mucho. Inténtalo de nuevo en un momento."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encryption keys are currently being sealed for this workspace. Try again shortly."
+            "value": "Cela ne prend généralement pas longtemps. Réessayez dans un instant."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encryption keys are currently being sealed for this workspace. Try again shortly."
+            "value": "Обычно это недолго. Попробуйте ещё раз чуть позже."
           }
         }
       }

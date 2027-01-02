@@ -46,6 +46,13 @@ enum LodyScrollEdges {
     scrollView.bottomEdgeEffect.style = .soft
   }
 
+  /// For controls without their own glass, whose text would mix with the page under a soft edge.
+  static func plainControls(_ scrollView: UIScrollView) {
+    guard #available(iOS 26.0, *) else { return }
+    scrollView.bottomEdgeEffect.isHidden = false
+    scrollView.bottomEdgeEffect.style = .hard
+  }
+
   /// Systems before iOS 26 have no soft scroll edges.
   static func setEdgesHidden(_ scrollView: UIScrollView?, top: Bool? = nil, bottom: Bool? = nil) {
     guard #available(iOS 26.0, *), let scrollView else { return }
