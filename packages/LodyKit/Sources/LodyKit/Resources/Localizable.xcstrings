@@ -124506,112 +124506,6 @@
         }
       }
     },
-    "e2ee.create.bannerTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Post-Quantum End-to-End Encryption"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "后量子端到端加密"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "後量子端對端加密"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Post-Quantum End-to-End Encryption"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Post-Quantum End-to-End Encryption"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Post-Quantum End-to-End Encryption"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Post-Quantum End-to-End Encryption"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Post-Quantum End-to-End Encryption"
-          }
-        }
-      }
-    },
-    "e2ee.create.bannerBody": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace keys are generated on this device and never leave in plaintext."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作区密钥在本机生成，绝不以明文离开设备。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作區金鑰在此裝置上產生，絕不會以明文離開裝置。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace keys are generated on this device and never leave in plaintext."
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace keys are generated on this device and never leave in plaintext."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace keys are generated on this device and never leave in plaintext."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace keys are generated on this device and never leave in plaintext."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace keys are generated on this device and never leave in plaintext."
-          }
-        }
-      }
-    },
     "e2ee.create.workspaceSection": {
       "extractionState": "manual",
       "localizations": {
@@ -125032,59 +124926,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Пароли не совпадают."
-          }
-        }
-      }
-    },
-    "e2ee.create.submitButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Encrypted Workspace"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建加密工作区"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "建立加密工作區"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Encrypted Workspace"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Encrypted Workspace"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Encrypted Workspace"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Encrypted Workspace"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create Encrypted Workspace"
           }
         }
       }
@@ -141260,59 +141101,6 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作区"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作區"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ワークスペース"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "워크스페이스"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Espacio de trabajo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Espace de travail"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Рабочее пространство"
-          }
-        }
-      }
-    },
-    "workspace.create.namePlaceholder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
             "value": "Workspace name"
           }
         },
@@ -141360,108 +141148,214 @@
         }
       }
     },
+    "workspace.create.namePlaceholder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter workspace name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入工作区名称"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入工作區名稱"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークスペース名を入力"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스 이름을 입력하세요"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ingresa el nombre del espacio de trabajo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saisissez le nom de l’espace de travail"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите название рабочего пространства"
+          }
+        }
+      }
+    },
+    "workspace.create.noRecovery": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody can’t recover data."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 无法替你找回数据。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 無法替你找回資料。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody はデータを復元できません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody는 데이터를 복구할 수 없어요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody no puede recuperar tus datos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody ne peut pas récupérer vos données."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody не может восстановить ваши данные."
+          }
+        }
+      }
+    },
+    "workspace.create.permanent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t be changed later"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后不能更改"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之後無法變更"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "後から変更できません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "나중에 바꿀 수 없어요"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede cambiar después"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choix définitif"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нельзя изменить позже"
+          }
+        }
+      }
+    },
     "workspace.create.typeSection": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace Type"
+            "value": "Workspace access"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作区类型"
+            "value": "工作区访问权限"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作區類型"
+            "value": "工作區存取權限"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ワークスペースの種類"
+            "value": "ワークスペースへのアクセス"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "워크스페이스 유형"
+            "value": "워크스페이스 접근 권한"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tipo de espacio de trabajo"
+            "value": "Acceso al espacio de trabajo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Type d’espace de travail"
+            "value": "Accès à l’espace de travail"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Тип рабочего пространства"
-          }
-        }
-      }
-    },
-    "workspace.create.typeLabel": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Type"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "类型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "類型"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "種類"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "유형"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tipo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Type"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Тип"
+            "value": "Доступ к пространству"
           }
         }
       }
@@ -141578,49 +141472,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cloud-synced workspace with full sharing and collaboration features."
+            "value": "Any device you sign in on."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "云端同步工作区，支持完整的协作与分享功能。"
+            "value": "登录的任何设备都能打开。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "雲端同步工作區，支援完整的協作與分享功能。"
+            "value": "登入的任何裝置都能開啟。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "共有やコラボレーション機能をすべて利用できるクラウド同期ワークスペースです。"
+            "value": "サインインしたすべてのデバイスで開けます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "공유 및 협업 기능을 모두 사용할 수 있는 클라우드 동기화 워크스페이스입니다。"
+            "value": "로그인한 모든 기기에서 열 수 있어요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Espacio de trabajo sincronizado en la nube con funciones completas de colaboración y uso compartido."
+            "value": "Cualquier dispositivo en el que inicies sesión."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Espace de travail synchronisé dans le cloud avec toutes les fonctionnalités de partage et de collaboration."
+            "value": "Tout appareil sur lequel vous vous connectez."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Облачное рабочее пространство с полными возможностями совместной работы и общего доступа."
+            "value": "На любом устройстве, где вы вошли в аккаунт."
           }
         }
       }
@@ -141631,7 +141525,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Create Workspace"
+            "value": "Create workspace"
           }
         },
         "zh-Hans": {
@@ -141674,6 +141568,112 @@
           "stringUnit": {
             "state": "translated",
             "value": "Создать рабочее пространство"
+          }
+        }
+      }
+    },
+    "workspace.create.submitNamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建立 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ を作成"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 만들기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Créer %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать пространство %@"
+          }
+        }
+      }
+    },
+    "workspace.create.submitting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creating %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在创建 %@…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在建立 %@…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ を作成しています…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@을(를) 만드는 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creando %@…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody crée %@…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создаём пространство %@…"
           }
         }
       }
@@ -167551,49 +167551,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Password must be at least %d characters."
+            "value": "Use at least %d characters."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "密码至少需要 %d 个字符。"
+            "value": "至少使用 %d 个字符。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "密碼至少需要 %d 個字元。"
+            "value": "至少使用 %d 個字元。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Password must be at least %d characters."
+            "value": "%d 文字以上にしてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Password must be at least %d characters."
+            "value": "%d자 이상 입력하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Password must be at least %d characters."
+            "value": "Usa al menos %d caracteres."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Password must be at least %d characters."
+            "value": "Utilisez au moins %d caractères."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Password must be at least %d characters."
+            "value": "Не менее %d символов."
           }
         }
       }
@@ -167965,6 +167965,165 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось создать рабочее пространство. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "workspace.create.encryptedDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only devices you approve."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有你批准的设备才能打开。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有你核准的裝置才能開啟。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認したデバイスでのみ開けます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "승인한 기기에서만 열 수 있어요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo los dispositivos que apruebes."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uniquement les appareils que vous autorisez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Только на одобренных вами устройствах."
+          }
+        }
+      }
+    },
+    "workspace.create.about": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You approve each new device. Lody can’t read an encrypted workspace, or get it back for you if you lose access."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每台新设备都由你批准。Lody 无法读取加密工作区，你失去访问权限时也无法替你找回。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每台新裝置都由你核准。Lody 無法讀取加密工作區，你失去存取權時也無法替你找回。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいデバイスは毎回あなたが承認します。Lody は暗号化されたワークスペースを読むことも、アクセスを失ったときに復元することもできません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 기기는 매번 직접 승인해요. Lody는 암호화된 워크스페이스를 읽을 수 없고, 접근 권한을 잃어도 대신 복구할 수 없어요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tú apruebas cada dispositivo nuevo. Lody no puede leer un espacio de trabajo cifrado ni recuperarlo por ti si pierdes el acceso."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vous autorisez chaque nouvel appareil. Lody ne peut ni lire un espace de travail chiffré, ni le récupérer pour vous si vous perdez l’accès."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы одобряете каждое новое устройство. Lody не может прочитать зашифрованное пространство или вернуть его, если вы потеряете доступ."
+          }
+        }
+      }
+    },
+    "workspace.create.aboutLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About workspace access"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于工作区访问权限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關於工作區存取權"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークスペースへのアクセスについて"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스 접근 안내"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acerca del acceso al espacio de trabajo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "À propos de l’accès à l’espace de travail"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "О доступе к пространству"
           }
         }
       }

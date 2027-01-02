@@ -1288,7 +1288,7 @@ def create_and_pair(ui, config, args, audit, resources, launch, start):
     ui.tap_id('workspace-menu')
     ui.tap_id('workspace-create-row', post_delay='.55')
     ui.element('workspace-create-name-field')
-    ui.axe('tap', '--label', 'Encrypted', '--post-delay', '.4')
+    ui.axe('tap', '--id', 'workspace-create-kind-encrypted', '--post-delay', '.4')
     name = 'Live' + uuid.uuid4().hex[:6]
     password = os.urandom(14).hex()
     ui.element('workspace-create-password-field')
