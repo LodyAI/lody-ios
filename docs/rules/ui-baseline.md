@@ -2,7 +2,7 @@
 
 Read before changing any native UI: text, colour, canvases, touch targets, grouped lists or page chrome. These rules bind every caller of the area, not only files in its directory.
 
-- Shell pages use transparent headers and soft scroll edges. Native pages bind their scroll view through `LodyScrollEdges`.
+- Shell pages use transparent headers and soft scroll edges. Native pages bind their scroll view through `LodyScrollEdges`. `plainControls` gives a hard edge only where controls without their own glass float over scrolling text.
 
 - New surfaces should adopt the design system; other pages keep the system baseline until migrated. All copy goes through `Localizable.xcstrings` (en, zh-Hans, zh-Hant, ja, ko, es, fr, ru).
 

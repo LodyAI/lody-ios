@@ -4,10 +4,11 @@ import UIKit
 /// Liquid Glass on iOS 26 and later; the system thin material before it.
 @MainActor
 enum LodyGlass {
-  static func effect(interactive: Bool = false) -> UIVisualEffect {
+  static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
     guard #available(iOS 26.0, *) else { return UIBlurEffect(style: .systemThinMaterial) }
     let glass = UIGlassEffect(style: .regular)
     glass.isInteractive = interactive
+    glass.tintColor = tint
     return glass
   }
 
@@ -94,9 +95,9 @@ extension UIBarButtonItem.Style {
 extension View {
   /// `glassEffect` on iOS 26; the thin material in the same shape before it.
   @ViewBuilder
-  func lodyGlass(interactive: Bool = false, in shape: some Shape) -> some View {
+  func lodyGlass(interactive: Bool = false, tint: Color? = nil, in shape: some Shape) -> some View {
     if #available(iOS 26.0, *) {
-      glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+      glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
     } else {
       background(.thinMaterial, in: shape)
     }
@@ -146,22 +147,27 @@ private struct LodyBottomBar<Bar: View>: ViewModifier {
 /// The filled primary button, like `UIButton.Configuration.lodyProminent`. `.borderedProminent`
 /// always draws white titles, and the Ink tint is near-white in dark mode.
 struct LodyProminentButtonStyle: ButtonStyle {
+  var minHeight: CGFloat = 44
+  var cornerRadius: CGFloat = 10
+
   func makeBody(configuration: Configuration) -> some View {
-    Face(configuration: configuration)
+    Face(configuration: configuration, minHeight: minHeight, cornerRadius: cornerRadius)
   }
 
   private struct Face: View {
     @Environment(\.isEnabled) private var isEnabled
     let configuration: Configuration
+    let minHeight: CGFloat
+    let cornerRadius: CGFloat
 
     var body: some View {
       configuration.label
         .padding(.horizontal, 14)
-        .frame(minHeight: 44)
+        .frame(minHeight: minHeight)
         .foregroundStyle(Color(uiColor: isEnabled ? LodyAccent.foregroundColor : .secondaryLabel))
         .background(
           Color(uiColor: isEnabled ? LodyAccent.color : .tertiarySystemFill),
-          in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+          in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         )
         .contentShape(Rectangle())
         .opacity(configuration.isPressed ? 0.7 : 1)

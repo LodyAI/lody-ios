@@ -10,7 +10,7 @@ final class FirstRunWorkspaceController: UIViewController {
   private let suggestion: String
   private let signOut: @MainActor () -> Void
 
-  private let field = LoginField(label: String(localized: "workspace.create.namePlaceholder", bundle: .lody))
+  private let field = LoginField(label: String(localized: "workspace.create.nameSection", bundle: .lody))
   private let suggestionButton = UIButton(type: .system)
   private let errorLabel = UILabel()
   private lazy var submit = firstRunPrimaryButton(String(localized: "workspace.create.submitButton", bundle: .lody)) { [weak self] in self?.create() }
