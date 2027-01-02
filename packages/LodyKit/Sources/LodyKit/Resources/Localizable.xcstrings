@@ -125519,49 +125519,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Encrypted Device"
+            "value": "Encrypted workspace"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对加密设备"
+            "value": "加密工作区"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "配對加密裝置"
+            "value": "加密工作區"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Encrypted Device"
+            "value": "暗号化ワークスペース"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Encrypted Device"
+            "value": "암호화된 워크스페이스"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Encrypted Device"
+            "value": "Espacio de trabajo cifrado"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Encrypted Device"
+            "value": "Espace de travail chiffré"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Encrypted Device"
+            "value": "Зашифрованное рабочее пространство"
           }
         }
       }
@@ -125572,49 +125572,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing Direction"
+            "value": "Which device to add"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对方向"
+            "value": "要添加哪台设备"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "配對方向"
+            "value": "要新增哪台裝置"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing Direction"
+            "value": "追加するデバイス"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing Direction"
+            "value": "추가할 기기"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing Direction"
+            "value": "Qué dispositivo añadir"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing Direction"
+            "value": "Quel appareil ajouter"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing Direction"
+            "value": "Какое устройство добавить"
           }
         }
       }
@@ -125625,49 +125625,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join This Device"
+            "value": "This device"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入此设备"
+            "value": "这台设备"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入此裝置"
+            "value": "這台裝置"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join This Device"
+            "value": "このデバイス"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join This Device"
+            "value": "이 기기"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join This Device"
+            "value": "Este dispositivo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join This Device"
+            "value": "Cet appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join This Device"
+            "value": "Это устройство"
           }
         }
       }
@@ -125678,49 +125678,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Another Device"
+            "value": "Another device"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加其他设备"
+            "value": "另一台设备"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增其他裝置"
+            "value": "另一台裝置"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Another Device"
+            "value": "別のデバイス"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Another Device"
+            "value": "다른 기기"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Another Device"
+            "value": "Otro dispositivo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Another Device"
+            "value": "Un autre appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Another Device"
+            "value": "Другое устройство"
           }
         }
       }
@@ -125731,49 +125731,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Or Type the Computer’s Code"
+            "value": "Enter the pairing code"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "或输入电脑上的配对码"
+            "value": "输入配对码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "或輸入電腦上的配對碼"
+            "value": "輸入配對碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "またはコンピュータのコードを入力"
+            "value": "ペアリングコードを入力"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "또는 컴퓨터의 코드 입력"
+            "value": "페어링 코드 입력"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "O escribe el código del ordenador"
+            "value": "Introduce el código de vinculación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ou saisir le code de l’ordinateur"
+            "value": "Saisissez le code d’association"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Или введите код с компьютера"
+            "value": "Введите код сопряжения"
           }
         }
       }
@@ -125837,49 +125837,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "28 letters and numbers"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "28 位字母和数字"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "28 個英數字元"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "28 文字の英数字"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "영문과 숫자 28자"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "28 letras y números"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "28 lettres et chiffres"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+            "value": "28 букв и цифр"
           }
         }
       }
@@ -125890,49 +125890,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Request Pairing"
+            "value": "Continue"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "发起配对请求"
+            "value": "继续"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "發出配對請求"
+            "value": "繼續"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Request Pairing"
+            "value": "続ける"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Request Pairing"
+            "value": "계속"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Request Pairing"
+            "value": "Continuar"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Request Pairing"
+            "value": "Continuer"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Request Pairing"
+            "value": "Продолжить"
           }
         }
       }
@@ -125943,49 +125943,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm this safety number on your other device to approve:"
+            "value": "Allow this device on your other device"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在另一台设备上核对此安全码并批准："
+            "value": "请在另一台设备上允许这台设备"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請在另一台裝置上核對此安全碼並批准："
+            "value": "請在另一台裝置上允許這台裝置"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm this safety number on your other device to approve:"
+            "value": "もう一方のデバイスで、このデバイスを許可してください"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm this safety number on your other device to approve:"
+            "value": "다른 기기에서 이 기기를 허용하세요"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm this safety number on your other device to approve:"
+            "value": "Permite este dispositivo desde el otro"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm this safety number on your other device to approve:"
+            "value": "Autorisez cet appareil sur l’autre appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm this safety number on your other device to approve:"
+            "value": "Разрешите доступ этому устройству на другом устройстве"
           }
         }
       }
@@ -125996,49 +125996,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show to New Device"
+            "value": "Show a QR code for the new device"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "展示给新设备"
+            "value": "显示供新设备扫描的二维码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "顯示給新裝置"
+            "value": "顯示供新裝置掃描的 QR 碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show to New Device"
+            "value": "新しいデバイス用の QR コードを表示"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show to New Device"
+            "value": "새 기기용 QR 코드 표시"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show to New Device"
+            "value": "Mostrar un código QR para el dispositivo nuevo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show to New Device"
+            "value": "Afficher un code QR pour le nouvel appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show to New Device"
+            "value": "Показать QR-код для нового устройства"
           }
         }
       }
@@ -126096,66 +126096,13 @@
         }
       }
     },
-    "e2ee.pairing.generateButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate 28-Character Code & QR"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "生成 28 位配对码与二维码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "產生 28 位配對碼與 QR Code"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate 28-Character Code & QR"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate 28-Character Code & QR"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate 28-Character Code & QR"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate 28-Character Code & QR"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate 28-Character Code & QR"
-          }
-        }
-      }
-    },
     "e2ee.pairing.copyCodeButton": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy Pairing Code"
+            "value": "Copy code"
           }
         },
         "zh-Hans": {
@@ -126173,31 +126120,31 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy Pairing Code"
+            "value": "コードをコピー"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy Pairing Code"
+            "value": "코드 복사"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy Pairing Code"
+            "value": "Copiar código"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy Pairing Code"
+            "value": "Copier le code"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy Pairing Code"
+            "value": "Копировать код"
           }
         }
       }
@@ -126785,218 +126732,6 @@
         }
       }
     },
-    "e2ee.pairing.scanNewDeviceButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scan Code on New Device"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "扫描新设备上的二维码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "掃描新裝置上的 QR Code"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新しいデバイスのコードをスキャン"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "새 기기의 코드 스캔"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escanear el código del nuevo dispositivo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanner le code du nouvel appareil"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сканировать код нового устройства"
-          }
-        }
-      }
-    },
-    "e2ee.pairing.scanNewDeviceFooter": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On the new computer or phone, sign in to Lody and open this workspace to show its code. Scan it here, then tap Allow."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在新电脑或手机上登录 Lody 并打开此工作区，就会显示二维码。在这里扫描，然后点“允许”。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在新電腦或手機上登入 Lody 並開啟此工作區，就會顯示 QR Code。在這裡掃描，然後點一下「允許」。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新しいコンピュータまたはスマートフォンでLodyにサインインし、このワークスペースを開くとコードが表示されます。ここでスキャンし、「許可」をタップしてください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "새 컴퓨터나 휴대폰에서 Lody에 로그인하고 이 워크스페이스를 열면 코드가 표시됩니다. 여기서 스캔한 다음 ‘허용’을 탭하세요."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En el ordenador o teléfono nuevo, inicia sesión en Lody y abre este espacio de trabajo para ver su código. Escanéalo aquí y toca «Permitir»."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sur le nouvel ordinateur ou téléphone, connectez-vous à Lody et ouvrez cet espace de travail pour afficher son code. Scannez-le ici, puis touchez « Autoriser »."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "На новом компьютере или телефоне войдите в Lody и откройте это рабочее пространство, чтобы увидеть код. Отсканируйте его здесь и нажмите «Разрешить»."
-          }
-        }
-      }
-    },
-    "e2ee.pairing.scanComputerButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scan Code on Computer"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "扫描电脑上的二维码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "掃描電腦上的 QR Code"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "コンピュータのコードをスキャン"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "컴퓨터의 코드 스캔"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escanear el código del ordenador"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanner le code de l’ordinateur"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сканировать код с компьютера"
-          }
-        }
-      }
-    },
-    "e2ee.pairing.scanComputerFooter": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The computer shows the code and this device scans it. Then click “Allow” on the computer."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "电脑显示二维码，用此设备扫描，然后在电脑上点“允许”。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "電腦顯示 QR Code，用此裝置掃描，然後在電腦上點「允許」。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "コンピュータに表示されたコードをこのデバイスでスキャンし、コンピュータで「許可」をクリックします。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "컴퓨터에 표시된 코드를 이 기기로 스캔한 다음 컴퓨터에서 ‘허용’을 클릭하세요."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El ordenador muestra el código y este dispositivo lo escanea. Después, haz clic en «Permitir» en el ordenador."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’ordinateur affiche le code et cet appareil le scanne. Cliquez ensuite sur « Autoriser » sur l’ordinateur."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Компьютер показывает код, а это устройство его сканирует. Затем нажмите «Разрешить» на компьютере."
-          }
-        }
-      }
-    },
     "e2ee.pairing.sending": {
       "extractionState": "manual",
       "localizations": {
@@ -127046,59 +126781,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отправка запроса…"
-          }
-        }
-      }
-    },
-    "e2ee.pairing.allowOnComputer": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Click “Allow” on your computer"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在电脑上点“允许”"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在電腦上點「允許」"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "コンピュータで「許可」をクリック"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "컴퓨터에서 ‘허용’을 클릭하세요"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Haz clic en «Permitir» en el ordenador"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cliquez sur « Autoriser » sur l’ordinateur"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Нажмите «Разрешить» на компьютере"
           }
         }
       }
@@ -127162,7 +126844,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scan Another Code"
+            "value": "Scan another code"
           }
         },
         "zh-Hans": {
@@ -128010,49 +127692,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approved. Waiting for the other device to send the keys. Keep Lody open on both."
+            "value": "Keep Lody open on the other device"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已批准，正在等待另一台设备发送密钥。请让两台设备上的 Lody 都保持打开。"
+            "value": "请让另一台设备上的 Lody 保持打开"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已核准，正在等待另一台裝置傳送金鑰。請讓兩台裝置上的 Lody 都保持開啟。"
+            "value": "請讓另一台裝置上的 Lody 保持開啟"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "承認されました。もう一方のデバイスから鍵が届くのを待っています。両方で Lody を開いたままにしてください。"
+            "value": "もう一方のデバイスで Lody を開いたままにしてください"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "승인되었습니다. 다른 기기가 키를 보내기를 기다리는 중입니다. 두 기기 모두 Lody를 열어 두세요."
+            "value": "다른 기기에서 Lody를 열어 두세요"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aprobado. Esperando a que el otro dispositivo envíe las claves. Mantén Lody abierto en ambos."
+            "value": "Mantén Lody abierto en el otro dispositivo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approuvé. En attente des clés de l’autre appareil. Gardez Lody ouvert sur les deux."
+            "value": "Gardez Lody ouvert sur l’autre appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Одобрено. Ожидаем ключи от другого устройства. Не закрывайте Lody на обоих."
+            "value": "Не закрывайте Lody на другом устройстве"
           }
         }
       }
@@ -128116,49 +127798,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device was removed from the workspace. To rejoin, pair it below with a device that can open the workspace, or restore from your recovery vault."
+            "value": "This device was removed from the workspace. A device that still opens it can let this one in again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备已被移出工作区。要重新加入，请在下方与能打开此工作区的设备配对，或从恢复库恢复。"
+            "value": "这台设备已被移出工作区。仍能打开工作区的设备可以重新放行它。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此裝置已被移出工作區。若要重新加入，請在下方與能開啟此工作區的裝置配對，或從復原庫還原。"
+            "value": "這台裝置已被移出工作區。仍能開啟工作區的裝置可以重新放行它。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このデバイスはワークスペースから削除されました。再参加するには、ワークスペースを開けるデバイスと下でペアリングするか、復元用保管庫から復元してください。"
+            "value": "このデバイスはワークスペースから削除されました。まだ開けるデバイスから、もう一度許可できます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 기기는 워크스페이스에서 제거되었습니다. 다시 참여하려면 아래에서 워크스페이스를 열 수 있는 기기와 페어링하거나 복구 보관함에서 복원하세요."
+            "value": "이 기기는 워크스페이스에서 제거되었습니다. 아직 열 수 있는 기기에서 다시 허용할 수 있습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Este dispositivo se eliminó del espacio de trabajo. Para volver, vincúlalo abajo con un dispositivo que pueda abrirlo o restaura desde tu bóveda de recuperación."
+            "value": "Este dispositivo se quitó del espacio de trabajo. Otro que aún lo abra puede volver a dejarlo entrar."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cet appareil a été retiré de l’espace de travail. Pour revenir, associez-le ci-dessous à un appareil qui peut l’ouvrir, ou restaurez depuis votre coffre de récupération."
+            "value": "Cet appareil a été retiré de l’espace de travail. Un appareil qui l’ouvre encore peut l’autoriser à nouveau."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Это устройство удалено из рабочего пространства. Чтобы вернуться, свяжите его ниже с устройством, которое может открыть пространство, или восстановите доступ из хранилища восстановления."
+            "value": "Это устройство удалено из пространства. Снова впустить его может устройство, на котором пространство ещё открывается."
           }
         }
       }
@@ -135748,49 +135430,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scan Code on Computer"
+            "value": "Scan QR code"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "扫描电脑上的二维码"
+            "value": "扫描二维码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "掃描電腦上的 QR Code"
+            "value": "掃描 QR 碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "コンピュータのコードをスキャン"
+            "value": "QR コードを読み取る"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "컴퓨터의 코드 스캔"
+            "value": "QR 코드 스캔"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Escanear el código del ordenador"
+            "value": "Escanear código QR"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scanner le code de l’ordinateur"
+            "value": "Scanner le code QR"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сканировать код с компьютера"
+            "value": "Сканировать QR-код"
           }
         }
       }
@@ -136374,6 +136056,377 @@
           "stringUnit": {
             "state": "translated",
             "value": "Разблокировка зашифрованного рабочего пространства…"
+          }
+        }
+      }
+    },
+    "e2ee.open.unnamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the workspace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個工作區"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークスペース"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "este espacio de trabajo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cet espace de travail"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody"
+          }
+        }
+      }
+    },
+    "e2ee.open.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open %@ on this device"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台设备上打开 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在這台裝置上開啟 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスで %@ を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서 %@ 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre %@ en este dispositivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrez %@ sur cet appareil"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте пространство %@ на этом устройстве"
+          }
+        }
+      }
+    },
+    "e2ee.open.step.computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On a computer, open %@ in Lody"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上用 Lody 打开 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在電腦上用 Lody 開啟 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンピューターの Lody で %@ を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터의 Lody에서 %@ 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En un ordenador, abre %@ en Lody"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sur un ordinateur, ouvrez %@ dans Lody"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте пространство %@ на компьютере"
+          }
+        }
+      }
+    },
+    "e2ee.open.step.signIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in as %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 %@ 登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以 %@ 登入。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ でサインインしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@(으)로 로그인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia sesión con %@."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connectez-vous avec %@."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Войдите под %@."
+          }
+        }
+      }
+    },
+    "e2ee.open.step.addPhone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose “Add a phone with a QR code”"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择“用二维码添加手机”"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇「用 QR 碼新增手機」"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「QR コードでスマートフォンを追加」を選ぶ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‘QR 코드로 휴대전화 추가’ 선택"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige «Agregar un teléfono con un código QR»"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisissez « Ajouter un téléphone avec un QR code »"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите «Добавить телефон по QR-коду»"
+          }
+        }
+      }
+    },
+    "e2ee.open.step.scan": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Then scan its code with this device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再用这台设备扫描二维码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再用這台裝置掃描 QR 碼。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示されたコードをこのデバイスで読み取ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그런 다음 이 기기로 코드를 스캔하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Luego escanea el código con este dispositivo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scannez ensuite le code avec cet appareil."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Затем отсканируйте код этим устройством."
+          }
+        }
+      }
+    },
+    "e2ee.open.step.settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Settings → Encryption"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进入“设置 → 加密”"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前往「設定 → 加密」"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「設定」→「暗号化」を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정 → 암호화로 이동"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ve a Configuración → Cifrado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allez dans Paramètres → Chiffrement"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте «Настройки» → «Шифрование»"
           }
         }
       }
@@ -137279,108 +137332,55 @@
         }
       }
     },
-    "e2ee.pairing.autoPairApproveWithCodeButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allow with code"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入或扫码允许"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "輸入或掃碼允許"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "コードで許可"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "코드로 허용"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permitir con código"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Autoriser avec un code"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Разрешить по коду"
-          }
-        }
-      }
-    },
     "e2ee.pairing.autoPairPendingHeader": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pending Device Requests"
+            "value": "Device requests"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "待确认的新设备请求"
+            "value": "设备请求"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "待確認的新裝置請求"
+            "value": "裝置申請"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "保留中のデバイス要求"
+            "value": "デバイスリクエスト"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "대기 중인 기기 요청"
+            "value": "기기 요청"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Solicitudes de dispositivos pendientes"
+            "value": "Solicitudes de dispositivos"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Demandes d’appareils en attente"
+            "value": "Demandes d’appareils"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ожидающие запросы устройств"
+            "value": "Запросы устройств"
           }
         }
       }
@@ -138875,49 +138875,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pending Manual Pairing Requests"
+            "value": "Waiting for approval"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "待处理的手动配对请求"
+            "value": "等待批准"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "待處理的手動配對請求"
+            "value": "等待核准"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "保留中の手動ペアリング要求"
+            "value": "承認待ち"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "대기 중인 수동 페어링 요청"
+            "value": "승인 대기 중"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Solicitudes de vinculación manual pendientes"
+            "value": "En espera de aprobación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Demandes d’appairage manuel en attente"
+            "value": "En attente d’approbation"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ожидающие запросы ручного сопряжения"
+            "value": "Ожидают одобрения"
           }
         }
       }
@@ -140571,49 +140571,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Or Show This Device’s Code"
+            "value": "Show a code on this device instead"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "或显示此设备的配对码"
+            "value": "改为在这台设备上显示码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "或顯示此裝置的配對碼"
+            "value": "改為在這台裝置上顯示代碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "またはこのデバイスのコードを表示"
+            "value": "代わりにこのデバイスでコードを表示"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "또는 이 기기의 코드 표시"
+            "value": "대신 이 기기에 코드 표시"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "O muestra el código de este dispositivo"
+            "value": "Mostrar un código en este dispositivo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ou afficher le code de cet appareil"
+            "value": "Afficher plutôt un code sur cet appareil"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Или покажите код этого устройства"
+            "value": "Показать код на этом устройстве"
           }
         }
       }
@@ -140624,155 +140624,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "If you can’t scan: this device shows a code, and you scan or enter it on a device that can already open the workspace."
+            "value": "On a device that already opens the workspace, scan or enter this code, then allow this device."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "如果无法扫描：由此设备显示配对码，在已能打开工作区的设备上扫描或输入。"
+            "value": "在已能打开工作区的设备上扫描或输入这个码，再允许这台设备。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "如果無法掃描：由此裝置顯示配對碼，在已能開啟工作區的裝置上掃描或輸入。"
+            "value": "在已能開啟工作區的裝置上掃描或輸入這個代碼，再允許這台裝置。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スキャンできない場合：このデバイスにコードを表示し、ワークスペースをすでに開けるデバイスでスキャンまたは入力します。"
+            "value": "すでにワークスペースを開けるデバイスでこのコードを読み取るか入力し、このデバイスを許可してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "스캔할 수 없는 경우: 이 기기에 코드를 표시하고, 이미 워크스페이스를 열 수 있는 기기에서 스캔하거나 입력하세요."
+            "value": "이미 워크스페이스를 열 수 있는 기기에서 이 코드를 스캔하거나 입력한 다음 이 기기를 허용하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Si no puedes escanear: este dispositivo muestra un código y lo escaneas o escribes en un dispositivo que ya pueda abrir el espacio de trabajo."
+            "value": "En un dispositivo que ya abra el espacio de trabajo, escanea o introduce este código y permite este dispositivo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Si vous ne pouvez pas scanner : cet appareil affiche un code, à scanner ou saisir sur un appareil qui peut déjà ouvrir l’espace de travail."
+            "value": "Sur un appareil qui ouvre déjà l’espace de travail, scannez ou saisissez ce code, puis autorisez cet appareil."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Если сканировать не получается: это устройство покажет код, а вы отсканируете или введёте его на устройстве, которое уже открывает рабочее пространство."
-          }
-        }
-      }
-    },
-    "e2ee.pairing.requesterGenerateButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show Pairing Code on This Device"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在此设备显示配对码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在此裝置顯示配對碼"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このデバイスにペアリングコードを表示"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 기기에 페어링 코드 표시"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mostrar código de emparejamiento en este dispositivo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Afficher le code d’association sur cet appareil"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Показать код сопряжения на этом устройстве"
-          }
-        }
-      }
-    },
-    "e2ee.pairing.approverEnterCodeHeader": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Or Enter New Device Code"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "或输入新设备配对码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "或輸入新裝置配對碼"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "または新しいデバイスのコードを入力"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "또는 새 기기 코드 입력"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O ingresar el código del nuevo dispositivo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ou saisir le code du nouvel appareil"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Или введите код нового устройства"
+            "value": "На устройстве, где пространство уже открывается, отсканируйте или введите этот код и разрешите доступ этому устройству."
           }
         }
       }
@@ -140783,102 +140677,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enter or scan the 28-character code shown on a locked device to review and approve access."
+            "value": "Type the 28 characters shown on the new device."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入或扫描锁定设备上显示的 28 位配对码以核验并批准接入。"
+            "value": "输入新设备上显示的 28 位字符。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "輸入或掃描鎖定裝置上顯示的 28 位配對碼以核驗並核准接入。"
+            "value": "輸入新裝置上顯示的 28 位字元。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ロックされたデバイスに表示された28文字のコードを入力またはスキャンして確認・承認します。"
+            "value": "新しいデバイスに表示された28文字を入力してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "잠긴 기기에 표시된 28자리 코드를 입력하거나 스캔해 확인하고 승인하세요."
+            "value": "새 기기에 표시된 28자를 입력하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ingresa o escanea el código de 28 caracteres de un dispositivo bloqueado para revisar y aprobar el acceso."
+            "value": "Escribe los 28 caracteres que aparecen en el dispositivo nuevo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saisissez ou scannez le code de 28 caractères affiché sur un appareil verrouillé pour vérifier et approuver."
+            "value": "Saisissez les 28 caractères affichés sur le nouvel appareil."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Введите или отсканируйте 28-символьный код с заблокированного устройства, чтобы проверить и одобрить доступ."
-          }
-        }
-      }
-    },
-    "e2ee.pairing.approverSubmitButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verify Device Code"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "核验新设备配对码"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "核驗新裝置配對碼"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "デバイスコードを検証"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "기기 코드 확인"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verificar código del dispositivo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vérifier le code de l’appareil"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Проверить код устройства"
+            "value": "Введите 28 символов, показанных на новом устройстве."
           }
         }
       }
@@ -153791,6 +153632,748 @@
           "stringUnit": {
             "state": "translated",
             "value": "Новое устройство"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.addTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a new device"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加新设备"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增裝置"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいデバイスを追加"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 기기 추가"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agregar un dispositivo nuevo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajouter un nouvel appareil"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить новое устройство"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.add.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Lody on the new computer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在新电脑上打开 Lody"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在新電腦上開啟 Lody"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいコンピューターで Lody を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 컴퓨터에서 Lody 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre Lody en el ordenador nuevo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrez Lody sur le nouvel ordinateur"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте Lody на новом компьютере"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.add.download": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Lody yet? Get it at lody.ai/download."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没装？去 lody.ai/download 下载。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還沒安裝？前往 lody.ai/download 下載。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody がまだない場合は、lody.ai/download からダウンロードしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 Lody가 없다면 lody.ai/download에서 받으세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Aún no tienes Lody? Descárgalo en lody.ai/download."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas encore Lody ? Téléchargez-le sur lody.ai/download."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ещё нет Lody? Скачайте на lody.ai/download."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.add.signIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in as %1$@ and open %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 %1$@ 登录，然后打开 %2$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以 %1$@ 登入，然後開啟 %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ でサインインし、%2$@ を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@(으)로 로그인하고 %2$@ 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia sesión con %1$@ y abre %2$@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connectez-vous avec %1$@ et ouvrez %2$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Войдите под %1$@ и откройте пространство %2$@"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.add.scan": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan the code on its screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描它屏幕上的码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "掃描它螢幕上的代碼"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面に表示されたコードを読み取る"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그 기기 화면의 코드 스캔"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanea el código de su pantalla"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scannez le code affiché sur son écran"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отсканируйте код на его экране"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.typeStep": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Then open the text code under the QR code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再打开二维码下方的文字配对码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再開啟 QR 碼下方的文字配對碼。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR コードの下にあるテキストコードを開きます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그런 다음 QR 코드 아래의 텍스트 코드를 여세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Luego abre el código de texto que está debajo del código QR."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrez ensuite le code texte sous le code QR."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Затем откройте текстовый код под QR-кодом."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.add.neverUse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Never use a code someone sent you."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不要使用别人发来的码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不要使用別人傳來的代碼。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "人から送られてきたコードは絶対に使わないでください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 사람이 보낸 코드는 절대 사용하지 마세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nunca uses un código que te haya enviado alguien."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "N’utilisez jamais un code qu’on vous a envoyé."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Никогда не используйте код, который вам кто-то прислал."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.otherWays": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other ways"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他方式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他方式"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ほかの方法"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 방법"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otras opciones"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autres options"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Другие варианты"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.noCode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No code there yet?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那边还没有码？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那邊還沒有代碼？"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだコードが表示されていませんか？"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 코드가 없나요?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Aún no hay código allí?"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas encore de code là-bas ?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Там ещё нет кода?"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.showQr": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show QR code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示二维码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示 QR 碼"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR コードを表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR 코드 표시"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar código QR"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher le code QR"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать QR-код"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.showText": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show text code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示配对码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示配對碼"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキストコードを表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "텍스트 코드 표시"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar código de texto"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher le code texte"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать текстовый код"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.expires": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expires at %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 过期"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 到期"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "期限：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "만료: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caduca a las %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expire à %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Истекает в %@"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.awaitingKeysHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It’s sending the keys. That usually takes a few seconds."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它正在发送密钥，通常只要几秒。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它正在傳送金鑰，通常只需幾秒。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーを送っています。通常は数秒で終わります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키를 보내고 있어요. 보통 몇 초면 끝나요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Está enviando las claves. Suele tardar unos segundos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il envoie les clés. Cela prend généralement quelques secondes."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оно отправляет ключи. Обычно это занимает несколько секунд."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.notApproved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device wasn’t allowed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备未获允许"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這台裝置未獲允許"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスは許可されませんでした"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기는 허용되지 않았어요"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se permitió este dispositivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet appareil n’a pas été autorisé"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этому устройству не разрешили доступ"
           }
         }
       }
