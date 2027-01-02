@@ -163099,49 +163099,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "On this phone, open Settings → Encryption & Devices → Add Device."
+            "value": "On this device, open Settings → Encryption & Devices → Add Device."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在这台手机上打开“设置 → 加密与设备 → 添加设备”。"
+            "value": "在这台设备上打开“设置 → 加密与设备 → 添加设备”。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在這支手機上開啟「設定 → 加密與裝置 → 新增裝置」。"
+            "value": "在這台裝置上開啟「設定 → 加密與裝置 → 新增裝置」。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このスマートフォンで「設定」→「暗号化とデバイス」→「デバイスを追加」を開きます。"
+            "value": "このデバイスで「設定」→「暗号化とデバイス」→「デバイスを追加」を開きます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 휴대전화에서 설정 → 암호화 및 기기 → 기기 추가를 여세요."
+            "value": "이 기기에서 설정 → 암호화 및 기기 → 기기 추가를 여세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "En este teléfono, abre Ajustes → Cifrado y dispositivos → Añadir dispositivo."
+            "value": "En este dispositivo, abre Ajustes → Cifrado y dispositivos → Añadir dispositivo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sur ce téléphone, ouvrez Réglages → Chiffrement et appareils → Ajouter un appareil."
+            "value": "Sur cet appareil, ouvrez Réglages → Chiffrement et appareils → Ajouter un appareil."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "На этом телефоне откройте Настройки → Шифрование и устройства → Добавить устройство."
+            "value": "На этом устройстве откройте Настройки → Шифрование и устройства → Добавить устройство."
           }
         }
       }
