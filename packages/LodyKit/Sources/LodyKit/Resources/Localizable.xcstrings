@@ -126049,49 +126049,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device shows the code and the new device scans it. Then tap Approve here. The code works for 10 minutes."
+            "value": "This device shows the code and the new device scans it. Then tap Allow here. The code works for 10 minutes."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "由此设备显示配对码，用新设备扫描，然后在这里点批准。配对码 10 分钟内有效。"
+            "value": "由此设备显示配对码，用新设备扫描，然后在这里点“允许”。配对码 10 分钟内有效。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "由此裝置顯示配對碼，用新裝置掃描，然後在這裡點批准。配對碼 10 分鐘內有效。"
+            "value": "由此裝置顯示配對碼，用新裝置掃描，然後在這裡點「允許」。配對碼 10 分鐘內有效。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このデバイスにコードを表示し、新しいデバイスでスキャンします。その後、ここで承認をタップします。コードは10分間有効です。"
+            "value": "このデバイスにコードを表示し、新しいデバイスでスキャンします。その後、ここで「許可」をタップします。コードは10分間有効です。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 기기에 코드를 표시하고 새 기기로 스캔한 다음 여기서 승인을 탭하세요. 코드는 10분 동안 유효합니다."
+            "value": "이 기기에 코드를 표시하고 새 기기로 스캔한 다음 여기서 ‘허용’을 탭하세요. 코드는 10분 동안 유효합니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Este dispositivo muestra el código y el nuevo lo escanea. Después, toca Aprobar aquí. El código dura 10 minutos."
+            "value": "Este dispositivo muestra el código y el nuevo lo escanea. Después, toca «Permitir» aquí. El código dura 10 minutos."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cet appareil affiche le code et le nouvel appareil le scanne. Touchez ensuite Approuver ici. Le code est valable 10 minutes."
+            "value": "Cet appareil affiche le code et le nouvel appareil le scanne. Touchez ensuite « Autoriser » ici. Le code est valable 10 minutes."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Это устройство показывает код, а новое его сканирует. Затем нажмите «Одобрить» здесь. Код действует 10 минут."
+            "value": "Это устройство показывает код, а новое его сканирует. Затем нажмите «Разрешить» здесь. Код действует 10 минут."
           }
         }
       }
@@ -126314,49 +126314,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approve Device"
+            "value": "Allow"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "批准设备"
+            "value": "允许"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "批准裝置"
+            "value": "允許"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デバイスを承認"
+            "value": "許可"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "기기 승인"
+            "value": "허용"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aprobar dispositivo"
+            "value": "Permitir"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approuver l’appareil"
+            "value": "Autoriser"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Одобрить устройство"
+            "value": "Разрешить"
           }
         }
       }
@@ -126738,49 +126738,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "On the new computer or phone, sign in to Lody and open this workspace to show its code. Scan it here, then tap Approve."
+            "value": "On the new computer or phone, sign in to Lody and open this workspace to show its code. Scan it here, then tap Allow."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在新电脑或手机上登录 Lody 并打开此工作区，就会显示二维码。在这里扫描，然后点“批准设备”。"
+            "value": "在新电脑或手机上登录 Lody 并打开此工作区，就会显示二维码。在这里扫描，然后点“允许”。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在新電腦或手機上登入 Lody 並開啟此工作區，就會顯示 QR Code。在這裡掃描，然後點一下「批准裝置」。"
+            "value": "在新電腦或手機上登入 Lody 並開啟此工作區，就會顯示 QR Code。在這裡掃描，然後點一下「允許」。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "新しいコンピュータまたはスマートフォンでLodyにサインインし、このワークスペースを開くとコードが表示されます。ここでスキャンして承認してください。"
+            "value": "新しいコンピュータまたはスマートフォンでLodyにサインインし、このワークスペースを開くとコードが表示されます。ここでスキャンし、「許可」をタップしてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "새 컴퓨터나 휴대폰에서 Lody에 로그인하고 이 워크스페이스를 열면 코드가 표시됩니다. 여기서 스캔한 다음 승인하세요."
+            "value": "새 컴퓨터나 휴대폰에서 Lody에 로그인하고 이 워크스페이스를 열면 코드가 표시됩니다. 여기서 스캔한 다음 ‘허용’을 탭하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "En el ordenador o teléfono nuevo, inicia sesión en Lody y abre este espacio de trabajo para ver su código. Escanéalo aquí y apruébalo."
+            "value": "En el ordenador o teléfono nuevo, inicia sesión en Lody y abre este espacio de trabajo para ver su código. Escanéalo aquí y toca «Permitir»."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sur le nouvel ordinateur ou téléphone, connectez-vous à Lody et ouvrez cet espace de travail pour afficher son code. Scannez-le ici, puis approuvez."
+            "value": "Sur le nouvel ordinateur ou téléphone, connectez-vous à Lody et ouvrez cet espace de travail pour afficher son code. Scannez-le ici, puis touchez « Autoriser »."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "На новом компьютере или телефоне войдите в Lody и откройте это рабочее пространство, чтобы увидеть код. Отсканируйте его здесь и одобрите."
+            "value": "На новом компьютере или телефоне войдите в Lody и откройте это рабочее пространство, чтобы увидеть код. Отсканируйте его здесь и нажмите «Разрешить»."
           }
         }
       }
@@ -132038,49 +132038,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Remote Machine"
+            "value": "Connect a remote server or CLI machine"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对远端机器"
+            "value": "连接远程服务器 / CLI 机器"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "配對遠端機器"
+            "value": "連接遠端伺服器或 CLI 機器"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Remote Machine"
+            "value": "リモートサーバーまたは CLI マシンを接続"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Remote Machine"
+            "value": "원격 서버 또는 CLI 머신 연결"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Remote Machine"
+            "value": "Conectar un servidor remoto o una máquina CLI"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Remote Machine"
+            "value": "Connecter un serveur distant ou une machine CLI"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair Remote Machine"
+            "value": "Подключить удалённый сервер или CLI-машину"
           }
         }
       }
@@ -132621,49 +132621,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approve only if you recognize this machine."
+            "value": "Allow only if you recognize this machine."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请仅在确认是自己的机器后批准。"
+            "value": "确认是你自己的机器后再允许。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請確認這是您的電腦後再批准。"
+            "value": "確認是你自己的機器後再允許。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "心当たりのある端末のみ承認してください。"
+            "value": "心当たりのあるマシンだけを許可してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "아는 컴퓨터만 승인하세요."
+            "value": "아는 컴퓨터만 허용하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aprueba solo si reconoces este equipo."
+            "value": "Permite el acceso solo si reconoces este equipo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "N’approuvez que si vous reconnaissez cette machine."
+            "value": "N’autorisez que si vous reconnaissez cette machine."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Подтвердите, только если узнаёте это устройство."
+            "value": "Разрешайте, только если узнаёте этот компьютер."
           }
         }
       }
@@ -152065,7 +152065,8 @@
           }
         }
       }
-    },    "settings.projects.renameFailed": {
+    },
+    "settings.projects.renameFailed": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -152171,7 +152172,6 @@
         }
       }
     },
-
     "settings.providers.blockedOutdated": {
       "localizations": {
         "en": {
@@ -163040,55 +163040,161 @@
         }
       }
     },
-    "home.onboarding.desktopEncryptedHint": {
+    "home.onboarding.desktopEncryptedStep.install": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Install Lody Desktop and sign in, then pair it as a personal device (QR code or pairing code in Settings → Encryption & Devices) to unlock this encrypted workspace. Only the CLI uses the command below."
+            "value": "Install Lody on the computer and sign in with the same account."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安装并登录 Lody 桌面端后，需在“设置 → 加密与设备”中通过二维码或配对码将其配对为个人设备，才能解锁此加密工作区。只有 CLI 使用下方的命令。"
+            "value": "在电脑上安装 Lody，并用同一账号登录。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "安裝並登入 Lody 桌面版後，需在「設定 → 加密與裝置」中透過 QR 碼或配對碼將其配對為個人裝置，才能解鎖此加密工作區。只有 CLI 使用下方的指令。"
+            "value": "在電腦上安裝 Lody，並以同一帳號登入。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody デスクトップ版をインストールしてサインインした後、「設定 → 暗号化とデバイス」の QR コードまたはペアリングコードで個人デバイスとしてペアリングすると、この暗号化ワークスペースを解除できます。下のコマンドを使うのは CLI のみです。"
+            "value": "コンピューターに Lody をインストールし、同じアカウントでサインインします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lody 데스크톱을 설치하고 로그인한 뒤, 설정 → 암호화 및 기기에서 QR 코드나 페어링 코드로 개인 기기로 페어링해야 이 암호화된 워크스페이스를 잠금 해제할 수 있습니다. 아래 명령은 CLI 전용입니다."
+            "value": "컴퓨터에 Lody를 설치하고 같은 계정으로 로그인하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instala Lody Desktop e inicia sesión, luego vincúlalo como dispositivo personal (con código QR o código de vinculación en Ajustes → Cifrado y dispositivos) para desbloquear este espacio cifrado. Solo la CLI usa el comando de abajo."
+            "value": "Instala Lody en el ordenador e inicia sesión con la misma cuenta."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installez Lody Desktop et connectez-vous, puis jumelez-le en tant qu’appareil personnel (code QR ou code de jumelage dans Réglages → Chiffrement et appareils) pour déverrouiller cet espace chiffré. Seule la CLI utilise la commande ci-dessous."
+            "value": "Installez Lody sur l’ordinateur et connectez-vous avec le même compte."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Установите Lody Desktop и войдите в аккаунт, затем подключите его как личное устройство (по QR-коду или коду сопряжения в Настройки → Шифрование и устройства), чтобы разблокировать зашифрованное пространство. Команда ниже предназначена только для CLI."
+            "value": "Установите Lody на компьютер и войдите в тот же аккаунт."
+          }
+        }
+      }
+    },
+    "home.onboarding.desktopEncryptedStep.add": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On this phone, open Settings → Encryption & Devices → Add Device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台手机上打开“设置 → 加密与设备 → 添加设备”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在這支手機上開啟「設定 → 加密與裝置 → 新增裝置」。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このスマートフォンで「設定」→「暗号化とデバイス」→「デバイスを追加」を開きます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 휴대전화에서 설정 → 암호화 및 기기 → 기기 추가를 여세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En este teléfono, abre Ajustes → Cifrado y dispositivos → Añadir dispositivo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sur ce téléphone, ouvrez Réglages → Chiffrement et appareils → Ajouter un appareil."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На этом телефоне откройте Настройки → Шифрование и устройства → Добавить устройство."
+          }
+        }
+      }
+    },
+    "home.onboarding.desktopEncryptedStep.scan": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan the QR code on the computer, then tap Allow."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描电脑上的二维码，再点“允许”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "掃描電腦上的 QR Code，再點「允許」。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンピューターの QR コードを読み取り、「許可」をタップします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터의 QR 코드를 스캔한 다음 ‘허용’을 탭하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanea el código QR del ordenador y toca «Permitir»."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scannez le code QR de l’ordinateur, puis touchez « Autoriser »."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отсканируйте QR-код на компьютере и нажмите «Разрешить»."
           }
         }
       }
@@ -163099,102 +163205,155 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pair CLI machine"
+            "value": "Connect a remote server or CLI machine"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对 CLI 电脑"
+            "value": "连接远程服务器 / CLI 机器"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "配對 CLI 電腦"
+            "value": "連接遠端伺服器或 CLI 機器"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "CLI マシンをペアリング"
+            "value": "リモートサーバーまたは CLI マシンを接続"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "CLI 머신 페어링"
+            "value": "원격 서버 또는 CLI 머신 연결"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vincular equipo por CLI"
+            "value": "Conectar un servidor remoto o una máquina CLI"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jumeler une machine CLI"
+            "value": "Connecter un serveur distant ou une machine CLI"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сопряжение машины через CLI"
+            "value": "Подключить удалённый сервер или CLI-машину"
           }
         }
       }
     },
-    "home.onboarding.commandEncryptedHint": {
+    "home.onboarding.commandEncryptedStep.run": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Run this private CLI machine-offer command (--e2ee-offer) in Terminal or Windows PowerShell within 30 minutes. Check the machine here before tapping Approve."
+            "value": "Run the command in Terminal or Windows PowerShell. It works for 30 minutes."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在 30 分钟内于终端或 Windows PowerShell 中运行此私密 CLI 机器配对命令（--e2ee-offer）。核对下方机器信息后再点按批准。"
+            "value": "在终端或 Windows PowerShell 中运行命令，30 分钟内有效。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請在 30 分鐘內於終端機或 Windows PowerShell 中執行此私密 CLI 機器配對指令（--e2ee-offer）。核對電腦資訊後再點選批准。"
+            "value": "在終端機或 Windows PowerShell 中執行指令，30 分鐘內有效。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "30 分以内にターミナルまたは Windows PowerShell でこの非公開 CLI マシンオファーコマンド（--e2ee-offer）を実行し、ここで端末を確認してから承認してください。"
+            "value": "ターミナルまたは Windows PowerShell でコマンドを実行します。30 分間有効です。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "30분 안에 터미널이나 Windows PowerShell에서 이 비공개 CLI 머신 오퍼 명령(--e2ee-offer)을 실행하고 여기서 컴퓨터를 확인한 후 승인하세요."
+            "value": "터미널 또는 Windows PowerShell에서 명령을 실행하세요. 30분 동안 유효합니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ejecuta este comando privado de CLI (--e2ee-offer) en Terminal o Windows PowerShell en un plazo de 30 minutos. Verifica el equipo aquí antes de tocar Aprobar."
+            "value": "Ejecuta el comando en Terminal o Windows PowerShell. Funciona durante 30 minutos."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Exécutez cette commande CLI privée (--e2ee-offer) dans le terminal ou Windows PowerShell sous 30 minutes. Vérifiez la machine ici avant d’appuyer sur Approuver."
+            "value": "Exécutez la commande dans Terminal ou Windows PowerShell. Elle est valable 30 minutes."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Выполните эту приватную команду CLI (--e2ee-offer) в терминале или Windows PowerShell в течение 30 минут. Проверьте устройство здесь перед нажатием «Подтвердить»."
+            "value": "Выполните команду в Терминале или Windows PowerShell. Она действует 30 минут."
+          }
+        }
+      }
+    },
+    "home.onboarding.commandEncryptedStep.allow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When your machine appears here, check it, then tap Allow."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的机器出现在这里后，核对一下，再点“允许”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的機器出現在這裡後，核對一下，再點「允許」。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マシンがここに表示されたら、確認して「許可」をタップします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여기에 내 컴퓨터가 나타나면 확인한 다음 ‘허용’을 탭하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuando tu equipo aparezca aquí, compruébalo y toca «Permitir»."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quand votre machine apparaît ici, vérifiez-la, puis touchez « Autoriser »."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Когда ваш компьютер появится здесь, проверьте его и нажмите «Разрешить»."
           }
         }
       }
