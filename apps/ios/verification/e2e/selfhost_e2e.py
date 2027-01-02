@@ -1242,41 +1242,6 @@ def resolve_rust_binaries(lody_root, env=None, *, cwd=None):
     return lody_bin, acp_bin
 
 
-def recovery_save_target(items):
-    if find_element(items, 'workspace-create-done-button'):
-        return None
-    save = next((n for n in items if n.get('AXLabel') in ('Save', '存储', '保存')), None)
-    if save:
-        if not save.get('enabled', True):
-            return None
-        frame = save['frame']
-        return frame['x'] + frame['width'] / 2, frame['y'] + frame['height'] / 2
-    # Files sometimes exposes only Cancel to AXe. Wait for its navigation
-    # row before tapping the trailing action, never the underlying app.
-    cancel = next((n for n in items if n.get('AXLabel') in ('Cancel', '取消')), None)
-    if cancel:
-        frame = cancel['frame']
-        return items[0]['frame']['width'] - 42, frame['y'] + frame['height'] / 2
-    return None
-
-
-def stable_recovery_action():
-    # Files can move its navigation row during presentation and briefly
-    # disappear from the accessibility tree. A single frame can miss Save.
-    previous = None
-
-    def ready(items):
-        nonlocal previous
-        if (find_element(items, 'workspace-create-done-button') or {}).get('enabled'):
-            return 'done'
-        target = recovery_save_target(items)
-        stable = target == previous
-        previous = target
-        return target if stable else None
-
-    return ready
-
-
 def create_and_pair(ui, config, args, audit, resources, launch, start):
     timeout = args.reply_timeout
     root = args.lody_root.resolve()
@@ -1288,37 +1253,32 @@ def create_and_pair(ui, config, args, audit, resources, launch, start):
     ui.tap_id('workspace-menu')
     ui.tap_id('workspace-create-row', post_delay='.55')
     ui.element('workspace-create-name-field')
-    ui.axe('tap', '--id', 'workspace-create-kind-encrypted', '--post-delay', '.4')
+    ui.tap_id('workspace-create-kind-encrypted', post_delay='.4')
     name = 'Live' + uuid.uuid4().hex[:6]
     password = os.urandom(14).hex()
-    ui.element('workspace-create-password-field')
-    # On first focus iOS may interrupt secure typing to offer a password.
-    # Refocusing the secure field replaces the incomplete value.
-    for key, value in [('name', name), ('password', password), ('confirm', password), ('password', password)]:
-        ui.tap_id('workspace-create-' + key + '-field', post_delay='.65')
-        try:
-            ui.axe('type', value, recover=False)
-        except (subprocess.SubprocessError, RuntimeError):
-            raise AssertionError('Could not enter workspace credentials') from None
-        time.sleep(.45)
-        if key == 'confirm' and ui.element('workspace-create-submit-button').get('enabled'):
-            break
+    ui.tap_id('workspace-create-name-field', post_delay='.65')
+    ui.axe('type', name, recover=False)
     ui.wait(lambda cur: (find_element(cur, 'workspace-create-submit-button') or {}).get('enabled'),
             'Workspace form was not ready', timeout=timeout)
     ui.tap_id('workspace-create-submit-button', recover=False)
-    ui.element('workspace-create-save-recovery-button', timeout=timeout)
-    ui.tap_id('workspace-create-save-recovery-button')
-    # One retry if Files remains open. Only the app's readback completes the step.
-    for _ in range(2):
-        action = ui.wait(stable_recovery_action(), 'No stable Save action or verified export', timeout=timeout)
-        if action == 'done':
-            break
-        x, y = action
-        ui.axe('tap', '-x', str(x), '-y', str(y), '--tap-style', 'simulator', recover=False)
-    else:
-        ui.wait(lambda cur: (find_element(cur, 'workspace-create-done-button') or {}).get('enabled'),
-                'Recovery export was not verified', timeout=timeout)
-    ui.tap_id('workspace-create-done-button', post_delay='1')
+    ui.element('e2ee-setup-other-methods', timeout=timeout)
+    ui.tap_id('e2ee-setup-other-methods', post_delay='.55')
+    choice = ui.wait(lambda cur: next((n for n in cur if n.get('AXLabel') == 'Use a password instead'), None),
+                     'Recovery offers no password', timeout=timeout)
+    ui.tap_frame(choice['frame'])
+    ui.element('e2ee-setup-password')
+    # On first focus iOS may interrupt secure typing to offer a password.
+    # Refocusing the secure field replaces the incomplete value.
+    for key in ('password', 'password-again', 'password'):
+        ui.tap_id('e2ee-setup-' + key, post_delay='.65')
+        try:
+            ui.axe('type', password, recover=False)
+        except (subprocess.SubprocessError, RuntimeError):
+            raise AssertionError('Could not enter the recovery password') from None
+        time.sleep(.45)
+    ui.tap_id('e2ee-setup-continue', recover=False)
+    # The sheet closes by itself once the backup was made and tested.
+    ui.wait(lambda cur: not find_element(cur, 'e2ee-setup-continue'), 'The backup was not made', timeout=timeout)
     ui.wait(lambda cur: name in ((find_element(cur, 'workspace-menu') or {}).get('AXLabel') or ''),
             'New workspace not selected', timeout=timeout)
     check_mode(ui, launch, start, True, timeout)

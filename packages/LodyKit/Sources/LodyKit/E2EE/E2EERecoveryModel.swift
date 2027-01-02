@@ -73,6 +73,10 @@ final class E2EERecoveryModel: ObservableObject {
   var canManageVault: Bool { backend().canManageRecoveryVault }
   private let perform: Perform
   private let canOpen: @MainActor () -> Bool
+  /// The Rust runtime only makes a first backup, and uploads it before its file is saved.
+  var usesRust: Bool { backend() == .rust }
+  /// Setup after creation reads only the plan; the Recovery page also reads security events.
+  var onPlanRead: (@MainActor () -> Void)?
   private var needsReload = false
   private var reading: Task<Void, Never>?
 
@@ -98,6 +102,31 @@ final class E2EERecoveryModel: ObservableObject {
       perform: { params in
         let runtime = try DataRuntime.requireCurrent()
         return try await runtime.performRecovery(params)
+      }
+    )
+  }
+
+  /// For a workspace that was just created: only while the same sign-in has it open.
+  static func liveSetup(workspaceId: String) -> E2EERecoveryModel {
+    let userId = AuthSession.shared.snapshot.account?.user.id
+    let generation = LocalStore.shared.generation
+    @MainActor func current() -> Bool {
+      let state = SessionSource.live.state
+      return userId != nil && AuthSession.shared.snapshot.account?.user.id == userId
+        && LocalStore.shared.generation == generation
+        && state.userId == userId && state.workspaceId == workspaceId && state.workspace?.resolvedMode == .e2ee
+        && E2EESessionStore.shared.isUnlocked(workspaceId)
+    }
+    return E2EERecoveryModel(
+      workspaceId: workspaceId,
+      backend: { DataRuntime.current?.backendKind ?? DataRuntime.resolvedDefaultBackendKind() },
+      canOpen: current,
+      perform: { params in
+        guard current() else { throw DataRuntime.notReady }
+        let runtime = try DataRuntime.requireCurrent(workspace: workspaceId, user: userId)
+        let result = try await runtime.performRecovery(params)
+        guard current() else { throw DataRuntime.notReady }
+        return result
       }
     )
   }
@@ -154,7 +183,9 @@ final class E2EERecoveryModel: ObservableObject {
       } catch {
         loadError = E2EERecoveryMessage.text(for: error)
       }
-      if loadError == nil, let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
+      if let onPlanRead {
+        if !needsReload { onPlanRead() }
+      } else if loadError == nil, let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
     }
     reading = nil
   }

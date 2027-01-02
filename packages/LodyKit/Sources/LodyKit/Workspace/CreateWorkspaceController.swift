@@ -12,7 +12,7 @@ enum WorkspaceCreationKind: String, CaseIterable, Sendable {
 final class CreateWorkspaceModel: ObservableObject {
   enum Step: Equatable {
     case form
-    case recovery(RuntimeContract.E2eeCreateWorkspaceResult)
+    case recovery
   }
 
   let allowEncrypted: Bool
@@ -23,10 +23,7 @@ final class CreateWorkspaceModel: ObservableObject {
       }
     }
   }
-  let requiresRecoveryPassword: Bool
   @Published var workspaceName = ""
-  @Published var recoveryPassword = ""
-  @Published var confirmPassword = ""
   @Published var availability: WorkspaceCreationAvailability?
   @Published var isCheckingAvailability = false
   @Published var isSubmitting = false {
@@ -37,8 +34,9 @@ final class CreateWorkspaceModel: ObservableObject {
     }
   }
   @Published var errorMessage: String?
-  @Published var step: Step = .form
-  @Published var recoverySaved = false
+  @Published private(set) var step: Step = .form
+  /// Set once an encrypted workspace exists.
+  private(set) var recovery: E2EERecoverySetupModel?
 
   var onStepChanged: (@MainActor (Step) -> Void)?
   var onSubmittingChanged: (@MainActor (Bool) -> Void)?
@@ -49,12 +47,11 @@ final class CreateWorkspaceModel: ObservableObject {
   private let checkAvailability: @MainActor () async -> WorkspaceCreationAvailability?
   private let createStandardAction: @MainActor (String) async throws -> AuthWorkspace
   private let createEncryptedAction: @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult
-  let onExportRecovery: @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void
+  private let makeRecovery: @MainActor (_ workspaceId: String, _ name: String) -> E2EERecoverySetupModel?
   let onStandardComplete: @MainActor (AuthWorkspace) -> Void
-  let onEncryptedComplete: @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
+  let onEncryptedComplete: @MainActor (String) -> Void
 
   init(
-    requiresRecoveryPassword: Bool = true,
     initialKind: WorkspaceCreationKind = .standard,
     allowEncrypted: Bool = false,
     initialAvailability: WorkspaceCreationAvailability? = nil,
@@ -62,11 +59,10 @@ final class CreateWorkspaceModel: ObservableObject {
     hasPendingCreation: @escaping @MainActor (String) async -> Bool = { _ in false },
     createStandardAction: @escaping @MainActor (String) async throws -> AuthWorkspace,
     createEncryptedAction: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceParams) async throws -> RuntimeContract.E2eeCreateWorkspaceResult,
-    onExportRecovery: @escaping @MainActor (String, String, @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void) -> Void,
+    makeRecovery: @escaping @MainActor (_ workspaceId: String, _ name: String) -> E2EERecoverySetupModel? = { _, _ in nil },
     onStandardComplete: @escaping @MainActor (AuthWorkspace) -> Void,
-    onEncryptedComplete: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
+    onEncryptedComplete: @escaping @MainActor (String) -> Void
   ) {
-    self.requiresRecoveryPassword = requiresRecoveryPassword
     self.allowEncrypted = allowEncrypted
     self.kind = allowEncrypted ? initialKind : .standard
     self.availability = initialAvailability
@@ -74,7 +70,7 @@ final class CreateWorkspaceModel: ObservableObject {
     self.hasPendingCreation = hasPendingCreation
     self.createStandardAction = createStandardAction
     self.createEncryptedAction = createEncryptedAction
-    self.onExportRecovery = onExportRecovery
+    self.makeRecovery = makeRecovery
     self.onStandardComplete = onStandardComplete
     self.onEncryptedComplete = onEncryptedComplete
   }
@@ -102,42 +98,9 @@ final class CreateWorkspaceModel: ObservableObject {
     availability?.canCreateFree == false && !canResume
   }
 
-  static func normalizedPassword(_ raw: String) -> String {
-    raw.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  var normalizedRecoveryPassword: String {
-    Self.normalizedPassword(recoveryPassword)
-  }
-
-  var normalizedConfirmPassword: String {
-    Self.normalizedPassword(confirmPassword)
-  }
-
-  var passwordTooShort: Bool {
-    allowEncrypted
-      && kind == .encrypted
-      && !normalizedRecoveryPassword.isEmpty
-      && normalizedRecoveryPassword.unicodeScalars.count < E2EERecoveryDraft.passwordLength
-  }
-
-  var passwordMismatch: Bool {
-    allowEncrypted
-      && kind == .encrypted
-      && !normalizedRecoveryPassword.isEmpty
-      && !normalizedConfirmPassword.isEmpty
-      && normalizedRecoveryPassword != normalizedConfirmPassword
-  }
-
   var canSubmit: Bool {
     let trimmed = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !isSubmitting, !isBlockedByLimit else { return false }
-    if !allowEncrypted || kind == .standard { return true }
-    if requiresRecoveryPassword || !normalizedRecoveryPassword.isEmpty || !normalizedConfirmPassword.isEmpty {
-      guard normalizedRecoveryPassword.unicodeScalars.count >= E2EERecoveryDraft.passwordLength else { return false }
-      return normalizedRecoveryPassword == normalizedConfirmPassword
-    }
-    return false
+    return !trimmed.isEmpty && !isSubmitting && !isBlockedByLimit
   }
 
   func loadAvailability() async {
@@ -176,16 +139,19 @@ final class CreateWorkspaceModel: ObservableObject {
     }
 
     let params = RuntimeContract.E2eeCreateWorkspaceParams(
-      name: name, recoveryPassword: normalizedRecoveryPassword, resumeOnly: canResume ? true : nil
+      name: name, resumeOnly: availability?.canCreateFree == false ? true : nil
     )
-    Task { @MainActor in
+    Task { @MainActor [onEncryptedComplete] in
       defer { isSubmitting = false }
       do {
         let result = try await createEncryptedAction(params)
-        recoveryPassword = ""
-        confirmPassword = ""
-        step = .recovery(result)
-        onStepChanged?(.recovery(result))
+        guard let recovery = makeRecovery(result.workspaceId, name) else {
+          return onEncryptedComplete(result.workspaceId)
+        }
+        recovery.onFinish = { _ in onEncryptedComplete(result.workspaceId) }
+        self.recovery = recovery
+        step = .recovery
+        onStepChanged?(.recovery)
       } catch {
         let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
         if code == "free_workspace_limit_reached" {
@@ -200,29 +166,6 @@ final class CreateWorkspaceModel: ObservableObject {
         }
       }
     }
-  }
-
-  func exportRecoveryFile() {
-    guard case .recovery(let result) = step,
-          let json = result.recoveryBundleJson else { return }
-    errorMessage = nil
-    let fileName = result.recoveryFileName ?? "lody-recovery-\(String(result.workspaceId.prefix(8))).lodykey.json"
-    onExportRecovery(json, fileName) { [weak self] saveResult in
-      guard let self else { return }
-      if saveResult.ok {
-        self.recoverySaved = true
-        self.errorMessage = nil
-      } else if saveResult.errorCode == "e2ee_recovery_file_cancelled" {
-        self.errorMessage = nil
-      } else {
-        self.errorMessage = E2EERecoveryMessage.text(code: saveResult.errorCode ?? "e2ee_recovery_file_failed")
-      }
-    }
-  }
-
-  func finish() {
-    guard case .recovery(let result) = step, recoverySaved else { return }
-    onEncryptedComplete(result)
   }
 }
 
@@ -250,22 +193,18 @@ struct CreateWorkspaceView: View {
     return String(format: String(localized: "workspace.create.submitNamed", bundle: .lody), trimmedName)
   }
 
-  private var recoverySaveButtonTitle: String {
-    if model.recoverySaved {
-      return String(localized: "e2ee.create.recoverySavedButton", bundle: .lody)
-    }
-    return String(localized: "e2ee.create.saveRecoveryButton", bundle: .lody)
-  }
-
   var body: some View {
-    Group {
+    ZStack {
       switch model.step {
       case .form:
-        formView
-      case .recovery(let result):
-        recoveryView(result)
+        formView.transition(.e2eeSwap)
+      case .recovery:
+        if let recovery = model.recovery {
+          E2EERecoverySetupView(model: recovery).modifier(E2EEStateTransition())
+        }
       }
     }
+    .animation(.smooth(duration: 0.3), value: model.step)
     .background(Color(uiColor: .lodyGround).ignoresSafeArea())
   }
 
@@ -365,66 +304,6 @@ struct CreateWorkspaceView: View {
               .fill(Color.orange.opacity(0.14))
           )
           .accessibilityIdentifier("workspace-create-limit-notice")
-          .transition(.opacity)
-        }
-
-        if model.allowEncrypted && model.kind == .encrypted {
-          VStack(alignment: .leading, spacing: 8) {
-            Text(model.requiresRecoveryPassword
-              ? String(localized: "e2ee.create.requiredPassword", bundle: .lody)
-              : String(localized: "e2ee.create.recoverySection", bundle: .lody))
-              .font(.footnote.weight(.medium))
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-              .padding(.leading, 2)
-
-            SecureField(
-              "",
-              text: $model.recoveryPassword,
-              prompt: Text(String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody))
-                .foregroundColor(Color(uiColor: .placeholderText))
-            )
-            .font(.callout)
-            .foregroundStyle(Color(uiColor: .lodyInk))
-            .disabled(model.isSubmitting)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 46)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(uiColor: .separator), lineWidth: 0.5))
-            .accessibilityIdentifier("workspace-create-password-field")
-
-            SecureField(
-              "",
-              text: $model.confirmPassword,
-              prompt: Text(String(localized: "e2ee.create.confirmPasswordPlaceholder", bundle: .lody))
-                .foregroundColor(Color(uiColor: .placeholderText))
-            )
-            .font(.callout)
-            .foregroundStyle(Color(uiColor: .lodyInk))
-            .disabled(model.isSubmitting)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 46)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(uiColor: .separator), lineWidth: 0.5))
-            .accessibilityIdentifier("workspace-create-confirm-field")
-
-            if model.passwordTooShort {
-              Text(
-                String.localizedStringWithFormat(
-                  String(localized: "e2ee.create.passwordTooShort", bundle: .lody),
-                  E2EERecoveryDraft.passwordLength
-                )
-              )
-              .font(.footnote)
-              .foregroundStyle(Color.red)
-              .accessibilityIdentifier("workspace-create-password-too-short")
-            }
-
-            if model.passwordMismatch {
-              Text(String(localized: "e2ee.create.passwordMismatch", bundle: .lody))
-                .font(.footnote)
-                .foregroundStyle(Color.red)
-            }
-          }
           .transition(.opacity)
         }
 
@@ -555,89 +434,6 @@ struct CreateWorkspaceView: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
     .accessibilityIdentifier("workspace-create-kind-\(kind.rawValue)")
   }
-
-  private func recoveryView(_ result: RuntimeContract.E2eeCreateWorkspaceResult) -> some View {
-    ScrollView {
-      VStack(spacing: 16) {
-        VStack(alignment: .leading, spacing: 8) {
-          Label(
-            String(localized: "e2ee.create.recoveryRequiredTitle", bundle: .lody),
-            systemImage: "key.fill"
-          )
-          .font(.headline)
-          .foregroundStyle(Color(uiColor: .lodyInk))
-          Text(String(localized: "e2ee.create.recoveryRequiredBody", bundle: .lody))
-            .font(.footnote)
-            .foregroundStyle(Color(uiColor: .lodySecondary))
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-
-        VStack(alignment: .leading, spacing: 10) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "e2ee.create.safetyNumberLabel", bundle: .lody))
-              .font(.caption)
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-            Text(result.safetyNumber)
-              .font(.system(.callout, design: .monospaced))
-              .foregroundStyle(Color(uiColor: .lodyInk))
-              .accessibilityIdentifier("workspace-create-safety-number")
-          }
-          VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "e2ee.create.genesisLabel", bundle: .lody))
-              .font(.caption)
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-            Text(String(result.genesisHash.prefix(24)) + "…")
-              .font(.system(.caption, design: .monospaced))
-              .foregroundStyle(Color(uiColor: .lodySecondary))
-          }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-
-        Button(action: model.exportRecoveryFile) {
-          HStack(spacing: 8) {
-            Image(systemName: model.recoverySaved ? "checkmark.circle.fill" : "square.and.arrow.up")
-              .foregroundStyle(model.recoverySaved ? Color.green : Color(uiColor: .lodyAccent))
-            Text(recoverySaveButtonTitle)
-              .font(.system(size: 16, weight: .semibold))
-              .foregroundStyle(Color(uiColor: .lodyInk))
-          }
-          .frame(maxWidth: .infinity, minHeight: 48)
-          .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(uiColor: .tertiarySystemFill)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("workspace-create-save-recovery-button")
-
-        if let error = model.errorMessage {
-          Text(error)
-            .font(.footnote)
-            .foregroundStyle(Color.red)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 4)
-            .accessibilityIdentifier("workspace-create-recovery-error")
-        }
-
-        Button(action: model.finish) {
-          Text(String(localized: "e2ee.create.doneButton", bundle: .lody))
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(model.recoverySaved ? Color(uiColor: .systemBackground) : Color(uiColor: .secondaryLabel))
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(
-              RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(model.recoverySaved ? Color(uiColor: .lodyAccent) : Color(uiColor: .tertiarySystemFill))
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!model.recoverySaved)
-        .accessibilityIdentifier("workspace-create-done-button")
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 16)
-    }
-  }
 }
 
 /// Sheet controller presenting workspace creation on an opaque `.lodyGround` surface.
@@ -662,6 +458,7 @@ final class CreateWorkspaceController: UIViewController {
   private let allowEncrypted: Bool
   private let previewMode: Bool
   private let previewAvailability: WorkspaceCreationAvailability?
+  private let previewBackup: E2EERecoveryPreview.Scenario
   private var model: CreateWorkspaceModel!
   private var hostingController: UIHostingController<CreateWorkspaceView>?
   private var initialAccountId: String?
@@ -677,12 +474,14 @@ final class CreateWorkspaceController: UIViewController {
     initialKind: WorkspaceCreationKind = .standard,
     allowEncrypted: Bool = CreateWorkspaceController.encryptionAvailable,
     previewMode: Bool = false,
-    previewAvailability: WorkspaceCreationAvailability? = nil
+    previewAvailability: WorkspaceCreationAvailability? = nil,
+    previewBackup: E2EERecoveryPreview.Scenario = .empty
   ) {
     self.initialKind = allowEncrypted ? initialKind : .standard
     self.allowEncrypted = allowEncrypted
     self.previewMode = previewMode
     self.previewAvailability = previewAvailability
+    self.previewBackup = previewBackup
     super.init(nibName: nil, bundle: nil)
     title = String(localized: "workspace.create.title", bundle: .lody)
   }
@@ -706,7 +505,6 @@ final class CreateWorkspaceController: UIViewController {
       ?? WorkspaceCreationAvailability(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
 
     model = CreateWorkspaceModel(
-      requiresRecoveryPassword: true,
       initialKind: initialKind,
       allowEncrypted: allowEncrypted,
       initialAvailability: (isPreview || isHomeFixture) ? resolvedPreviewAvailability : nil,
@@ -749,14 +547,12 @@ final class CreateWorkspaceController: UIViewController {
       },
       createEncryptedAction: { [weak self] params in
         if isPreview || isHomeFixture {
-          let previewWorkspaceId = "ws-e2ee-preview"
+          let previewWorkspaceId = E2EERecoveryPreview.workspaceId
           return RuntimeContract.E2eeCreateWorkspaceResult(
             workspaceId: previewWorkspaceId,
             genesisHash: String(repeating: "a1b2c3d4", count: 8),
             deviceId: String(repeating: "e5f60718", count: 8),
-            safetyNumber: "48291 03745 91824 65012 37489 10293",
-            recoveryBundleJson: "{\"v\":2,\"kind\":\"lody-e2ee-recovery-bundle\",\"cipher\":{\"alg\":\"AES-256-GCM\"}}",
-            recoveryFileName: "lody-recovery-\(String(previewWorkspaceId.prefix(8))).lodykey.json"
+            safetyNumber: "48291 03745 91824 65012 37489 10293"
           )
         }
         let runtime = try DataRuntime.requireCurrent()
@@ -767,8 +563,8 @@ final class CreateWorkspaceController: UIViewController {
         }
         return try await runtime.performE2EE(RuntimeContract.Calls.E2eeCreateWorkspace.self, params)
       },
-      onExportRecovery: { [weak self] json, fileName, completion in
-        self?.presentRecoveryExport(json: json, fileName: fileName, completion: completion)
+      makeRecovery: { [weak self] workspaceId, name in
+        self?.recoverySetup(workspaceId: workspaceId, name: name, fixture: isPreview || isHomeFixture)
       },
       onStandardComplete: { [weak self] created in
         // Closed while it was being created: the workspace is listed, but the user has moved on.
@@ -781,19 +577,7 @@ final class CreateWorkspaceController: UIViewController {
         }
         self?.close()
       },
-      onEncryptedComplete: { [weak self] result in
-        if !isPreview && !isHomeFixture {
-          let createdWorkspaceId = result.workspaceId
-          let initial = self?.initialAccountId
-          Task { @MainActor in
-            await AuthSession.shared.restore()
-            if let initial, AuthSession.shared.snapshot.account?.user.id == initial {
-              CatalogSession.shared.selectWorkspace(createdWorkspaceId)
-            }
-          }
-        }
-        self?.close()
-      }
+      onEncryptedComplete: { [weak self] _ in self?.close() }
     )
     model.onStepChanged = { [weak self] _ in
       self?.syncNavigationChrome()
@@ -818,11 +602,7 @@ final class CreateWorkspaceController: UIViewController {
     }
 
     if previewMode {
-      if model.requiresRecoveryPassword {
-        model.recoveryPassword = "preview-password"
-        model.confirmPassword = model.recoveryPassword
-      }
-      model.workspaceName = (allowEncrypted && initialKind == .encrypted) ? "Quantum Team" : "Design Studio"
+      model.workspaceName = (allowEncrypted && initialKind == .encrypted) ? "Acme" : "Design Studio"
     }
 
     let hosting = UIHostingController(rootView: CreateWorkspaceView(model: model))
@@ -859,7 +639,7 @@ final class CreateWorkspaceController: UIViewController {
     } else {
       lockedInRecovery = false
     }
-    // Creating an encrypted workspace answers with a recovery file that exists nowhere else.
+    // Recovery is left by its own buttons, so putting it off is a choice.
     let creatingEncrypted = model?.isSubmitting == true && model?.kind == .encrypted
     let locked = lockedInRecovery || creatingEncrypted
     isModalInPresentation = locked
@@ -883,23 +663,30 @@ final class CreateWorkspaceController: UIViewController {
     }
   }
 
-  private func presentRecoveryExport(
-    json: String,
-    fileName: String,
-    completion: @escaping @MainActor (RuntimeContract.E2eeSaveFileResult) -> Void
-  ) {
-    if previewMode {
-      completion(.init(ok: true))
-      return
+  /// The new workspace opens behind the sheet, and its session makes the backup.
+  private func recoverySetup(workspaceId: String, name: String, fixture: Bool) -> E2EERecoverySetupModel {
+    let recovery = E2EERecoverySetupModel(
+      workspaceName: name,
+      recovery: fixture ? E2EERecoveryPreview(previewBackup).makeModel() : .liveSetup(workspaceId: workspaceId)
+    )
+    recovery.presentFiles(from: self, preview: fixture)
+    let account = initialAccountId
+    let generation = LocalStore.shared.generation
+    if !fixture {
+      recovery.prepare = {
+        guard let account, let runtime = try? DataRuntime.requireCurrent(workspace: workspaceId, user: account) else { return }
+        await runtime.waitUntilOpen(workspaceId)
+      }
     }
-    let data = Data(json.utf8)
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      let result = await E2EERecoveryFileSaver.shared.execute(
-        .init(fileName: fileName, dataBase64: data.base64EncodedString()),
-        from: self
-      )
-      completion(result)
+    Task { @MainActor in
+      if !fixture {
+        await AuthSession.shared.restore()
+        guard let account, AuthSession.shared.snapshot.account?.user.id == account,
+              generation == LocalStore.shared.generation else { return }
+        CatalogSession.shared.selectWorkspace(workspaceId)
+      }
+      await recovery.load()
     }
+    return recovery
   }
 }

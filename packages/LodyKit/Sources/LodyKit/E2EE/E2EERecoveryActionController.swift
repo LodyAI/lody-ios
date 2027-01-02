@@ -10,6 +10,9 @@ final class E2EERecoveryActionModel: ObservableObject {
   @Published var draft: E2EERecoveryDraft
   @Published private(set) var isBusy = false
   @Published private(set) var error: String?
+  /// Counts passwords, files and passkeys that did not open the backup, so the page gives feedback
+  /// once for each.
+  @Published private(set) var refusals = 0
   @Published private(set) var passkeys: [RuntimeContract.E2eeRecoveryPasskeySummary]?
 
   var chooseFile: (@MainActor (@escaping @MainActor (E2EERecoveryDraft.File) -> Void) -> Void)?
@@ -122,6 +125,7 @@ final class E2EERecoveryActionModel: ObservableObject {
   /// Once the file of a new backup is saved, that backup may exist, and only the page behind can
   /// offer to open it with the file.
   private func fail(code: String?, message: String?) {
+    if code == "e2ee_recovery_authentication" || code == "e2ee_recovery_decrypt_failed" { refusals += 1 }
     if draft.settingUp == .file, code?.hasPrefix("e2ee_recovery_file_") != true {
       finish(message.map { E2EERecoveryModel.Notice(text: $0, style: .error) })
     } else {

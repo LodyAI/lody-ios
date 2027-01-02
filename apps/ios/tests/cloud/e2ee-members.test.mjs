@@ -982,7 +982,6 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
     () =>
       onboarding.handlers.e2eeCreateWorkspace({
         name: 'Acme Encrypted',
-        recoveryPassword: 'strong-recovery-password-1',
       }),
     /network_lost/,
   );
@@ -1008,7 +1007,6 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
     () =>
       onboarding.handlers.e2eeCreateWorkspace({
         name: 'Different Workspace',
-        recoveryPassword: 'strong-recovery-password-1',
         resumeOnly: true,
       }),
     /free_workspace_limit_reached/,
@@ -1019,12 +1017,11 @@ test('P1-1: workspace creation persists pending intent before RPC and reconciles
   const result = await onboarding.handlers.e2eeCreateWorkspace({
     name: 'Acme Encrypted',
     resumeOnly: true,
-    recoveryPassword: 'strong-recovery-password-1',
   });
   assert.equal(createCalls.length, 2);
   assert.equal(result.workspaceId, 'ws_created_idempotent_1');
-  assert.ok(result.recoveryBundleJson);
-  assert.ok(result.recoveryFileName);
+  // Without a password there is no file to save: the account's backup comes next.
+  assert.equal(result.recoveryBundleJson, undefined);
 
   // Pending intent must be cleared once finalized, and workspace custody slot must be sealed & unlocked.
   assert.equal(
