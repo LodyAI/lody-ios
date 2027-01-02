@@ -635,3 +635,38 @@ final class E2EEInviteJoinController: UIViewController {
     host.didMove(toParent: self)
   }
 }
+
+@MainActor
+enum E2EEInviteJoinPreview {
+  /// `paste` starts without a link; every other name is where the request ends up after Accept.
+  static func make(scenario: String) -> UIViewController {
+    // Its own id, so a state another preview left in the session store cannot move this page on.
+    let workspaceId = "ws-e2ee-invite-preview"
+    let service = E2EEInviteJoinService(
+      join: { _ in
+        .init(
+          requestId: "preview", workspaceId: workspaceId, status: "pending",
+          safetyNumber: "39382 23797 47255 08153 28098 46495"
+        )
+      },
+      status: { _ in
+        switch scenario {
+        case "keys": return .init(workspaceId: workspaceId, state: .awaitingKeys)
+        case "approved": return .init(workspaceId: workspaceId, state: .unlocked)
+        case "declined": return .init(workspaceId: workspaceId, state: .revoked, reason: "member_join_rejected")
+        case "expired": return .init(workspaceId: workspaceId, state: .revoked, reason: "member_join_expired")
+        default: return .init(workspaceId: workspaceId, state: .awaitingApproval)
+        }
+      }
+    )
+    let invite = E2EEPendingInvite(workspace: workspaceId, inviteId: "preview", offerJson: nil, secret: nil)
+    let page = E2EEInviteJoinController(pendingInvite: scenario == "paste" ? nil : invite, service: service)
+    if !["paste", "accept"].contains(scenario) {
+      Task { @MainActor in
+        await page.model.submit()
+        if scenario != "waiting" { await page.model.refreshStatus() }
+      }
+    }
+    return page
+  }
+}

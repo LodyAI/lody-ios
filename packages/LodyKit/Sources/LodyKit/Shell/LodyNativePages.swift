@@ -70,6 +70,9 @@ enum LodyNativePages {
     "machines-empty-preview": { _ in MachinesPreview.make(scenario: "empty") },
     "machines-many-preview": { _ in MachinesPreview.make(scenario: "many") },
     "e2ee-invite-join": { _ in E2EEInviteJoinController() },
+    "e2ee-invite-join-preview": { params in
+      E2EEInviteJoinPreview.make(scenario: params["scenario"] as? String ?? "accept")
+    },
     "e2ee-approval": { params in
       E2EEApprovalController(workspaceId: params["workspaceId"] as? String ?? "")
     },
