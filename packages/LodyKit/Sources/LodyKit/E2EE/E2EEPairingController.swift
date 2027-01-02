@@ -841,11 +841,8 @@ private struct E2EEPairingView: View {
   @ObservedObject var model: E2EEPairingModel
   /// Off where this device has no access yet, so it cannot add another one.
   let offersAddDevice: Bool
-  /// Opened to type the code: the field comes first and has the keyboard.
-  let typesCode: Bool
-  @State private var codeOpen = false
-  @State private var approverCodeOpen = false
-  @State private var ownCodeOpen = false
+  @State var codeOpen: Bool
+  @State private var showTextCode = false
   @FocusState private var codeFocused: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -856,14 +853,14 @@ private struct E2EEPairingView: View {
 
   /// What replaces the whole page. Rows of a list would fade through each other for half a second.
   private enum Page {
-    case form, waiting, reviewing, joined
+    case form, entering, waiting, reviewing, joined
   }
 
   private var page: Page {
     if isReviewing { return .reviewing }
-    guard model.mode == .requester, model.sessionMode == .requester else { return .form }
-    if model.outcome == .joined { return .joined }
-    return model.outcome == nil && model.isJoining ? .waiting : .form
+    if model.mode == .requester, model.outcome == .joined { return .joined }
+    if codeOpen { return .entering }
+    return model.mode == .requester && model.isJoining ? .waiting : .form
   }
 
   /// Everything that adds or removes a row within a page. Typed text is not part of it, so typing
@@ -906,11 +903,17 @@ private struct E2EEPairingView: View {
         .modifier(E2EEStateTransition())
     }
     .animation(.smooth(duration: 0.3), value: page)
-    .onChange(of: page) { _ in
+    .onChange(of: page) { next in
+      if next == .entering {
+        codeFocused = true
+        return
+      }
+      if next == .reviewing { codeOpen = false }
       // Asked to while its field is still here, the keyboard slides away. Later it just vanishes.
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
     .onChange(of: model.outcome) { outcome in
+      if outcome != nil { codeOpen = false }
       switch outcome {
       case .approved?, .partlyJoined?:
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -924,17 +927,16 @@ private struct E2EEPairingView: View {
     .onChange(of: model.refusedCodes) { _ in
       UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
-    .onAppear {
-      if !model.codeInput.isEmpty { codeOpen = true }
-      if typesCode { codeFocused = true }
+    .onAppear { codeFocused = codeOpen }
+    .onChange(of: model.mode) { _ in
+      showTextCode = false
+      codeOpen = false
     }
-    .onChange(of: model.codeInput) { code in
-      if !code.isEmpty { codeOpen = true }
+    .onChange(of: model.pairingSessionId) { session in
+      showTextCode = false
+      if session != nil { codeOpen = false }
     }
-    .onChange(of: model.approverCodeInput) { code in
-      if !code.isEmpty { approverCodeOpen = true }
-    }
-    .sheet(isPresented: $model.showScanner) {
+    .sheet(isPresented: $model.showScanner, onDismiss: { codeFocused = codeOpen }) {
       E2EEPairingQRScannerView(
         hint: model.scannerTarget == .approver
           ? String(localized: "e2ee.pairing.scannerHintNewDevice", bundle: .lody)
@@ -942,7 +944,7 @@ private struct E2EEPairingView: View {
         onScanned: model.scanned,
         onClose: closeScanner,
         onTypeCode: {
-          if model.scannerTarget == .approver { approverCodeOpen = true } else { codeOpen = true }
+          codeOpen = true
           closeScanner()
         }
       )
@@ -952,7 +954,7 @@ private struct E2EEPairingView: View {
   private var form: some View {
     Form {
       Group {
-        if offersAddDevice, !isReviewing {
+        if offersAddDevice, !isReviewing, page != .entering {
           Section {
             Picker(String(localized: "e2ee.pairing.modeLabel", bundle: .lody), selection: $model.mode) {
               Text(String(localized: "e2ee.pairing.modeJoin", bundle: .lody))
@@ -967,19 +969,48 @@ private struct E2EEPairingView: View {
           }
         }
 
-        if model.isRevoked, model.mode == .requester { revokedSection }
-        if model.sessionMode == model.mode, let outcome = model.outcome { outcomeSection(outcome) }
-        errorSection
+        if page != .entering {
+          if model.isRevoked, model.mode == .requester { revokedSection }
+          if model.sessionMode == model.mode, let outcome = model.outcome { outcomeSection(outcome) }
+          errorSection
+        }
         if isReviewing {
           incomingRequestSection
-        } else if model.mode == .approver {
-          approverSection
-        } else {
-          if model.sessionMode == .requester, model.outcome == nil { waitingSection }
-          if model.outcome != .joined { requesterSection }
+        } else if page == .entering {
+          codeEntry
+        } else if page == .waiting {
+          if let code = model.requesterGeneratedCode {
+            Section {
+              generatedCode(
+                code, payload: model.requesterQrPayload, copied: model.copiedRequesterCode, codeId: "e2ee-pairing-requester-code",
+                copyId: "e2ee-pairing-requester-copy-button", copy: model.copyRequesterPairingCode
+              )
+            } footer: {
+              Text(String(localized: "e2ee.pairing.requesterShowCodeFooter", bundle: .lody))
+            }
+          }
+          waitingSection
+        } else if page == .form {
+          pairingMethods
+          if model.mode == .approver { pendingRequests }
         }
       }
       .listRowSeparator(.hidden)
+    }
+    .lodyBottomBar(ground: Color(uiColor: .systemGroupedBackground)) {
+      if isReviewing {
+        VStack(spacing: 12) {
+          if model.offered?.isEmpty != true {
+            Text(String(localized: "e2ee.pairing.scope.access", bundle: .lody))
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          approvalActions
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+      }
     }
   }
 
@@ -1149,9 +1180,8 @@ private struct E2EEPairingView: View {
 
   private func safetyCode(_ code: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(String(localized: "e2ee.safetyNumber.title", bundle: .lody)).font(.headline)
       Text(String(localized: "e2ee.pairing.sameCode", bundle: .lody))
-        .font(.subheadline)
+        .font(.footnote)
         .foregroundColor(.secondary)
       E2EESafetyCodeView(code: code)
         .accessibilityIdentifier("e2ee-pairing-safety-number")
@@ -1173,8 +1203,7 @@ private struct E2EEPairingView: View {
       return String.localizedStringWithFormat(String(localized: "e2ee.pairing.stillAdding", bundle: .lody), unfinished)
     }
     if model.status == "awaiting_keys" { return String(localized: "e2ee.pairing.awaitingKeys", bundle: .lody) }
-    if model.requesterGeneratedCode != nil { return String(localized: "e2ee.pairing.awaitingApproval", bundle: .lody) }
-    return String(localized: "e2ee.pairing.allowOnComputer", bundle: .lody)
+    return String(localized: "e2ee.pairing.awaitingApproval", bundle: .lody)
   }
 
   private var waitingDetail: String? {
@@ -1186,41 +1215,70 @@ private struct E2EEPairingView: View {
     return String(localized: "e2ee.pairing.awaitingKeysHelp", bundle: .lody)
   }
 
+  @ViewBuilder
   private var incomingRequestSection: some View {
     Section {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))
-          .font(.title3.weight(.semibold))
-          .accessibilityAddTraits(.isHeader)
-        Text(String(localized: "e2ee.pairing.incomingTrust", bundle: .lody))
-          .font(.subheadline)
-          .foregroundColor(.secondary)
-      }
-      if let label = model.peerDeviceLabel {
+      VStack(alignment: .leading, spacing: 8) {
         Label {
           VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.headline)
-            Text(String(localized: "e2ee.pairing.deviceClaimCaption", bundle: .lody))
-              .font(.caption)
-              .foregroundColor(.secondary)
+            Text(newDevice).font(.headline)
+            if model.peerDeviceLabel != nil {
+              Text(String(localized: "e2ee.pairing.deviceClaimCaption", bundle: .lody))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
           }
         } icon: {
           Image(systemName: "laptopcomputer.and.iphone").foregroundColor(.secondary)
         }
+        if let safety = model.safetyNumber, !safety.isEmpty {
+          safetyCode(safety)
+        }
       }
+      .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+    } header: {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))
+          .font(.title3.weight(.semibold))
+          .foregroundStyle(Color(uiColor: .label))
+          .accessibilityAddTraits(.isHeader)
+        Text(String(localized: "e2ee.pairing.incomingTrust", bundle: .lody))
+          .font(.subheadline)
+      }
+      .textCase(nil)
+    }
+    Section {
       if let offered = model.offered, offered.count != 1 {
         workspaceChoices(offered)
+          .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
       } else if let name = model.offered?.first?.name ?? model.approvalWorkspaceName {
-        scopeLabel(E2EEGuide.text("e2ee.pairing.approveScope", name))
+        LabeledContent(String(localized: "common.workspace", bundle: .lody), value: name)
+          .accessibilityIdentifier("e2ee-pairing-approve-scope")
       }
+    } header: {
+      if let offered = model.offered, offered.count > 1 {
+        Text(E2EEGuide.text("e2ee.pairing.scope.selected", model.chosen.count, offered.count))
+          .monospacedDigit()
+          .textCase(nil)
+      }
+    } footer: {
       if model.otherWorkspaceCount > 0, model.offered?.isEmpty == false {
         Text(E2EEGuide.text("e2ee.pairing.scope.others", model.otherWorkspaceCount))
-          .font(.footnote)
-          .foregroundColor(.secondary)
       }
-      if let safety = model.safetyNumber {
-        safetyCode(safety)
+    }
+  }
+
+  private var approvalActions: some View {
+    HStack(spacing: 12) {
+      Button {
+        model.decideApprover(approve: false)
+      } label: {
+        Text(String(localized: "e2ee.pairing.declineButton", bundle: .lody))
+          .frame(minHeight: 44)
+          .padding(.horizontal, 8)
       }
+      .lodyGlassButtonStyle()
+      .accessibilityIdentifier("e2ee-pairing-decline-button")
       if model.offered?.isEmpty != true {
         Button {
           model.decideApprover(approve: true)
@@ -1229,22 +1287,15 @@ private struct E2EEPairingView: View {
             .fontWeight(.semibold)
             .monospacedDigit()
             .lineLimit(1)
+            .truncationMode(.middle)
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(LodyProminentButtonStyle())
-        .disabled(model.isBusy || (model.offered != nil && model.chosen.isEmpty))
+        .buttonStyle(LodyFloatingProminentButtonStyle())
+        .disabled(model.offered != nil && model.chosen.isEmpty)
         .accessibilityIdentifier("e2ee-pairing-approve-button")
       }
-
-      Button(role: .destructive) {
-        model.decideApprover(approve: false)
-      } label: {
-        Text(String(localized: "e2ee.pairing.declineButton", bundle: .lody))
-          .frame(maxWidth: .infinity, minHeight: 44)
-      }
-      .disabled(model.isBusy)
-      .accessibilityIdentifier("e2ee-pairing-decline-button")
     }
+    .disabled(model.isBusy)
   }
 
   /// Names what the button does once there is a choice, as on the computer.
@@ -1258,16 +1309,6 @@ private struct E2EEPairingView: View {
     return E2EEGuide.text("e2ee.pairing.allowNamed", name)
   }
 
-  private func scopeLabel(_ text: String) -> some View {
-    Label {
-      Text(text).font(.subheadline)
-    } icon: {
-      Image(systemName: "eye").foregroundColor(.secondary)
-    }
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("e2ee-pairing-approve-scope")
-  }
-
   @ViewBuilder
   private func workspaceChoices(_ offered: [E2EEPairingModel.OfferedWorkspace]) -> some View {
     if offered.isEmpty {
@@ -1276,10 +1317,7 @@ private struct E2EEPairingView: View {
         .foregroundColor(.secondary)
         .accessibilityIdentifier("e2ee-pairing-approve-scope")
     } else {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(E2EEGuide.text("e2ee.pairing.scope.selected", model.chosen.count, offered.count))
-          .font(.headline)
-          .monospacedDigit()
+      VStack(alignment: .leading, spacing: 0) {
         ForEach(offered) { workspace in
           let isChosen = model.chosen.contains(workspace.id)
           Button { model.toggle(workspace.id) } label: {
@@ -1300,213 +1338,192 @@ private struct E2EEPairingView: View {
           .accessibilityIdentifier("e2ee-pairing-workspace-\(workspace.id)")
         }
       }
-      scopeLabel(String(localized: "e2ee.pairing.scope.access", bundle: .lody))
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("e2ee-pairing-approve-scope")
     }
   }
 
-  /// A page title over its steps and the scan that ends them, in one container. The button is inset
-  /// because a list clips a full-width row to its own corners.
-  private func stepsSection(
-    _ title: String, _ steps: [E2EEGuide.Step], scans target: E2EEPairingModel.Mode? = nil, id: String = ""
-  ) -> some View {
+  @ViewBuilder
+  private var codeEntry: some View {
+    let adding = model.mode == .approver
+    let code = adding ? $model.approverCodeInput : $model.codeInput
+    let canSubmit = !model.isBusy && !code.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let submit = {
+      if adding { model.startApproverWithCode() } else { model.startRequester() }
+    }
     Section {
-      VStack(alignment: .leading, spacing: 18) {
-        Text(title)
-          .font(.title3.weight(.semibold))
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityAddTraits(.isHeader)
-        E2EEStepsView(steps: steps)
-        if let target {
-          Button { model.scan(target) } label: {
-            HStack(spacing: 8) {
-              Image(systemName: "qrcode.viewfinder").accessibilityHidden(true)
-              Text(String(localized: "e2ee.gate.locked.pairButton", bundle: .lody))
-            }
-            .fontWeight(.semibold)
-            .frame(maxWidth: .infinity)
+      VStack(alignment: .leading, spacing: 12) {
+        HStack(spacing: 4) {
+          Button { codeOpen = false } label: {
+            Image(systemName: "chevron.backward")
+              .frame(width: 44, height: 44)
+              .contentShape(Rectangle())
           }
-          .buttonStyle(LodyProminentButtonStyle(minHeight: 50, cornerRadius: 12))
+          .accessibilityLabel(String(localized: "common.back", bundle: .lody))
+          .buttonStyle(.plain)
           .disabled(model.isBusy)
-          .padding(.top, 4)
-          .accessibilityIdentifier(id)
+          Text(String(localized: "e2ee.pairing.enterCodeHeader", bundle: .lody))
+            .font(.title3.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
         }
-      }
-      .padding(.vertical, 6)
-    }
-  }
-
-  @ViewBuilder
-  private func codeEntry(
-    _ code: Binding<String>, help: String?, fieldId: String, submitId: String, submit: @escaping @MainActor () -> Void
-  ) -> some View {
-    if let help {
-      Text(help).font(.subheadline).foregroundColor(.secondary)
-    }
-    TextField(String(localized: "e2ee.pairing.codePlaceholder", bundle: .lody), text: code)
-      .font(.system(.callout, design: .monospaced))
-      .autocorrectionDisabled()
-      .textInputAutocapitalization(.characters)
-      .focused($codeFocused)
-      .padding(.horizontal, 12)
-      .frame(minHeight: 44)
-      .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-      .accessibilityIdentifier(fieldId)
-    Button(action: submit) {
-      E2EEBusyLabel(title: String(localized: "e2ee.pairing.continueButton", bundle: .lody), busy: model.isBusy)
-        .fontWeight(.semibold)
-        .frame(maxWidth: .infinity)
-    }
-    .buttonStyle(LodyProminentButtonStyle(minHeight: 50, cornerRadius: 12))
-    .disabled(code.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
-    .animation(.smooth(duration: 0.3), value: model.isBusy)
-    .accessibilityIdentifier(submitId)
-  }
-
-  @ViewBuilder
-  private var requesterSection: some View {
-    if !model.isJoining {
-      if typesCode {
-        Section(header: Text(String(localized: "e2ee.pairing.enterCodeHeader", bundle: .lody))) { requesterCodeEntry }
-      }
-      stepsSection(
-        String(localized: "e2ee.open.findCode", bundle: .lody),
-        E2EEGuide.findCodeSteps(workspace: E2EEGuide.workspace(model.workspaceId), typing: typesCode),
-        scans: typesCode ? nil : .requester, id: "e2ee-pairing-scan-qr-button"
-      )
-      Section {
-        if typesCode {
-          Button { model.scan(.requester) } label: {
-            Label(String(localized: "e2ee.gate.locked.pairButton", bundle: .lody), systemImage: "qrcode.viewfinder")
-              .frame(minHeight: 44)
-          }
-          .accessibilityIdentifier("e2ee-pairing-scan-qr-button")
+        .padding(.leading, -12)
+        if let error = model.errorMessage {
+          Text(error)
+            .font(.subheadline)
+            .foregroundStyle(.red)
+            .accessibilityIdentifier("e2ee-pairing-error")
         } else {
-          DisclosureGroup(isExpanded: $codeOpen) {
-            requesterCodeEntry
-          } label: {
-            disclosureLabel("e2ee.pairing.enterCodeHeader")
-          }
-        }
-        DisclosureGroup(isExpanded: $ownCodeOpen) {
-          Text(String(localized: "e2ee.pairing.requesterShowCodeFooter", bundle: .lody))
+          Text(String(localized: "e2ee.pairing.enterCodeFooter", bundle: .lody))
             .font(.subheadline)
             .foregroundColor(.secondary)
-          showCodeButton(id: "e2ee-pairing-requester-generate-button", action: model.startRequesterShowingCode)
-        } label: {
-          disclosureLabel("e2ee.pairing.requesterShowCodeHeader")
         }
-      } header: {
-        Text(String(localized: "e2ee.pairing.otherWays", bundle: .lody))
+        TextField(String(localized: "e2ee.pairing.codePlaceholder", bundle: .lody), text: code)
+          .font(.system(.callout, design: .monospaced))
+          .autocorrectionDisabled()
+          .textInputAutocapitalization(.characters)
+          .submitLabel(.continue)
+          .onSubmit { if canSubmit { submit() } }
+          .onChange(of: code.wrappedValue) { _ in model.errorMessage = nil }
+          .focused($codeFocused)
+          .padding(.horizontal, 12)
+          .frame(minHeight: 44)
+          .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .accessibilityIdentifier(adding ? "e2ee-pairing-approver-code-field" : "e2ee-pairing-code-field")
+        Button(action: submit) {
+          E2EEBusyLabel(title: String(localized: "e2ee.pairing.continueButton", bundle: .lody), busy: model.isBusy)
+            .fontWeight(.semibold)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(LodyProminentButtonStyle(minHeight: 50, cornerRadius: 12))
+        .disabled(!canSubmit)
+        .accessibilityIdentifier(adding ? "e2ee-pairing-approver-submit-button" : "e2ee-pairing-submit-button")
       }
-    } else if let code = model.requesterGeneratedCode {
-      Section(footer: Text(String(localized: "e2ee.pairing.requesterShowCodeFooter", bundle: .lody))) {
-        generatedCode(
-          code, payload: model.requesterQrPayload, copied: model.copiedRequesterCode, codeId: "e2ee-pairing-requester-code",
-          copyId: "e2ee-pairing-requester-copy-button", copy: model.copyRequesterPairingCode
-        )
+      .padding(.bottom, 6)
+    } footer: {
+      Text(String(localized: "e2ee.pairing.add.neverUse", bundle: .lody))
+    }
+    if !adding {
+      Section {
+        DisclosureGroup {
+          E2EEStepsView(steps: E2EEGuide.findCodeSteps(workspace: E2EEGuide.workspace(model.workspaceId), typing: true))
+        } label: {
+          disclosureLabel("e2ee.pairing.noCode")
+        }
       }
     }
-  }
-
-  @ViewBuilder
-  private var requesterCodeEntry: some View {
-    codeEntry(
-      $model.codeInput, help: typesCode ? nil : String(localized: "e2ee.pairing.enterCodeFooter", bundle: .lody),
-      fieldId: "e2ee-pairing-code-field", submitId: "e2ee-pairing-submit-button", submit: model.startRequester
-    )
-  }
-
-  private func showCodeButton(id: String, action: @escaping @MainActor () -> Void) -> some View {
-    Button(action: action) {
-      E2EEBusyLabel(title: String(localized: "e2ee.pairing.generateButton", bundle: .lody), busy: model.isBusy)
-        .fontWeight(.semibold)
-        .frame(maxWidth: .infinity, minHeight: 44)
-    }
-    .disabled(model.isBusy)
-    .animation(.smooth(duration: 0.3), value: model.isBusy)
-    .accessibilityIdentifier(id)
   }
 
   @ViewBuilder
   private func generatedCode(
     _ code: String, payload: String?, copied: Bool, codeId: String, copyId: String, copy: @escaping @MainActor () -> Void
   ) -> some View {
-    if let payload, let qrImage = E2EEQRCodeGenerator.image(for: payload) {
-      Image(uiImage: qrImage)
-        .interpolation(.none)
-        .resizable()
-        .frame(width: 200, height: 200)
-        .padding(12)
-        .background(Color.white)
-        .cornerRadius(12)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .accessibilityIdentifier("e2ee-pairing-qr-image")
+    let image = payload.flatMap { E2EEQRCodeGenerator.image(for: $0) }
+    VStack(spacing: 8) {
+      Group {
+        if let image, !showTextCode {
+          Image(uiImage: image)
+            .interpolation(.none)
+            .resizable()
+            .frame(width: 200, height: 200)
+            .padding(12)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityIdentifier("e2ee-pairing-qr-image")
+        } else {
+          VStack(spacing: 16) {
+            Text(code.replacingOccurrences(of: "-", with: " "))
+              .font(.system(.title3, design: .monospaced).weight(.medium))
+              .lineSpacing(6)
+              .multilineTextAlignment(.center)
+              .frame(maxWidth: 248)
+              .accessibilityLabel(code)
+              .accessibilityIdentifier(codeId)
+            Button(action: copy) {
+              E2EECopyLabel(title: String(localized: "e2ee.pairing.copyCodeButton", bundle: .lody), copied: copied)
+                .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier(copyId)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, minHeight: image == nil ? 0 : 224)
+      if image != nil {
+        Button { showTextCode.toggle() } label: {
+          Text(E2EEGuide.text(showTextCode ? "e2ee.pairing.showQr" : "e2ee.pairing.showText"))
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .accessibilityIdentifier("e2ee-pairing-switch-code")
+      }
     }
-    Text(code)
-      .font(.system(.callout, design: .monospaced))
-      .multilineTextAlignment(.center)
-      .frame(maxWidth: .infinity)
-      .accessibilityIdentifier(codeId)
-    Button(action: copy) {
-      E2EECopyLabel(title: String(localized: "e2ee.pairing.copyCodeButton", bundle: .lody), copied: copied)
-        .frame(maxWidth: .infinity, minHeight: 44)
-    }
-    .accessibilityIdentifier(copyId)
+    .buttonStyle(.borderless)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: showTextCode)
   }
 
   @ViewBuilder
-  private var approverSection: some View {
-    let workspace = E2EEGuide.named(model.approvalWorkspaceName)
-    if let code = model.generatedCode {
+  private var pairingMethods: some View {
+    let adding = model.mode == .approver
+    let workspace = adding ? E2EEGuide.named(model.approvalWorkspaceName) : E2EEGuide.workspace(model.workspaceId)
+    let showingCode = adding && model.generatedCode != nil && model.outcome == nil
+    if showingCode, let code = model.generatedCode {
       Section {
         generatedCode(
           code, payload: model.qrPayload, copied: model.copiedCode, codeId: "e2ee-pairing-generated-code",
           copyId: "e2ee-pairing-copy-button", copy: model.copyPairingCode
         )
-      } header: {
-        Text(String(localized: "e2ee.pairing.showCodeHeader", bundle: .lody))
       } footer: {
         Text(String(localized: "e2ee.pairing.showCodeFooter", bundle: .lody))
       }
     }
-    stepsSection(
-      String(localized: "e2ee.pairing.addTitle", bundle: .lody), E2EEGuide.addDeviceSteps(workspace: workspace),
-      scans: .approver, id: "e2ee-pairing-approver-scan-button"
-    )
     Section {
-      DisclosureGroup(isExpanded: $approverCodeOpen) {
-        codeEntry(
-          $model.approverCodeInput,
-          help: E2EEGuide.text("e2ee.pairing.add.typeTo", workspace) + "\n" + E2EEGuide.text("e2ee.pairing.add.neverUse"),
-          fieldId: "e2ee-pairing-approver-code-field", submitId: "e2ee-pairing-approver-submit-button",
-          submit: { model.startApproverWithCode() }
-        )
-      } label: {
-        disclosureLabel("e2ee.pairing.enterCodeHeader")
+      Button { model.scan(model.mode) } label: {
+        Label(String(localized: "e2ee.gate.locked.pairButton", bundle: .lody), systemImage: "qrcode.viewfinder")
+          .frame(minHeight: 44)
       }
-      if model.generatedCode == nil {
-        DisclosureGroup(isExpanded: $ownCodeOpen) {
-          Text(String(localized: "e2ee.pairing.showCodeFooter", bundle: .lody))
-            .font(.subheadline)
-            .foregroundColor(.secondary)
-          showCodeButton(id: "e2ee-pairing-generate-button", action: model.startApprover)
-        } label: {
-          disclosureLabel("e2ee.pairing.showCodeHeader")
-        }
+      .disabled(model.isBusy)
+      .accessibilityIdentifier(adding ? "e2ee-pairing-approver-scan-button" : "e2ee-pairing-scan-qr-button")
+      Button { codeOpen = true } label: {
+        Label(String(localized: "e2ee.pairing.enterCodeHeader", bundle: .lody), systemImage: "keyboard")
+          .frame(minHeight: 44)
       }
+      .disabled(model.isBusy)
+      .accessibilityIdentifier("e2ee.pairing.enterCodeHeader")
     } header: {
-      Text(String(localized: "e2ee.pairing.otherWays", bundle: .lody))
+      let title = adding ? E2EEGuide.text("e2ee.pairing.addTitle") : E2EEGuide.text("e2ee.open.title", workspace)
+      Text(showingCode ? E2EEGuide.text("e2ee.pairing.otherWays") : title)
+        .textCase(nil)
+    } footer: {
+      Text(String(localized: "e2ee.pairing.add.neverUse", bundle: .lody))
     }
+    if !showingCode {
+      Section {
+        DisclosureGroup {
+          let steps = adding ? E2EEGuide.addDeviceSteps(workspace: workspace) : E2EEGuide.findCodeSteps(workspace: workspace)
+          E2EEStepsView(steps: steps)
+        } label: {
+          disclosureLabel("e2ee.pairing.noCode")
+        }
+        Button {
+          if adding { model.startApprover() } else { model.startRequesterShowingCode() }
+        } label: {
+          let title = E2EEGuide.text(adding ? "e2ee.pairing.showCodeHeader" : "e2ee.pairing.requesterShowCodeHeader")
+          Label(title, systemImage: "qrcode").frame(minHeight: 44)
+        }
+        .disabled(model.isBusy)
+        .accessibilityIdentifier(adding ? "e2ee-pairing-generate-button" : "e2ee-pairing-requester-generate-button")
+      }
+    }
+  }
 
+  @ViewBuilder
+  private var pendingRequests: some View {
     if !model.pendingAutoPairRequests.isEmpty {
       Section(header: Text(String(localized: "e2ee.pairing.autoPairPendingHeader", bundle: .lody))) {
         ForEach(model.pendingAutoPairRequests, id: \.id) { req in
           VStack(alignment: .leading, spacing: 6) {
-            Text(String(localized: "e2ee.pairing.newDevice", bundle: .lody))
+            Text(E2EEGuide.workspace(req.workspaceId, startsSentence: true))
               .font(.headline)
-            Text(String(req.id.prefix(12)) + "…")
-              .font(.system(.caption, design: .monospaced))
+            Text(E2EEGuide.text("e2ee.pairing.expires", Date(timeIntervalSince1970: TimeInterval(req.expiresAt) / 1000)
+              .formatted(date: .omitted, time: .shortened)))
+              .font(.subheadline)
               .foregroundColor(.secondary)
             HStack(spacing: 20) {
               Button {
@@ -1619,7 +1636,7 @@ final class E2EEPairingController: UIViewController {
     super.viewDidLoad()
     view.backgroundColor = .systemGroupedBackground
     let hosting = UIHostingController(rootView: E2EEPairingView(
-      model: model, offersAddDevice: !scansToJoin, typesCode: typesCode
+      model: model, offersAddDevice: !scansToJoin, codeOpen: model.mode == .requester && (typesCode || !model.codeInput.isEmpty)
     ))
     hosting.view.backgroundColor = .clear
     hosting.view.translatesAutoresizingMaskIntoConstraints = false
