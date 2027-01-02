@@ -116,22 +116,27 @@ extension View {
 /// The filled primary button, like `UIButton.Configuration.lodyProminent`. `.borderedProminent`
 /// always draws white titles, and the Ink tint is near-white in dark mode.
 struct LodyProminentButtonStyle: ButtonStyle {
+  var minHeight: CGFloat = 44
+  var cornerRadius: CGFloat = 10
+
   func makeBody(configuration: Configuration) -> some View {
-    Face(configuration: configuration)
+    Face(configuration: configuration, minHeight: minHeight, cornerRadius: cornerRadius)
   }
 
   private struct Face: View {
     @Environment(\.isEnabled) private var isEnabled
     let configuration: Configuration
+    let minHeight: CGFloat
+    let cornerRadius: CGFloat
 
     var body: some View {
       configuration.label
         .padding(.horizontal, 14)
-        .frame(minHeight: 44)
+        .frame(minHeight: minHeight)
         .foregroundStyle(Color(uiColor: isEnabled ? LodyAccent.foregroundColor : .secondaryLabel))
         .background(
           Color(uiColor: isEnabled ? LodyAccent.color : .tertiarySystemFill),
-          in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+          in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         )
         .contentShape(Rectangle())
         .opacity(configuration.isPressed ? 0.7 : 1)
