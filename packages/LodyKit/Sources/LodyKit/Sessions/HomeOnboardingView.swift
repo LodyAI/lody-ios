@@ -146,17 +146,23 @@ final class HomeOnboardingView: UIView {
       self.pairing.platform = self.platform.selectedSegmentIndex == 0 ? .shell : .windows
     }, for: .valueChanged)
     approve.accessibilityIdentifier = "home-machine-pairing-approve"
-    approve.setTitle(Self.text("e2ee.pairing.approveButton"), for: .normal)
+    var approveConfiguration = UIButton.Configuration.lodyProminent(font: LodyTextStyle.bodyEmphasis.uiFont)
+    approveConfiguration.cornerStyle = .capsule
+    approve.configuration = approveConfiguration
     Self.setMinimumHeight(approve)
     approve.addAction(UIAction { [weak self] _ in self?.pairing.approve() }, for: .primaryActionTriggered)
     let content = UIStackView(arrangedSubviews: [platform, commandRow, pairingStatus, approve, expiry, signInHint, generate, dismiss])
     content.axis = .vertical
     content.spacing = LodySpacing.xs
+    content.setCustomSpacing(LodySpacing.md, after: pairingStatus)
+    content.setCustomSpacing(LodySpacing.sm, after: approve)
     return card(
       icon: .terminal,
       heading: pairing.encrypted ? "home.onboarding.commandEncryptedHeading" : "home.onboarding.commandHeading",
       control: content,
-      hint: pairing.encrypted ? "home.onboarding.commandEncryptedHint" : "home.onboarding.commandHint"
+      hints: pairing.encrypted
+        ? ["home.onboarding.commandEncryptedStep.run", "home.onboarding.commandEncryptedStep.allow"]
+        : ["home.onboarding.commandHint"]
     )
   }
 
@@ -191,7 +197,12 @@ final class HomeOnboardingView: UIView {
       icon: .desktop,
       heading: "home.onboarding.desktopHeading",
       control: row,
-      hint: pairing.encrypted ? "home.onboarding.desktopEncryptedHint" : "home.onboarding.desktopHint"
+      hints: pairing.encrypted
+        ? [
+          "home.onboarding.desktopEncryptedStep.install", "home.onboarding.desktopEncryptedStep.add",
+          "home.onboarding.desktopEncryptedStep.scan",
+        ]
+        : ["home.onboarding.desktopHint"]
     )
   }
 
@@ -204,34 +215,39 @@ final class HomeOnboardingView: UIView {
     column.isLayoutMarginsRelativeArrangement = true
     column.directionalLayoutMargins = NSDirectionalEdgeInsets(top: LodySpacing.xs, leading: LodySpacing.xs, bottom: 0, trailing: LodySpacing.xs)
     for (index, key) in ["home.onboarding.nextStep.machine", "home.onboarding.nextStep.agent", "home.onboarding.nextStep.chat"].enumerated() {
-      let number = Self.label("\(index + 1)", style: .micro, color: LodyUIColor.textSecondary)
-      number.textAlignment = .center
-      number.backgroundColor = LodyUIColor.fillTertiary
-      number.layer.cornerRadius = LodySize.badge / 2
-      number.layer.masksToBounds = true
-      number.isAccessibilityElement = false
-      number.translatesAutoresizingMaskIntoConstraints = false
-      let badge = UIView()
-      badge.addSubview(number)
-      NSLayoutConstraint.activate([
-        number.widthAnchor.constraint(equalToConstant: LodySize.badge),
-        number.heightAnchor.constraint(equalToConstant: LodySize.badge),
-        number.topAnchor.constraint(equalTo: badge.topAnchor, constant: 1),
-        number.leadingAnchor.constraint(equalTo: badge.leadingAnchor),
-        number.trailingAnchor.constraint(equalTo: badge.trailingAnchor),
-        number.bottomAnchor.constraint(lessThanOrEqualTo: badge.bottomAnchor),
-      ])
-      let text = Self.label(Self.text(key), style: .footnote, color: LodyUIColor.textSecondary)
-      text.accessibilityLabel = "\(index + 1). \(text.text ?? "")"
-      let row = UIStackView(arrangedSubviews: [badge, text])
-      row.spacing = LodySpacing.sm + 2
-      row.alignment = .top
-      column.addArrangedSubview(row)
+      column.addArrangedSubview(Self.numberedRow(index + 1, Self.text(key)))
     }
     return column
   }
 
-  private func card(icon: LodyIcon, heading: String, control: UIView, hint: String) -> UIView {
+  private static func numberedRow(_ number: Int, _ text: String) -> UIView {
+    let badgeLabel = Self.label("\(number)", style: .micro, color: LodyUIColor.textSecondary)
+    badgeLabel.textAlignment = .center
+    badgeLabel.backgroundColor = LodyUIColor.fillTertiary
+    badgeLabel.layer.cornerRadius = LodySize.badge / 2
+    badgeLabel.layer.masksToBounds = true
+    badgeLabel.isAccessibilityElement = false
+    badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+    let badge = UIView()
+    badge.addSubview(badgeLabel)
+    NSLayoutConstraint.activate([
+      badgeLabel.widthAnchor.constraint(equalToConstant: LodySize.badge),
+      badgeLabel.heightAnchor.constraint(equalToConstant: LodySize.badge),
+      badgeLabel.topAnchor.constraint(equalTo: badge.topAnchor, constant: 1),
+      badgeLabel.leadingAnchor.constraint(equalTo: badge.leadingAnchor),
+      badgeLabel.trailingAnchor.constraint(equalTo: badge.trailingAnchor),
+      badgeLabel.bottomAnchor.constraint(lessThanOrEqualTo: badge.bottomAnchor),
+    ])
+    let label = Self.label(text, style: .footnote, color: LodyUIColor.textSecondary)
+    label.accessibilityLabel = "\(number). \(text)"
+    let row = UIStackView(arrangedSubviews: [badge, label])
+    row.spacing = LodySpacing.sm + 2
+    row.alignment = .top
+    return row
+  }
+
+  /// One hint is a caption; several are the steps to follow, in order.
+  private func card(icon: LodyIcon, heading: String, control: UIView, hints: [String]) -> UIView {
     let title = UIStackView(arrangedSubviews: [
       Self.icon(icon, size: LodyIconSize.xs, tint: LodyUIColor.iconSecondary),
       Self.label(Self.text(heading), style: .subhead, color: LodyUIColor.textPrimary),
@@ -239,7 +255,14 @@ final class HomeOnboardingView: UIView {
     title.spacing = LodySpacing.sm
     title.alignment = .center
     (title.arrangedSubviews.last as? UILabel)?.accessibilityTraits = .header
-    let column = UIStackView(arrangedSubviews: [title, control, Self.label(Self.text(hint), style: .footnote, color: LodyUIColor.textSecondary)])
+    let steps = UIStackView(arrangedSubviews: hints.enumerated().map { index, key -> UIView in
+      hints.count == 1
+        ? Self.label(Self.text(key), style: .footnote, color: LodyUIColor.textSecondary)
+        : Self.numberedRow(index + 1, Self.text(key))
+    })
+    steps.axis = .vertical
+    steps.spacing = LodySpacing.sm
+    let column = UIStackView(arrangedSubviews: [title, control, steps])
     column.axis = .vertical
     column.spacing = LodySpacing.md
     column.isLayoutMarginsRelativeArrangement = true
@@ -324,11 +347,11 @@ final class HomeOnboardingView: UIView {
     case .connected: statusKey = "home.onboarding.pairing.connected"
     case .expired: statusKey = "home.onboarding.pairing.expired"
     }
-    pairingStatus.text = statusKey.map(Self.text)
+    let status = statusKey.map(Self.text)
     if case .approval(let claim, _) = pairing.state {
-      pairingStatus.text = [pairingStatus.text, claim.machineName, claim.machineId,
-                            claim.machineLocation, claim.confirmationSummary]
-        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+      pairingStatus.attributedText = Self.claimText(claim, status: status)
+    } else {
+      pairingStatus.attributedText = status.map { Self.line($0, .subhead, LodyUIColor.textPrimary) }
     }
     pairingStatus.isHidden = statusKey == nil
     signInHint.isHidden = pairing.state != .manual
@@ -338,6 +361,30 @@ final class HomeOnboardingView: UIView {
     generate.setTitle(Self.text(pairing.state == .closed ? "home.onboarding.pairing.open" : "home.onboarding.pairing.generate"), for: .normal)
     dismiss.isHidden = !pairing.supportsPairing || [.closed, .manual].contains(pairing.state)
     dismiss.setTitle(Self.text(canGenerate ? "home.onboarding.pairing.done" : "home.onboarding.pairing.cancel"), for: .normal)
+  }
+
+  /// What to recognize first, then the sentence that the Allow button answers.
+  private static func claimText(_ claim: MachinePairingService.Request, status: String?) -> NSAttributedString {
+    let details = [claim.machineLocation, claim.machineId].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    let lines: [(String?, LodyTextStyle, UIColor)] = [
+      (claim.machineName, .subhead, LodyUIColor.textPrimary),
+      (details, .footnote, LodyUIColor.textSecondary),
+      (claim.confirmationSummary, .codeSmall, LodyUIColor.textPrimary),
+      (status, .footnote, LodyUIColor.textSecondary),
+    ]
+    let text = NSMutableAttributedString()
+    for case (let value?, let style, let color) in lines where !value.isEmpty {
+      if text.length > 0 { text.append(NSAttributedString(string: "\n")) }
+      text.append(line(value, style, color))
+    }
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.paragraphSpacing = LodySpacing.xs
+    text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+    return text
+  }
+
+  private static func line(_ text: String, _ style: LodyTextStyle, _ color: UIColor) -> NSAttributedString {
+    NSAttributedString(string: text, attributes: [.font: style.uiFont, .foregroundColor: color])
   }
 
   private func renderExpiry() {
