@@ -126014,31 +126014,31 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copied"
+            "value": "コピーしました"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copied"
+            "value": "복사됨"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copied"
+            "value": "Copiado"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copied"
+            "value": "Copié"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copied"
+            "value": "Скопировано"
           }
         }
       }
@@ -134423,49 +134423,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit a join request from this device. An admin will approve it before keys are delivered."
+            "value": "This workspace is encrypted. After you accept, an owner or admin must approve your access."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "从此设备提交加入申请，管理员批准后将下发工作区密钥。"
+            "value": "这个工作区已加密。接受邀请后，仍需所有者或管理员批准你访问。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "從此裝置提交加入申請，管理員批准後將傳送工作區金鑰。"
+            "value": "這個工作區已加密。接受邀請後，仍需擁有者或管理員核准你存取。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit a join request from this device. An admin will approve it before keys are delivered."
+            "value": "このワークスペースは暗号化されています。招待を承諾した後、オーナーまたは管理者によるアクセスの承認が必要です。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit a join request from this device. An admin will approve it before keys are delivered."
+            "value": "이 워크스페이스는 암호화되어 있어요. 초대를 수락한 뒤 소유자나 관리자가 접근을 승인해야 해요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit a join request from this device. An admin will approve it before keys are delivered."
+            "value": "Este espacio de trabajo está cifrado. Tras aceptar, un propietario o administrador debe aprobar tu acceso."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit a join request from this device. An admin will approve it before keys are delivered."
+            "value": "Cet espace de travail est chiffré. Après votre acceptation, un propriétaire ou un administrateur doit autoriser votre accès."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit a join request from this device. An admin will approve it before keys are delivered."
+            "value": "Это пространство зашифровано. После принятия приглашения доступ должен одобрить владелец или администратор."
           }
         }
       }
@@ -134476,49 +134476,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste a valid invitation link first."
+            "value": "Paste your invitation link first."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先粘贴有效的邀请链接。"
+            "value": "请先粘贴邀请链接。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請先貼上有效的邀請連結。"
+            "value": "請先貼上邀請連結。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste a valid invitation link first."
+            "value": "先に招待リンクを貼り付けてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste a valid invitation link first."
+            "value": "먼저 초대 링크를 붙여넣으세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste a valid invitation link first."
+            "value": "Pega primero el enlace de invitación."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste a valid invitation link first."
+            "value": "Collez d’abord votre lien d’invitation."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste a valid invitation link first."
+            "value": "Сначала вставьте ссылку-приглашение."
           }
         }
       }
@@ -134529,49 +134529,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not submit the join request. Check the link and try again."
+            "value": "Couldn’t accept the invitation. Check the link and try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法提交加入申请，请检查链接后重试。"
+            "value": "无法接受邀请。请检查链接后重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法提交加入申請，請檢查連結後重試。"
+            "value": "無法接受邀請。請檢查連結後重試。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not submit the join request. Check the link and try again."
+            "value": "招待を承諾できませんでした。リンクを確認して、もう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not submit the join request. Check the link and try again."
+            "value": "초대를 수락하지 못했습니다. 링크를 확인하고 다시 시도하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not submit the join request. Check the link and try again."
+            "value": "No se pudo aceptar la invitación. Comprueba el enlace e inténtalo de nuevo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not submit the join request. Check the link and try again."
+            "value": "Impossible d’accepter l’invitation. Vérifiez le lien et réessayez."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not submit the join request. Check the link and try again."
+            "value": "Не удалось принять приглашение. Проверьте ссылку и попробуйте снова."
           }
         }
       }
@@ -134582,102 +134582,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "End-to-End Encrypted Invitation"
+            "value": "Join %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "端到端加密邀请"
+            "value": "加入 %@"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "端對端加密邀請"
+            "value": "加入 %@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "End-to-End Encrypted Invitation"
+            "value": "%@ に参加"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "End-to-End Encrypted Invitation"
+            "value": "%@에 참여"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "End-to-End Encrypted Invitation"
+            "value": "Únete a %@"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "End-to-End Encrypted Invitation"
+            "value": "Rejoignez %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "End-to-End Encrypted Invitation"
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.noSecret": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No link secret attached; the admin will verify your safety number."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未附带链接秘密，管理员将核对你的安全码。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未附帶連結秘密，管理員將核對你的安全碼。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No link secret attached; the admin will verify your safety number."
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No link secret attached; the admin will verify your safety number."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No link secret attached; the admin will verify your safety number."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No link secret attached; the admin will verify your safety number."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No link secret attached; the admin will verify your safety number."
+            "value": "Вступить в пространство %@"
           }
         }
       }
@@ -134688,7 +134635,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invitation Link"
+            "value": "Invitation link"
           }
         },
         "zh-Hans": {
@@ -134706,31 +134653,31 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invitation Link"
+            "value": "招待リンク"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invitation Link"
+            "value": "초대 링크"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invitation Link"
+            "value": "Enlace de invitación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invitation Link"
+            "value": "Lien d’invitation"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invitation Link"
+            "value": "Ссылка-приглашение"
           }
         }
       }
@@ -134741,155 +134688,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste invite link (https://lody.ai/join/...)"
+            "value": "Paste your invitation link"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "粘贴邀请链接（https://lody.ai/join/...）"
+            "value": "粘贴邀请链接"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "貼上邀請連結（https://lody.ai/join/...）"
+            "value": "貼上邀請連結"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste invite link (https://lody.ai/join/...)"
+            "value": "招待リンクを貼り付け"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste invite link (https://lody.ai/join/...)"
+            "value": "초대 링크 붙여넣기"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste invite link (https://lody.ai/join/...)"
+            "value": "Pega el enlace de invitación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste invite link (https://lody.ai/join/...)"
+            "value": "Collez votre lien d’invitation"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste invite link (https://lody.ai/join/...)"
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.readyLabel": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invitation link ready"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀请链接已就绪"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邀請連結已就緒"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invitation link ready"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invitation link ready"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invitation link ready"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invitation link ready"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invitation link ready"
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.secretAttached": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Out-of-band verification secret detected and stripped from the link."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已提取并剥离链接中的带外验证秘密。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已偵測到連結中的帶外驗證秘密，並已將其從連結中移除。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Out-of-band verification secret detected and stripped from the link."
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Out-of-band verification secret detected and stripped from the link."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Out-of-band verification secret detected and stripped from the link."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Out-of-band verification secret detected and stripped from the link."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Out-of-band verification secret detected and stripped from the link."
+            "value": "Вставьте ссылку-приглашение"
           }
         }
       }
@@ -134900,49 +134741,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit Join Request"
+            "value": "Accept invitation"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "提交加入申请"
+            "value": "接受邀请"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "提交加入申請"
+            "value": "接受邀請"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit Join Request"
+            "value": "招待を承諾"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit Join Request"
+            "value": "초대 수락"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit Join Request"
+            "value": "Aceptar invitación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit Join Request"
+            "value": "Accepter l’invitation"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Submit Join Request"
+            "value": "Принять приглашение"
           }
         }
       }
@@ -134953,49 +134794,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join Encrypted Workspace"
+            "value": "Invitation"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入加密工作区"
+            "value": "邀请"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入加密工作區"
+            "value": "邀請"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join Encrypted Workspace"
+            "value": "招待"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join Encrypted Workspace"
+            "value": "초대"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join Encrypted Workspace"
+            "value": "Invitación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join Encrypted Workspace"
+            "value": "Invitation"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join Encrypted Workspace"
+            "value": "Приглашение"
           }
         }
       }
@@ -135006,49 +134847,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share this safety number with your workspace admin if they ask to verify your device."
+            "value": "An owner or admin can let you into %@. They may ask for your safety number first."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "如管理员需要人工核验，请向其出示以下安全码。"
+            "value": "所有者或管理员可以批准你加入 %@，批准前可能会先核对你的安全码。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "如果工作區管理員要求驗證你的裝置，請向其出示以下安全碼。"
+            "value": "擁有者或管理員可以核准你加入 %@，核准前可能會先核對你的安全碼。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share this safety number with your workspace admin if they ask to verify your device."
+            "value": "オーナーまたは管理者が %@ への参加を許可できます。先にセキュリティコードを確認されることがあります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share this safety number with your workspace admin if they ask to verify your device."
+            "value": "소유자나 관리자가 %@ 참여를 허용할 수 있어요. 먼저 보안 코드를 물어볼 수 있어요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share this safety number with your workspace admin if they ask to verify your device."
+            "value": "Un propietario o administrador puede dejarte entrar en %@. Es posible que antes te pida tu código de seguridad."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share this safety number with your workspace admin if they ask to verify your device."
+            "value": "Un propriétaire ou un administrateur peut vous donner accès à %@. Il peut d’abord vous demander votre code de sécurité."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share this safety number with your workspace admin if they ask to verify your device."
+            "value": "Впустить вас в пространство %@ может владелец или администратор. Сначала он может спросить ваш код безопасности."
           }
         }
       }
@@ -135059,49 +134900,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "Waiting for approval"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待管理员审批"
+            "value": "等待批准"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待管理員審核"
+            "value": "等待核准"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "承認待ち"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "승인 대기 중"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "Esperando aprobación"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "En attente d’autorisation"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Admin Approval"
+            "value": "Ожидаем одобрения"
           }
         }
       }
@@ -136321,6 +136162,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "Откройте «Настройки» → «Шифрование»"
+          }
+        }
+      }
+    },
+    "e2ee.open.unnamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the workspace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個工作區"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークスペース"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크스페이스"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "este espacio de trabajo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cet espace de travail"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody"
           }
         }
       }
@@ -167492,108 +167386,161 @@
         }
       }
     },
-    "e2ee.invite.join.refreshButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh Status"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刷新状态"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新整理狀態"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh Status"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh Status"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh Status"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh Status"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh Status"
-          }
-        }
-      }
-    },
     "e2ee.invite.join.refreshFailed": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t check your request status. Try again in a moment."
+            "value": "Couldn’t check your request. Try again in a moment."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂时无法检查申请状态，请稍后重试。"
+            "value": "无法查看请求状态，请稍后重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "暫時無法檢查申請狀態，請稍後重試。"
+            "value": "無法查看請求狀態，請稍後重試。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t check your request status. Try again in a moment."
+            "value": "リクエストを確認できませんでした。しばらくしてからもう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t check your request status. Try again in a moment."
+            "value": "요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t check your request status. Try again in a moment."
+            "value": "No se pudo comprobar tu solicitud. Inténtalo de nuevo en un momento."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t check your request status. Try again in a moment."
+            "value": "Impossible de vérifier votre demande. Réessayez dans un instant."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t check your request status. Try again in a moment."
+            "value": "Не удалось проверить запрос. Попробуйте ещё раз чуть позже."
+          }
+        }
+      }
+    },
+    "e2ee.invite.join.remind": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remind the person who invited you"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒邀请你的人"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒邀請你的人"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "招待した人にリマインド"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "초대한 사람에게 알리기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recordárselo a quien te invitó"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relancer la personne à l’origine de l’invitation"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Напомнить тому, кто вас пригласил"
+          }
+        }
+      }
+    },
+    "e2ee.invite.join.remindMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I asked to join %1$@ as %2$@. Could you review my request in Lody on the device you invited me from? It’s under Settings → Members."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我用 %2$@ 申请加入了 %1$@。能在邀请我的那台设备上打开 Lody，审核我的申请吗？在“设置 → 成员”里。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我用 %2$@ 申請加入 %1$@。能在邀請我的那台裝置上開啟 Lody，審核我的申請嗎？在「設定 → 成員」裡。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ として %1$@ への参加をリクエストしました。招待に使ったデバイスの Lody でリクエストを確認してもらえますか？ 「設定」→「メンバー」にあります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@(으)로 %1$@ 참여를 요청했어요. 저를 초대한 기기의 Lody에서 요청을 검토해 주시겠어요? ‘설정 → 멤버’에 있어요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "He pedido unirme a %1$@ como %2$@. ¿Puedes revisar mi solicitud en Lody en el dispositivo desde el que me invitaste? Está en los ajustes, en «Miembros»."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "J’ai demandé à rejoindre %1$@ avec l’adresse %2$@. Pourriez-vous examiner ma demande dans Lody sur l’appareil qui a servi à m’inviter ? Elle se trouve dans les réglages, sous « Membres »."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мой запрос на вступление в пространство %1$@ отправлен под %2$@. Можете рассмотреть его в Lody на устройстве, с которого меня приглашали? Он в разделе «Настройки → Участники»."
           }
         }
       }
@@ -167622,31 +167569,190 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Last checked at %@"
+            "value": "最終確認：%@"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Last checked at %@"
+            "value": "마지막 확인: %@"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Last checked at %@"
+            "value": "Última comprobación: %@"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Last checked at %@"
+            "value": "Dernière vérification : %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Last checked at %@"
+            "value": "Последняя проверка: %@"
+          }
+        }
+      }
+    },
+    "e2ee.invite.join.newLinkBody": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask an owner or admin for a new link, then open it on this device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请向所有者或管理员索取新链接，然后在这台设备上打开。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請向擁有者或管理員索取新連結，然後在這台裝置上開啟。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オーナーまたは管理者に新しいリンクを依頼し、このデバイスで開いてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소유자나 관리자에게 새 링크를 요청한 다음 이 기기에서 여세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide un enlace nuevo a un propietario o administrador y ábrelo en este dispositivo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demandez un nouveau lien à un propriétaire ou un administrateur, puis ouvrez-le sur cet appareil."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попросите новую ссылку у владельца или администратора и откройте её на этом устройстве."
+          }
+        }
+      }
+    },
+    "e2ee.invite.join.newLinkMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could you send me a new link to %@? It’s under Settings → Members in Lody."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "能发给我一个 %@ 的新链接吗？在 Lody 的“设置 → 成员”里。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以傳給我一個 %@ 的新連結嗎？在 Lody 的「設定 → 成員」裡。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ の新しいリンクを送ってもらえますか？ Lody の「設定」→「メンバー」にあります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@의 새 링크를 보내 주시겠어요? Lody의 ‘설정 → 멤버’에 있어요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Puedes enviarme un enlace nuevo a %@? Está en los ajustes de Lody, en «Miembros»."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pourriez-vous m’envoyer un nouveau lien vers %@ ? Il se trouve dans les réglages de Lody, sous « Membres »."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Можете прислать мне новую ссылку на пространство %@? Она в Lody: «Настройки → Участники»."
+          }
+        }
+      }
+    },
+    "e2ee.invite.join.notNow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以后再说"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以後再說"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今はしない"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "나중에"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora no"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas maintenant"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не сейчас"
           }
         }
       }
@@ -167657,49 +167763,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approved — Waiting for Keys"
+            "value": "You’ve joined %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已审批，等待密钥"
+            "value": "你已加入 %@"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已審批，等待金鑰"
+            "value": "你已加入 %@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approved — Waiting for Keys"
+            "value": "%@ に参加しました"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approved — Waiting for Keys"
+            "value": "%@에 참여했어요"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approved — Waiting for Keys"
+            "value": "Te has unido a %@"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approved — Waiting for Keys"
+            "value": "Vous avez rejoint %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approved — Waiting for Keys"
+            "value": "Вы вступили в пространство %@"
           }
         }
       }
@@ -167710,49 +167816,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your request was approved. Waiting for an existing device to deliver your workspace keys."
+            "value": "Ask a teammate to open %@ on a device that already has the key."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的申请已通过审批，正在等待现有设备下发工作区密钥。"
+            "value": "请团队成员在已有密钥的设备上打开 %@。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的申請已通過審批，正在等待現有裝置下發工作區金鑰。"
+            "value": "請團隊成員在已有金鑰的裝置上開啟 %@。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your request was approved. Waiting for an existing device to deliver your workspace keys."
+            "value": "キーを持っているデバイスで %@ を開くよう、チームメンバーに頼んでください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your request was approved. Waiting for an existing device to deliver your workspace keys."
+            "value": "키가 있는 기기에서 %@을(를) 열어 달라고 팀원에게 요청하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your request was approved. Waiting for an existing device to deliver your workspace keys."
+            "value": "Pide a alguien del equipo que abra %@ en un dispositivo que ya tenga la clave."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your request was approved. Waiting for an existing device to deliver your workspace keys."
+            "value": "Demandez à un membre de l’équipe d’ouvrir %@ sur un appareil qui possède déjà la clé."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your request was approved. Waiting for an existing device to deliver your workspace keys."
+            "value": "Попросите участника команды открыть пространство %@ на устройстве, где уже есть ключ."
           }
         }
       }
@@ -167763,102 +167869,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You’re In"
+            "value": "Welcome to %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已成功加入"
+            "value": "欢迎加入 %@"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已成功加入"
+            "value": "歡迎加入 %@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "You’re In"
+            "value": "%@ へようこそ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "You’re In"
+            "value": "%@에 오신 것을 환영해요"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "You’re In"
+            "value": "Te damos la bienvenida a %@"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "You’re In"
+            "value": "Bienvenue dans %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "You’re In"
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.approvedBody": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your device is approved and workspace keys are ready."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你的设备已获批准，工作区密钥已就绪。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你的裝置已獲批准，工作區金鑰已就緒。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your device is approved and workspace keys are ready."
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your device is approved and workspace keys are ready."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your device is approved and workspace keys are ready."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your device is approved and workspace keys are ready."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your device is approved and workspace keys are ready."
+            "value": "Добро пожаловать в пространство %@"
           }
         }
       }
@@ -167869,49 +167922,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Workspace"
+            "value": "Open %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开工作区"
+            "value": "打开 %@"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "開啟工作區"
+            "value": "開啟 %@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Workspace"
+            "value": "%@ を開く"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Workspace"
+            "value": "%@ 열기"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Workspace"
+            "value": "Abrir %@"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Workspace"
+            "value": "Ouvrir %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Workspace"
+            "value": "Открыть пространство %@"
           }
         }
       }
@@ -167922,102 +167975,155 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access Revoked or Declined"
+            "value": "Your access was removed"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "访问已被撤销或拒绝"
+            "value": "你的访问权限已被移除"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "存取已被撤銷或拒絕"
+            "value": "你的存取權限已被移除"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access Revoked or Declined"
+            "value": "アクセス権が取り消されました"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access Revoked or Declined"
+            "value": "접근 권한이 해제되었습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access Revoked or Declined"
+            "value": "Se te quitó el acceso"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access Revoked or Declined"
+            "value": "Votre accès a été retiré"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access Revoked or Declined"
+            "value": "Ваш доступ отозван"
           }
         }
       }
     },
-    "e2ee.invite.join.revokedBody": {
+    "e2ee.invite.join.showCode": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This join request can no longer open the workspace. Ask an admin for a new invite link."
+            "value": "Show safety number"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此加入申请已无法打开工作区，请向管理员索取新的邀请链接。"
+            "value": "显示安全码"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此加入申請已無法開啟工作區，請向管理員索取新的邀請連結。"
+            "value": "顯示安全碼"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "This join request can no longer open the workspace. Ask an admin for a new invite link."
+            "value": "セキュリティコードを表示"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "This join request can no longer open the workspace. Ask an admin for a new invite link."
+            "value": "보안 코드 표시"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "This join request can no longer open the workspace. Ask an admin for a new invite link."
+            "value": "Mostrar código de seguridad"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "This join request can no longer open the workspace. Ask an admin for a new invite link."
+            "value": "Afficher le code de sécurité"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "This join request can no longer open the workspace. Ask an admin for a new invite link."
+            "value": "Показать код безопасности"
+          }
+        }
+      }
+    },
+    "e2ee.invite.join.signedInAs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed in as %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前登录：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前登入：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ でサインイン中"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@(으)로 로그인 중"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sesión iniciada con %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compte connecté : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вход выполнен под %@"
           }
         }
       }
@@ -168028,102 +168134,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Another Invite"
+            "value": "I have a new link"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用其他邀请链接"
+            "value": "我有新链接"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用其他邀請連結"
+            "value": "我有新連結"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Another Invite"
+            "value": "新しいリンクがあります"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Another Invite"
+            "value": "새 링크가 있어요"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Another Invite"
+            "value": "Tengo un enlace nuevo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Another Invite"
+            "value": "J’ai un nouveau lien"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Another Invite"
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.closeButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "關閉"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close"
+            "value": "У меня есть новая ссылка"
           }
         }
       }
@@ -168134,49 +168187,102 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can leave this screen safely. Your request stays active and your device keys remain saved."
+            "value": "You can leave this page. Your request and this device’s keys are kept."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你可以安全关闭此页面。申请将保持有效，设备密钥仍会保留在本设备上。"
+            "value": "你可以离开此页面，你的申请和这台设备的密钥都会保留。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "你可以安全關閉此頁面。申請將保持有效，裝置金鑰仍會保留在此裝置上。"
+            "value": "你可以離開此頁面，你的申請和這台裝置的金鑰都會保留。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can leave this screen safely. Your request stays active and your device keys remain saved."
+            "value": "このページを離れても、リクエストとこのデバイスのキーは保持されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can leave this screen safely. Your request stays active and your device keys remain saved."
+            "value": "이 페이지를 나가도 요청과 이 기기의 키는 유지됩니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can leave this screen safely. Your request stays active and your device keys remain saved."
+            "value": "Puedes salir de esta página. Tu solicitud y las claves de este dispositivo se conservan."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can leave this screen safely. Your request stays active and your device keys remain saved."
+            "value": "Vous pouvez quitter cette page. Votre demande et les clés de cet appareil sont conservées."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can leave this screen safely. Your request stays active and your device keys remain saved."
+            "value": "Можно уйти с этой страницы. Запрос и ключи этого устройства сохранятся."
+          }
+        }
+      }
+    },
+    "e2ee.invite.join.copyMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製訊息"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージをコピー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 복사"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar mensaje"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le message"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать сообщение"
           }
         }
       }
@@ -168187,102 +168293,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load this workspace yet. Try again in a moment."
+            "value": "Couldn’t open the workspace yet. Try again in a moment."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂时无法加载此工作区，请稍后重试。"
+            "value": "暂时无法打开工作区，请稍后重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "暫時無法載入此工作區，請稍後重試。"
+            "value": "暫時無法開啟工作區，請稍後重試。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load this workspace yet. Try again in a moment."
+            "value": "まだワークスペースを開けません。しばらくしてからもう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load this workspace yet. Try again in a moment."
+            "value": "아직 워크스페이스를 열 수 없습니다. 잠시 후 다시 시도하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load this workspace yet. Try again in a moment."
+            "value": "Aún no se pudo abrir el espacio de trabajo. Inténtalo de nuevo en un momento."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load this workspace yet. Try again in a moment."
+            "value": "Impossible d’ouvrir l’espace de travail pour l’instant. Réessayez dans un instant."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load this workspace yet. Try again in a moment."
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.retryOpenWorkspace": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重试"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重試"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry"
+            "value": "Пока не удалось открыть пространство. Попробуйте ещё раз чуть позже."
           }
         }
       }
@@ -169194,102 +169247,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join Request Declined"
+            "value": "Your request was declined"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入请求已被拒绝"
+            "value": "你的申请被拒绝了"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入請求已被拒絕"
+            "value": "你的申請被拒絕了"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "参加リクエストが却下されました"
+            "value": "リクエストは拒否されました"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "참여 요청이 거절되었습니다"
+            "value": "요청이 거부되었습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Solicitud de unión rechazada"
+            "value": "Tu solicitud fue rechazada"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Demande d’adhésion refusée"
+            "value": "Votre demande a été refusée"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Запрос на присоединение отклонён"
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.rejectedBody": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A workspace admin declined your request to join this encrypted workspace. Ask an admin for a new invite link to try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作区管理员已拒绝你加入此加密工作区的请求。如需重试，请向管理员索取新的邀请链接。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作區管理員已拒絕你加入此加密工作區的請求。如需重試，請向管理員索取新的邀請連結。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ワークスペース管理者がこの暗号化ワークスペースへの参加リクエストを却下しました。再試行するには管理者に新しい招待リンクを依頼してください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "워크스페이스 관리자가 이 암호화된 워크스페이스 참여 요청을 거절했습니다. 다시 시도하려면 관리자에게 새 초대 링크를 요청하세요."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Un administrador rechazó tu solicitud para unirte a este espacio cifrado. Pide un nuevo enlace de invitación para volver a intentarlo."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Un administrateur a refusé votre demande d’adhésion à cet espace chiffré. Demandez un nouveau lien d’invitation pour réessayer."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Администратор отклонил ваш запрос на присоединение к этому зашифрованному рабочему пространству. Запросите новую ссылку-приглашение, чтобы попробовать снова."
+            "value": "Ваш запрос отклонён"
           }
         }
       }
@@ -169300,102 +169300,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invite Request Expired"
+            "value": "Your request expired"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "邀请请求已过期"
+            "value": "你的申请已过期"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "邀請請求已過期"
+            "value": "你的申請已過期"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "招待リクエストの有効期限が切れました"
+            "value": "リクエストの有効期限が切れました"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "초대 요청이 만료되었습니다"
+            "value": "요청이 만료되었습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "La solicitud de invitación ha caducado"
+            "value": "Tu solicitud caducó"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La demande d’invitation a expiré"
+            "value": "Votre demande a expiré"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Срок действия запроса истёк"
-          }
-        }
-      }
-    },
-    "e2ee.invite.join.expiredBody": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This join request expired before it was approved. Ask a workspace admin for a new invite link to try again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此加入请求在获得批准前已过期。请向工作区管理员索取新的邀请链接后重试。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此加入請求在獲得核准前已過期。請向工作區管理員索取新的邀請連結後重試。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この参加リクエストは承認前に有効期限が切れました。ワークスペース管理者に新しい招待リンクを依頼してください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 참여 요청은 승인되기 전에 만료되었습니다. 워크스페이스 관리자에게 새 초대 링크를 요청하세요."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esta solicitud caducó antes de ser aprobada. Pide a un administrador un nuevo enlace de invitación para intentarlo de nuevo."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cette demande a expiré avant d’être approuvée. Demandez un nouveau lien d’invitation à un administrateur pour réessayer."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Срок действия этого запроса истёк до одобрения. Запросите новую ссылку-приглашение у администратора, чтобы попробовать снова."
+            "value": "Срок действия вашего запроса истёк"
           }
         }
       }
