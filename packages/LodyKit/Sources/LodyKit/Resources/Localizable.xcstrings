@@ -135483,49 +135483,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Read this code aloud only when someone from %@ calls to verify your request."
+            "value": "Share this code only with someone from %@ who is checking your request."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "只有 %@ 的成员来电核实你的申请时，才向对方读出这个码。"
+            "value": "只把这个码告诉正在核实你申请的 %@ 成员。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "只有 %@ 的成員來電核實你的申請時，才向對方讀出這組代碼。"
+            "value": "只把這組代碼告訴正在核實你申請的 %@ 成員。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ のメンバーからリクエスト確認の電話があったときだけ、このコードを読み上げてください。"
+            "value": "このコードは、リクエストを確認している %@ のメンバーにだけ伝えてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@의 멤버가 요청을 확인하려고 전화했을 때만 이 코드를 소리 내어 읽어 주세요."
+            "value": "이 코드는 요청을 확인하는 %@ 멤버에게만 알려 주세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lee este código en voz alta solo si alguien de %@ te llama para verificar tu solicitud."
+            "value": "Comparte este código solo con alguien de %@ que esté verificando tu solicitud."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ne lisez ce code à voix haute que si quelqu’un de %@ vous appelle pour vérifier votre demande."
+            "value": "Ne communiquez ce code qu’à une personne de %@ qui vérifie votre demande."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Прочитайте этот код вслух, только если вам звонит участник пространства %@, чтобы проверить ваш запрос."
+            "value": "Сообщайте этот код только участнику пространства %@, который проверяет ваш запрос."
           }
         }
       }
@@ -136320,7 +136320,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "без названия"
+            "value": "Lody"
           }
         }
       }
